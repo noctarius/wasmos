@@ -10,7 +10,7 @@
 .type WASMOS_NATIVE_CONTEXT_SWITCH,@function
 #endif
 /* Save the SysV callee-saved register set and resume another context.
- * Context layout is wasmos_native_coroutine_context_t in coroutine_native.h. */
+ * Context layout is wasmos_native_coroutine_context_t in wasmos/coroutine_native.h. */
 WASMOS_NATIVE_CONTEXT_SWITCH:
     movq %rsp, 0(%rdi)
     movq %rbx, 8(%rdi)

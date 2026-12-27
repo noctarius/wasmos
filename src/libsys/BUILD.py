@@ -5,15 +5,15 @@ app-manifest reader (wap_meta.c) builds into libcbor.a and libcbor.wlp
 glue and the native libsys sources, and builds the third-party guest archives:
 TinyCBOR, nanosvg, TinyVG and Monocypher, static and position-independent."""
 
+import coroutines_sources
+import libsys_sources
 from wasmos_rules import NATIVE_RING3_CFLAGS
 
 # The service runtime and the manifest reader, built by src/libc/BUILD.py and
 # src/libcbor/BUILD.py.
 ARCHIVED = [
-    "coroutine_wasm.c",
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
-    "svc_watch_wasm.c",
     "sysfs_owner_wasm.c",
     "wap_meta.c",
 ]
@@ -42,8 +42,22 @@ def build(b):
         f"-I{b.root / 'src/libc/include'}",
         f"-I{b.root / 'src/libsys/native/include'}",
     ]
-    for src in [*b.glob("native/*.c"), *b.glob("native/zig/*.c")]:
+    native_sources = [*b.glob("native/*.c"), *b.glob("native/zig/*.c")]
+    for src in native_sources:
         b.index(src, [native.tc.cc, *native.tc.cflags, *native_flags])
+    # The native builds of the shared coroutine and libsys sources, with the
+    # define that selects the runtime; their WASM builds are libc's.
+    shared = [*coroutines_sources.native(b.root), *libsys_sources.svc_watch(b.root)]
+    for src in shared:
+        b.index(
+            src,
+            [
+                native.tc.cc,
+                *native.tc.cflags,
+                *native_flags,
+                coroutines_sources.NATIVE_DEFINE,
+            ],
+        )
     libdir = b.exports["sdk.libdir"]
     pic = ["-fPIC", "-fvisibility=default"]
 

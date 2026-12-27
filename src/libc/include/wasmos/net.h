@@ -369,21 +369,31 @@ static inline void wasmos_net__reset(wasmos_net_tcp_t* s, int32_t stack_ep, int3
 }
 
 /* Release every resource a socket holds. Safe to call on a partially-set-up
- * socket (fields are -1 until acquired). The ring buffers are unmapped but NOT
- * released; process reap reclaims both.
- * TODO(#1028): release the rings here too, so a long-lived process that
- * opens and closes sockets does not hold every ring it ever used. */
+ * socket (fields are -1 until acquired). NET_IPC_CLOSE is sent without
+ * awaiting its reply: net-stack answers at once and, for a connected socket,
+ * keeps draining the TX ring after the close until every byte is in lwIP and
+ * the FIN queued behind it (docs/architecture/22, "Closing a stream socket").
+ * The ring buffers are unmapped but NOT released, so they stay borrowed to
+ * net-stack for that linger; process reap reclaims both, and bytes net-stack
+ * has not taken by then are lost (the connection is reset). A caller that
+ * exits right after closing and must have its last bytes delivered waits
+ * before the close until the TX ring is empty.
+ * TODO(#1028): release the rings once net-stack's linger is done with them
+ * -- a release revokes net-stack's borrow and the bytes it has not sent -- so
+ * a long-lived process that opens and closes sockets does not hold every ring
+ * it ever used. */
 static inline void wasmos_net_tcp_close(wasmos_net_tcp_t* s) {
     if (s == 0) {
         return;
     }
     if (s->socket_id >= 0 && s->stack_ep >= 0) {
+        /* arg1: the end of the stream this socket wrote (abi/opcodes.yaml). */
         (void)wasmos_ipc_send(s->stack_ep,
                               s->reply_ep,
                               NET_IPC_CLOSE,
                               s->request_id++,
                               (uint32_t)s->socket_id,
-                              0,
+                              s->tx.my_write,
                               0,
                               0);
     }

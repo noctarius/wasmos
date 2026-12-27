@@ -1353,9 +1353,11 @@ per channel, not the loop's 16 intents.
   same change set (AGENTS.md). Rust, Zig and Go bind the C records, and
   AssemblyScript ports them.
 - **Zig services serve through the C library.** A WASM Zig guest already
-  compiles libsys's runtime C sources into its module (`coroutine_wasm.c`,
-  `ipc_future_wasm.c`, `service_runtime_wasm.c`, listed in its `BUILD.py`)
-  and reaches them through `extern fn` declarations; `ringbuf_shim.c` /
+  compiles the runtime's C sources into its module (the WASM coroutine
+  runtime from `scripts/buildgen/coroutines_sources.py`, built with its
+  `WASMOS_COROUTINES_RUNTIME_WASM` define, plus `ipc_future_wasm.c` and
+  `service_runtime_wasm.c`, listed in its `BUILD.py`) and reaches them
+  through `extern fn` declarations; `ringbuf_shim.c` /
   `ringbuf.zig` are the same pattern for the ring. The channel library is
   linked the same way: `chan.c` and its WASM glue are listed as sources, and
   `src/libc/zig/chan.zig` declares the service and client calls. There is no
@@ -1897,8 +1899,9 @@ BACKEND_INFO wins"):
   lookup is sent only after `SVC_IPC_SUBSCRIBE_NAME_RESP` accepted the
   subscription, and again after every re-subscription, as kernel init
   (`kernel_init_runtime.c:546-566`) and the libsys watch
-  (`svc_watch_wasm.c:149-157`) do. A request the process manager refuses
-  (its endpoint full) is sent again on the backend's next turn, which the
+  (`svc_watch_on_subscribed` in `src/shared/libsys/svc_watch.c`) do. A
+  request the process manager refuses (its endpoint full) is sent again on
+  the backend's next turn, which the
   next offer, event or answer to arrive provides; a watch that fails is
   restarted from its `on_fail` on a loop timer, not inline. The holder's
   hangup clears the owner only when it names the current holder's context
@@ -2466,7 +2469,7 @@ final error:
 |---|---|---|---|
 | FAT `fat_op_alloc` (`fs_fat.c:1009-1013`, `FAT_MAX_INFLIGHT` 8) | op pool full | capacity | the record is deferred and stays in the SQ; FAT resumes when an op frees |
 | WFS, one request at a time | serving | capacity | WFS takes the next record only when idle |
-| WFS `wfs_ops.c:40-41`, the child `wasmos_async_start` sites (`wfs_read.c:139`, `wfs_alloc.c`, `wfs_write.c`, `wfs_truncate.c`, `wfs_mount.c`, `wfs_path.c`, `wfs_dir.c`, `wfs_recover.c`, `wfs_sync.c`; 28 in all) | a task record that is neither NEW nor DEAD (`coroutine_wasm.c:62-75`); a zeroed record is NEW, so never capacity | invariant | `WASMOS_ERR_FS_INTERNAL` |
+| WFS `wfs_ops.c:40-41`, the child `wasmos_async_start` sites (`wfs_read.c:139`, `wfs_alloc.c`, `wfs_write.c`, `wfs_truncate.c`, `wfs_mount.c`, `wfs_path.c`, `wfs_dir.c`, `wfs_recover.c`, `wfs_sync.c`; 28 in all) | a task record that is neither NEW nor DEAD (`wasmos_async_start` in `src/shared/coroutines/coroutines_wasm.c`); a zeroed record is NEW, so never capacity | invariant | `WASMOS_ERR_FS_INTERNAL` |
 | WFS `wfs_txn_begin` (`wfs_journal.c:215-216`) | a transaction already open; with one request at a time only a leaked one | invariant | `WASMOS_ERR_FS_INTERNAL` |
 | sysfs snapshots (`fs_sysfs.zig:84-86`, `:692-695`) | open snapshots of rendered leaves | real, per opener | the system-wide table of 64 becomes a growable store with a limit per opener context (64), answered with `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT`; a context's count falls at its CLOSEs, which fs-manager sends for an ended client |
 | sysfs second stream READ (`fs_sysfs.zig:874-878`) | the client sent a READ on a stream with one in flight | real | final `WASMOS_ERR_FS_BUSY` |

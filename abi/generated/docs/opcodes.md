@@ -284,7 +284,7 @@ every subsystem.
 | `NET_IPC_CONNECT` | 0xB02 | req |  |
 | `NET_IPC_SEND` | 0xB03 | req |  |
 | `NET_IPC_RECV` | 0xB04 | req |  |
-| `NET_IPC_CLOSE` | 0xB05 | req |  |
+| `NET_IPC_CLOSE` | 0xB05 | req | Close a socket. arg0=socket id; arg1=the TX ring's write index at the close, the end of the client's stream. net-stack answers at once (NET_IPC_RESP, arg0 = 0). A connected stream socket lingers until net-stack has taken the stream up to that end and queued the FIN (docs/architecture/22, "Closing a stream socket"); net-stack reads the end from the ring itself and uses arg1 only when the ring was revoked before the close was served.  |
 | `NET_IPC_POLL` | 0xB06 | req |  |
 | `NET_IPC_IFADDR_ADD` | 0xB07 | req |  |
 | `NET_IPC_IFADDR_DEL` | 0xB08 | req |  |

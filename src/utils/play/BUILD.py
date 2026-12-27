@@ -1,6 +1,7 @@
 """play: play a sound file (WAV, MIDI, Ogg Vorbis, MP3, FLAC) or a test tone
 through the audio service."""
 
+import coroutines_sources
 from wasmos_rules import guest, install
 
 # The Kconfig switch that builds this utility (defined in the Kconfig beside
@@ -22,7 +23,7 @@ def build(b):
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/ringbuf.zig",
             b.root / "src/libc/zig/ringbuf_shim.c",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -30,6 +31,7 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_status.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
         # libaudiocodec's decoders call libc's math and qsort (one object
         # each in libc.a; nothing else of libc is linked).

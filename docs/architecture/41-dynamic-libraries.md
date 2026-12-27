@@ -292,9 +292,11 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
 - its link set holds one C library and one service runtime: a main module
   whose link set loads `libc.wlp` -- named, or needed by a library it names
   (`libcbor.wlp`, `libvg.wlp` and `libui.wlp` all need it) -- links no
-  `libc.a` and compiles none of the runtime sources of `src/libsys/wasm`
-  (`coroutine_wasm.c`, `ipc_future_wasm.c`, `service_runtime_wasm.c`,
-  `svc_watch_wasm.c`, `sysfs_owner_wasm.c`). `libc.wlp` calls its own copy of
+  `libc.a` and compiles none of the runtime sources of `src/libsys/wasm`,
+  `src/shared/coroutines` and `src/shared/libsys`
+  (`coroutines_wasm.c`, `coroutines_core.c`, `ipc_future_wasm.c`,
+  `service_runtime_wasm.c`,
+  `svc_watch.c`, `sysfs_owner_wasm.c`). `libc.wlp` calls its own copy of
   the runtime, so a second copy in the module keeps state of its own that
   `libc.wlp` never sees, and a second `malloc` would manage the heap
   `libc.wlp`'s allocator manages. The SDK drivers count `libc.wlp` as named

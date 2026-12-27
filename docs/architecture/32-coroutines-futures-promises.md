@@ -2381,7 +2381,7 @@ Authoritative sources: `src/kernel/include/{thread,process,sched,sched_event,fut
 | **Asynchronous IPC** `sys_ipc_submit` + completion tokens (§23, §37) | **Does not exist.** `ipc_send` enqueues and wakes the receiver; the reply is a separate message correlated by `request_id` and drained by the endpoint's pump. The event loop tracks outgoing requests as **intents** (`request_id → on_resolve`), and `wasmos_sys_{native,wasm}_ipc_future_t` turns one intent into a future | **Replaced.** Futures sit on the non-blocking transport; no submit/completion/cancel syscall is needed. |
 | Unified `sys_wait_events` (§24) | `ipc_select_wait` / `ipc_select_wait_timeout` block on up to `IPC_SELECT_EPS_MAX = 8` endpoints; process death and IRQs arrive as messages or notifications | **Maps to select sets.** A worker's wake doorbell would be a notification endpoint or a futex word. |
 | `sys_clock_monotonic`, vDSO time page (§15, §25, §37) | `sched_ticks` → `timer_ticks()`; 250 Hz (4 ms per tick), 32-bit (wraps after about 198 days). No ns clock and no vDSO page. Timeouts are in ms and tick-quantized | **Coarse.** Safe-point deadline checks (§15.2) would pay a host call, and timer granularity is 4 ms. |
-| Stackful `coroutine_switch` swaps `RSP` between coroutine stacks (§9) | `wasmos_native_coroutine_context_switch` (`src/libsys/native/coroutine_native_<arch>.S`) does this for native code | **Native only.** A WARP guest runs JIT code in ring 3 on a stack it cannot swap. See [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores). |
+| Stackful `coroutine_switch` swaps `RSP` between coroutine stacks (§9) | `wasmos_native_coroutine_context_switch` (`src/shared/coroutines/coroutines_<arch>.S`) does this for native code | **Native only.** A WARP guest runs JIT code in ring 3 on a stack it cannot swap. See [§49](#49-wrapper-architecture-one-contract-native-and-wasm-cores). |
 | Guard-page / reserve-then-commit stacks (§8) | The kernel supports guard pages and reserved-VA linear memory. The shipped runtime takes caller-owned stacks and adds neither | **Feasible**, not implemented. |
 | Generic waiter abstraction (§17) | A future holds two lists: waiting coroutines and continuations (`wasmos_future_continuation_t`) | **Implemented** in this simpler form. |
 | Join via internal future (§28) | Every coroutine record embeds a completion future; `join` awaits it | **Implemented.** |
@@ -2450,10 +2450,11 @@ Every user-space facility in WASMOS is duplicated along two axes, and any
 coroutine/future API must follow the same layout:
 
 - **Axis A — execution model:** `src/libsys/wasm` (C sources and headers built on
-  `"wasmos"` host calls) vs `src/libsys/native` (C sources, assembly context
-  switches, and Zig wrappers in `src/libsys/native/zig/` driving the
-  `wasmos_driver_api_t` table, whose ABI stamp is `WASMOS_NATIVE_ABI_MAGIC`,
-  `'WNAP'`, and `WASMOS_NATIVE_ABI_VERSION`).
+  `"wasmos"` host calls) vs `src/libsys/native` (C sources and Zig wrappers in
+  `src/libsys/native/zig/` driving the `wasmos_driver_api_t` table, whose ABI
+  stamp is `WASMOS_NATIVE_ABI_MAGIC`, `'WNAP'`, and
+  `WASMOS_NATIVE_ABI_VERSION`). The coroutine runtimes of both models, the
+  assembly context switches included, live in `src/shared/coroutines/` (§49.3).
 - **Axis B — language shim:** `src/libc/include/wasmos/*.h` + `src/libc/src/*.c`
   (C), and one shim per guest language: `src/libc/{rust,go,zig,assemblyscript}/`.
   Each carries the general shim (`wasmos.<ext>`) and a coroutine binding
@@ -2476,12 +2477,15 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
 - **L0 (kernel):** shared by native and WASM (native via syscalls and
   `wasmos_driver_api_t`; WASM via `"wasmos"` host calls).
 
-- **L1 — Future/Promise (single contract, two C implementations and one port):**
+- **L1 — Future/Promise (single contract, one C implementation and one port):**
   the state machine `PENDING → READY/FAILED`, waiters, continuations, and
-  settlement are pure logic over L0 with no stack switching. The names and
-  semantics are the same in `coroutine_native.h` and `coroutine_wasm.h`. Rust, Zig,
-  and Go link the WASM C core; AssemblyScript carries a port because `asc` cannot
-  link C objects.
+  settlement are pure logic over L0 with no stack switching. One C source,
+  `src/shared/coroutines/coroutines_core.c`, implements them for both runtimes,
+  together with the parts of L2 that do not depend on how a coroutine suspends
+  (§49.3). The names and semantics are the same in `coroutine_native.h` and
+  `coroutine_wasm.h`, `wasmos_future_then_flat` included. Rust, Zig, and Go link
+  the WASM C runtime; AssemblyScript carries a port because `asc` cannot link C
+  objects.
 
   The contract fixes how a failure is signalled. A future resolves with a value
   and rejects with a negative status, a packed code from `abi/errors.yaml`. A
@@ -2504,10 +2508,17 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
   still queued at reuse is stranded or receives the next group's result; the
   runtime does not refuse that reuse (#989).
 
-- **L2 — Coroutine scheduler (the part that diverges):**
+  An await binds the future to the runtime whose loop is resuming the caller. A
+  run loop started from inside a coroutine restores the outer runtime when its
+  resume returns, so the outer coroutine can still await, yield and exit; an
+  await on a future pinned to a runtime other than the resuming one is refused.
 
-  - **Native core.** One stackful implementation in `src/libsys/native` (C plus an
-    assembly switch), with C and Zig interfaces. It is single-worker. Native
+- **L2 — Coroutine scheduler (the part that diverges):** the ready queue, the
+  run loop, start bookkeeping and `join` are shared with L1; how a coroutine
+  suspends and resumes is not.
+
+  - **Native core.** Stackful: `coroutines_native.c` plus an assembly context
+    switch per architecture, with C and Zig interfaces. It is single-worker. Native
     processes take no `runtime_lock`, so the M:N design of §7–§15 remains possible
     there.
 
@@ -2518,12 +2529,49 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
 
 ### 49.3 Concrete placement
 
+The coroutine runtime lives in `src/shared/coroutines`, split by target:
+
+- `coroutines_core.c` is everything both runtimes do the same way: settlement,
+  waiters, `then`/`then_flat`, `race`/`all` with their input validation,
+  continuation dispatch and cancellation, the ready queue, the run loop, task
+  start bookkeeping, completion settlement and `join`. It is compiled once per
+  runtime, over that runtime's record types, because the records keep the
+  layouts their public headers and the Rust, Go and Zig bindings fix. Exactly
+  one define selects the runtime: `WASMOS_COROUTINES_RUNTIME_WASM` or
+  `WASMOS_COROUTINES_RUNTIME_NATIVE`; neither or both is a compile error. The
+  define, not the target, decides, because the WASM runtime is also compiled
+  for the host by the unit tests.
+- The define picks the runtime's internal glue header, `coroutines_wasm.h` or
+  `coroutines_native.h`, which maps `coroutines_runtime_t`,
+  `coroutines_coroutine_t` and the `COROUTINES_*` states onto the public
+  records. Both include `coroutines_core.h`, the interface between the core and
+  the runtime file: the hooks and core functions that cross the two translation
+  units, with hidden visibility and the `wasmos_coroutines_` prefix, so
+  `libc.wlp` exports none of them.
+- The runtime file supplies the two operations whose mechanism differs:
+  `wasmos_coroutines_resume` (run one step of a coroutine) and
+  `wasmos_coroutines_park` (give the worker back after an await parked the
+  caller). `coroutines_wasm.c` calls a task's resume function and reports
+  `WASMOS_WASM_AWAIT_PENDING`; `coroutines_native.c` prepares a coroutine's
+  stack and switches contexts for resume, park, yield and exit through
+  `coroutines_{x86_64,aarch64}.S`.
+- `scripts/buildgen/coroutines_sources.py` names each runtime's C sources and
+  its define; the build manifests take them from there.
+- libsys logic above the core that does not depend on the runtime is one
+  source in `src/shared/libsys`, selected by the same define, because it
+  settles futures of the core built for that runtime; an internal transport
+  header per runtime maps the event loop, intents, transfer buffers and the
+  tick counter onto it
+  ([libsys](14-libsys-and-service-runtime.md), "Shared Sources").
+  `scripts/buildgen/libsys_sources.py` names those sources.
+
 | Layer | Native (`src/libsys/native`) | WASM (`src/libsys/wasm`, `src/libc`) |
 |---|---|---|
-| L1 + L2 core | `coroutine_native.c`, `coroutine_native_{x86_64,aarch64}.S` | `coroutine_wasm.c`; port in `src/libc/assemblyscript/coroutine.ts` |
+| L1 + L2 core | `src/shared/coroutines/coroutines_core.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` | `src/shared/coroutines/coroutines_core.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM`; port in `src/libc/assemblyscript/coroutine.ts` |
+| L2 mechanism | `src/shared/coroutines/coroutines_native.c` (glue `coroutines_native.h`), `coroutines_{x86_64,aarch64}.S` | `src/shared/coroutines/coroutines_wasm.c` (glue `coroutines_wasm.h`) |
 | IPC futures | `ipc_future_native.c` | `ipc_future_wasm.c`; `src/libc/assemblyscript/eventloop.ts` |
 | Service runtime and entry | `service_runtime_native.c`, `service_async_entry_native.c` | `service_runtime_wasm.c`, `service_async_entry_wasm.c`, `app_async_entry_wasm.c`, `go_async_app_wasm.c` |
-| Service watch and await | `svc_watch_native.c` | `svc_watch_wasm.c` |
+| Service watch and await | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`) | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`) |
 | Language bindings | `zig/libsys.zig` | `src/libc/{rust/coroutine.rs,zig/coroutine.zig,go/coroutine.go}`, `go_coroutine_trampoline.c` |
 | Kernel gap for M:N | native `futex_wait`/`futex_wake`, or parking on endpoints | none; one worker per instance |
 | Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, IPC futures, service runtime and watch); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |
@@ -2538,9 +2586,9 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
 
 ## 50. Native Single-Worker Baseline (implemented)
 
-`src/libsys/native/{coroutine_native.c,coroutine_native_x86_64.S}` implements
-the x86-64 target; `coroutine_native_aarch64.S` is the AAPCS64 counterpart for the
-AArch64 target. Both use caller-owned coroutine
+`src/shared/coroutines/{coroutines_native.c,coroutines_x86_64.S}` implements
+the x86-64 target over the shared core (§49.3); `coroutines_aarch64.S` is the
+AAPCS64 counterpart for the AArch64 target. Both use caller-owned coroutine
 records and stacks plus one cooperative ready queue. No kernel worker is
 created: the runtime runs on the calling native thread.
 
@@ -2566,7 +2614,8 @@ typedef struct wasmos_future {
     wasmos_future_state_t state;
     int32_t status;                   /* negative once FAILED, else 0 */
     uintptr_t value;
-    wasmos_native_coroutine_runtime_t* runtime;  /* bound on first use */
+    wasmos_native_coroutine_runtime_t* runtime;  /* bound on first use; a task's
+                                                    completion: at spawn */
     wasmos_native_coroutine_t* waiters;
     wasmos_future_continuation_t* continuations;
 } wasmos_future_t;
@@ -2595,6 +2644,7 @@ saved. A stack must be at least 1024 bytes.
 | `wasmos_future_poll(future, &status, &value)` | whether it has settled |
 | `wasmos_future_await(future, &value)` | 0 or the rejection status; -1 outside a coroutine |
 | `wasmos_future_then(runtime, future, continuation, on_success, on_error, user)` | child future, or `NULL` |
+| `wasmos_future_then_flat(runtime, future, continuation, adopt_continuation, on_success, on_error, user)` | child future, or `NULL`; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome; with no future, or one `adopt_continuation` cannot register on, the child rejects with `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED`; from an error callback `WASMOS_FUTURE_CHAIN_NEXT` is a positive status and rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` |
 | `wasmos_future_race(...)` / `wasmos_future_all(...)` | group future, or `NULL` with nothing registered |
 | `wasmos_promise_resolve(promise, value)` / `_reject(promise, status)` | `false` if already settled; a reject status must be negative |
 
@@ -2686,9 +2736,12 @@ rejection, and `wasmos_async_start()` completion-future return on x86-64 and
 AArch64 hosts. It also covers waiter and joiner fan-out, terminal callback
 registration, unchanged-outcome forwarding, re-entrant callback dispatch,
 contract rejection, yield stress, race/all success and failure paths, exit
-polarity, all-or-none group registration, and named rejections for positive
-callback statuses.
-`tests/unit/test_native_coroutine.zig` covers the Zig wrappers.
+polarity, all-or-none group registration, named rejections for positive
+callback statuses, `then_flat` adoption of a later resolution or rejection,
+its named rejections and an error callback's `WASMOS_FUTURE_CHAIN_NEXT`
+rejecting rather than chaining, and a run loop nested in a coroutine.
+`tests/unit/test_native_coroutine.zig` covers the Zig wrappers, `futureThenFlat`
+included.
 
 `tests/unit/test_native_ipc_future.c` validates request construction and reply
 copying, protocol-directed rejection, immediate transport-send failure, and
@@ -2700,8 +2753,9 @@ without allocation.
 
 ## 51. WASM Stackless C Baseline (implemented)
 
-`src/libsys/wasm/{coroutine_wasm.c,include/wasmos/coroutine_wasm.h}` provides
-the C WASM counterpart. It has the same caller-owned `Future`, `Promise`,
+`src/shared/coroutines/coroutines_wasm.c` (over the shared core, §49.3) and
+`src/libsys/wasm/include/wasmos/coroutine_wasm.h` provide the C WASM
+counterpart. It has the same caller-owned `Future`, `Promise`,
 `then`, `race`, `all`, completion-future, and `wasmos_async_start()` concepts
 as the native core, but it never attempts to capture a C/WASM call stack.
 
@@ -2732,7 +2786,6 @@ unlinks the sources that are still pending.
 | Await | `wasmos_future_await` returns `WASMOS_WASM_AWAIT_PENDING` (1) after parking the task |
 | Start | `wasmos_async_start(runtime, coroutine, resume, user)`; there is no `spawn`, stack, or `exit` |
 | Run | `wasmos_wasm_coroutine_run_budget`, `wasmos_wasm_coroutine_run` |
-| Flat chaining | `wasmos_future_then_flat` takes a second continuation; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome; with no future, or one the second continuation cannot register on, the child rejects with `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED` |
 
 `service_runtime_wasm.c` supplies the async entry points. `async_initialize`
 (drivers and services) runs the global `wasmos_async_service` configuration and
@@ -2745,15 +2798,16 @@ set.
 cooperative yield order, plain pending-future runtime binding, parking/wakeup,
 completion join, duplicate settlement rejection, deferred `then` callbacks,
 value and error propagation, race/all success and failure behavior, completion
-polarity, refusal of an active group record, all-or-none group registration,
-and named chain rejections. The
+polarity, refusal of an active group record and of every invalid group input,
+all-or-none group registration, named chain rejections, and a run loop nested
+in a task. The
 `test_warp_wasm_coroutine` suite, built on x86-64 hosts in WARP configurations,
 additionally compiles
 `tests/unit/wasm_coroutine_warp_fixture.c` to wasm32 and executes it through
 the WARP JIT.
 
 `src/libc/rust/coroutine.rs` links the same
-`coroutine_wasm.c` core into Rust WASM modules and presents `Runtime`,
+`coroutines_wasm.c` runtime into Rust WASM modules and presents `Runtime`,
 `Future`, `Promise`, `Coroutine`, `Continuation`, and `FutureGroup` as Rust
 types with methods. Thus `Future::poll`, `Future::await_value`,
 `Future::then`, `Promise::resolve`, `Promise::reject`, `Coroutine::start`,
@@ -2779,7 +2833,7 @@ exported Go function. The Go records are opaque word arrays whose sizes
 `tests/unit/test_go_abi_sizes.c` checks against the C structs.
 
 `src/libc/assemblyscript/coroutine.ts` is a port of the C core rather than a
-binding, because `asc` has no external linking; `coroutine_wasm.c` is its reference.
+binding, because `asc` has no external linking; the C runtime is its reference.
 A task is a subclass of `Task` with a `resume` method. `eventloop.ts` provides the
 event loop, `IpcFuture`, and `coroutineMain`, the pump for a driver written as one
 coroutine. `tools/as_coroutine_transform.mjs` lowers a function marked `@coroutine`

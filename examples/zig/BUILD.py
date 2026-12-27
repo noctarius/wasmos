@@ -1,5 +1,7 @@
 """Zig example guest modules."""
 
+import coroutines_sources
+import libsys_sources
 from wasmos_rules import guest, install
 
 
@@ -24,14 +26,15 @@ def _calculator(b):
         "calculator",
         [
             b.src("calculator/calculator.zig"),
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
-            b.root / "src/libsys/wasm/svc_watch_wasm.c",
+            *libsys_sources.svc_watch(b.root),
             b.root / "src/libui/zig/libui.zig",
             b.root / "src/libui/zig/libui_shim.c",
             *b.exports["libui.sources"],
         ],
         manifest=b.src("calculator/linker.metadata"),
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
     install(b, "apps/calculator.wap", wap)
@@ -44,7 +47,7 @@ def _window_parent(b):
         [
             b.src("window_parent/window_parent.zig"),
             b.root / "src/libc/zig/driver.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -53,6 +56,7 @@ def _window_parent(b):
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
         manifest=b.src("window_parent/linker.metadata"),
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
     install(b, "examples/window_parent.wap", wap)
@@ -71,7 +75,7 @@ def _system_modal(b):
             [
                 b.src("system_modal/system_modal.zig"),
                 b.root / "src/libc/zig/driver.zig",
-                b.root / "src/libsys/wasm/coroutine_wasm.c",
+                *coroutines_sources.wasm(b.root),
                 b.root / "src/libsys/wasm/ipc_future_wasm.c",
                 b.root / "src/libsys/wasm/service_runtime_wasm.c",
                 b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -80,6 +84,7 @@ def _system_modal(b):
                 b.root / "abi/generated/zig/wasmos_constants.zig",
             ],
             manifest=b.src(manifest),
+            flags=[coroutines_sources.WASM_DEFINE],
             lang="zig",
         )
         install(b, f"examples/{name}.wap", wap)
@@ -93,7 +98,7 @@ def _filechooser_probe(b):
             b.src("filechooser_probe/filechooser_probe.zig"),
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/filechooser.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -102,6 +107,7 @@ def _filechooser_probe(b):
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
         manifest=b.src("filechooser_probe/linker.metadata"),
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
     install(b, "examples/filechooser_probe.wap", wap)
@@ -113,10 +119,11 @@ def _hello(b):
         "hello_zig",
         [
             b.src("hello/hello_zig.zig"),
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
         ],
+        flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
     install(b, "apps/hello_zig.wap", wap)

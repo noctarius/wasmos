@@ -1,8 +1,8 @@
 /* Runtime-behaviour tests for the WASM stackless coroutine/future core.
  *
- * The core under test is real: this binary links src/libsys/wasm/coroutine_wasm.c
- * and ipc_future_wasm.c and runs them on the build host, not inside WARP. What
- * is replaced is the layer beneath them, the WASM host-call imports:
+ * The core under test is real: this binary links src/shared/coroutines/
+ * coroutines_core.c and coroutines_wasm.c and ipc_future_wasm.c and runs them on the build host,
+ * not inside WARP. What is replaced is the layer beneath them, the WASM host-call imports:
  * WASMOS_WASM_IMPORT expands to nothing off wasm, so the definitions below link
  * in place of the kernel's shims and turn the transport into a scripted
  * single-message queue.
@@ -1668,6 +1668,40 @@ static int32_t chain_to_user_future(void* user, uintptr_t value, uintptr_t* out_
     return WASMOS_FUTURE_CHAIN_NEXT;
 }
 
+static int32_t chain_next_from_error(void* user, int32_t status, uintptr_t* out_value) {
+    (void)status;
+    *out_value = (uintptr_t)user;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+/* Regression: #1123 -- only a then_flat() SUCCESS callback hands the child to a
+ * next future. An error callback's WASMOS_FUTURE_CHAIN_NEXT is a positive
+ * status like any other: the child rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS and nothing registers on the value it
+ * returned. */
+static int test_then_flat_error_callback_does_not_chain(void) {
+    wasmos_wasm_runtime_t runtime;
+    wasmos_future_t source, decoy;
+    wasmos_promise_t source_promise, decoy_promise;
+    wasmos_future_continuation_t record = {0}, adopt = {0};
+    wasmos_future_t* child;
+    int32_t status = 0;
+
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&decoy, &decoy_promise);
+    child = wasmos_future_then_flat(
+        &runtime, &source, &record, &adopt, NULL, chain_next_from_error, &decoy);
+    if (!child || !wasmos_promise_reject(&source_promise, -5) ||
+        wasmos_wasm_coroutine_run(&runtime) != 0)
+        return __LINE__;
+    if (!wasmos_future_poll(child, &status, NULL) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS || adopt.active ||
+        decoy.continuations != NULL)
+        return __LINE__;
+    return 0;
+}
+
 /* Regression: #664 -- a chain's child future rejects with a named code, never a
  * bare -1: WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS for a callback status that is
  * positive (and not a WASMOS_FUTURE_CHAIN_NEXT adoption), and
@@ -1711,14 +1745,140 @@ static int test_chain_rejections_are_named(void) {
     return 0;
 }
 
+/* race()/all() refuse every invalid call before registering anything: a NULL
+ * runtime, group, inputs array or continuations array, a count of 0, all()
+ * without a values array, a NULL input, an input pinned to another runtime, and
+ * a continuation record that is already active. A refused call leaves every
+ * input unregistered and unbound and the group record inactive. */
+static int test_group_refuses_invalid_inputs(void) {
+    wasmos_wasm_runtime_t runtime, other;
+    wasmos_future_t first, second, foreign;
+    wasmos_promise_t first_promise, second_promise, foreign_promise;
+    wasmos_future_group_t group = {0};
+    wasmos_future_continuation_t continuations[2] = {0};
+    wasmos_future_continuation_t foreign_holder = {0}, busy = {0};
+    uintptr_t values[2] = {0};
+    wasmos_future_t* inputs[2] = {&first, &second};
+    wasmos_future_t* with_null[2] = {&first, NULL};
+    wasmos_future_t* with_foreign[2] = {&first, &foreign};
+    wasmos_future_t* result;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_wasm_runtime_init(&other);
+    wasmos_future_init(&first, &first_promise);
+    wasmos_future_init(&second, &second_promise);
+    wasmos_future_init(&foreign, &foreign_promise);
+    /* Binds `foreign` to the other runtime. */
+    if (!wasmos_future_then(&other, &foreign, &foreign_holder, NULL, NULL, NULL))
+        return __LINE__;
+    if (wasmos_future_race(NULL, &group, inputs, 2u, continuations) ||
+        wasmos_future_race(&runtime, NULL, inputs, 2u, continuations) ||
+        wasmos_future_race(&runtime, &group, NULL, 2u, continuations) ||
+        wasmos_future_race(&runtime, &group, inputs, 2u, NULL) ||
+        wasmos_future_race(&runtime, &group, inputs, 0u, continuations) ||
+        wasmos_future_all(&runtime, &group, inputs, 2u, NULL, continuations) ||
+        wasmos_future_all(&runtime, &group, with_null, 2u, values, continuations) ||
+        wasmos_future_race(&runtime, &group, with_foreign, 2u, continuations))
+        return __LINE__;
+    /* An active continuation record in the second slot. */
+    if (!wasmos_future_then(&runtime, &second, &busy, NULL, NULL, NULL))
+        return __LINE__;
+    continuations[1] = busy;
+    if (wasmos_future_race(&runtime, &group, inputs, 2u, continuations))
+        return __LINE__;
+    if (group.active || continuations[0].active || first.continuations != NULL ||
+        first.runtime != NULL || foreign.runtime != &other)
+        return __LINE__;
+    /* The same storage registers once the call is valid. */
+    continuations[1] = (wasmos_future_continuation_t){0};
+    inputs[1] = &foreign;
+    wasmos_future_init(&foreign, &foreign_promise);
+    result = wasmos_future_all(&runtime, &group, inputs, 2u, values, continuations);
+    if (!result || !wasmos_promise_resolve(&first_promise, 3u) ||
+        !wasmos_promise_resolve(&foreign_promise, 4u) || wasmos_wasm_coroutine_run(&runtime) != 0 ||
+        !wasmos_future_poll(result, &status, &value) || status != 0 || value != (uintptr_t)values ||
+        values[0] != 3u || values[1] != 4u)
+        return __LINE__;
+    return 0;
+}
+
+typedef struct {
+    int pc;
+    wasmos_wasm_runtime_t inner;
+    wasmos_wasm_coroutine_t inner_task;
+    int inner_steps;
+    int inner_run;
+    wasmos_future_t* future;
+    int first_await;
+    int status;
+    uintptr_t value;
+} nested_run_state_t;
+
+static int32_t nested_inner_task(void* user, uintptr_t* out_value) {
+    int* steps = user;
+    *out_value = 0u;
+    return (*steps)++ == 0 ? WASMOS_WASM_TASK_YIELDED : WASMOS_WASM_TASK_COMPLETE;
+}
+
+/* Runs a second runtime to completion from inside a task of the first, then
+ * awaits an unbound future: the await parks this task on the outer runtime. */
+static int32_t nested_outer_task(void* user, uintptr_t* out_value) {
+    nested_run_state_t* state = user;
+    if (state->pc == 0) {
+        state->pc = 1;
+        wasmos_wasm_runtime_init(&state->inner);
+        if (!wasmos_async_start(
+                &state->inner, &state->inner_task, nested_inner_task, &state->inner_steps))
+            return -1;
+        state->inner_run = wasmos_wasm_coroutine_run(&state->inner);
+        state->first_await = wasmos_future_await(state->future, &state->value);
+        if (state->first_await == WASMOS_WASM_AWAIT_PENDING)
+            return WASMOS_WASM_TASK_YIELDED;
+        return -2;
+    }
+    state->status = wasmos_future_await(state->future, &state->value);
+    *out_value = state->value;
+    return state->status;
+}
+
+/* Regression: #1124 -- a run loop started inside a task restores the outer
+ * runtime when it returns, so the task can still await a future the outer
+ * runtime has not seen yet. */
+static int test_nested_run_restores_the_outer_runtime(void) {
+    wasmos_wasm_runtime_t runtime;
+    wasmos_wasm_coroutine_t outer = {0};
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+    nested_run_state_t state = {.future = &future};
+
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_future_init(&future, &promise);
+    if (!wasmos_async_start(&runtime, &outer, nested_outer_task, &state) ||
+        wasmos_wasm_coroutine_run(&runtime) != 1)
+        return __LINE__;
+    if (state.inner_run != 2 || state.inner_task.state != WASMOS_WASM_COROUTINE_DEAD ||
+        state.first_await != WASMOS_WASM_AWAIT_PENDING || future.runtime != &runtime ||
+        outer.state != WASMOS_WASM_COROUTINE_WAITING)
+        return __LINE__;
+    if (!wasmos_promise_resolve(&promise, 19u) || wasmos_wasm_coroutine_run(&runtime) != 1 ||
+        outer.state != WASMOS_WASM_COROUTINE_DEAD || state.status != 0 || state.value != 19u)
+        return __LINE__;
+    return 0;
+}
+
 /* Randomized order: a case that leaks state must not be able to make its
  * neighbour pass. The seed is printed before the first case runs and repeated
  * on failure; WASMOS_TEST_SEED replays that order. See test_shuffle.h. */
 static const wasmos_test_case_t k_cases[] = {
+    WASMOS_TEST_CASE(test_group_refuses_invalid_inputs),
+    WASMOS_TEST_CASE(test_nested_run_restores_the_outer_runtime),
     WASMOS_TEST_CASE(test_group_refuses_an_active_record),
     WASMOS_TEST_CASE(test_group_partial_registration_unlinks),
     WASMOS_TEST_CASE(test_task_completion_polarity),
     WASMOS_TEST_CASE(test_chain_rejections_are_named),
+    WASMOS_TEST_CASE(test_then_flat_error_callback_does_not_chain),
     WASMOS_TEST_CASE(test_yield_await_and_join),
     WASMOS_TEST_CASE(test_future_chains_and_deferred_callbacks),
     WASMOS_TEST_CASE(test_race_and_all),

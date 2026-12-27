@@ -1898,6 +1898,34 @@ linked feature documents for rationale and rollout plans.
   destroying the root, so a reused root frame is published in full. Blocks in a
   dedicated slot publish through a state per slot, cleared when the slot is
   released (`test_warp_mem_tracking`).
+- The native and WASM coroutine runtimes share one future/promise core and
+  scheduler, `src/shared/coroutines/coroutines_core.c` (#1116 step 1, doc 32
+  §49.3): settlement, `then`/`then_flat`, `race`/`all` with one input
+  validation, continuation dispatch and cancellation, the ready queue, the run
+  loop, start bookkeeping and `join`. It is compiled once per runtime, selected
+  by `WASMOS_COROUTINES_RUNTIME_WASM` or `_NATIVE`, over that runtime's records
+  (glue headers `coroutines_wasm.h`, `coroutines_native.h`);
+  `coroutines_wasm.c` (stackless resume functions) and `coroutines_native.c`
+  with `coroutines_<arch>.S` (stackful context switch) supply resume and park.
+  The functions crossing the two files are hidden `wasmos_coroutines_*`
+  symbols: `libc.wlp` exports none of them, and `libc.a` defines the seven
+  of them hidden. Both runtimes have `wasmos_future_then_flat` (native C and
+  Zig `futureThenFlat` included); both runtimes pin a task's completion future to its runtime at start, and a
+  run loop nested in a coroutine restores the outer runtime when it returns, so
+  an await binds to the runtime resuming the caller (#1124; the AssemblyScript
+  port follows). Only a `then_flat` success callback's
+  `WASMOS_FUTURE_CHAIN_NEXT` adopts the next future; from an error callback it
+  rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` (#1123).
+  `libc.wlp`'s exports are unchanged.
+- Service-name watches and awaits are one source for both runtimes,
+  `src/shared/libsys/svc_watch.c` (#1116 step 2, doc 14 "Shared Sources"),
+  selected by the coroutine runtime's define and written against a transport
+  surface (`transport_wasm.h`, `transport_native.h`: intents, event handlers,
+  transfer-buffer staging, ticks, the message view) that the sysfs owner
+  helper can share. The WASM and native public records and entry points are
+  unchanged; `libc.wlp`'s exports and `libc.a`'s defined globals are too. An
+  `SVC_IPC_NAME_EVENT` naming no endpoint is not a bind in either runtime
+  (#1133; the native copy reported it).
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native
@@ -1965,7 +1993,7 @@ linked feature documents for rationale and rollout plans.
   method wrapper and links the same C object into its WASM applications; its
   host wrapper test runs against the C core. Go exposes the same
   caller-storage API and its custom TinyGo target compiles and links
-  `coroutine_wasm.c`; Go callback entries are wasm table addresses because Go
+  `coroutines_wasm.c`; Go callback entries are wasm table addresses because Go
   has no portable C function-pointer value.
 - The Go, Rust, and Zig hello examples all run as C-owned async applications
   (`RunAsyncApp` / `run_async_app` / `runAsyncApp` over
@@ -2933,6 +2961,9 @@ linked feature documents for rationale and rollout plans.
   object, whose record keeps its 144 bytes whatever the size says. This is
   deliberately unlike `fs-fat`, where `O_TRUNC` resets the size without freeing
   the chain and a truncated file keeps its capacity.
+  Each step of the tree trim judges the free task's own join result (#1120);
+  `test_wfs_truncate` builds with pattern-initialized locals, so a step that
+  reads a local only an earlier step set fails there.
 - WFS writes are reachable from a guest: `FS_IPC_WRITE_REQ` is served, `OPEN`
   accepts write modes, `O_TRUNC` truncates BEFORE the fd is handed out (so the fd
   latches the truncated size) and `O_APPEND` starts the cursor at the end. An fd
@@ -3574,20 +3605,27 @@ linked feature documents for rationale and rollout plans.
   RX ring and acknowledge via `tcp_recved`, refusing with `ERR_MEM` when the
   ring is full so lwIP retains and redelivers. `NET_IPC_CLOSE` first drains
   the TX ring into the transport, because the client's last write and its
-  doorbell ring may still be pending (#1106); a TCP drain stops at lwIP's free
-  send buffer (#1107). It then closes gracefully after detaching callbacks;
-  `test_net_stack_tcp_server_e2e` closes right after a write and checks that
-  the peer receives it. The SLIRP TCP echo test covers connect + stream +
-  echo. Server-side TCP is wired too: `NET_IPC_LISTEN` turns a bound stream
-  socket into a listening pcb, and `NET_IPC_ACCEPT` posts a client-owned ring
-  pair as an accept slot; the lwIP accept callback pairs an inbound connection
-  with the earliest posted slot, answers the deferred ACCEPT with the accepted
-  socket id, and rejects (RST) when no slot is posted. Each posted ACCEPT is one
-  accept slot, so a server pre-posts several to accept several connections. A
-  SLIRP hostfwd e2e test drives host->guest connect + accept + echo. `ringbuf.h`
-  and the
-  WARP pinned shared-memory mapping baseline are ready for the planned
-  per-socket shared-memory data plane; that mapping must not be revalidated as
+  doorbell ring may still be pending (#1106). A connected stream socket then
+  lingers (`NET_SOCKET_LINGER`, #1107): net-stack keeps the pcb and the ring
+  borrows, drains the stream up to the ring's write index at the close on each
+  lwIP `sent` callback and 500 ms poll, closes the pcb (FIN) once it has taken
+  the stream (and, for TLS, mbedTLS has flushed its last record), and aborts
+  when bytes of the stream are lost (the ring was revoked before they were
+  taken), on inbound data, or after 30 s without progress; the CLOSE reply is
+  immediate. `test_net_stack_tcp_server_e2e` closes right after a write, and
+  right after filling a 16 KiB TX ring (several send buffers), and checks that
+  the peer receives every byte and then the FIN. UDP and packet TX drains drop
+  records beyond the driver's four free TX slots (#1125). The SLIRP TCP echo
+  test covers connect + stream + echo. Server-side TCP is wired too:
+  `NET_IPC_LISTEN` turns a bound stream socket into a listening pcb, and
+  `NET_IPC_ACCEPT` posts a client-owned ring pair as an accept slot; the lwIP
+  accept callback pairs an inbound connection with the earliest posted slot,
+  answers the deferred ACCEPT with the accepted socket id, and rejects (RST)
+  when no slot is posted. Each posted ACCEPT is one accept slot, so a server
+  pre-posts several to accept several connections. A SLIRP hostfwd e2e test
+  drives host->guest connect + accept + echo. `ringbuf.h` and the WARP pinned
+  shared-memory mapping baseline are ready for the planned per-socket
+  shared-memory data plane; that mapping must not be revalidated as
   a networking prerequisite unless its implementation changes.
 
 ## Graphics and User Interface

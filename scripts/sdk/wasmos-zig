@@ -66,6 +66,7 @@ extra=
 # but a call into stdlib.c (strtol, atoi, ...) pulls that whole object, malloc
 # included, which collides with a Zig module's own allocator shim.
 libs=
+cdefs=
 
 for arg in "$@"; do
     case $arg in
@@ -82,6 +83,8 @@ for arg in "$@"; do
     # -o joined to its argument, as clang and rustc both accept it.
     -o?*) output=${arg#-o} ;;
     -l?*) libs="$libs $sdkroot/sysroot/lib/$WASMOS_SDK_TARGET/lib${arg#-l}.a" ;;
+    # -D<name>[=<value>]: a define for the C sources, as clang takes it.
+    -D?*) cdefs="$cdefs $arg" ;;
     *.zig)
         if [ "$output" = PENDING ]; then
             output=$arg
@@ -155,15 +158,18 @@ fi
 # as libc.wlp's own calls do: a runtime source compiled into the module as well
 # gives the link set two runtimes, each with its own state
 # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other Languages").
-# Refused for the sources handed to this driver.
+# Refused for the sources handed to this driver, named by their place in the
+# tree: a module's own file that only shares a basename with one is its own.
 loads_libc=
 case " $needed " in
 *" libc.wlp "*) [ -n "$fixed_main" ] && loads_libc=1 ;;
 esac
 if [ "$loads_libc" = 1 ]; then
     for a in $extra; do
-        case ${a##*/} in
-        coroutine_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
+        case $a in
+        */shared/coroutines/coroutines_wasm.c | */shared/coroutines/coroutines_core.c | \
+            */shared/libsys/svc_watch.c | */libsys/wasm/ipc_future_wasm.c | \
+            */libsys/wasm/service_runtime_wasm.c | */libsys/wasm/sysfs_owner_wasm.c)
             echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
                  "runtime; the module must not compile it as well" >&2
             exit 1
@@ -211,16 +217,17 @@ if [ -n "$extra_c" ]; then
     # compat BEFORE the sysroot, deliberately: those headers shadow <stdlib.h> and
     # <string.h> because a Zig app's malloc/memcpy come from its own shim rather
     # than from libc, and the sysroot's copies would declare libc's instead.
-    cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include --"
+    cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include$cdefs --"
 fi
 # zig build-exe hands wasm-ld its link inputs -- the -l<name> archives -- ahead
 # of the objects of the C files it compiles, so an archive member that defines
 # a symbol one of those C files also defines (libc.a carries the service
-# runtime, which a Zig app may compile from src/libsys/wasm with its compat
-# headers) is fetched by the first reference and then collides with the C
-# file's definition. With archives, the C files are compiled to objects first
-# and passed ahead of them: the archives supply only what the module's own
-# sources leave undefined, as on wasmos-clang's link line.
+# runtime, which a Zig app may compile from src/libsys/wasm, src/shared/libsys
+# and src/shared/coroutines with its compat headers) is fetched by the first
+# reference and then collides with the C file's definition. With archives,
+# the C files are compiled to objects first and passed ahead of them: the
+# archives supply only what the module's own sources leave undefined, as on
+# wasmos-clang's link line.
 if [ -n "$libs" ] && [ -n "$extra_c" ]; then
     objs=
     n=0

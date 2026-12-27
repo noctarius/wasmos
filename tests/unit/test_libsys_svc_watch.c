@@ -1,8 +1,10 @@
 /* test_libsys_svc_watch.c - host tests for the WASM libsys service-name watch
- * and await (src/libsys/wasm/svc_watch_wasm.c, contract in wasmos/libsys.h).
+ * and await (src/shared/libsys/svc_watch.c built for the WASM runtime, contract
+ * in wasmos/libsys.h).
  *
  * The watch runs over the real event loop (static inline in libsys.h) and the
- * real future/promise core (coroutine_wasm.c). Off wasm the host-call import
+ * real future/promise core (coroutines_core.c, with coroutines_wasm.c). Off wasm
+ * the host-call import
  * attribute expands to nothing, so this file defines the imports: the process
  * manager becomes a scripted inbox the case fills with the replies and events it
  * wants delivered, and every outgoing send is recorded so a case can assert
@@ -584,6 +586,27 @@ static int test_forget_reports_a_rebind_to_the_same_endpoint(void) {
     return 0;
 }
 
+/* An SVC_IPC_NAME_EVENT naming no endpoint (IPC_ENDPOINT_NONE, -1 as an
+ * int32) is not a bind: no on_bind runs and an await's deadline still fires.
+ * test_native_svc_watch pins the native build's case (#1133). */
+static int test_event_naming_no_endpoint_is_not_a_bind(void) {
+    fresh();
+    wasmos_sys_svc_await_t a;
+    memset(&a, 0, sizeof(a));
+    wasmos_future_t* f = wasmos_sys_svc_await_start(&g_set, &a, "gfx", 100);
+    answer_subscribe_and_lookup(-1);
+    push(SVC_IPC_NAME_EVENT, 0, SVC_NAME_EVENT_BIND, (int32_t)a.watch.cookie, -1, 0);
+    wasmos_sys_event_loop_poll(&g_loop, 4);
+    int32_t st = 0;
+    uintptr_t v = 0;
+    CHECK(!wasmos_future_poll(f, &st, &v) && a.watch.active, "no endpoint is not a bind");
+    g_ticks += (100u * WASMOS_SCHED_TICK_HZ) / 1000u;
+    wasmos_sys_svc_watch_set_expire(&g_set);
+    CHECK(wasmos_future_poll(f, &st, &v) && st == WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT,
+          "the deadline still fires");
+    return 0;
+}
+
 /* Two watches on one loop are routed by cookie, each to its own callback. */
 static int test_two_watches_share_one_loop(void) {
     fresh();
@@ -613,6 +636,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_the_pms_hangup_fails_a_pending_watch),
         WASMOS_TEST_CASE(test_two_watches_share_one_loop),
         WASMOS_TEST_CASE(test_forget_reports_a_rebind_to_the_same_endpoint),
+        WASMOS_TEST_CASE(test_event_naming_no_endpoint_is_not_a_bind),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     (void)wasmos_test_run_all(cases, groups);

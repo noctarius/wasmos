@@ -1,10 +1,10 @@
 /* Runtime-behaviour tests for the single-worker native coroutine/future core.
  *
- * Nothing here is stubbed: the binary links src/libsys/native/coroutine_native.c
- * together with coroutine_native_x86_64.S or coroutine_native_aarch64.S built
- * for the build host, so the scheduler AND the register-level context switch
- * under test are the shipping implementations, exercised through the host ABI
- * rather than the kernel's.
+ * Nothing here is stubbed: the binary links
+ * src/shared/coroutines/coroutines_native.c and coroutines_core.c together with
+ * coroutines_x86_64.S or coroutines_aarch64.S built for the build host, so the scheduler AND the
+ * register-level context switch under test are the shipping implementations,
+ * exercised through the host ABI rather than the kernel's.
  *
  * These coroutines are stackful, so no blocking has to be simulated: a task
  * suspends by really switching stacks (wasmos_native_coroutine_yield, or an
@@ -13,8 +13,8 @@
  * in tests/unit/test_wasm_coroutine.c, whose tasks suspend by returning.
  *
  * Every stack is a plain array inside the case's own state struct -- the runtime
- * allocates nothing -- and coroutine_native.c keeps the active runtime in a
- * file-global for the duration of a resume, so the cases must stay
+ * allocates nothing -- and the shared core (coroutines_core.c) keeps the active
+ * runtime in a file-global for the duration of a resume, so the cases must stay
  * single-threaded even though the runner shuffles their order.
  */
 #include <stdint.h>
@@ -1105,10 +1105,255 @@ static int test_positive_callback_status_is_named(void) {
     return 0;
 }
 
+/* then_flat() success callback: chain to the future `user` points at. */
+static int32_t chain_to_future(void* user, uintptr_t value, uintptr_t* out_value) {
+    (void)value;
+    *out_value = (uintptr_t)user;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+typedef struct {
+    wasmos_future_t* future;
+    int status;
+    uintptr_t value;
+} flat_awaiter_t;
+
+static void flat_await_entry(void* arg) {
+    flat_awaiter_t* awaiter = arg;
+    awaiter->status = wasmos_future_await(awaiter->future, &awaiter->value);
+}
+
+/* A then_flat() child adopts the outcome of the future its success callback
+ * chains to -- a later resolution or rejection -- and a stackful coroutine
+ * awaiting the child resumes with that outcome; a callback that returns 0
+ * resolves the child directly, as then() does. */
+static int test_then_flat_adopts_the_next_future(void) {
+    wasmos_native_coroutine_runtime_t runtime;
+    wasmos_future_t source, next, failing, plain_source;
+    wasmos_promise_t source_promise, next_promise, failing_promise, plain_promise;
+    wasmos_future_continuation_t resolved = {0}, resolved_adopt = {0};
+    wasmos_future_continuation_t rejected = {0}, rejected_adopt = {0};
+    wasmos_future_continuation_t plain = {0}, plain_adopt = {0};
+    wasmos_future_t *resolved_child, *rejected_child, *plain_child;
+    wasmos_native_coroutine_t coroutine = {0};
+    uint8_t stack[4096];
+    flat_awaiter_t awaiter = {0};
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    wasmos_native_coroutine_runtime_init(&runtime);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&next, &next_promise);
+    wasmos_future_init(&failing, &failing_promise);
+    wasmos_future_init(&plain_source, &plain_promise);
+    resolved_child = wasmos_future_then_flat(
+        &runtime, &source, &resolved, &resolved_adopt, chain_to_future, NULL, &next);
+    rejected_child = wasmos_future_then_flat(
+        &runtime, &source, &rejected, &rejected_adopt, chain_to_future, NULL, &failing);
+    plain_child = wasmos_future_then_flat(
+        &runtime, &plain_source, &plain, &plain_adopt, increment_callback, NULL, NULL);
+    if (!resolved_child || !rejected_child || !plain_child)
+        return __LINE__;
+    awaiter.future = resolved_child;
+    if (wasmos_native_coroutine_spawn(
+            &runtime, &coroutine, stack, sizeof(stack), flat_await_entry, &awaiter) != 0)
+        return __LINE__;
+    /* The awaiter parks on the child; the source settling hands the child to
+     * `next`, which is still pending, so the child stays pending. */
+    if (!wasmos_promise_resolve(&source_promise, 1u) ||
+        !wasmos_promise_resolve(&plain_promise, 40u) ||
+        wasmos_native_coroutine_run(&runtime) != 1 ||
+        coroutine.state != WASMOS_NATIVE_COROUTINE_WAITING ||
+        wasmos_future_poll(resolved_child, NULL, NULL) ||
+        wasmos_future_poll(rejected_child, NULL, NULL))
+        return __LINE__;
+    if (!wasmos_future_poll(plain_child, &status, &value) || status != 0 || value != 41u ||
+        plain_adopt.active)
+        return __LINE__;
+    if (!wasmos_promise_resolve(&next_promise, 77u) ||
+        !wasmos_promise_reject(&failing_promise, -12) || wasmos_native_coroutine_run(&runtime) != 1)
+        return __LINE__;
+    if (coroutine.state != WASMOS_NATIVE_COROUTINE_DEAD || awaiter.status != 0 ||
+        awaiter.value != 77u)
+        return __LINE__;
+    if (!wasmos_future_poll(rejected_child, &status, &value) || status != -12)
+        return __LINE__;
+    return 0;
+}
+
+/* then_flat() needs its adoption record, and a CHAIN_NEXT that names no future,
+ * or one the adoption record cannot register on, rejects the child with
+ * WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED. */
+static int test_then_flat_contracts(void) {
+    wasmos_native_coroutine_runtime_t runtime, other;
+    wasmos_future_t source, foreign;
+    wasmos_promise_t source_promise, foreign_promise;
+    wasmos_future_continuation_t refused = {0};
+    wasmos_future_continuation_t empty = {0}, empty_adopt = {0};
+    wasmos_future_continuation_t cross = {0}, cross_adopt = {0}, foreign_holder = {0};
+    wasmos_future_t *empty_child, *cross_child;
+    int32_t status = 0;
+
+    wasmos_native_coroutine_runtime_init(&runtime);
+    wasmos_native_coroutine_runtime_init(&other);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&foreign, &foreign_promise);
+    if (wasmos_future_then_flat(&runtime, &source, &refused, NULL, chain_to_future, NULL, NULL) ||
+        refused.active || source.continuations != NULL)
+        return __LINE__;
+    /* Binds `foreign` to the other runtime. */
+    if (!wasmos_future_then(&other, &foreign, &foreign_holder, NULL, NULL, NULL))
+        return __LINE__;
+    empty_child = wasmos_future_then_flat(
+        &runtime, &source, &empty, &empty_adopt, chain_to_future, NULL, NULL);
+    cross_child = wasmos_future_then_flat(
+        &runtime, &source, &cross, &cross_adopt, chain_to_future, NULL, &foreign);
+    if (!empty_child || !cross_child || !wasmos_promise_resolve(&source_promise, 1u) ||
+        wasmos_native_coroutine_run(&runtime) != 0)
+        return __LINE__;
+    if (!wasmos_future_poll(empty_child, &status, NULL) ||
+        status != WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED)
+        return __LINE__;
+    if (!wasmos_future_poll(cross_child, &status, NULL) ||
+        status != WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED || cross_adopt.active)
+        return __LINE__;
+    return 0;
+}
+
+static int32_t chain_next_from_then(void* user, uintptr_t value, uintptr_t* out_value) {
+    (void)user;
+    (void)value;
+    *out_value = 0u;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+/* A then() registration on a record a finished then_flat() used does not treat
+ * that call's adoption record as its own: a CHAIN_NEXT from a plain then()
+ * callback names no failure and rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS, and the old adoption record stays
+ * unused. */
+static int test_then_resets_a_flat_record(void) {
+    wasmos_native_coroutine_runtime_t runtime;
+    wasmos_future_t first, second;
+    wasmos_promise_t first_promise, second_promise;
+    wasmos_future_continuation_t record = {0}, adopt = {0};
+    wasmos_future_t* child;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    wasmos_native_coroutine_runtime_init(&runtime);
+    wasmos_future_init(&first, &first_promise);
+    wasmos_future_init(&second, &second_promise);
+    child =
+        wasmos_future_then_flat(&runtime, &first, &record, &adopt, increment_callback, NULL, NULL);
+    if (!child || !wasmos_promise_resolve(&first_promise, 1u) ||
+        wasmos_native_coroutine_run(&runtime) != 0 || !wasmos_future_poll(child, &status, &value) ||
+        status != 0 || value != 2u)
+        return __LINE__;
+    child = wasmos_future_then(&runtime, &second, &record, chain_next_from_then, NULL, NULL);
+    if (!child || !wasmos_promise_resolve(&second_promise, 1u) ||
+        wasmos_native_coroutine_run(&runtime) != 0 || adopt.active ||
+        !wasmos_future_poll(child, &status, NULL) || status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS)
+        return __LINE__;
+    return 0;
+}
+
+/* then_flat() error callback that returns WASMOS_FUTURE_CHAIN_NEXT and names
+ * the future `user` points at. */
+static int32_t chain_next_from_error(void* user, int32_t status, uintptr_t* out_value) {
+    (void)status;
+    *out_value = (uintptr_t)user;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+/* Regression: #1123 -- only a then_flat() SUCCESS callback hands the child to a
+ * next future. An error callback's WASMOS_FUTURE_CHAIN_NEXT is a positive
+ * status like any other: the child rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS and nothing registers on the value it
+ * returned. */
+static int test_then_flat_error_callback_does_not_chain(void) {
+    wasmos_native_coroutine_runtime_t runtime;
+    wasmos_future_t source, decoy;
+    wasmos_promise_t source_promise, decoy_promise;
+    wasmos_future_continuation_t record = {0}, adopt = {0};
+    wasmos_future_t* child;
+    int32_t status = 0;
+
+    wasmos_native_coroutine_runtime_init(&runtime);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&decoy, &decoy_promise);
+    child = wasmos_future_then_flat(
+        &runtime, &source, &record, &adopt, NULL, chain_next_from_error, &decoy);
+    if (!child || !wasmos_promise_reject(&source_promise, -5) ||
+        wasmos_native_coroutine_run(&runtime) != 0)
+        return __LINE__;
+    if (!wasmos_future_poll(child, &status, NULL) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS || adopt.active ||
+        decoy.continuations != NULL)
+        return __LINE__;
+    return 0;
+}
+
+typedef struct {
+    wasmos_native_coroutine_runtime_t inner;
+    wasmos_native_coroutine_t inner_coroutine;
+    uint8_t inner_stack[4096];
+    int inner_run;
+    int yielded_after;
+} nested_run_state_t;
+
+static void nested_inner_entry(void* arg) {
+    (void)arg;
+    wasmos_native_coroutine_yield();
+}
+
+/* Runs a second runtime to completion from inside a coroutine of the first,
+ * then yields: the worker still knows which runtime and coroutine it is
+ * running. */
+static void nested_outer_entry(void* arg) {
+    nested_run_state_t* state = arg;
+    wasmos_native_coroutine_runtime_init(&state->inner);
+    if (wasmos_native_coroutine_spawn(&state->inner,
+                                      &state->inner_coroutine,
+                                      state->inner_stack,
+                                      sizeof(state->inner_stack),
+                                      nested_inner_entry,
+                                      NULL) != 0)
+        wasmos_native_coroutine_exit(-1);
+    state->inner_run = wasmos_native_coroutine_run(&state->inner);
+    wasmos_native_coroutine_yield();
+    state->yielded_after = 1;
+}
+
+/* Regression: #1124 -- a run loop started inside a coroutine restores the outer
+ * runtime when it returns, so the outer coroutine can still yield, await and
+ * exit. */
+static int test_nested_run_restores_the_outer_runtime(void) {
+    wasmos_native_coroutine_runtime_t runtime;
+    wasmos_native_coroutine_t outer = {0};
+    uint8_t stack[8192];
+    nested_run_state_t state = {0};
+
+    wasmos_native_coroutine_runtime_init(&runtime);
+    if (wasmos_native_coroutine_spawn(
+            &runtime, &outer, stack, sizeof(stack), nested_outer_entry, &state) != 0 ||
+        wasmos_native_coroutine_run(&runtime) != 2)
+        return __LINE__;
+    if (state.inner_run != 2 || state.inner_coroutine.state != WASMOS_NATIVE_COROUTINE_DEAD ||
+        !state.yielded_after || outer.state != WASMOS_NATIVE_COROUTINE_DEAD)
+        return __LINE__;
+    return 0;
+}
+
 /* Randomized order: a case that leaks state must not be able to make its
  * neighbour pass. The seed is printed before the first case runs and repeated
  * on failure; WASMOS_TEST_SEED replays that order. See test_shuffle.h. */
 static const wasmos_test_case_t k_cases[] = {
+    WASMOS_TEST_CASE(test_then_flat_adopts_the_next_future),
+    WASMOS_TEST_CASE(test_then_flat_contracts),
+    WASMOS_TEST_CASE(test_then_resets_a_flat_record),
+    WASMOS_TEST_CASE(test_then_flat_error_callback_does_not_chain),
+    WASMOS_TEST_CASE(test_nested_run_restores_the_outer_runtime),
     WASMOS_TEST_CASE(test_exit_polarity),
     WASMOS_TEST_CASE(test_group_partial_registration_unlinks),
     WASMOS_TEST_CASE(test_positive_callback_status_is_named),

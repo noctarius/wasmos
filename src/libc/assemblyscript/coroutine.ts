@@ -1,9 +1,11 @@
 /* coroutine.ts - cooperative stackless coroutines for AssemblyScript guests.
  *
- * Zig, Rust and Go bind src/libsys/wasm/coroutine_wasm.c by compiling that C
- * file into their module; `asc` has no external linking, so AssemblyScript
- * carries this port instead. coroutine_wasm.c is the reference: the semantics
- * here must match it, and the shared behaviour tests mirror its test suite.
+ * Zig, Rust and Go bind the WASM C runtime, src/shared/coroutines/
+ * coroutines_wasm.c and the core it shares with the native runtime
+ * (coroutines_core.c), by compiling it into their module; `asc` has no
+ * external linking, so AssemblyScript carries this port instead. The C runtime
+ * is the reference: the semantics here must match it, and the shared behaviour
+ * tests mirror its test suite.
  *
  * Stackless, as in the C original. A task never has its call stack saved; its
  * resume method records its own progress in fields it owns, returns YIELDED,
@@ -87,9 +89,10 @@ export enum FutureGroupKind {
     All = 1,
 }
 
-/* The active runtime while a resume is executing, so a future acquires it on
- * first await. Module-level, matching the C file's g_current_runtime; a WASM
- * guest has one cooperative runtime per module. */
+/* The runtime whose loop is resuming a task, so a future acquires it on first
+ * await; null outside a resume. Module-level, matching the C core's
+ * g_current_runtime; a loop run from inside a task restores the outer runtime
+ * when its resume returns. */
 let g_currentRuntime: Runtime | null = null;
 
 /**
@@ -136,7 +139,7 @@ export class Future {
             if (outValue !== null) outValue.value = this.value;
             return this.status;
         }
-        const runtime = this.runtime !== null ? this.runtime : g_currentRuntime;
+        const runtime = g_currentRuntime;
         if (runtime === null) return -1;
         const coroutine = runtime.current;
         if (
@@ -293,10 +296,11 @@ export class Runtime {
                     coroutine.state = CoroutineState.Running;
                     resumed++;
                     budget--;
+                    const outer = g_currentRuntime;
                     g_currentRuntime = this;
                     const task = coroutine.task;
                     const status = task !== null ? task.resume(box) : -1;
-                    g_currentRuntime = null;
+                    g_currentRuntime = outer;
                     this.current = null;
                     if (status == TASK_YIELDED) {
                         /* A task that yielded without parking itself on a future is
@@ -633,6 +637,7 @@ function continuationDispatch(continuation: Continuation): void {
     if (future === null || future.state == FutureState.Pending) return;
 
     let status: i32;
+    let chains = false;
     if (future.status == 0) {
         const onSuccess = continuation.onSuccess;
         if (onSuccess !== null) {
@@ -641,13 +646,16 @@ function continuationDispatch(continuation: Continuation): void {
             status = 0;
             box.value = future.value;
         }
+        chains = status == FUTURE_CHAIN_NEXT && continuation.adopt !== null;
     } else {
         const onError = continuation.onError;
         status = onError !== null ? onError.call(future.status, box) : future.status;
     }
 
+    // Only a thenFlat SUCCESS callback's CHAIN_NEXT adopts the next future;
+    // from an error callback it is a positive status like any other.
     const adopt = continuation.adopt;
-    if (status == FUTURE_CHAIN_NEXT && adopt !== null) {
+    if (chains && adopt !== null) {
         continuation.adopt = null;
         const runtime = continuation.child.runtime;
         const next = box.value != 0 ? changetype<Future>(box.value) : null;

@@ -198,13 +198,21 @@ def main() -> int:
     # wasmos.go uses the generated error constants; a Go guest compiles flat.
     copy(src / "abi/generated/go/wasmos_status.go", share / "go")
     for c in (
-        "coroutine_wasm.c",
         "ipc_future_wasm.c",
         "go_coroutine_trampoline.c",
         "service_runtime_wasm.c",
         "go_async_app_wasm.c",
     ):
         copy(libsys / c, share / "go/c")
+    # The WASM coroutine runtime: its file, the shared core and the internal
+    # headers they include from their own directory.
+    for c in (
+        "coroutines_wasm.c",
+        "coroutines_core.c",
+        "coroutines_wasm.h",
+        "coroutines_core.h",
+    ):
+        copy(src / "src/shared/coroutines" / c, share / "go/c")
     copy(src / "scripts/sdk/default-manifest.toml", share)
     copy(src / "scripts/sdk/WASMOSToolchain.cmake", sdk / "share/cmake/WASMOS")
     copy(src / "scripts/sdk/Platform/WASMOS.cmake", sdk / "share/cmake/WASMOS/Platform")

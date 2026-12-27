@@ -152,6 +152,21 @@ pub fn futureThen(runtime: *NativeCoroutineRuntime, future: *Future, continuatio
     return c.wasmos_future_then(runtime, future, continuation, on_success, on_error, user);
 }
 
+/// Success-callback return of a `futureThenFlat` registration that hands the
+/// child to the future written to `out_value` (`WASMOS_FUTURE_CHAIN_NEXT`).
+pub const future_chain_next: i32 = c.WASMOS_FUTURE_CHAIN_NEXT;
+
+/// `futureThen` whose success callback may return `future_chain_next` with the
+/// next future in `out_value`; the child then adopts that future's outcome.
+/// `adopt_continuation` is a second record, distinct from `continuation`, that
+/// registers on the next future; both must outlive the child. A chain with no
+/// future, or one the adoption record cannot register on, rejects the child
+/// with `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED`. Pass-through to
+/// `wasmos_future_then_flat`.
+pub fn futureThenFlat(runtime: *NativeCoroutineRuntime, future: *Future, continuation: *FutureContinuation, adopt_continuation: *FutureContinuation, on_success: FutureSuccess, on_error: FutureError, user: ?*anyopaque) ?*Future {
+    return c.wasmos_future_then_flat(runtime, future, continuation, adopt_continuation, on_success, on_error, user);
+}
+
 /// Settle from the first of `inputs` to settle. Adds the slice-length check the
 /// C API cannot express: returns null when `inputs` is empty or its length does
 /// not match `continuations`. `group` and `continuations` must stay live until
@@ -194,7 +209,8 @@ pub fn ipcFutureCancel(operation: *NativeIpcFuture, status: i32) void {
 
 /// Watches of one event loop (`wasmos_sys_native_svc_watch_set_t`). Contract:
 /// "service-name watches" in wasmos/libsys.h; implemented by
-/// svc_watch_native.c, which a service using these must compile in.
+/// src/shared/libsys/svc_watch.c built for the native runtime
+/// (libsys_sources.py), which a service using these must compile in.
 pub const NativeSvcWatchSet = c.wasmos_sys_native_svc_watch_set_t;
 /// One watch of a service name (`wasmos_sys_native_svc_watch_t`). Zero it
 /// before its first start.

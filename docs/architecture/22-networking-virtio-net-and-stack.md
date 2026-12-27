@@ -672,7 +672,8 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
   Dropping one at a full client queue is safe, since a full queue already
   wakes its owner.
 - net-stack drains a TCP TX ring only on a TX doorbell, on connect and
-  accept, and when lwIP reports sent bytes acknowledged; it has no timer.
+  accept, when lwIP reports sent bytes acknowledged, and on `NET_IPC_CLOSE`
+  (every socket type, before the pcb is closed); it has no timer.
 - `NET_IPC_TX_SPACE_NOTIFY` answers backpressure through a wait recorded in
   the ring header. A client that finds its TCP TX ring full with more to
   write arms a wait for room (`wasmos_ringbuf_arm_space`: it bumps
@@ -998,8 +999,15 @@ A socket ID is the index into the table. Transitions:
   connection is paired with the slot
 - any TCP state → `CLOSING` when lwIP reports a fatal error; the slot stays
   occupied until the client closes it
-- any state → `FREE` immediately via `NET_IPC_CLOSE`; lwIP finishes the FIN
-  exchange on its own pcb
+- any state → `FREE` immediately via `NET_IPC_CLOSE`; lwIP finishes the
+  close on its own pcb. The close first drains what the TX ring holds into
+  the transport, because net-stack serves its request queue before it takes
+  the TX doorbell, so a write announced just before the close is still
+  pending. A TCP drain stops at lwIP's free send buffer, and bytes beyond it
+  are lost (#1107). The drained bytes reach the peer ahead of a FIN only when
+  lwIP closes gracefully: a connection with inbound data the client has not
+  taken (`refused_data`, or a receive window short of its maximum) is reset
+  instead (`tcp_close_shutdown`), and the queued segments are dropped (#1107)
 
 net-stack writes received payload into the RX ring from lwIP's receive callback
 and sends `NET_IPC_RX_NOTIFY` to `owner_endpoint`.

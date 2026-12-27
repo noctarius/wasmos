@@ -17,9 +17,17 @@
  * While any of them is outstanding the server is parked on the loop's select
  * set, never in a receive on one reply.
  *
+ * With the argument `close` the server listens on CLOSE_LISTEN_PORT, writes the
+ * echo into the accepted socket's TX ring WITHOUT ringing the TX doorbell, and
+ * closes the socket (NET_IPC_CLOSE) at once. Nothing but the close can drain
+ * that ring: the close hands what the ring holds to the transport before it
+ * closes the pcb (docs/architecture/22, "Socket State Machine"), so the peer
+ * still receives the echo.
+ *
  * The host reaches the guest listener through a QEMU SLIRP hostfwd rule (see
  * tests/test_net_stack_tcp_server_e2e.py). */
 #include <stdint.h>
+#include <string.h>
 
 #include "stdio.h"
 #include "wasmos/api.h"
@@ -40,6 +48,8 @@
 #define DRAIN_POLLS 200
 #define DRAIN_POLL_MS 10
 #define LISTEN_PORT 5571u
+/* The port of the `close` mode, so both modes can be forwarded in one boot. */
+#define CLOSE_LISTEN_PORT 5573u
 /* How long net.stack has to register its name. */
 #define SRV_NAME_TIMEOUT_MS 5000
 /* How often an idle poll returns while the name is awaited, so the await's
@@ -216,8 +226,8 @@ static int prepare_bufs(int32_t stack_ep, sock_bufs_t* b) {
 }
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    const int close_after_echo = argc > 1 && strcmp(argv[1], "close") == 0;
+    const uint32_t listen_port = close_after_echo ? CLOSE_LISTEN_PORT : LISTEN_PORT;
     int32_t proc_ep = wasmos_startup_arg(0);
     int32_t reply_ep = wasmos_ipc_create_endpoint();
     wasmos_ipc_message_t message;
@@ -267,7 +277,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     listen_id = message.arg0;
-    if (srv_request(reply_ep, NET_IPC_BIND, listen_id, LISTEN_PORT, 0, 0, &message) != 0) {
+    if (srv_request(reply_ep, NET_IPC_BIND, listen_id, (int32_t)listen_port, 0, 0, &message) != 0) {
         puts("[net-tcp-srv] bind failed");
         return 1;
     }
@@ -334,6 +344,18 @@ int main(int argc, char** argv) {
             wasmos_xfer_buffer_write(accept_bufs.tx_bid, buf, rx_write, RING_HEADER_BYTES) != 0 ||
             wasmos_xfer_buffer_write(
                 accept_bufs.tx_bid, &rx_write, sizeof(rx_write), RING_OFF_WRITE) != 0) {
+            break;
+        }
+        if (close_after_echo) {
+            /* No doorbell: the close alone drains what the ring holds before
+             * it closes the pcb, so only a close that drains delivers the
+             * echo. */
+            g_echoed = 1;
+            if (srv_request(reply_ep, NET_IPC_CLOSE, accept_id, 0, 0, 0, &message) != 0) {
+                puts("[net-tcp-srv] close failed");
+                return 1;
+            }
+            puts("[net-tcp-srv] closed");
             break;
         }
         g_tx_error = wasmos_ipc_notify(tx_doorbell);

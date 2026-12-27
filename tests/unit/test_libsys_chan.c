@@ -581,6 +581,37 @@ static void test_resubmit_while_the_channel_ends(void) {
           "the channel ended holding nothing");
 }
 
+/* A service that completes a request, publishes it and ends before the client
+ * reads its CQ: the client takes the service's hangup first (one turn: messages
+ * before polls), and the completion already in the client's own CQ still
+ * reaches the request -- status 0 and its reply, not WASMOS_PEER_GONE (doc 33,
+ * "Teardown"). fs-manager's unmount relies on it: the backend answers the
+ * quiesce and exits. */
+static void test_a_completion_published_before_the_service_ends_is_delivered(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t a;
+    memset(&a, 0, sizeof(a));
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 1, "x", 1, 8, 0, 0, rec_cb, &a) == 0, "submit");
+    pump();
+    CHECK(tsvc_of(s)->nheld == 1, "the service holds it");
+    const uint32_t reply[4] = {7u, 0u, 0u, 0u};
+    CHECK(wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, reply, 0, 0) == 0,
+          "the service completes it");
+    tsvc_of(s)->nheld = 0;
+    wasmos_sys_chan_service_flush(&s->svc);
+    kill_party(s);
+    party_turn(c);
+    CHECK(a.calls == 1, "the request ends once");
+    CHECK(a.status == 0 && a.reply[0] == 7u, "with the published completion, not PEER_GONE");
+    CHECK(chan.state == WASMOS_SYS_CHAN_CLOSED, "and the channel ends at the hangup");
+}
+
 /* A service that moves the SQ read index it owns out of range: the channel
  * closes with WASMOS_ERR_CHAN_PROTOCOL, and the request it was admitting ends
  * with that status through its callback, held by no queue. */
@@ -2692,6 +2723,7 @@ int main(void) {
     test_slice_results_and_backlog();
     test_release_result_inside_the_callback();
     test_resubmit_while_the_channel_ends();
+    test_a_completion_published_before_the_service_ends_is_delivered();
     test_a_corrupt_sq_read_ends_the_waiting_request();
     test_on_drop_completes_outside_a_scan();
     test_a_record_whose_consume_fails_is_not_taken_again();

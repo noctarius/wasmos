@@ -1505,6 +1505,17 @@ int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
     if (!cl || !msg || msg->type != WASMOS_IPC_HANGUP || msg->arg0 == WASMOS_SYS_CHAN_NO_ENDPOINT) {
         return 0;
     }
+    /* Completions the service published before it ended sit in the client's
+     * own CQ: delivered first, so a request it answered ends with its answer
+     * and only what is still outstanding fails with WASMOS_PEER_GONE. */
+    for (wasmos_sys_chan_t* chan = cl->chans; chan;) {
+        uint32_t gen = cl->list_gen;
+        wasmos_sys_chan_t* next = chan->next;
+        if (chan->service_ep == msg->arg0) {
+            chan_consume(chan); /* OPEN or CLOSING only; a callback may change the list */
+        }
+        chan = gen == cl->list_gen ? next : cl->chans;
+    }
     /* Every channel to the ended service: what it held is safe to reuse, since
      * its writer is gone. */
     for (;;) {

@@ -1099,7 +1099,7 @@ backend channel's backlog) cancels it there.
 
 | Event | Result |
 |---|---|
-| **The service ends** | The client's `ipc_peer_await` delivers `WASMOS_IPC_HANGUP`. The channel library's hangup hook fails every outstanding and backlogged request on channels to that service with `WASMOS_PEER_GONE` and releases their buffers. |
+| **The service ends** | The client's `ipc_peer_await` delivers `WASMOS_IPC_HANGUP`. The channel library's hangup hook first delivers the completions the service published before it ended (they are in the client's own CQ, so the hangup may overtake their doorbell), then fails every request still outstanding or backlogged on channels to that service with `WASMOS_PEER_GONE` and releases their buffers. |
 | **The client ends** | Its borrows are revoked. The service's mappings read zeros (native; WASM after #1084). The offer's context watch delivers `WASMOS_IPC_HANGUP` (`arg0 = IPC_ENDPOINT_NONE`, `arg1` = the client context). The service drops every channel of that context. The kernel drops both directions' grants. |
 | **The service detects a violation** | It stops reading the channel, writes nothing more, and unmaps. The client's requests end by deadline, or by its own close. |
 | **The client detects a violation** | It fails every outstanding request with `WASMOS_ERR_CHAN_PROTOCOL` and closes. |

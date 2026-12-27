@@ -569,7 +569,8 @@ int32_t wasmos_sys_chan_detach_cb(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                   wasmos_sys_chan_status_cb cb, void* user);
 
 /* Take the caller's WASMOS_IPC_HANGUP messages (never consumed: returns 0).
- * One naming a service endpoint ends every channel to it with
+ * One naming a service endpoint delivers the completions that service
+ * published before it ended, then ends every channel to it with
  * WASMOS_PEER_GONE. */
 int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
                                           const wasmos_sys_chan_msg_t* msg);

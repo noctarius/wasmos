@@ -30,13 +30,18 @@
 #define NET_SOCKET_MAX 32u
 
 /* Lifecycle of one socket slot.  NET_SOCKET_FREE means the slot is unallocated;
- * every other value implies owner_endpoint is set.  Transitions: FREE -> OPEN
- * (net_socket_open) -> BOUND (bind) -> CONNECTING/CONNECTED (connect) or
- * LISTENING (listen); any state -> FREE (close).  A datagram socket goes
- * straight from OPEN/BOUND to CONNECTED; only a stream socket passes through
- * CONNECTING while the TCP handshake runs.  NET_SOCKET_CLOSING is entered from
- * the lwIP side only (net_stack_tcp_err, after lwIP has already freed the pcb);
- * the slot stays occupied in that state until the client issues NET_IPC_CLOSE. */
+ * every other value but NET_SOCKET_LINGER implies owner_endpoint is set.
+ * Transitions: FREE -> OPEN (net_socket_open) -> BOUND (bind) ->
+ * CONNECTING/CONNECTED (connect) or LISTENING (listen); any state -> FREE
+ * (close).  A datagram socket goes straight from OPEN/BOUND to CONNECTED; only
+ * a stream socket passes through CONNECTING while the TCP handshake runs.
+ * NET_SOCKET_CLOSING is entered from the lwIP side only (net_stack_tcp_err,
+ * after lwIP has already freed the pcb); the slot stays occupied in that state
+ * until the client issues NET_IPC_CLOSE.  A connected stream socket's
+ * NET_IPC_CLOSE moves it CONNECTED -> LINGER (net_socket_linger) instead of
+ * FREE: the client is done with it, and net-stack keeps the slot, the pcb and
+ * the borrowed rings until it has handed the TX ring to lwIP, then LINGER ->
+ * FREE (net_socket_linger_end). */
 typedef enum {
     NET_SOCKET_FREE = 0,
     NET_SOCKET_OPEN,
@@ -47,8 +52,24 @@ typedef enum {
     /* Rings posted via NET_IPC_ACCEPT, waiting to be paired with an inbound
      * connection on its listener. */
     NET_SOCKET_ACCEPTING,
-    NET_SOCKET_CLOSING
+    NET_SOCKET_CLOSING,
+    /* Closed by the client; net-stack still drains its TX ring into the pcb
+     * (docs/architecture/22, "Closing a stream socket").  No client owns it:
+     * owner_endpoint is 0, so every client request naming it is refused. */
+    NET_SOCKET_LINGER
 } net_socket_state_t;
+
+/* What a stream socket's TX ring holds for net-stack, as
+ * net_socket_tx_drain_state reads it. */
+typedef enum {
+    /* Bytes are queued that net-stack has not taken yet. */
+    NET_SOCKET_TX_PENDING = 0,
+    /* Every byte the client wrote has been taken. */
+    NET_SOCKET_TX_DRAINED,
+    /* The bytes still queued can never be taken: the ring was revoked (it reads
+     * zeros), the client corrupted it, or it is marked reset. */
+    NET_SOCKET_TX_LOST
+} net_socket_tx_state_t;
 
 /* One socket slot.  Zeroed while NET_SOCKET_FREE; net_socket_close memsets it
  * back to that.  The pool index of this slot is the socket_id clients use. */
@@ -81,6 +102,13 @@ typedef struct {
      * request id so the callback can answer the original NET_IPC_CONNECT. */
     uint32_t connect_request_id;
     uint8_t connect_pending;
+    /* Set while lwIP holds an inbound segment net_stack_tcp_recv refused for
+     * want of RX ring room; cleared when a segment is delivered.  A close
+     * then resets the connection rather than lingering (RFC 1122 4.2.2.13). */
+    uint8_t rx_refused;
+    /* sys_now() in milliseconds when the socket entered NET_SOCKET_LINGER;
+     * the linger's deadline counts from it. */
+    uint32_t linger_since_ms;
     /* For a NET_SOCKET_ACCEPTING socket: index of the listening socket whose
      * next inbound connection it will be paired with. */
     uint32_t accept_listener_id;
@@ -158,6 +186,34 @@ int32_t net_socket_listen(net_socket_pool_t* pool, uint32_t owner_endpoint, uint
  * the two borrows afterwards — read tx_borrow_id/rx_borrow_id BEFORE this call,
  * because it zeroes them. */
 int32_t net_socket_close(net_socket_pool_t* pool, uint32_t owner_endpoint, uint32_t socket_id);
+/* Hand a connected stream socket over from its client to net-stack's linger
+ * (NET_IPC_CLOSE): flag both rings WASMOS_RINGBUF_FLAG_PEER_CLOSED, record
+ * `now_ms` in linger_since_ms, clear owner_endpoint and move the socket to
+ * NET_SOCKET_LINGER.  The slot, its ring handles and its borrow ids stay as
+ * they are, so the TX ring can still be drained; no client can name the socket
+ * any more, and net_socket_open does not hand the slot out until
+ * net_socket_linger_end.  Returns WASMOS_ERR_NET_DENIED when the id is out of
+ * range, the slot is free, or `owner_endpoint` does not own it, and
+ * WASMOS_ERR_NET_INVALID for an owned socket that is not a CONNECTED stream
+ * socket. */
+int32_t net_socket_linger(net_socket_pool_t* pool, uint32_t owner_endpoint, uint32_t socket_id,
+                          uint32_t now_ms);
+/* Release a NET_SOCKET_LINGER slot, zeroing it back to NET_SOCKET_FREE.  The
+ * caller has closed or aborted the pcb and unmaps the two borrows afterwards --
+ * read tx_borrow_id/rx_borrow_id BEFORE this call, because it zeroes them.
+ * Returns WASMOS_ERR_NET_INVALID for an out-of-range id or a slot in any
+ * other state. */
+int32_t net_socket_linger_end(net_socket_pool_t* pool, uint32_t socket_id);
+/* Read whether a stream socket's TX ring still holds bytes for net-stack,
+ * measured from net-stack's own read position and validated
+ * (wasmos_ringbuf_avail).  A ring that reads zeros -- the client exited, or
+ * released or unborrowed the ring, and the kernel revoked the mapping
+ * (docs/architecture/12, "CPU windows") -- is NET_SOCKET_TX_LOST, never
+ * NET_SOCKET_TX_DRAINED: its indices read as an empty ring too, so the ring's
+ * magic is checked, after the indices, from the header page they share.  A
+ * corrupt span, a ring marked WASMOS_RINGBUF_FLAG_RESET and a NULL socket are
+ * NET_SOCKET_TX_LOST as well. */
+net_socket_tx_state_t net_socket_tx_drain_state(const net_socket_t* socket);
 /* Take the next whole record from a socket's TX ring into `buf` (`cap`
  * bytes), for the record drains (UDP and packet sockets). A record longer than
  * `cap` is dropped whole and WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED raised, so

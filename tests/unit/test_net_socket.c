@@ -5,7 +5,9 @@
  * src/services/net_stack/socket.c is the only source linked in; the ring buffer
  * is header-only. lwIP is absent, so every state here is the one socket.c itself
  * assigns -- no pcb is created, no handshake completes, and the CLOSING state
- * (entered only from the lwIP error callback) is unreachable.
+ * (entered only from the lwIP error callback) is unreachable. The one
+ * exception is CONNECTED for a stream socket, which the linger case assigns
+ * itself, as net_stack_tcp_connected would.
  *
  * Each case returns 0 to pass or __LINE__ to fail, and wasmos_test_run_all
  * shuffles the cases and stops at the first failure (test_shuffle.h).
@@ -219,6 +221,108 @@ static int test_rx_room_is_net_stacks_to_measure(void) {
     return 0;
 }
 
+/* A connected stream socket's NET_IPC_CLOSE hands it to net-stack's linger
+ * (net_socket_linger): the client sees the rings closed and can no longer name
+ * the socket, while the slot keeps its rings and borrow ids so net-stack can
+ * still drain the TX ring, and is not handed out again until the linger ends.
+ * Regression: #1107 -- the close freed the slot and its TX ring at once, so
+ * TX bytes beyond lwIP's free send buffer were lost. */
+static int test_linger_keeps_the_slot_from_its_client(void) {
+    net_socket_pool_t pool;
+    net_socket_pool_init(&pool);
+    wasmos_ringbuf_t tx, rx;
+    CHECK(wasmos_ringbuf_init(&tx, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_init(&rx, rx_region, sizeof(rx_region), CAPACITY) == 0);
+    net_socket_open_descriptor_v1_t descriptor = valid_descriptor();
+    uint32_t id = 0;
+    CHECK(net_socket_open(&pool, 400u, &descriptor, tx_region, rx_region, &id) == WASMOS_ERR_NONE);
+    CHECK(net_socket_connect(&pool, 400u, id, 80u, 0x01020304u) == WASMOS_ERR_NONE);
+    /* Still CONNECTING: there is nothing a linger could send yet. */
+    CHECK(net_socket_linger(&pool, 400u, id, 5u) == WASMOS_ERR_NET_INVALID);
+    /* What net_stack_tcp_connected assigns once the handshake completes. */
+    pool.sockets[id].state = NET_SOCKET_CONNECTED;
+    CHECK(net_socket_linger(&pool, 401u, id, 5u) == WASMOS_ERR_NET_DENIED);
+    CHECK(net_socket_linger(&pool, 400u, id, 1234u) == WASMOS_ERR_NONE);
+    CHECK(pool.sockets[id].state == NET_SOCKET_LINGER);
+    CHECK(pool.sockets[id].linger_since_ms == 1234u);
+    CHECK(pool.sockets[id].tx_borrow_id == 12u);
+    CHECK(pool.sockets[id].rx_borrow_id == 14u);
+    CHECK(pool.sockets[id].tx_ring.hdr == tx.hdr);
+    CHECK((wasmos_ringbuf_flags(&tx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) != 0u);
+    CHECK((wasmos_ringbuf_flags(&rx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) != 0u);
+
+    /* The former owner cannot name the socket any more. */
+    CHECK(net_socket_close(&pool, 400u, id) == WASMOS_ERR_NET_DENIED);
+    CHECK(net_socket_linger(&pool, 400u, id, 5u) == WASMOS_ERR_NET_DENIED);
+    CHECK(net_socket_bind(&pool, 400u, id, 1u, 0u) == WASMOS_ERR_NET_INVALID);
+    /* A new open gets another slot. */
+    uint32_t other = id;
+    CHECK(net_socket_open(&pool, 400u, &descriptor, tx_region, rx_region, &other) ==
+          WASMOS_ERR_NONE);
+    CHECK(other != id);
+    CHECK(net_socket_linger_end(&pool, other) == WASMOS_ERR_NET_INVALID);
+
+    CHECK(net_socket_linger_end(&pool, id) == WASMOS_ERR_NONE);
+    CHECK(pool.sockets[id].state == NET_SOCKET_FREE);
+    CHECK(pool.sockets[id].tx_borrow_id == 0u);
+    CHECK(net_socket_linger_end(&pool, id) == WASMOS_ERR_NET_INVALID);
+    CHECK(net_socket_linger_end(&pool, NET_SOCKET_MAX) == WASMOS_ERR_NET_INVALID);
+    return 0;
+}
+
+/* The linger closes the pcb -- the peer gets a FIN, a clean end of stream --
+ * only when net_socket_tx_drain_state reports the TX ring drained. A ring the
+ * kernel revoked (the client exited) reads zeros, and zeroed indices look like
+ * an empty ring; reading that as drained would end a truncated stream with a
+ * FIN. It must read as lost, as must a corrupt or reset ring.
+ * Regression: #1107 */
+static int test_tx_drain_state_never_takes_a_revoked_ring_for_drained(void) {
+    net_socket_pool_t pool;
+    net_socket_pool_init(&pool);
+    wasmos_ringbuf_t client_tx;
+    CHECK(wasmos_ringbuf_init(&client_tx, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_init(&(wasmos_ringbuf_t){0}, rx_region, sizeof(rx_region), CAPACITY) == 0);
+    net_socket_open_descriptor_v1_t descriptor = valid_descriptor();
+    uint32_t id = 0;
+    CHECK(net_socket_open(&pool, 500u, &descriptor, tx_region, rx_region, &id) == WASMOS_ERR_NONE);
+    net_socket_t* socket = &pool.sockets[id];
+    uint8_t bytes[40];
+    memset(bytes, 0x3C, sizeof(bytes));
+
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_DRAINED);
+    CHECK(wasmos_ringbuf_write(&client_tx, bytes, sizeof(bytes)) == sizeof(bytes));
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_PENDING);
+    /* Revoked before net-stack took a byte: its read position is still 0, so
+     * the zeroed write index alone looks like an empty ring. */
+    memset(tx_region, 0, sizeof(tx_region));
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_LOST);
+
+    /* Revoked after net-stack took part of the stream. */
+    CHECK(wasmos_ringbuf_init(&client_tx, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_attach(&socket->tx_ring, tx_region, sizeof(tx_region)) == 0);
+    CHECK(wasmos_ringbuf_write(&client_tx, bytes, sizeof(bytes)) == sizeof(bytes));
+    CHECK(wasmos_ringbuf_skip(&socket->tx_ring, 16u) == 16u);
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_PENDING);
+    CHECK(wasmos_ringbuf_skip(&socket->tx_ring, 24u) == 24u);
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_DRAINED);
+    CHECK(wasmos_ringbuf_write(&client_tx, bytes, 8u) == 8u);
+    memset(tx_region, 0, sizeof(tx_region));
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_LOST);
+
+    /* A corrupt span and a reset ring. */
+    CHECK(wasmos_ringbuf_init(&client_tx, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_attach(&socket->tx_ring, tx_region, sizeof(tx_region)) == 0);
+    __atomic_store_n(&client_tx.hdr->write, CAPACITY + 1u, __ATOMIC_RELEASE);
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_LOST);
+    __atomic_store_n(&client_tx.hdr->write, 0u, __ATOMIC_RELEASE);
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_DRAINED);
+    wasmos_ringbuf_set_flags(&client_tx, WASMOS_RINGBUF_FLAG_RESET);
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_LOST);
+    CHECK(net_socket_tx_drain_state(0) == NET_SOCKET_TX_LOST);
+    CHECK(net_socket_close(&pool, 500u, id) == WASMOS_ERR_NONE);
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -228,6 +332,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_connect_state_depends_on_type),
         WASMOS_TEST_CASE(test_tx_record_drain_stops_and_drops),
         WASMOS_TEST_CASE(test_rx_room_is_net_stacks_to_measure),
+        WASMOS_TEST_CASE(test_linger_keeps_the_slot_from_its_client),
+        WASMOS_TEST_CASE(test_tx_drain_state_never_takes_a_revoked_ring_for_drained),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

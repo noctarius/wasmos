@@ -243,6 +243,18 @@ static wasmos_sys_native_event_loop_t g_netdrv_loop;
 #define NET_STACK_UDP_DATAGRAM_BYTES 1472u
 /* One TX-drain chunk pulled from a stream socket's TX ring per tcp_write. */
 #define NET_STACK_TCP_CHUNK_BYTES 1024u
+/* How long a closed stream socket may linger (docs/architecture/22, "Closing a
+ * stream socket"), in milliseconds from its NET_IPC_CLOSE: 30 s, the span of
+ * lwIP's first four retransmissions of a segment at TCP's initial 3 s
+ * retransmission timeout (LWIP_TCP_RTO_TIME, backed off 1x, 2x, 3x, 4x:
+ * 3 + 6 + 9 + 12 s). A peer that has taken no byte for that long is not
+ * draining the ring; the bound keeps one that holds its window shut from
+ * pinning a socket slot and the client's ring for longer. */
+#define NET_STACK_LINGER_MS 30000u
+/* lwIP's poll interval for a lingering pcb, in TCP coarse-timer periods
+ * (TCP_SLOW_INTERVAL, 500 ms): how often the linger retries a drain or a close
+ * no lwIP event resumes, and checks its deadline. */
+#define NET_STACK_LINGER_POLL_PERIODS 1u
 #define NET_STACK_HRNG_LOOKUP_REQUEST_ID 0x4E530004u
 #define NET_STACK_HRNG_REQUEST_ID 0x4E530005u
 /* Scheduler ticks between empty-RX polls of the network driver (~12 ms at
@@ -316,6 +328,10 @@ static void net_stack_try_load_ca(void);
 static void net_stack_apply_ifcfg(net_interface_slot_t* interface, const net_ifcfg_t* cfg);
 static void net_stack_netif_status_cb(struct netif* netif);
 static void net_stack_dispatch(const nd_ipc_message_t* request);
+static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p, err_t err);
+static err_t net_stack_tcp_sent(void* arg, struct altcp_pcb* pcb, u16_t len);
+static void net_stack_tcp_err(void* arg, err_t err);
+static err_t net_stack_tcp_linger_poll(void* arg, struct altcp_pcb* pcb);
 static void net_stack_netdrv_event(void* user, const nd_ipc_message_t* request);
 
 wasmos_driver_api_t* net_stack_api(void) {
@@ -499,10 +515,16 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
             wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
             continue;
         }
+        /* TODO(#1125): a frame that finds no free driver TX slot is dropped
+         * unflagged instead of waiting in the ring for one. */
         (void)net_stack_tx_frame_raw(interface, frame, (uint32_t)got);
     }
 }
 
+/* Send every whole datagram record a UDP socket wrote into its TX ring.
+ * TODO(#1125): a record that finds no free driver TX slot is dropped (and
+ * flagged) instead of waiting in the ring for one, and so is every record
+ * after it in the same pass. */
 static void net_stack_drain_udp_tx(net_socket_t* socket) {
     uint8_t datagram[sizeof(net_udp_datagram_record_v1_t) + NET_STACK_UDP_DATAGRAM_BYTES];
     int32_t got;
@@ -583,7 +605,7 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
     struct altcp_pcb* pcb;
     int wrote_any = 0;
     if (socket == NULL || socket->type != NET_SOCKET_STREAM || socket->pcb == NULL ||
-        socket->state != NET_SOCKET_CONNECTED) {
+        (socket->state != NET_SOCKET_CONNECTED && socket->state != NET_SOCKET_LINGER)) {
         return;
     }
     /* A reset ring is never drained again: lwIP refused a write, and the
@@ -639,6 +661,132 @@ static void net_stack_drain_tcp_tx(net_socket_t* socket) {
     }
 }
 
+/* --- Closing a stream socket: the linger (docs/architecture/22) ------------
+ *
+ * NET_IPC_CLOSE of a connected stream socket hands it to net-stack
+ * (NET_SOCKET_LINGER) rather than freeing it: lwIP takes at most its free send
+ * buffer per drain, and the TX ring may hold more. The linger keeps the pcb,
+ * its callbacks and both ring borrows, and drains the ring again on every
+ * lwIP sent callback (send buffer freed) and every lwIP poll
+ * (NET_STACK_LINGER_POLL_PERIODS). Once the ring is drained it closes the pcb
+ * (altcp_close), which queues the FIN behind the last byte; a close lwIP
+ * refuses is retried from the next poll. The linger aborts the connection --
+ * the peer sees a reset, never a FIN after a truncated stream -- when the
+ * ring's remaining bytes are lost (net_socket_tx_drain_state: the client
+ * exited, so the ring reads zeros, or it is corrupt or reset), when inbound
+ * data arrives (the client can no longer read it; RFC 1122 4.2.2.13), and at
+ * NET_STACK_LINGER_MS. The linger ends, and the slot and the borrows are
+ * released, when the pcb is closed or aborted, or lwIP reports it dead. */
+
+/* Release a lingering socket whose pcb is gone or handed to lwIP: unmap both
+ * borrows and free the slot. */
+static void net_stack_linger_end(net_socket_t* socket) {
+    uint32_t tx_borrow_id = socket->tx_borrow_id;
+    uint32_t rx_borrow_id = socket->rx_borrow_id;
+    if (net_socket_linger_end(&g_socket_pool, (uint32_t)(socket - g_socket_pool.sockets)) !=
+        WASMOS_ERR_NONE) {
+        return;
+    }
+    (void)g_api->xfer_buffer_unmap_borrowed(tx_borrow_id);
+    (void)g_api->xfer_buffer_unmap_borrowed(rx_borrow_id);
+}
+
+/* Install (or, with `on` 0, remove) a lingering pcb's callbacks. Removed
+ * before the pcb is closed or aborted, so nothing lwIP does with it later
+ * reaches the slot. */
+static void net_stack_linger_callbacks(net_socket_t* socket, int on) {
+    struct altcp_pcb* pcb = (struct altcp_pcb*)socket->pcb;
+    altcp_arg(pcb, on ? socket : NULL);
+    altcp_recv(pcb, on ? net_stack_tcp_recv : NULL);
+    altcp_sent(pcb, on ? net_stack_tcp_sent : NULL);
+    altcp_err(pcb, on ? net_stack_tcp_err : NULL);
+    altcp_poll(pcb, on ? net_stack_tcp_linger_poll : NULL, NET_STACK_LINGER_POLL_PERIODS);
+}
+
+/* Abort a lingering connection (the peer gets a reset) and end the linger.
+ * Returns ERR_ABRT, what an lwIP callback that aborted its pcb returns. */
+static err_t net_stack_linger_abort(net_socket_t* socket) {
+    struct altcp_pcb* pcb = (struct altcp_pcb*)socket->pcb;
+    net_stack_linger_callbacks(socket, 0);
+    altcp_abort(pcb);
+    socket->pcb = NULL;
+    net_stack_linger_end(socket);
+    return ERR_ABRT;
+}
+
+/* One step of a linger: drain the TX ring into the pcb; once it is drained,
+ * close the pcb and end the linger. Returns ERR_ABRT when the step aborted the
+ * connection (an lwIP callback returns it), ERR_OK otherwise -- the linger
+ * goes on, or the close is lwIP's now. */
+static err_t net_stack_linger_step(net_socket_t* socket) {
+    net_stack_drain_tcp_tx(socket);
+    switch (net_socket_tx_drain_state(socket)) {
+    case NET_SOCKET_TX_PENDING:
+        return ERR_OK;
+    case NET_SOCKET_TX_LOST:
+        return net_stack_linger_abort(socket);
+    case NET_SOCKET_TX_DRAINED:
+        break;
+    }
+    struct altcp_pcb* pcb = (struct altcp_pcb*)socket->pcb;
+    net_stack_linger_callbacks(socket, 0);
+    if (altcp_close(pcb) != ERR_OK) {
+        /* The pcb is still ours: the next poll tries again. */
+        net_stack_linger_callbacks(socket, 1);
+        return ERR_OK;
+    }
+    socket->pcb = NULL;
+    net_stack_linger_end(socket);
+    return ERR_OK;
+}
+
+/* lwIP's poll of a lingering pcb: abort at the deadline, otherwise step. */
+static err_t net_stack_tcp_linger_poll(void* arg, struct altcp_pcb* pcb) {
+    net_socket_t* socket = (net_socket_t*)arg;
+    (void)pcb;
+    if (socket == NULL || socket->state != NET_SOCKET_LINGER) {
+        return ERR_OK;
+    }
+    if ((uint32_t)(sys_now() - socket->linger_since_ms) >= NET_STACK_LINGER_MS) {
+        return net_stack_linger_abort(socket);
+    }
+    return net_stack_linger_step(socket);
+}
+
+/* An lwIP receive event on a lingering pcb. The peer's FIN (p NULL) is taken:
+ * the linger still sends what the ring holds. Data is aborted on: the client
+ * that would read it has closed (RFC 1122 4.2.2.13). */
+static err_t net_stack_linger_recv(net_socket_t* socket, struct pbuf* p) {
+    if (p == NULL) {
+        return ERR_OK;
+    }
+    /* lwIP leaves a pbuf answered with ERR_ABRT to the callback. */
+    pbuf_free(p);
+    return net_stack_linger_abort(socket);
+}
+
+/* NET_IPC_CLOSE of `socket` by `owner`: start its linger when it is a connected
+ * stream socket with a pcb whose inbound data has all been taken, and run its
+ * first step. Returns 1 when the socket lingers or the step already closed it
+ * -- either way the close is answered -- and 0 when the caller closes it at
+ * once. A socket lwIP holds a refused segment for is closed at once: lwIP then
+ * resets the connection (tcp_close_shutdown; RFC 1122 4.2.2.13). */
+static int net_stack_linger_begin(net_socket_t* socket, uint32_t owner) {
+    if (socket->type != NET_SOCKET_STREAM || socket->state != NET_SOCKET_CONNECTED ||
+        socket->pcb == NULL || socket->rx_refused) {
+        return 0;
+    }
+    if (net_socket_linger(&g_socket_pool,
+                          owner,
+                          (uint32_t)(socket - g_socket_pool.sockets),
+                          (uint32_t)sys_now()) != WASMOS_ERR_NONE) {
+        return 0;
+    }
+    net_stack_linger_callbacks(socket, 1);
+    (void)net_stack_linger_step(socket);
+    return 1;
+}
+
 /* SYN handshake completed: the socket is now writable. Answer the deferred
  * connect and flush anything the client queued while connecting. */
 static err_t net_stack_tcp_connected(void* arg, struct altcp_pcb* pcb, err_t err) {
@@ -684,6 +832,9 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
         }
         return err;
     }
+    if (socket->state == NET_SOCKET_LINGER) {
+        return net_stack_linger_recv(socket, p);
+    }
     if (p == NULL) {
         /* Peer half-closed: surface EOF to the client and notify it. */
         wasmos_ringbuf_set_flags(&socket->rx_ring, WASMOS_RINGBUF_FLAG_PEER_CLOSED);
@@ -693,6 +844,7 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
     int32_t room = net_socket_rx_room(socket, p->tot_len);
     if (room == WASMOS_ERR_NET_QUEUE_FULL) {
         /* Backpressure: keep the data in lwIP and let it retry. */
+        socket->rx_refused = 1u;
         return ERR_MEM;
     }
     uint32_t wrote = 0u;
@@ -710,6 +862,7 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
     }
     altcp_recved(pcb, p->tot_len);
     pbuf_free(p);
+    socket->rx_refused = 0u;
     net_stack_notify_rx(socket);
     return ERR_OK;
 }
@@ -719,12 +872,16 @@ static err_t net_stack_tcp_sent(void* arg, struct altcp_pcb* pcb, u16_t len) {
     net_socket_t* socket = (net_socket_t*)arg;
     (void)pcb;
     (void)len;
+    if (socket != NULL && socket->state == NET_SOCKET_LINGER) {
+        return net_stack_linger_step(socket);
+    }
     net_stack_drain_tcp_tx(socket);
     return ERR_OK;
 }
 
 /* Fatal error: lwIP has already freed the pcb. Drops the socket's reference,
- * marks the rings reset, answers any deferred connect, and wakes the client. */
+ * marks the rings reset, answers any deferred connect, and wakes the client.
+ * A lingering socket has no client left to tell: its linger ends here. */
 static void net_stack_tcp_err(void* arg, err_t err) {
     net_socket_t* socket = (net_socket_t*)arg;
     (void)err;
@@ -732,6 +889,10 @@ static void net_stack_tcp_err(void* arg, err_t err) {
         return;
     }
     socket->pcb = NULL;
+    if (socket->state == NET_SOCKET_LINGER) {
+        net_stack_linger_end(socket);
+        return;
+    }
     wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_RESET);
     wasmos_ringbuf_set_flags(&socket->rx_ring,
                              WASMOS_RINGBUF_FLAG_RESET | WASMOS_RINGBUF_FLAG_PEER_CLOSED);
@@ -2112,7 +2273,10 @@ static void net_stack_take_tx_doorbell(void) {
     }
     for (uint32_t i = 0u; i < NET_SOCKET_MAX; ++i) {
         net_socket_t* socket = &g_socket_pool.sockets[i];
-        if (socket->state != NET_SOCKET_FREE && !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
+        if (socket->state == NET_SOCKET_LINGER) {
+            (void)net_stack_linger_step(socket);
+        } else if (socket->state != NET_SOCKET_FREE &&
+                   !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
             net_stack_drain_socket_tx(socket);
         }
     }
@@ -2764,17 +2928,25 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
             net_stack_reply_error(request, WASMOS_ERR_NET_DENIED);
             break;
         }
+        /* The client's last write and its doorbell ring may still be pending:
+         * the loop takes the TX doorbell only after this queue is served, so
+         * the ring is drained here. A connected stream socket lingers until
+         * its whole ring is in lwIP and the FIN queued behind it
+         * (net_stack_linger_begin); the close is answered at once either
+         * way. */
+        if (net_stack_linger_begin(&g_socket_pool.sockets[request->arg0], request->source)) {
+            net_stack_send_reply(request, NET_IPC_RESP, WASMOS_ERR_NONE, 0u, 0u, 0u);
+            break;
+        }
+        /* Every other socket closes at once. A record ring (UDP, packet) is
+         * drained in one pass: its drain is bounded by no send buffer.
+         * TODO(#1125): records beyond the driver's free TX slots are dropped
+         * by that pass rather than sent once a slot frees. A stream
+         * socket still connecting has sent nothing, a listener has no data
+         * ring in use, and one lwIP holds a refused segment for is reset by
+         * the close (tcp_close_shutdown), which drops what was drained. */
         uint32_t tx_borrow_id = g_socket_pool.sockets[request->arg0].tx_borrow_id;
         uint32_t rx_borrow_id = g_socket_pool.sockets[request->arg0].rx_borrow_id;
-        /* The client's last write and its doorbell ring may still be pending:
-         * the loop takes the TX doorbell only after this queue is served. The
-         * ring is drained into the transport here, before the borrow goes. For
-         * TCP, a graceful lwIP close queues the FIN behind the segments
-         * written; a connection holding inbound data the client has not taken
-         * is reset instead, dropping them (lwIP tcp_close_shutdown). */
-        /* TODO(#1107): a TCP drain stops at lwIP's free send buffer, so TX
-         * bytes beyond it are lost when the pcb and the borrow go, and a close
-         * that lwIP resets loses what was drained. */
         net_stack_drain_socket_tx(&g_socket_pool.sockets[request->arg0]);
         net_stack_pcb_close(&g_socket_pool.sockets[request->arg0]);
         status = net_socket_close(&g_socket_pool, request->source, request->arg0);

@@ -567,21 +567,17 @@ func (loop *EventLoop) Init(receiverEndpoint, requestIDBase int32) {
 // handled. A message carrying an in-flight request id from the endpoint that
 // request went to resolves that intent, otherwise a type handler runs,
 // otherwise the default handler; anything unclaimed is dropped. With nothing
-// queued the first iteration parks on the select set instead of spinning.
+// queued the first iteration parks on the select set instead of spinning. A
+// nil loop is WASMOS_ERR_LIBSYS_BAD_ARGS.
 func (loop *EventLoop) Poll(budget int32) int32 {
-	if loop == nil {
-		return 0
-	}
 	return wasmEventLoopPoll(loop, budget)
 }
 
 // Drain dispatches up to budget messages that are already queued (0 means 1)
 // and returns how many were handled; it never parks. For a caller that owns its
-// own outer wait and only needs this loop's queue handled after waking.
+// own outer wait and only needs this loop's queue handled after waking. A nil
+// loop is WASMOS_ERR_LIBSYS_BAD_ARGS.
 func (loop *EventLoop) Drain(budget int32) int32 {
-	if loop == nil {
-		return 0
-	}
 	return wasmEventLoopDrain(loop, budget)
 }
 
@@ -589,13 +585,9 @@ func (loop *EventLoop) Drain(budget int32) int32 {
 // loop's select set, Poll parks until any of the loop's endpoints has a
 // message, and a handler tells them apart by the message's destination. At
 // most seven besides the receiver (a select set watches eight). Returns 0, or
-// WASMOS_INVAL, WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add
-// failure; a nil loop is WASMOS_INVAL (-1, the transport value: this package
-// cannot name the generated constants yet, #577).
+// WASMOS_INVAL (a nil loop included), WASMOS_FULL, WASMOS_NOENT (no select
+// set) or the select_add failure.
 func (loop *EventLoop) AddEndpoint(endpoint int32) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddEndpoint(loop, endpoint)
 }
 
@@ -603,12 +595,9 @@ func (loop *EventLoop) AddEndpoint(endpoint int32) int32 {
 // endpoint this process owns: it joins the select set, and every Poll and Drain
 // takes it and calls onRing (a wasm table address) with user when it was
 // raised, whether or not a message was delivered too. At most two per loop.
-// Returns 0, or WASMOS_INVAL, WASMOS_FULL, WASMOS_NOENT (no select set) or the
-// select_add failure; a nil loop is WASMOS_INVAL (-1, #577).
+// Returns 0, or WASMOS_INVAL (a nil loop included), WASMOS_FULL, WASMOS_NOENT
+// (no select set) or the select_add failure.
 func (loop *EventLoop) AddDoorbell(endpoint int32, onRing Callback, user unsafe.Pointer) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddDoorbell(loop, endpoint, onRing, user)
 }
 

@@ -1444,7 +1444,7 @@ static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
 }
 
 /* Deliver up to `budget` messages (0 is treated as 1) and return how many were
- * dispatched; 0 for a NULL loop. Each is delivered by
+ * dispatched, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop. Each is delivered by
  * wasmos_sys_event_loop_dispatch(). When the loop owns a select-set, the first
  * message comes from a PARK on that set (wasmos_sys_event_loop_park), bounded by
  * wasmos_sys_event_loop_park_timeout and returning at once when one of the
@@ -1463,7 +1463,7 @@ static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
 static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget) {
     int32_t handled = 0;
     if (!loop) {
-        return 0;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     if (budget == 0) {
         budget = 1;
@@ -1503,14 +1503,15 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
 }
 
 /* Deliver up to `budget` messages that are already queued (0 is treated as 1)
- * and return how many were dispatched; never parks and runs no pre-park hook.
+ * and return how many were dispatched, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL
+ * loop; never parks and runs no pre-park hook.
  * Like poll() it first runs every expired timer and takes every doorbell. For
  * a caller that owns its own outer wait -- a select-set over several endpoints,
  * a periodic tick -- and only needs this loop's work handled after waking. */
 static inline int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
     int32_t handled = 0;
     if (!loop) {
-        return 0;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     if (budget == 0) {
         budget = 1;

@@ -827,9 +827,14 @@ static void test_handler_registration_replaces_and_bounds(void) {
           "a NULL loop is refused");
 }
 
-static void test_a_null_loop_poll_is_safe(void) {
+/* A NULL loop is refused by poll and drain with WASMOS_ERR_LIBSYS_BAD_ARGS, as
+ * the native loop's poll refuses it. */
+static void test_a_null_loop_poll_is_refused(void) {
     reset();
-    CHECK(wasmos_sys_event_loop_poll(0, 4) == 0, "polling a NULL loop handles nothing");
+    CHECK(wasmos_sys_event_loop_poll(0, 4) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "polling a NULL loop is BAD_ARGS");
+    CHECK(wasmos_sys_event_loop_drain(0, 4) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "draining a NULL loop is BAD_ARGS");
     wasmos_sys_intent_cancel(0, 1);
     wasmos_sys_event_set_default(0, on_default, 0);
     CHECK(g_trace_count == 0, "and none of the NULL-tolerant calls dispatch anything");
@@ -1772,7 +1777,7 @@ int main(void) {
          test_a_caller_supplied_request_id_must_be_unique},
         {"L10 handler registration replaces and bounds",
          test_handler_registration_replaces_and_bounds},
-        {"L11 a NULL loop poll is safe", test_a_null_loop_poll_is_safe},
+        {"L11 a NULL loop poll is refused", test_a_null_loop_poll_is_refused},
         {"L12 no timeout parks untimed", test_a_loop_without_a_timeout_parks_untimed},
         {"L13 a timeout bounds the park", test_a_timeout_bounds_the_park},
         {"L14 an elapsed window runs on_timeout", test_an_elapsed_window_runs_the_timeout_handler},

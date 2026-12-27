@@ -8,6 +8,7 @@ CONFIG = "WASMOS_DRV_FS_FAT"
 
 
 def build(b):
+    common = b.root / "src/drivers/fs/common"
     wap = guest(
         b,
         "fs_fat",
@@ -20,6 +21,8 @@ def build(b):
             b.src("fat_alloc.c"),
             b.src("fat_dir.c"),
             b.src("fat_file.c"),
+            common / "fs_backend_trust.c",
         ],
+        flags=[f"-I{common}"],
     )
     install(b, "system/drivers/fs_fat.wap", wap)

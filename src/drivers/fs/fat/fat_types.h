@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 
+#include "wasmos/chan.h"
 #include "wasmos/fs_listing.h"
 
 /* FAT_SECTOR_SIZE is the assumed 512-byte sector; FAT_MAX_SECTOR_BYTES is what
@@ -681,10 +682,34 @@ typedef struct fat_op_ctx {
     int cont;    /* op-level coroutine resume point (fat_co.h) */
     int32_t err; /* WASMOS_ERR_FS_* to report on FAT_R_ERR */
 
-    /* Request identity (the forwarded FS_IPC_* message). */
+    /* Request identity: the FS_IPC_* message, or a channel request in the same
+     * words (fs_fat.c, fat_chan_accept). */
     int32_t type;
     int32_t arg0, arg1, arg2, arg3;
     int32_t source;
+    /* The channel request this op answers (docs/architecture/33-completion-
+     * ports.md, "The backend protocol"); 0 for a plain IPC request, which
+     * `source` and `request_id` answer. */
+    uint8_t on_chan;
+    wasmos_sys_chan_req_ref_t ref;
+    /* The path, and RENAME's destination in rename_path, were copied in at
+     * accept, NUL-terminated, with arg0 (and RENAME's arg1) their lengths; 0
+     * reads them from the client's buffer arg2. */
+    uint8_t paths_in;
+    /* Where a READ's or WRITE's bytes go and come from. NULL `put` writes a
+     * READ's bytes into buffer arg2 and NULL `get` reads a WRITE's from it, at
+     * data_base plus their offset in the request; a channel request's go to
+     * its result target and may come from its record. Each returns 0 or the
+     * packed reason. data_base is also where byte 0 of a direct read lands in
+     * buffer arg2: 0 for an IPC request, the result target's offset on a
+     * channel. */
+    int32_t (*put)(struct fat_op_ctx* op, const void* src, uint32_t n, uint32_t at);
+    int32_t (*get)(struct fat_op_ctx* op, void* dst, uint32_t n, uint32_t at);
+    uint32_t data_base;
+    /* Heap bytes the op owns, freed with it: a channel WRITE's inline data or
+     * a channel READDIR's inline listing. */
+    uint8_t* bytes;
+    uint32_t bytes_len;
     /* The sender's CONTEXT, which owns the files it opens. Keyed by context and
      * not by `source` because the file belongs to a process, not to the one
      * endpoint it arrived on: fs-manager closes a dead client's files from a

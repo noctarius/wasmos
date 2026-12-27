@@ -307,9 +307,10 @@ fat_r_t fat_ensure_open_file_capacity(fat_ensurecap_ctx_t* c, fat_block_t* blk,
 /* Shared path-read prologue used by the path-taking ops: validate arg1/len,
  * where arg1 may carry FS_PATH_NOFOLLOW (STAT) and nothing else -- FAT has no
  * link type, so a final component is never a link and the bit changes nothing,
- * read the client path into op->path, translate into op->fat_path.  Returns an
- * WASMOS_ERR_FS_* (<0) on failure, 0 on success.  Pure (no yields), so it is a plain
- * helper the op invokes on its first step. */
+ * read the client path into op->path (unless accept copied it in,
+ * op->paths_in), translate into op->fat_path.  Returns an WASMOS_ERR_FS_* (<0)
+ * on failure, 0 on success.  Pure (no yields), so it is a plain helper the op
+ * invokes on its first step. */
 static int fat_read_and_translate_path(fat_op_ctx_t* op, uint8_t* out_is_init) {
     uint32_t path_len = (uint32_t)op->arg0;
 
@@ -317,11 +318,13 @@ static int fat_read_and_translate_path(fat_op_ctx_t* op, uint8_t* out_is_init) {
         path_len >= sizeof(op->path)) {
         return WASMOS_ERR_FS_BAD_ARGS;
     }
-    if (path_len + 1u > (uint32_t)wasmos_xfer_buffer_size()) {
-        return WASMOS_ERR_FS_PATH_TOO_LONG;
-    }
-    if (wasmos_sys_buffer_read(op->arg2, op->path, (int32_t)path_len, 0) != 0) {
-        return WASMOS_ERR_FS_BUFFER;
+    if (!op->paths_in) {
+        if (path_len + 1u > (uint32_t)wasmos_xfer_buffer_size()) {
+            return WASMOS_ERR_FS_PATH_TOO_LONG;
+        }
+        if (wasmos_sys_buffer_read(op->arg2, op->path, (int32_t)path_len, 0) != 0) {
+            return WASMOS_ERR_FS_BUFFER;
+        }
     }
     op->path[path_len] = '\0';
     if (vfs_translate_path(op->path, op->fat_path, sizeof(op->fat_path), out_is_init) != 0 ||
@@ -353,11 +356,13 @@ fat_r_t fat_op_open(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
         ((op->arg1 & (FAT_OPEN_APPEND | FAT_OPEN_TRUNC)) != 0 && access_mode != 1)) {
         FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BAD_ARGS);
     }
-    if (path_len + 1u > (uint32_t)wasmos_xfer_buffer_size()) {
-        FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_PATH_TOO_LONG);
-    }
-    if (wasmos_sys_buffer_read(op->arg2, op->path, (int32_t)path_len, 0) != 0) {
-        FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BUFFER);
+    if (!op->paths_in) {
+        if (path_len + 1u > (uint32_t)wasmos_xfer_buffer_size()) {
+            FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_PATH_TOO_LONG);
+        }
+        if (wasmos_sys_buffer_read(op->arg2, op->path, (int32_t)path_len, 0) != 0) {
+            FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BUFFER);
+        }
     }
     op->path[path_len] = '\0';
     if (vfs_translate_path(op->path, op->fat_path, sizeof(op->fat_path), &path_is_init) != 0 ||
@@ -462,15 +467,41 @@ fat_r_t fat_op_open(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
     FAT_CO_END(op);
 }
 
+/* Write `n` bytes of a READ's result at offset `at` of the result: through
+ * the op's `put`, or into buffer arg2 at data_base + at. Returns 0 or the
+ * packed reason. */
+static int32_t fat_op_put(fat_op_ctx_t* op, const void* src, uint32_t n, uint32_t at) {
+    if (op->put) {
+        return op->put(op, src, n, at);
+    }
+    return wasmos_xfer_buffer_write(op->arg2, src, (int32_t)n, (int32_t)(op->data_base + at)) == 0
+               ? 0
+               : WASMOS_ERR_FS_BUFFER;
+}
+
+/* Read `n` bytes of a WRITE's data from offset `at` of the data: through the
+ * op's `get`, or from buffer arg2 at data_base + at. Returns 0 or the packed
+ * reason. */
+static int32_t fat_op_get(fat_op_ctx_t* op, void* dst, uint32_t n, uint32_t at) {
+    if (op->get) {
+        return op->get(op, dst, n, at);
+    }
+    return wasmos_xfer_buffer_read(op->arg2, dst, (int32_t)n, (int32_t)(op->data_base + at)) == 0
+               ? 0
+               : WASMOS_ERR_FS_BUFFER;
+}
+
 /* Lazily reborrow the client's transfer buffer to the block server so it may
  * write there itself. Taken on first use rather than at op start, so a read made
  * entirely of partial sectors never creates a grant at all; dropped in
  * fat_op_free. Returns 1 when the direct path is usable.
  *
  * Failure is never an error — it just means this read stages through the block
- * buffer. op->arg3 is the borrow fs-manager reborrowed to this backend; a client
- * that talks to the backend directly has none to re-lend, which is the common
- * case during boot. */
+ * buffer. op->arg3 is the borrow this backend holds on buffer arg2: on IPC the
+ * one fs-manager reborrowed to it (a client that talks to the backend directly
+ * has none to re-lend, which is the common case during boot); on a channel the
+ * channel library's borrow of the result target's buffer, 0 for an inline
+ * result. */
 static int fat_read_direct_arm(fat_op_ctx_t* op, fat_block_t* blk) {
     int32_t borrow;
     if (op->zc_borrow > 0) {
@@ -520,6 +551,7 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
     fat_open_file_t* file = fat_open_file_for_fd(pool, op->owner, op->arg0);
     uint32_t max_buffer;
     uint32_t remaining;
+    int32_t rc;
 
     FAT_CO_BEGIN(op);
     max_buffer = (uint32_t)wasmos_xfer_buffer_size();
@@ -584,7 +616,7 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
                                op->io_run_sectors,
                                op->arg2,
                                op->zc_borrow,
-                               op->done);
+                               op->data_base + op->done);
             /* The server may have transferred fewer than asked; advance by what
              * it reported and let the loop issue the remainder. Zero means it
              * refused the destination -- the client's buffer -- or moved
@@ -600,11 +632,10 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
             op->io_chunk = op->io_run_sectors * mnt->bytes_per_sector;
         } else {
             FAT_CO_READ(op, blk, file->file_lba + file->current_sector);
-            if (wasmos_xfer_buffer_write(op->arg2,
-                                         fat_block_sector(blk) + op->io_sector_offset,
-                                         (int32_t)op->io_chunk,
-                                         (int32_t)op->done) != 0) {
-                FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BUFFER);
+            rc = fat_op_put(
+                op, fat_block_sector(blk) + op->io_sector_offset, op->io_chunk, op->done);
+            if (rc != 0) {
+                FAT_CO_FAIL(op, blk, rc);
             }
         }
         file->offset += op->io_chunk;
@@ -650,6 +681,7 @@ fat_r_t fat_op_write(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
     uint32_t max_buffer;
     uint32_t next_end;
     uint32_t i;
+    int32_t rc;
     uint8_t stage[FAT_MAX_SECTOR_BYTES];
 
     FAT_CO_BEGIN(op);
@@ -715,9 +747,9 @@ fat_r_t fat_op_write(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
         /* Stage the client chunk, then merge it into the sector buffer.  The
          * xfer read + copy happen within this step (no yield between), so the
          * stack buffer is safe. */
-        if (wasmos_xfer_buffer_read(op->arg2, stage, (int32_t)op->io_chunk, (int32_t)op->done) !=
-            0) {
-            FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BUFFER);
+        rc = fat_op_get(op, stage, op->io_chunk, op->done);
+        if (rc != 0) {
+            FAT_CO_FAIL(op, blk, rc);
         }
         for (i = 0; i < op->io_chunk; ++i) {
             fat_block_sector(blk)[op->io_sector_offset + i] = stage[i];
@@ -810,7 +842,8 @@ fat_r_t fat_op_unlink(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt
 /* RENAME carries BOTH paths in one client buffer: the source at offset 0 and
  * the destination immediately after its NUL, with arg0/arg1 their lengths.
  * One buffer keeps the request a single message; the destination's offset is
- * derived rather than sent, so the two cannot disagree. */
+ * derived rather than sent, so the two cannot disagree. A channel RENAME's
+ * paths were copied in at accept (op->paths_in). */
 fat_r_t fat_op_rename(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
                       fat_open_pool_t* pool) {
     uint32_t old_len;
@@ -826,13 +859,15 @@ fat_r_t fat_op_rename(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt
         new_len >= sizeof(op->rename_path)) {
         FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BAD_ARGS);
     }
-    if (old_len + new_len + 2u > (uint32_t)wasmos_xfer_buffer_size()) {
-        FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_PATH_TOO_LONG);
-    }
-    if (wasmos_sys_buffer_read(op->arg2, op->path, (int32_t)old_len, 0) != 0 ||
-        wasmos_sys_buffer_read(
-            op->arg2, op->rename_path, (int32_t)new_len, (int32_t)(old_len + 1u)) != 0) {
-        FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BUFFER);
+    if (!op->paths_in) {
+        if (old_len + new_len + 2u > (uint32_t)wasmos_xfer_buffer_size()) {
+            FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_PATH_TOO_LONG);
+        }
+        if (wasmos_sys_buffer_read(op->arg2, op->path, (int32_t)old_len, 0) != 0 ||
+            wasmos_sys_buffer_read(
+                op->arg2, op->rename_path, (int32_t)new_len, (int32_t)(old_len + 1u)) != 0) {
+            FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BUFFER);
+        }
     }
     op->path[old_len] = '\0';
     op->rename_path[new_len] = '\0';

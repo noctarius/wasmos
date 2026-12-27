@@ -16,6 +16,13 @@
  * request/reply: nothing arriving anywhere else can be handled while it lasts
  * (docs/architecture/09-process-and-ipc.md, "Synchronous request/response IPC").
  *
+ * Channels (docs/architecture/33-completion-ports.md) run on the simulated
+ * kernel of chan_sim.c: the driver's channel service is a party of it, its
+ * doorbell is a simulated notification the select set watches, and what the
+ * simulated kernel sends the driver's service endpoint (offers, hangups) is
+ * delivered to that endpoint here. fs-manager's side is a client party of
+ * the same kernel, driven by the real channel library.
+ *
  * The driver keeps file-scope state, so every case runs in a forked child.
  */
 #include <setjmp.h>
@@ -29,8 +36,11 @@
 #include "wasmos_driver_abi.h"
 #include "wasmos_status.h"
 
+#include "chan_sim.h"
+#include "fs_backend_trust.h"
 #include "fat_block.h"
 #include "fat_types.h"
+#include "wasmos_constants.h"
 
 /* The FAT headers bring wasmos/api.h (through wasmos/fs_listing.h), so the
  * stubs below are checked against the real host-call declarations. */
@@ -143,6 +153,8 @@ static int32_t g_follow_endpoint = -1;
 static int g_registered;
 static svc_register_desc_t g_registration;
 static int g_ready_notified;
+static int g_name_subscriptions;
+static int g_name_lookups;
 
 /* Waits on one endpoint for an answer owed to it, by the request awaited. */
 static int32_t g_sync_waits[SYNC_WAIT_MAX];
@@ -282,6 +294,27 @@ static void pm_serve(const wasmos_ipc_message_t* req) {
         answer(req, SVC_IPC_REGISTER_RESP, 0, 0);
         break;
     }
+    case SVC_IPC_SUBSCRIBE_NAME_REQ: {
+        /* The trust rule's `fs.vfs` subscription; its events go to the
+         * descriptor's notify endpoint. */
+        buffer_t* b = buffer_of(req->arg0);
+        if (b) {
+            svc_name_subscribe_desc_t desc;
+            memcpy(&desc, b->bytes, sizeof(desc));
+            endpoint_t* notify = ep_of((int32_t)desc.notify_endpoint);
+            if (notify) {
+                notify->known = 1;
+            }
+        }
+        g_name_subscriptions++;
+        answer(req, SVC_IPC_SUBSCRIBE_NAME_RESP, 0, 0);
+        break;
+    }
+    case SVC_IPC_LOOKUP_REQ:
+        /* `fs.vfs` is fs-manager's endpoint, whose owner is its context. */
+        g_name_lookups++;
+        answer(req, SVC_IPC_LOOKUP_RESP, FSMGR_EP, 0);
+        break;
     case PROC_IPC_NOTIFY_READY:
         /* Its acknowledgement goes to an endpoint the driver never reads. */
         g_ready_notified = 1;
@@ -428,12 +461,223 @@ static void fsmgr_pulls_info(void) {
             0);
 }
 
-/* The driver waits and nothing is queued for it: run the peers, then the
- * script. Returns 0 once the script has nothing left. */
+/* --- the channel world ------------------------------------------------------- */
+
+/* The driver's context in the simulated kernel, and that kernel's name for the
+ * driver's service endpoint: what it sends there (offers, hangups) is
+ * delivered to the endpoint itself. */
+#define FAT_CTX 50u
+static kparty_t g_fat_party;
+static uint32_t g_fat_sim_ep;
+static int g_chan_service;
+
+/* A client of the simulated kernel with one channel to the driver. */
+typedef struct {
+    kparty_t kp;
+    uint32_t ep;
+    wasmos_sys_chan_client_t cl;
+    wasmos_sys_chan_t ch;
+    int live;
+    int open_calls;
+    int32_t open_status;
+} client_t;
+
+/* fs-manager, in context FSMGR_EP, the `fs.vfs` holder's (the process
+ * manager's lookup names FSMGR_EP, and an endpoint's owner here is the
+ * endpoint); and a stranger in a context of its own. */
+#define STRANGER_CTX 9u
+static client_t g_fsmgr;
+static client_t g_stranger;
+
+/* Callbacks the clients ran: opens' ends and requests' completions. */
+static int g_chan_events;
+
+#define RECS 16
+typedef struct {
+    int calls;
+    int32_t status;
+    uint32_t reply[4];
+} rec_t;
+static rec_t g_recs[RECS];
+
+int32_t wasmos_sys_chan_service_init(wasmos_sys_chan_service_t* svc,
+                                     const wasmos_sys_chan_limits_t* limits,
+                                     const wasmos_sys_chan_service_ops_t* ops, void* user) {
+    g_fat_party.s = &g_sim;
+    g_fat_party.ctx = FAT_CTX;
+    g_fat_sim_ep = sim_ep_create(&g_sim, FAT_CTX, 0);
+    g_chan_service = 1;
+    return wasmos_sys_chan_service_init_ops(svc, &g_kops, &g_fat_party, limits, ops, user);
+}
+
+/* The libsys service watch: the driver resolves `fs.vfs` by hand, on its
+ * control endpoint, so the watch is never started. */
+int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_svc_watch_t* watch,
+                                   const char* name, int32_t timeout_ms,
+                                   wasmos_sys_svc_bind_fn on_bind, wasmos_sys_svc_fail_fn on_fail,
+                                   void* user) {
+    (void)set, (void)watch, (void)name, (void)timeout_ms, (void)on_bind, (void)on_fail, (void)user;
+    expect(0, "the service watch is not used");
+    return WASMOS_ERR_PROC_PM_SVC_WATCH_SEND;
+}
+
+int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
+                                      wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
+    (void)set, (void)loop, (void)proc_endpoint;
+    return 0;
+}
+
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
+}
+
+/* Everything that moves in the simulated kernel: raises, queued messages, and
+ * the client's callbacks. A turn that changes none of it did nothing. */
+static uint64_t chan_mark(void) {
+    uint64_t mark = (uint64_t)g_chan_events;
+    for (int i = 0; i < g_sim.neps; ++i) {
+        mark += (uint64_t)g_sim.eps[i].notifies * 3u + (uint64_t)g_sim.eps[i].n * 7u +
+                (uint64_t)g_sim.eps[i].count;
+    }
+    return mark;
+}
+
+/* One turn of the channel world: deliver what the simulated kernel sent the
+ * driver's service endpoint, then let fs-manager's client run. Returns 1 when
+ * anything moved. */
+static int chan_turn(void) {
+    wasmos_sys_chan_msg_t m;
+    int moved = 0;
+    uint64_t before;
+    if (!g_chan_service) {
+        return 0;
+    }
+    before = chan_mark();
+    while (sim_take_msg(&g_sim, g_fat_sim_ep, &m)) {
+        deliver(DRIVER_EP_BASE,
+                (int32_t)m.type,
+                0,
+                (int32_t)m.source,
+                (int32_t)m.arg0,
+                (int32_t)m.arg1,
+                (int32_t)m.arg2,
+                (int32_t)m.arg3);
+        moved = 1;
+    }
+    client_t* clients[2] = {&g_fsmgr, &g_stranger};
+    for (int i = 0; i < 2; ++i) {
+        if (!clients[i]->live) {
+            continue;
+        }
+        while (sim_take_msg(&g_sim, clients[i]->ep, &m)) {
+            (void)wasmos_sys_chan_client_on_message(&clients[i]->cl, &m);
+        }
+        wasmos_sys_chan_client_poll(&clients[i]->cl);
+    }
+    return moved || chan_mark() != before;
+}
+
+static int select_doorbell(int32_t id) {
+    sep_t* e = sim_ep(&g_sim, (uint32_t)id);
+    return e && e->notif;
+}
+
+static void open_done(void* user, int32_t status) {
+    client_t* c = (client_t*)user;
+    c->open_calls++;
+    c->open_status = status;
+    g_chan_events++;
+}
+
+static void rec_done(void* user, wasmos_sys_chan_op_t* op) {
+    rec_t* r = (rec_t*)user;
+    r->calls++;
+    r->status = op->status;
+    memcpy(r->reply, op->reply, sizeof(r->reply));
+    g_chan_events++;
+}
+
+/* Client `c`, in context `ctx`, offers the driver a channel. */
+static void client_opens(client_t* c, uint32_t ctx) {
+    if (!c->live) {
+        c->kp.s = &g_sim;
+        c->kp.ctx = ctx;
+        c->ep = sim_ep_create(&g_sim, ctx, 0);
+        expect(wasmos_sys_chan_client_init_ops(&c->cl, &g_kops, &c->kp, c->ep) == 0,
+               "the client starts");
+        c->live = 1;
+    }
+    expect(wasmos_sys_chan_open_cb(
+               &c->cl, &c->ch, g_fat_sim_ep, CHAN_PROTOCOL_FS, 0, 0, open_done, c) == 0,
+           "a channel is offered");
+}
+
+static void fsmgr_opens(void) {
+    client_opens(&g_fsmgr, FSMGR_EP);
+}
+
+/* Client `c` submits `opcode` with no payload; record `i` gets the
+ * completion. */
+static void client_asks(client_t* c, int i, uint32_t opcode) {
+    expect(wasmos_sys_chan_submit_cb(&c->ch, 0, opcode, 0, 0, 128, 0, 0, rec_done, &g_recs[i]) == 0,
+           "a request is submitted");
+    wasmos_sys_chan_flush(&c->ch);
+}
+
+/* Client `c` submits a STAT of `path` on its channel; record `i` gets the
+ * completion. */
+static void client_stat(client_t* c, int i, const char* path) {
+    uint8_t payload[64];
+    wasmos_fs_path_req_t h;
+    const uint32_t len = (uint32_t)strlen(path);
+    memset(&h, 0, sizeof(h));
+    h.path_len = len;
+    memcpy(payload, &h, sizeof(h));
+    memcpy(payload + sizeof(h), path, len);
+    expect(wasmos_sys_chan_submit_cb(&c->ch,
+                                     0,
+                                     FS_IPC_STAT_REQ,
+                                     payload,
+                                     (uint32_t)sizeof(h) + len,
+                                     64,
+                                     0,
+                                     0,
+                                     rec_done,
+                                     &g_recs[i]) == 0,
+           "a STAT is submitted");
+}
+
+static void fsmgr_stat(int i, const char* path) {
+    client_stat(&g_fsmgr, i, path);
+}
+
+/* Completions that ran, and those that ran with `status`, among the first n. */
+static int recs_done(int n) {
+    int done = 0;
+    for (int i = 0; i < n; ++i) {
+        done += g_recs[i].calls;
+    }
+    return done;
+}
+
+static int recs_with(int n, int32_t status) {
+    int with = 0;
+    for (int i = 0; i < n; ++i) {
+        with += g_recs[i].calls > 0 && g_recs[i].status == status;
+    }
+    return with;
+}
+
+/* The driver waits and nothing is queued for it: run the peers and the
+ * channel world, then the script. Returns 0 once the script has nothing
+ * left. */
 static int world_turns(void) {
     const int before = g_work_count;
     peers_run();
     if (g_work_count != before) {
+        return 1;
+    }
+    if (chan_turn()) {
         return 1;
     }
     if (g_script && g_script(g_step)) {
@@ -527,7 +771,8 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
      * or a notification. */
     if (type == SVC_IPC_SUBSCRIBE_CLASS_REQ || type == SVC_IPC_LOOKUP_CLASS_REQ ||
         type == SVC_IPC_REGISTER_DESC_REQ || type == BLOCK_IPC_IDENTIFY_REQ ||
-        type == BLOCK_IPC_READ_REQ) {
+        type == BLOCK_IPC_READ_REQ || type == SVC_IPC_SUBSCRIBE_NAME_REQ ||
+        type == SVC_IPC_LOOKUP_REQ) {
         if (from) {
             from->owed++;
             from->owed_type = type;
@@ -587,16 +832,20 @@ int32_t wasmos_ipc_select_create(void) {
 }
 
 int32_t wasmos_ipc_select_add(int32_t sel, int32_t endpoint) {
-    if (sel != SELECT_ID || !ep_of(endpoint) || g_select_count >= DRIVER_EP_MAX) {
+    if (sel != SELECT_ID || (!ep_of(endpoint) && !select_doorbell(endpoint)) ||
+        g_select_count >= DRIVER_EP_MAX) {
         return WASMOS_INVAL;
     }
     g_select_eps[g_select_count++] = endpoint;
     return 0;
 }
 
+/* A ready member: an endpoint with a message queued, or the channel
+ * doorbell raised since its last take. */
 static int32_t select_ready(void) {
     for (int i = 0; i < g_select_count; ++i) {
-        if (ep_of(g_select_eps[i])->count > 0) {
+        endpoint_t* ep = ep_of(g_select_eps[i]);
+        if (ep ? ep->count > 0 : sim_ep(&g_sim, (uint32_t)g_select_eps[i])->count > 0u) {
             return g_select_eps[i];
         }
     }
@@ -1090,6 +1339,219 @@ static void test_an_unpublished_volume_is_mounted_unclaimed(void) {
     expect_brought_up();
 }
 
+/* --- channels ---------------------------------------------------------------- */
+
+/* Sends whose destination is `dest`. */
+static int sent_to(int32_t dest) {
+    int n = 0;
+    for (int i = 0; i < g_sent_count; ++i) {
+        n += (int32_t)g_sent[i].destination == dest;
+    }
+    return n;
+}
+
+#define MANY 10 /* more requests than FAT_MAX_INFLIGHT op contexts */
+static int g_done_while_held;
+
+static int script_many_on_one_channel(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2:
+        /* The first STAT's directory read is held at the disk, so every
+         * other request waits behind it. */
+        g_hold_reads = 1;
+        for (int i = 0; i < MANY; ++i) {
+            char path[8] = {'/', 'f', (char)('0' + i), 0};
+            fsmgr_stat(i, path);
+        }
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 3:
+        g_done_while_held = recs_done(MANY);
+        g_hold_reads = 0;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* More requests on one channel than FAT has op contexts: the records past the
+ * pool stay in the submission queue while the first is held at the disk, and
+ * are taken as contexts free. None is answered with a capacity FS_BUSY (doc
+ * 33, "How each backend serves"). */
+static void test_more_requests_than_op_contexts_all_complete_on_a_channel(void) {
+    fixture();
+    expect(run_driver(script_many_on_one_channel) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_fsmgr.open_calls == 1 && g_fsmgr.open_status == 0, "the channel opens");
+    expect(g_done_while_held == 0, "nothing completes while the first request is held");
+    expect(recs_done(MANY) == MANY, "every request completes once the disk answers");
+    expect(recs_with(MANY, WASMOS_ERR_FS_BUSY) == 0, "...none of them FS_BUSY");
+    expect(recs_with(MANY, WASMOS_ERR_FS_NOT_FOUND) == MANY,
+           "...each as a STAT of a name the empty root does not hold");
+}
+
+static int script_hangups_then_requests(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2:
+        g_hold_reads = 1;
+        fsmgr_stat(0, "/a");
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 3:
+        /* Hangups from the kernel, for an endpoint and a context the driver
+         * never served, while its only op waits at the disk. */
+        for (int i = 0; i < 8; ++i) {
+            deliver(DRIVER_EP_BASE, WASMOS_IPC_HANGUP, 0, 0, 90 + i, 0, 0, 0);
+        }
+        return 1;
+    case 4:
+        for (int i = 1; i < 8; ++i) {
+            char path[4] = {'/', (char)('a' + i), 0, 0};
+            fsmgr_stat(i, path);
+        }
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 5:
+        g_done_while_held = recs_done(8);
+        g_hold_reads = 0;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* A hangup on the service endpoint is the kernel's notice, never a request:
+ * it takes no op context and is never answered, so the seven requests that
+ * follow it fill the pool behind the held one. */
+static void test_a_hangup_takes_no_op_context_and_is_not_answered(void) {
+    fixture();
+    expect(run_driver(script_hangups_then_requests) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    expect(sent_to(0) == 0, "no hangup is answered");
+    expect(g_done_while_held == 0, "nothing completes while the first request is held");
+    expect(recs_done(8) == 8 && recs_with(8, WASMOS_ERR_FS_NOT_FOUND) == 8,
+           "the eight requests complete");
+}
+
+static int script_early_channel(int step) {
+    switch (step) {
+    case 0:
+        fsmgr_opens();
+        return 1;
+    case 1:
+        client_asks(&g_fsmgr, 0, FSMGR_IPC_BACKEND_INFO_REQ);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* An offer that reaches the driver before its volume is advertised is served
+ * there and then: the kernel sends it once. A BACKEND_INFO on that channel is
+ * refused as on IPC, since there is no identified volume to describe. */
+static void test_an_offer_before_the_volume_is_advertised_is_served(void) {
+    fixture();
+    g_hold_identify = 1;
+    expect(run_driver(script_early_channel) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect(g_fsmgr.open_calls == 1 && g_fsmgr.open_status == 0, "the channel opens");
+    expect(g_recs[0].calls == 1 && g_recs[0].status == WASMOS_ERR_FS_NOT_READY,
+           "BACKEND_INFO completes FS_NOT_READY");
+    expect(!g_registered && !g_ready_notified, "and nothing is advertised");
+}
+
+static int script_stranger(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        client_opens(&g_stranger, STRANGER_CTX);
+        return 1;
+    case 2:
+        client_stat(&g_stranger, 0, "/f0");
+        wasmos_sys_chan_flush(&g_stranger.ch);
+        return 1;
+    case 3: {
+        uint32_t reason = WASMOS_SHUTDOWN_REASON_UNMOUNT;
+        expect(wasmos_sys_chan_submit_cb(&g_stranger.ch,
+                                         0,
+                                         WASMOS_IPC_SHUTDOWN_REQ,
+                                         &reason,
+                                         sizeof(reason),
+                                         0,
+                                         0,
+                                         0,
+                                         rec_done,
+                                         &g_recs[1]) == 0,
+               "an UNMOUNT is submitted");
+        wasmos_sys_chan_flush(&g_stranger.ch);
+        return 1;
+    }
+    case 4:
+        client_asks(&g_stranger, 2, FSMGR_IPC_BACKEND_INFO_REQ);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Part of #690: a backend serves FS requests only to fs-manager. A channel
+ * from another context opens from the shared pool and its BACKEND_INFO is
+ * answered, naming nobody; a STAT and an UNMOUNT on it complete
+ * FS_NOT_AUTHORIZED, and nothing reaches the disk for them. */
+static void test_a_stranger_is_served_only_backend_info(void) {
+    int reads;
+    fixture();
+    expect(run_driver(script_stranger) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    reads = sent_count_of(BLOCK_IPC_READ_REQ);
+    expect(g_stranger.open_calls == 1 && g_stranger.open_status == 0, "the stranger's opens");
+    expect(g_recs[0].calls == 1 && g_recs[0].status == WASMOS_ERR_FS_NOT_AUTHORIZED,
+           "its STAT is FS_NOT_AUTHORIZED");
+    expect(g_recs[1].calls == 1 && g_recs[1].status == WASMOS_ERR_FS_NOT_AUTHORIZED,
+           "its UNMOUNT is FS_NOT_AUTHORIZED");
+    expect(g_recs[2].calls == 1 && g_recs[2].status == 0 &&
+               g_recs[2].reply[1] == (uint32_t)FS_TYPE_FAT,
+           "its BACKEND_INFO is answered");
+    expect(reads == 1, "only the boot sector was read");
+    expect(sent_count_of(VOLUME_IPC_CLAIM_REQ) == 1, "and the volume claim is not released");
+}
+
+/* The `fs.vfs` resolution goes out before the class registration, so the
+ * holder is being resolved by the time fs-manager can know this backend; and
+ * ready waits for the holder's BACKEND_INFO. */
+static void test_fs_vfs_is_resolved_before_the_registration(void) {
+    fixture();
+    expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect(g_name_subscriptions == 1 && g_name_lookups == 1, "fs.vfs is subscribed and looked up");
+    expect(sent_index(SVC_IPC_SUBSCRIBE_NAME_REQ, 0) < sent_index(SVC_IPC_REGISTER_DESC_REQ, 0),
+           "...before the registration");
+    expect(sent_index(FSMGR_IPC_BACKEND_INFO_RESP, 0) < sent_index(PROC_IPC_NOTIFY_READY, 0),
+           "ready follows the holder's BACKEND_INFO");
+}
+
 /* --- runner ---------------------------------------------------------------- */
 
 typedef void (*case_fn)(void);
@@ -1138,6 +1600,11 @@ int main(void) {
     RUN_CASE(test_a_volume_that_does_not_mount_is_not_advertised);
     RUN_CASE(test_the_volume_is_claimed_before_the_driver_is_ready);
     RUN_CASE(test_an_unpublished_volume_is_mounted_unclaimed);
+    RUN_CASE(test_more_requests_than_op_contexts_all_complete_on_a_channel);
+    RUN_CASE(test_a_hangup_takes_no_op_context_and_is_not_answered);
+    RUN_CASE(test_an_offer_before_the_volume_is_advertised_is_served);
+    RUN_CASE(test_fs_vfs_is_resolved_before_the_registration);
+    RUN_CASE(test_a_stranger_is_served_only_backend_info);
     printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);
     return failed == 0 ? 0 : 1;
 }

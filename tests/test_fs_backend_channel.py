@@ -14,7 +14,8 @@ examples/c/fsb_probe plays such a process. It finds a backend by its class
 instance, opens a channel with the libsys client library and runs one case,
 printing what it observed on one "[fsb] ..." line. For each of fs-init
 (instance FSMGR_BACKEND_INSTANCE(FSMGR_BACKEND_PSEUDO, 0) = 0x200), the root
-tmpfs (the FNV-1a 32 fingerprint of "/") and sysfs (that of "/sys"):
+tmpfs (the FNV-1a 32 fingerprint of "/"), sysfs (that of "/sys") and the FAT
+volume at /boot (that of "/boot"):
 - BACKEND_INFO answers the backend's kind, type and mount name;
 - every opcode from FS_IPC_OPEN_REQ up to BACKEND_INFO, and the UNMOUNT
   SHUTDOWN, completes FS_NOT_AUTHORIZED, and a BACKEND_INFO after them is
@@ -70,6 +71,11 @@ TMPFS_ROOT = f"{fnv1a32('/'):x}"
 SYSFS = f"{fnv1a32('/sys'):x}"
 # abi/constants.yaml: FS_TYPE_SYSFS.
 TYPE_SYSFS = 5
+# The FAT volume at /boot: wasmos_driver_abi.h FSMGR_BACKEND_BLOCK,
+# abi/constants.yaml FS_TYPE_FAT.
+FAT_BOOT = f"{fnv1a32('/boot'):x}"
+KIND_BLOCK = 1
+TYPE_FAT = 1
 # Requests the refuse case asks: FS_IPC_OPEN_REQ (0x400) up to
 # FSMGR_IPC_BACKEND_INFO_REQ (0x420), and the UNMOUNT SHUTDOWN.
 REFUSE_ASKED = 0x20 + 1
@@ -162,6 +168,15 @@ class FsBackendChannelTest(unittest.TestCase):
 
     def test_sysfs_admits_a_stranger_from_the_pool(self):
         self._pool(SYSFS)
+
+    def test_fat_answers_backend_info(self):
+        self._info(FAT_BOOT, KIND_BLOCK, TYPE_FAT, b"/boot")
+
+    def test_fat_refuses_every_fs_request_from_a_stranger(self):
+        self._refuses(FAT_BOOT)
+
+    def test_fat_admits_a_stranger_from_the_pool(self):
+        self._pool(FAT_BOOT)
 
 
 if __name__ == "__main__":

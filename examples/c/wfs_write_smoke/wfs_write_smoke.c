@@ -132,6 +132,41 @@ int main(int argc, char** argv) {
         return fail("wfs-write-smoke: extent verify failed");
     }
 
+    /* 2b. A 12 KiB write and read in one call each: larger than a channel
+     *     record, so fs-manager hands the driver the client's buffer as an
+     *     input target (docs/architecture/33-completion-ports.md), and the
+     *     read spans blocks. */
+    {
+        static unsigned char large[12288];
+        static unsigned char large_back[sizeof(large)];
+
+        for (i = 0; i < sizeof(large); ++i) {
+            large[i] = pattern(i + i / 4096u);
+        }
+        fd = open(at("large.bin"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) {
+            return fail("wfs-write-smoke: large open failed");
+        }
+        n = write(fd, large, sizeof(large));
+        (void)close(fd);
+        if (n != (long)sizeof(large)) {
+            return fail("wfs-write-smoke: large write short");
+        }
+        fd = open(at("large.bin"), O_RDONLY);
+        if (fd < 0) {
+            return fail("wfs-write-smoke: large reopen failed");
+        }
+        memset(large_back, 0, sizeof(large_back));
+        n = read(fd, large_back, sizeof(large_back));
+        (void)close(fd);
+        if (n != (long)sizeof(large) || memcmp(large_back, large, sizeof(large)) != 0) {
+            return fail("wfs-write-smoke: large verify failed");
+        }
+        if (unlink(at("large.bin")) != 0) {
+            return fail("wfs-write-smoke: large unlink failed");
+        }
+    }
+
     /* 3. A read-only fd must refuse a write. This is an fd-MODE violation, and it
      *    is the check that stops a client writing through a descriptor it only
      *    asked to read. */

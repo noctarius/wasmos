@@ -2833,7 +2833,9 @@ exported Go function. The Go records are opaque word arrays whose sizes
 `tests/unit/test_go_abi_sizes.c` checks against the C structs.
 
 `src/libc/assemblyscript/coroutine.ts` is a port of the C core rather than a
-binding, because `asc` has no external linking; the C runtime is its reference.
+binding; the C runtime is its reference. An AssemblyScript program that loads
+`libc.wlp` through dylink can call the C core itself
+([Dynamic Libraries → Consumers in Other Languages](41-dynamic-libraries.md)).
 A task is a subclass of `Task` with a `resume` method. `eventloop.ts` provides the
 event loop, `IpcFuture`, and `coroutineMain`, the pump for a driver written as one
 coroutine. `tools/as_coroutine_transform.mjs` lowers a function marked `@coroutine`
@@ -2998,13 +3000,41 @@ context switch performed in **our** glue at that boundary.
   context switch at that boundary, which works for one invocation (`warp_thread_yield` is
   a `process_yield()` in a host call; blocking IPC resumes the guest identically).
   Zero lines in `libs/warp`. Concurrent coroutines of one instance need
-  per-coroutine ring-3 stacks (there is one fixed 256 KiB stack, `WARP_R3_STACK_SIZE`, per address space):
-  ~100–200 LOC of glue in `ring3_trampolines.c` / `warp_driver.cpp`.
+  per-coroutine ring-3 stacks (there is one fixed 256 KiB stack, `WARP_R3_STACK_SIZE`, per address space),
+  glue in `ring3_trampolines.c` / `warp_driver.cpp`.
 
-Per-invocation register/PC state is already carried on the switched stack; the
-only per-instance state that must become per-coroutine is the WARP ring-3 stack. Linear memory and WASM globals stay shared — the
-same semantics as threads sharing memory, which is safe here because execution is
-cooperative and non-parallel.
+Per-invocation register/PC state is carried on the switched native stack. A
+WARP instance, however, holds more state for its one running call than that
+stack, and every piece of it is per-coroutine. A coroutine is one
+**activation** of the process's link set (one module, or a main module and
+its libraries, [Dynamic Libraries](41-dynamic-libraries.md)), and the
+coroutine switcher (`src/kernel/warp/activation.h`,
+`warp_activation_enter` / `warp_activation_leave`) carries, per activation:
+
+- **its native stack**: the ring-3 stack it runs on;
+- **every member's `__stack_pointer`**: each module keeps its shadow stack
+  pointer in a mutable global of its own (doc 41 rule 3), and each activation
+  has a **shadow-stack region of its own in every member**, so interleaved
+  activations' frames never share a region;
+- **both native stack fences of every instance**: `stackFence` and
+  `nativeStackFence` (`Basedata::FromEnd`), which point at the running
+  activation's native stack. WARP sets `nativeStackFence` only in an
+  instance's outermost export call and checks it at every import call;
+- **the trap target of every instance**: `trapStackReentry`,
+  `trapHandlerPtr` and `lastFrameRefPtr`, so a trap unwinds to the call of
+  the activation that trapped, on its own native stack. A suspending
+  activation's target is saved and cleared, so the next activation's first
+  export call is an outermost one.
+
+Each activation's region in a member is aligned to 64 KiB
+(`WARP_ACTIVATION_PAGE`) above a **guard gap** of the same size that no live
+region overlaps. A frame below its region traps in its own activation's call
+instead of writing into another activation's region (#1131).
+
+Linear memory and every other global stay shared — the same semantics as
+threads sharing memory, which is safe here because execution is cooperative
+and non-parallel. The acceptance tests are `tests/unit/test_warp_activation.cpp`,
+on host WARP over the link-set fixtures of `test_warp_interleave`.
 
 ### 52.4 Invariants
 
@@ -3022,9 +3052,12 @@ The coroutine primitives would be exposed as a generated **host-call family**
 generated dispatch — see doc 34). Every guest language reaches the same surface.
 
 This would replace §51's stackless C baseline as the cross-language story.
-AssemblyScript cannot link the C coroutine runtime (`asc` has no external linking)
-and carries a separate port of it; the host-call family would remove that second
-implementation, because AssemblyScript reaches any host call via `@external`. The
+AssemblyScript carries a separate port of the C coroutine runtime
+(`coroutine.ts`). An AssemblyScript program can instead link the C runtime,
+which `libc.wlp` contains, through dylink like a program in any other language
+([Dynamic Libraries → Consumers in Other Languages](41-dynamic-libraries.md));
+the host-call family would remove the second implementation either way, because
+AssemblyScript reaches any host call via `@external`. The
 `coroutine.{rs,go,zig}` bindings would collapse onto the same surface. For I/O-bound
 coroutines the per-yield cost is largely absorbed, because the yield rides the
 same host-call trap the awaited IPC already performs.
@@ -3057,8 +3090,25 @@ stack-switching proposal only if a tracked upstream engine ships it.
 ### 52.8 Status and remaining work
 
 Single-invocation suspend/resume already works on WARP (`process_yield`
-/ blocking host calls). To realise multi-coroutine-per-instance: the per-coroutine
-stack isolation (§52.3), the coroutine host-call family (§52.5), and
-rebasing the native (§50) and WASM (§51) baselines onto this one mechanism. The
+/ blocking host calls). The coroutine switcher of §52.3
+(`src/kernel/warp/activation.{h,cpp}`) is part of the kernel's WARP glue and
+carries every member's `__stack_pointer`, both native stack fences and the
+trap target of every instance. `tests/unit/test_warp_activation.cpp` runs it on
+host WARP; no kernel code calls it yet.
+
+The guard gap below each shadow-stack region is not enforced (#1131). A
+protected page does not become a WARP trap. WASMOS builds WARP with active
+bounds and stack checks (`WARP_CODEGEN_DEFINES`), so WARP installs no fault
+handler. On the host the access ends the process with `SIGBUS`/`SIGSEGV`. In
+the kernel an unresolved ring-3 fault ends the process with -11 (§6.3 of
+[WARP Ring 3](31-warp-ring3-implementation.md)), and the ring-3 view of linear
+memory is republished up to the committed size on every host-call lookup
+(§15 there), which would remap an unmapped gap. An overflowing activation
+therefore still writes into the region below its own.
+
+To realise multi-coroutine-per-instance: the guard of #1131, per-coroutine
+ring-3 stacks and regions in the kernel driven through the switcher (§52.3),
+the coroutine host-call family (§52.5), and rebasing the native (§50) and WASM
+(§51) baselines onto this one mechanism. The
 async runtime is load-bearing (net stack, TLS), so migration must keep those
 green throughout.

@@ -1714,9 +1714,10 @@ def build(b):
         built.append(test)
         steps.append([f"./{test}"])
 
-    # The coroutine switcher's acceptance tests run last: they fail until the
-    # switcher of #204 carries its state (#1129, #1130, #1131), and the first
-    # failing step ends the gate, so every other suite runs before them.
+    # The coroutine switcher's acceptance tests run last: the shadow-stack
+    # overflow case fails until a frame below its region traps (#1131), and
+    # the first failing step ends the gate, so every other suite runs before
+    # them.
     steps += last_steps
 
     # Every step runs under STEP_TIMEOUT_S (scripts/run_bounded_steps.py): the

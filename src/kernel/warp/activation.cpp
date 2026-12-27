@@ -2,6 +2,43 @@
  * activation.h for the contract. */
 #include "warp/activation.h"
 
+#include <cstdint>
+#include <cstring>
+
+#include "src/config.hpp"
+#include "src/core/common/basedataoffsets.hpp"
+
+/* Both native stack fences exist only with WARP's active stack overflow
+ * check, which every WASMOS WARP build enables (WARP_CODEGEN_DEFINES,
+ * scripts/buildgen/toolchains.py); nativeStackFence only with a non-zero
+ * STACKSIZE_LEFT_BEFORE_NATIVE_CALL, which config.hpp then defaults to
+ * 4096. */
+static_assert(ACTIVE_STACK_OVERFLOW_CHECK, "the switcher moves Basedata::FromEnd::stackFence");
+static_assert(STACKSIZE_LEFT_BEFORE_NATIVE_CALL != 0,
+              "the switcher moves Basedata::FromEnd::nativeStackFence");
+
+namespace {
+
+/* Runtime::setStackFence stores the given fence plus this many bytes, so the
+ * JIT needs no check for frames of at most this size
+ * (libs/warp/src/core/runtime/Runtime.cpp). */
+constexpr uintptr_t kStackFenceSlack = 64u;
+
+/* The basedata field `from_end` bytes below an instance's linear memory
+ * (Basedata::FromEnd). Basedata fields are 8-byte aligned; they are copied
+ * bytewise so the switcher makes no alignment assumption of its own. */
+uint64_t load_field(const uint8_t* linmem, int32_t from_end) {
+    uint64_t value = 0;
+    std::memcpy(&value, linmem - from_end, sizeof value);
+    return value;
+}
+
+void store_field(uint8_t* linmem, int32_t from_end, uint64_t value) {
+    std::memcpy(linmem - from_end, &value, sizeof value);
+}
+
+} // namespace
+
 void warp_activation_init(warp_activation_t* act, warp_activation_member_t* members, uint32_t count,
                           uint8_t* native_stack_fence) {
     act->members = members;
@@ -16,26 +53,36 @@ void warp_activation_init(warp_activation_t* act, warp_activation_member_t* memb
 }
 
 void warp_activation_enter(warp_activation_t* act) {
-    (void)act;
-    /* TODO(#1129): install act's saved __stack_pointer into every member and
-     * point every instance's stackFence and nativeStackFence at act's native
-     * stack. Without it interleaved activations' frames land on each other,
-     * and an activation on a native stack below a suspended one traps
-     * STACKFENCEBREACHED at its first host call. */
-    /* TODO(#1130): install act's trap target and frame chain into every
-     * instance. Without it a trap of act unwinds onto the native stack of
-     * whichever activation entered the instance first, or to address 0 once
-     * that one has returned. */
+    const uint64_t stack_fence = static_cast<uint64_t>(
+        reinterpret_cast<uintptr_t>(act->native_stack_fence) + kStackFenceSlack);
+    const uint64_t native_fence = stack_fence + STACKSIZE_LEFT_BEFORE_NATIVE_CALL;
+    for (uint32_t i = 0; i < act->count; ++i) {
+        warp_activation_member_t& m = act->members[i];
+        if (m.stack_pointer != nullptr) {
+            *m.stack_pointer = m.saved_stack_pointer;
+        }
+        store_field(m.linmem, Basedata::FromEnd::stackFence, stack_fence);
+        store_field(m.linmem, Basedata::FromEnd::nativeStackFence, native_fence);
+        store_field(m.linmem, Basedata::FromEnd::trapStackReentry, m.saved_trap_reentry);
+        store_field(m.linmem, Basedata::FromEnd::trapHandlerPtr, m.saved_trap_handler);
+        store_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr, m.saved_frame_ref);
+    }
     /* TODO(#1131): bound act's frames to its regions. Without it a frame
      * below stack_low silently overwrites a neighbouring activation's
      * suspended frames. */
 }
 
 void warp_activation_leave(warp_activation_t* act) {
-    (void)act;
-    /* TODO(#1129): save every member's __stack_pointer into act. Without it
-     * act resumes with the pointers of whichever activation ran last. */
-    /* TODO(#1130): save and clear every instance's trap target and frame
-     * chain. Without it the next activation's export call runs as a nested
-     * call of act and its traps unwind onto act's native stack. */
+    for (uint32_t i = 0; i < act->count; ++i) {
+        warp_activation_member_t& m = act->members[i];
+        if (m.stack_pointer != nullptr) {
+            m.saved_stack_pointer = *m.stack_pointer;
+        }
+        m.saved_trap_reentry = load_field(m.linmem, Basedata::FromEnd::trapStackReentry);
+        m.saved_trap_handler = load_field(m.linmem, Basedata::FromEnd::trapHandlerPtr);
+        m.saved_frame_ref = load_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr);
+        store_field(m.linmem, Basedata::FromEnd::trapStackReentry, 0);
+        store_field(m.linmem, Basedata::FromEnd::trapHandlerPtr, 0);
+        store_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr, 0);
+    }
 }

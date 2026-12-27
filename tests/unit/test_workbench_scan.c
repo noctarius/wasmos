@@ -115,6 +115,28 @@ int32_t wasmos_ipc_select_destroy(int32_t s) {
     (void)s;
     return -1;
 }
+/* The loop's receive, park and doorbell calls, which the scan never reaches:
+ * it delivers every answer through wasmos_sys_event_loop_dispatch. Each
+ * reports nothing queued. */
+int32_t wasmos_ipc_try_recv_messages(int32_t e, wasmos_ipc_message_t* out, int32_t len) {
+    (void)e;
+    (void)out;
+    (void)len;
+    return 0;
+}
+int32_t wasmos_ipc_select_wait_recv(int32_t s, int32_t e, wasmos_ipc_message_t* out, int32_t len,
+                                    int32_t timeout_ms) {
+    (void)s;
+    (void)e;
+    (void)out;
+    (void)len;
+    (void)timeout_ms;
+    return WASMOS_TIMEOUT;
+}
+int32_t wasmos_ipc_notification_take(int32_t e) {
+    (void)e;
+    return 0;
+}
 /* The wasm libc's assert.h, which TinyCBOR includes here, reports through this. */
 void wasmos_assert_fail(const char* expr, const char* file, int line) {
     printf("[fail] assertion %s at %s:%d\n", expr, file, line);

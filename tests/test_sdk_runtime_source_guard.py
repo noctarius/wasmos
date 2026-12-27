@@ -69,6 +69,7 @@ class SdkRuntimeSourceGuardTest(unittest.TestCase):
         for name in (
             "svc_watch.c",
             "sysfs_owner.c",
+            "event_loop.c",
             "coroutines_core.c",
             "ipc_future_wasm.c",
         ):
@@ -83,6 +84,7 @@ class SdkRuntimeSourceGuardTest(unittest.TestCase):
         for rel in (
             "src/shared/libsys/svc_watch.c",
             "src/shared/libsys/sysfs_owner.c",
+            "src/shared/libsys/event_loop.c",
             "src/shared/coroutines/coroutines_core.c",
             "src/shared/coroutines/coroutines_wasm.c",
             "src/libsys/wasm/ipc_future_wasm.c",

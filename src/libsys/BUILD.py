@@ -48,6 +48,7 @@ def build(b):
     # define that selects the runtime; their WASM builds are libc's.
     shared = [
         *coroutines_sources.native(b.root),
+        *libsys_sources.event_loop(b.root),
         *libsys_sources.svc_watch(b.root),
         *libsys_sources.sysfs_owner(b.root),
     ]

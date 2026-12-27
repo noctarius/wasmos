@@ -9,11 +9,10 @@ static int32_t ipc_future_status(int32_t status) {
     return status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
 }
 
-/* libsys exposes the event loop as header inlines for C.  Language bindings
- * link against symbols, so these shims give them callable exports.
- * Each forwards verbatim to the inline of the same name minus the `_wasm_`
- * infix, and inherit its contract exactly - including poll()'s parking
- * behaviour when the loop owns a select-set. */
+/* The event loop's exports under the names the language bindings link
+ * against. Each forwards verbatim to the function of the same name minus the
+ * `_wasm_` infix (src/shared/libsys/event_loop.c) and has its contract exactly,
+ * including poll()'s parking when the loop owns a select-set. */
 void wasmos_sys_wasm_event_loop_init(wasmos_sys_event_loop_t* loop, int32_t endpoint,
                                      int32_t request_id_base) {
     wasmos_sys_event_loop_init(loop, endpoint, request_id_base);

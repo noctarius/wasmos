@@ -31,3 +31,36 @@ def sysfs_owner(root):
     """The sysfs owner helper (wasmos_sys_sysfs_owner_* and
     wasmos_sys_native_sysfs_owner_*): one source for either runtime."""
     return [Path(root) / DIR / "sysfs_owner.c"]
+
+
+def event_loop(root):
+    """The libsys event loop (wasmos_sys_event_loop_*, wasmos_sys_intent_* and
+    wasmos_sys_native_event_loop_*, wasmos_sys_native_intent_*): one source for
+    either runtime."""
+    return [Path(root) / DIR / "event_loop.c"]
+
+
+# The WASM service runtime of src/libsys/wasm that every WASM build of the
+# shared sources goes with: the IPC- and FS-future bridges and the language
+# bindings' loop exports, and the async service pump.
+WASM_RUNTIME = [
+    "src/libsys/wasm/ipc_future_wasm.c",
+    "src/libsys/wasm/service_runtime_wasm.c",
+]
+
+
+def wasm_runtime(root):
+    """Every source of the WASM service runtime, for a module that compiles it
+    instead of taking it from libc.a or libc.wlp (a Zig guest, or a C guest
+    linked without libc): the WASM coroutine runtime, the event loop, the
+    shared libsys sources and WASM_RUNTIME. A module builds them with
+    WASM_DEFINE. libc.a and libc.wlp carry the same set, so a module whose link
+    set loads libc.wlp compiles none of them (the SDK drivers refuse it)."""
+    root = Path(root)
+    return [
+        *coroutines_sources.wasm(root),
+        *event_loop(root),
+        *svc_watch(root),
+        *sysfs_owner(root),
+        *(root / s for s in WASM_RUNTIME),
+    ]

@@ -228,7 +228,7 @@ static int run_attack(int32_t bid, int32_t borrow, const char* op) {
     if (strcmp(op, "fdread") == 0) {
         a.fd = open(PROBE_READ_PATH, O_RDONLY);
     } else if (strcmp(op, "fdwrite") == 0) {
-        a.fd = open(PROBE_WRITE_PATH, O_WRONLY | O_CREAT | O_TRUNC);
+        a.fd = open(PROBE_WRITE_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     }
     if ((op[0] == 'f' && op[1] == 'd') && a.fd < 0) {
         printf("[fgp] attack %s open failed: %d\n", op, (int)a.fd);

@@ -417,7 +417,7 @@ TESTS = [
     # headers unless _POSIX_C_SOURCE asks for them. It is set here because the
     # forced include of wasmos_cast.h reaches a system header before the test's
     # own first line could.
-    (CC, 'test_fat_bringup', [*C11, '-ftrivial-auto-var-init=zero', '-D_FORTIFY_SOURCE=0', '-D_POSIX_C_SOURCE=200809L', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_bringup.c'), R('src/drivers/fs/fat/fs_fat.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c')]),
+    (CC, 'test_fat_bringup', [*C11, '-ftrivial-auto-var-init=zero', '-D_FORTIFY_SOURCE=0', '-D_POSIX_C_SOURCE=200809L', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_bringup.c'), R('src/drivers/fs/fat/fs_fat.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('tests/unit/stubs_loop_unpolled_ipc.c'), *LOOP_WASM]),
     (RUN, 'test_fat_bringup', []),
     # Zero-initialised locals, as in the wasm build fs-fat runs as: a step that
     # reads a C local after a yield then sees what the driver sees (#676).
@@ -724,9 +724,9 @@ TESTS = [
     # What an fs backend believes, and from whom (doc 33): the trust unit over
     # the real channel library and chan_sim's kernel, with a scripted process
     # manager.
-    (CC, 'test_fs_backend_trust', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_backend_trust.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c')]),
+    (CC, 'test_fs_backend_trust', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_backend_trust.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('tests/unit/stubs_loop_unpolled_ipc.c'), *LOOP_WASM]),
     (RUN, 'test_fs_backend_trust', []),
-    (CC, 'test_fs_init_chan', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_init_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_fs_init_chan', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_init_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('src/libc/src/string.c'), R('tests/unit/stubs_loop_unpolled_ipc.c'), *LOOP_WASM]),
     (RUN, 'test_fs_init_chan', []),
     (CC, 'test_fs_manager_link', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/services/fs_manager'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_manager_link.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_link.c')]),
     (RUN, 'test_fs_manager_link', []),
@@ -1601,6 +1601,8 @@ def build(b):
         trust_c_flags = [
             "-fPIC",
             "-D_FORTIFY_SOURCE=0",
+            # fs_backend_trust.c arms its retry timer on the WASM event loop.
+            coroutines_sources.WASM_DEFINE,
             f"-I{ROOT / 'src/drivers/fs/common'}",
             f"-I{libsys_wasm / 'include'}",
             f"-I{drivers / 'include'}",
@@ -1618,7 +1620,9 @@ def build(b):
                 unit / "test_fs_backend_trust.zig",
                 c_sources=[
                     ROOT / "src/drivers/fs/common/fs_backend_trust.c",
+                    ROOT / "src/shared/libsys/event_loop.c",
                     unit / "stubs_fs_backend_trust_zig.c",
+                    unit / "stubs_loop_unpolled_ipc.c",
                 ],
                 c_flags=trust_c_flags,
                 deps=["driver"],

@@ -90,7 +90,8 @@ static inline bool coroutines_startable(const coroutines_coroutine_t* coroutine)
     return coroutine->state == COROUTINES_NEW || coroutine->state == COROUTINES_DEAD;
 }
 
-/* Appends a coroutine to its runtime's ready queue. */
+/* Appends `coroutine` to the ready queue of `runtime`; callers pass the
+ * coroutine's own runtime. */
 static inline void coroutines_enqueue(coroutines_runtime_t* runtime,
                                       coroutines_coroutine_t* coroutine) {
     coroutine->next = NULL;

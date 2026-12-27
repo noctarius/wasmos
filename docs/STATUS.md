@@ -1908,8 +1908,9 @@ linked feature documents for rationale and rollout plans.
   `coroutines_wasm.c` (stackless resume functions) and `coroutines_native.c`
   with `coroutines_<arch>.S` (stackful context switch) supply resume and park.
   The functions crossing the two files are hidden `wasmos_coroutines_*`
-  symbols: `libc.wlp` exports none of them, and `libc.a` gains those seven. Native gained `wasmos_future_then_flat` (C and Zig `futureThenFlat`);
-  both runtimes pin a task's completion future to its runtime at start, and a
+  symbols: `libc.wlp` exports none of them, and `libc.a` defines the seven
+  of them hidden. Both runtimes have `wasmos_future_then_flat` (native C and
+  Zig `futureThenFlat` included); both runtimes pin a task's completion future to its runtime at start, and a
   run loop nested in a coroutine restores the outer runtime when it returns, so
   an await binds to the runtime resuming the caller (#1124; the AssemblyScript
   port follows). Only a `then_flat` success callback's

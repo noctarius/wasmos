@@ -145,8 +145,67 @@ static int g_announce_before_enumeration;
 static int g_block_enumerations;
 static int g_volume_enumerations;
 
-/* The disk: sector 0 and nothing else. */
+/* The disk: sector 0, and with g_file_on_disk one file, BIG.BIN, of
+ * FILE_SECTORS contiguous clusters from cluster 2 (build_file_on_disk); every
+ * other sector reads as zeros. */
 static uint8_t g_boot_sector[FAT_SECTOR_SIZE];
+static int g_file_on_disk;
+#define FILE_SECTORS 8u
+#define FAT1_LBA 1u
+#define ROOT_LBA 161u /* 1 reserved + 2 FATs of 80 sectors */
+#define DATA_LBA 193u /* + 512 root entries, 32 sectors; cluster 2 */
+static uint8_t g_fat_sector[FAT_SECTOR_SIZE];
+static uint8_t g_root_sector[FAT_SECTOR_SIZE];
+
+/* Byte `at` of BIG.BIN, position-dependent so a sector landed at the wrong
+ * offset fails the comparison. */
+static uint8_t file_byte(uint32_t at) {
+    return (uint8_t)(0x31u + (at * 7u + at / FAT_SECTOR_SIZE) % 0xC3u);
+}
+
+/* Sector `lba` of the disk into `out`. */
+static void disk_sector(uint32_t lba, uint8_t* out) {
+    memset(out, 0, FAT_SECTOR_SIZE);
+    if (lba == 0u) {
+        memcpy(out, g_boot_sector, FAT_SECTOR_SIZE);
+    } else if (g_file_on_disk && lba == FAT1_LBA) {
+        memcpy(out, g_fat_sector, FAT_SECTOR_SIZE);
+    } else if (g_file_on_disk && lba == ROOT_LBA) {
+        memcpy(out, g_root_sector, FAT_SECTOR_SIZE);
+    } else if (g_file_on_disk && lba >= DATA_LBA && lba < DATA_LBA + FILE_SECTORS) {
+        for (uint32_t i = 0; i < FAT_SECTOR_SIZE; ++i) {
+            out[i] = file_byte((lba - DATA_LBA) * FAT_SECTOR_SIZE + i);
+        }
+    }
+}
+
+/* Reads the block server took, in order. */
+typedef struct {
+    uint32_t lba;
+    uint32_t count;
+    uint32_t dst_buffer;
+    uint32_t dst_borrow;
+    uint32_t dst_offset;
+    int direct; /* landed in a buffer the server holds a simulated reborrow of */
+} block_read_t;
+#define BLOCK_READS_MAX 64
+static block_read_t g_block_reads[BLOCK_READS_MAX];
+static int g_block_read_count;
+
+/* The block server's context in the simulated kernel, and its endpoint there:
+ * the grantee of the driver's reborrows of a channel's result target. */
+#define SERVER_CTX 30u
+static uint32_t g_server_sim_ep;
+/* The driver's reborrows of simulated borrows (wasmos_xfer_buffer_reborrow),
+ * and how many are live. */
+#define ZC_MAX 16
+static struct {
+    uint32_t id;
+    uint32_t upstream;
+    int live;
+} g_zc[ZC_MAX];
+static int g_zc_count;
+static int g_zc_live;
 
 /* The process manager's records. */
 static int32_t g_follow_endpoint = -1;
@@ -353,6 +412,36 @@ static int server_serve(const wasmos_ipc_message_t* req) {
             return 1;
         }
         memcpy(&desc, b->bytes, sizeof(desc));
+        if (g_block_read_count < BLOCK_READS_MAX) {
+            block_read_t* r = &g_block_reads[g_block_read_count++];
+            r->lba = (uint32_t)desc.lba;
+            r->count = desc.sector_count;
+            r->dst_buffer = desc.dst_buffer_id;
+            r->dst_borrow = desc.dst_borrow_id;
+            r->dst_offset = desc.dst_offset;
+            r->direct = desc.dst_borrow_id >= (int32_t)BORROW_BASE;
+        }
+        /* Into a simulated buffer (a channel's result target): only through a
+         * live reborrow made to this server, naming that buffer, with WRITE --
+         * as a device maps a client's buffer for DMA. */
+        if (desc.dst_kind == BLOCK_DST_XFER_BUFFER && desc.dst_borrow_id >= (int32_t)BORROW_BASE) {
+            sborrow_t* zb = sim_borrow(&g_sim, (uint32_t)desc.dst_borrow_id);
+            sbuf_t* zbuf = zb ? sim_buf(&g_sim, zb->buffer) : 0;
+            uint64_t end =
+                (uint64_t)desc.dst_offset + (uint64_t)desc.sector_count * FAT_SECTOR_SIZE;
+            if (!zb || !zbuf || zb->borrower != SERVER_CTX ||
+                zb->buffer != (uint32_t)desc.dst_buffer_id ||
+                (zb->rights & WASMOS_SYS_CHAN_WRITE) == 0u || end > zbuf->size) {
+                answer(req, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+                return 1;
+            }
+            for (uint32_t k = 0; k < desc.sector_count; ++k) {
+                disk_sector((uint32_t)desc.lba + k,
+                            zbuf->mem + desc.dst_offset + k * FAT_SECTOR_SIZE);
+            }
+            answer(req, BLOCK_IPC_READ_RESP, 0, (int32_t)desc.sector_count);
+            return 1;
+        }
         /* A read lands in the transfer buffer the client lent WRITE; any other
          * destination is refused, as a real server refuses it. */
         buffer_t* dst = desc.dst_kind == BLOCK_DST_XFER_BUFFER ? buffer_of(desc.dst_buffer_id) : 0;
@@ -361,9 +450,7 @@ static int server_serve(const wasmos_ipc_message_t* req) {
             return 1;
         }
         memset(dst->bytes, 0, sizeof(dst->bytes));
-        if (desc.lba == 0u) {
-            memcpy(dst->bytes, g_boot_sector, sizeof(g_boot_sector));
-        }
+        disk_sector((uint32_t)desc.lba, dst->bytes);
         answer(req, BLOCK_IPC_READ_RESP, 0, 1);
         return 1;
     }
@@ -936,6 +1023,16 @@ int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t fl
 }
 
 int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    if (borrow_id >= (int32_t)BORROW_BASE) {
+        /* One of the driver's reborrows in the simulated kernel. */
+        for (int i = 0; i < g_zc_count; ++i) {
+            if (g_zc[i].live && g_zc[i].id == (uint32_t)borrow_id) {
+                g_zc[i].live = 0;
+                g_zc_live--;
+            }
+        }
+        return k_unborrow(&g_fat_party, (uint32_t)borrow_id);
+    }
     if (borrow_id <= 0 || borrow_id > GRANT_MAX) {
         return WASMOS_INVAL;
     }
@@ -943,9 +1040,28 @@ int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
     return 0;
 }
 
+/* A reborrow of a borrow the driver holds in the simulated kernel (a channel's
+ * result target) to the live block server; anything else is refused. */
 int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t flags) {
-    (void)grantee, (void)borrow_id, (void)flags;
-    return WASMOS_INVAL;
+    int32_t id;
+    if (borrow_id < (int32_t)BORROW_BASE || grantee != g_live_server || g_zc_count >= ZC_MAX) {
+        return WASMOS_INVAL;
+    }
+    if (g_server_sim_ep == 0u) {
+        g_server_sim_ep = sim_ep_create(&g_sim, SERVER_CTX, 0);
+    }
+    id = k_reborrow(&g_fat_party,
+                    (uint32_t)borrow_id,
+                    g_server_sim_ep,
+                    (flags & WASMOS_BUFFER_GRANT_WRITE) ? WASMOS_SYS_CHAN_WRITE : 0u);
+    if (id > 0) {
+        g_zc[g_zc_count].id = (uint32_t)id;
+        g_zc[g_zc_count].upstream = (uint32_t)borrow_id;
+        g_zc[g_zc_count].live = 1;
+        g_zc_count++;
+        g_zc_live++;
+    }
+    return id;
 }
 
 int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
@@ -995,6 +1111,30 @@ static void build_boot_sector(void) {
     g_boot_sector[22] = 80;   /* sectors per FAT */
     g_boot_sector[510] = 0x55;
     g_boot_sector[511] = 0xAA;
+}
+
+/* BIG.BIN in the root directory: FILE_SECTORS one-sector clusters from 2,
+ * chained in order (FAT16 entries in the first FAT sector). */
+static void build_file_on_disk(void) {
+    static const char name[11] = {'B', 'I', 'G', ' ', ' ', ' ', ' ', ' ', 'B', 'I', 'N'};
+    const uint32_t size = FILE_SECTORS * FAT_SECTOR_SIZE;
+    memset(g_fat_sector, 0, sizeof(g_fat_sector));
+    g_fat_sector[0] = 0xF8;
+    g_fat_sector[1] = 0xFF;
+    g_fat_sector[2] = 0xFF;
+    g_fat_sector[3] = 0xFF;
+    for (uint32_t c = 2; c < 2u + FILE_SECTORS; ++c) {
+        uint32_t next = c + 1u < 2u + FILE_SECTORS ? c + 1u : 0xFFFFu;
+        g_fat_sector[c * 2u] = (uint8_t)(next & 0xFFu);
+        g_fat_sector[c * 2u + 1u] = (uint8_t)(next >> 8);
+    }
+    memset(g_root_sector, 0, sizeof(g_root_sector));
+    memcpy(g_root_sector, name, sizeof(name));
+    g_root_sector[11] = 0x20; /* archive */
+    g_root_sector[26] = 2;    /* first cluster */
+    g_root_sector[28] = (uint8_t)(size & 0xFFu);
+    g_root_sector[29] = (uint8_t)((size >> 8) & 0xFFu);
+    g_file_on_disk = 1;
 }
 
 static void fixture(void) {
@@ -1582,6 +1722,144 @@ static int run_case(const char* name, case_fn fn) {
     return WEXITSTATUS(status) != 0;
 }
 
+/* --- zero copy: a channel READ lands in its target by DMA ------------------ */
+
+/* fs-manager's buffer for the READ's result target, the target's offset in
+ * it, and what the completion saw. */
+#define DMA_TARGET_OFFSET 1024u
+static uint32_t g_dma_buffer;
+static uint8_t* g_dma_base;
+static int g_dma_calls;
+static int32_t g_dma_status;
+static uint32_t g_dma_length;
+static int g_dma_zc_live_at_completion = -1;
+static uint32_t g_dma_target_borrow;
+
+static void dma_done(void* user, wasmos_sys_chan_op_t* op) {
+    (void)user;
+    g_dma_calls++;
+    g_dma_status = op->status;
+    g_dma_length = op->result_length;
+    g_dma_zc_live_at_completion = g_zc_live;
+    g_chan_events++;
+}
+
+static int script_dma_read(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2: {
+        uint8_t payload[64];
+        wasmos_fs_path_req_t h;
+        static const char path[] = "/BIG.BIN";
+        memset(&h, 0, sizeof(h));
+        h.path_len = (uint32_t)sizeof(path) - 1u;
+        memcpy(payload, &h, sizeof(h));
+        memcpy(payload + sizeof(h), path, h.path_len);
+        expect(wasmos_sys_chan_submit_cb(&g_fsmgr.ch,
+                                         0,
+                                         FS_IPC_OPEN_REQ,
+                                         payload,
+                                         (uint32_t)sizeof(h) + h.path_len,
+                                         64,
+                                         0,
+                                         0,
+                                         rec_done,
+                                         &g_recs[0]) == 0,
+               "an OPEN is submitted");
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    }
+    case 3: {
+        void* base = 0;
+        uint32_t size = 0;
+        wasmos_sys_chan_target_t target;
+        wasmos_fs_fd_req_t h;
+        expect(g_recs[0].calls == 1 && g_recs[0].status == 0, "the file opens");
+        expect(k_acquire(&g_fsmgr.kp, 8192u, &g_dma_buffer, &base, &size) == 0,
+               "fs-manager has a buffer");
+        g_dma_base = (uint8_t*)base;
+        memset(g_dma_base, 0xEE, size);
+        expect(wasmos_sys_chan_attach_buffer(
+                   &g_fsmgr.ch, g_dma_buffer, size, WASMOS_SYS_CHAN_WRITE) == 0,
+               "fs-manager attaches it to the driver");
+        memset(&target, 0, sizeof(target));
+        target.buffer_id = g_dma_buffer;
+        target.offset = DMA_TARGET_OFFSET;
+        target.capacity = FILE_SECTORS * FAT_SECTOR_SIZE;
+        target.rights = WASMOS_SYS_CHAN_WRITE;
+        memset(&h, 0, sizeof(h));
+        h.fd = g_recs[0].reply[0];
+        h.arg1 = FILE_SECTORS * FAT_SECTOR_SIZE;
+        int32_t rc = wasmos_sys_chan_submit_to_cb(
+            &g_fsmgr.ch, 0, FS_IPC_READ_REQ, &h, (uint32_t)sizeof(h), &target, 0, 0, dma_done, 0);
+        expect(rc == 0, "a READ with an attached target is submitted");
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        g_dma_target_borrow =
+            (uint32_t)k_lent_borrow(&g_fat_party, g_dma_buffer, FSMGR_EP, WASMOS_SYS_CHAN_WRITE);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+/* A channel READ of whole sectors into an ATTACHED result target at a
+ * non-zero offset is landed by the block server itself: the driver reborrows
+ * its borrow of the target (the library's, non-zero) to the server, and every
+ * data sector arrives through BLOCK_DST_XFER_BUFFER requests naming that
+ * reborrow at target.offset + bytes done -- none through the staged sector
+ * and result_write. The reborrow has ended when the completion reaches the
+ * client (doc 33, "Result targets"; docs/architecture/12-dma-transfers.md). */
+static void test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma(void) {
+    fixture();
+    build_file_on_disk();
+    expect(run_driver(script_dma_read) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_dma_target_borrow >= BORROW_BASE,
+           "the driver holds the library's borrow of the target");
+    expect(g_dma_calls == 1 && g_dma_status == 0, "the READ completes");
+    expect(g_dma_length == FILE_SECTORS * FAT_SECTOR_SIZE, "...with the whole file");
+    int bad = 0;
+    for (uint32_t i = 0; i < FILE_SECTORS * FAT_SECTOR_SIZE; ++i) {
+        bad += g_dma_base[DMA_TARGET_OFFSET + i] != file_byte(i);
+    }
+    expect(bad == 0, "the file's bytes are at the target's offset");
+    expect(g_dma_base[DMA_TARGET_OFFSET - 1u] == 0xEE &&
+               g_dma_base[DMA_TARGET_OFFSET + FILE_SECTORS * FAT_SECTOR_SIZE] == 0xEE,
+           "...and nothing outside the target is touched");
+    uint32_t direct_sectors = 0;
+    int staged_data = 0;
+    int stray = 0;
+    for (int i = 0; i < g_block_read_count; ++i) {
+        const block_read_t* r = &g_block_reads[i];
+        if (r->direct) {
+            int ours = 0;
+            for (int z = 0; z < g_zc_count; ++z) {
+                ours |= g_zc[z].id == r->dst_borrow && g_zc[z].upstream == g_dma_target_borrow;
+            }
+            stray += !ours || r->dst_buffer != g_dma_buffer ||
+                     r->dst_offset != DMA_TARGET_OFFSET + (r->lba - DATA_LBA) * FAT_SECTOR_SIZE;
+            direct_sectors += r->count;
+        } else if (r->lba >= DATA_LBA && r->lba < DATA_LBA + FILE_SECTORS) {
+            staged_data++;
+        }
+    }
+    expect(direct_sectors == FILE_SECTORS, "every data sector went to the target directly");
+    expect(stray == 0,
+           "...each through a reborrow of the target's borrow, at target.offset + done");
+    expect(staged_data == 0, "no data sector went through the staged sector");
+    expect(g_dma_zc_live_at_completion == 0,
+           "the server's grant has ended when the completion reaches the client");
+}
+
 #define RUN_CASE(fn) failed += run_case(#fn, fn), cases++
 
 int main(void) {
@@ -1605,6 +1883,7 @@ int main(void) {
     RUN_CASE(test_an_offer_before_the_volume_is_advertised_is_served);
     RUN_CASE(test_fs_vfs_is_resolved_before_the_registration);
     RUN_CASE(test_a_stranger_is_served_only_backend_info);
+    RUN_CASE(test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma);
     printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);
     return failed == 0 ? 0 : 1;
 }

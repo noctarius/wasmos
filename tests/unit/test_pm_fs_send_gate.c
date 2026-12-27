@@ -278,6 +278,30 @@ static void test_an_unmatched_message_frees_nothing(void) {
     pm_fs_send_gate_destroy(&gate);
 }
 
+/* An answer is fs-manager's only when it comes from the gate's peer
+ * endpoint: any context can send to the process manager's reply and control
+ * endpoints, and the request ids are sequential, so a stranger's message
+ * naming an outstanding id frees nothing -- else the gate would undercount
+ * and let more than the queue's depth be in flight at fs-manager. */
+static void test_a_strangers_answer_frees_nothing(void) {
+    pm_fs_send_gate_t gate;
+    uint32_t ids[PM_FS_SEND_GATE_PLACES];
+    gate_open(&gate);
+    fill(&gate, ids);
+
+    ipc_message_t forged = answer_to(ids[3]);
+    forged.source = 55u;
+    assert(pm_fs_send_gate_received(&gate, &forged) == 0u);
+    assert(pm_fs_send_gate_held(&gate) == PM_FS_SEND_GATE_PLACES);
+    forged.source = OTHER_FS_EP;
+    assert(pm_fs_send_gate_received(&gate, &forged) == 0u);
+    assert(pm_fs_send_gate_held(&gate) == PM_FS_SEND_GATE_PLACES);
+    ipc_message_t ans = answer_to(ids[3]);
+    assert(pm_fs_send_gate_received(&gate, &ans) == 1u);
+    assert(pm_fs_send_gate_held(&gate) == PM_FS_SEND_GATE_PLACES - 1u);
+    pm_fs_send_gate_destroy(&gate);
+}
+
 /* A hangup frees nothing by itself, even one carrying an outstanding request's
  * id: only the end of the gate's own fs-manager does, and then every place. */
 static void test_a_hangup_frees_nothing(void) {
@@ -491,6 +515,7 @@ int main(void) {
     test_a_refused_released_send_frees_its_place();
     test_a_late_answer_releases_the_next_waiter();
     test_an_unmatched_message_frees_nothing();
+    test_a_strangers_answer_frees_nothing();
     test_a_hangup_frees_nothing();
     test_a_dropped_job_frees_no_place_and_leaves_the_fifo();
     test_the_control_endpoint_counts_separately();

@@ -85,7 +85,15 @@ void pm_fs_send_gate_peer(pm_fs_send_gate_t* gate, uint32_t endpoint, uint32_t c
     gate->peer_context = context;
 }
 
+int pm_fs_send_gate_from_peer(const pm_fs_send_gate_t* gate, const ipc_message_t* msg) {
+    return msg->type == WASMOS_IPC_HANGUP ||
+           (gate->peer_endpoint != IPC_ENDPOINT_NONE && msg->source == gate->peer_endpoint);
+}
+
 uint32_t pm_fs_send_gate_received(pm_fs_send_gate_t* gate, const ipc_message_t* msg) {
+    if (!pm_fs_send_gate_from_peer(gate, msg)) {
+        return 0;
+    }
     if (msg->type == WASMOS_IPC_HANGUP) {
         /* arg1 is the context that ended (docs/architecture/09-process-and-ipc.md,
          * "Peer Hangup"). The recorded context is forgotten with its places, so

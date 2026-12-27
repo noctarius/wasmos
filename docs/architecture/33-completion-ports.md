@@ -1483,22 +1483,30 @@ end to end:
   too: one is sent only when a place is free and no job waits, and otherwise
   stays unsent until a later pass, so it never passes a waiting job. The other messages that endpoint
   receives are owed (hangups), and an owed message takes a ring slot when
-  one is free, so with a hangup already queued the 32nd answer can find the
-  ring full for the moment before the process manager drains it
-  (`ipc_owed_deliver` and `ipc_send_from` both stop at `IPC_QUEUE_DEPTH`).
-  That answer then goes through `reply_to_client`'s bounded retry (8192
-  yields, #1087), which the process manager's next drain ends; it is the one
-  case of that retry the process manager can cause. If that retry gives up
-  (the process manager parked meanwhile in another receive, such as
-  `pm_request_broker_spawn_plan`'s, `process_manager_spawn.c:1179`), the
-  answer is lost and its place stays taken until fs-manager ends. Only a
-  dead fs-manager's hangup can occupy that slot, so the case needs the
-  answer, the hangup and that park together; it is accepted and tracked with
-  #1087.
-- **The gate frees by request id.** A place is freed when an answer whose
-  request id matches an outstanding request on that endpoint arrives, never
-  per message received: hangups and unmatched (late, already-released)
-  messages free nothing.
+  one is free, the slot past `IPC_QUEUE_DEPTH` included (`ipc_owed_deliver`
+  stops at `IPC_QUEUE_SLOTS`), while fs-manager's answer is a plain send,
+  refused once the ring holds `IPC_QUEUE_DEPTH` messages (`ipc_send_from`).
+  So with a hangup already queued the 32nd answer can find the ring full
+  for the moment before the process manager drains it. That answer then
+  goes through `reply_to_client`'s bounded retry (8192 yields, #1087), which
+  the process manager's next drain ends. If that retry gives up (the
+  process manager parked meanwhile in another receive, such as
+  `pm_request_broker_spawn_plan`'s, #1152), the answer is lost and its
+  place stays taken until fs-manager ends.
+- **Strangers' messages answer nothing, but take ring slots (#1151).** Any
+  context can send to the process manager's endpoints, and request ids are
+  sequential, so the reply and control drains act only on fs-manager's
+  messages: a message whose source is not the gate's peer endpoint
+  (fs-manager's), other than a kernel hangup, is dropped and frees no place
+  (`pm_fs_send_gate_from_peer`). Until the drain takes them, though, a
+  stranger's messages fill the ring like any others: a guest that floods
+  `fs_reply_endpoint` while the process manager is parked elsewhere makes
+  fs-manager's retry give up as above, and every lost answer keeps its
+  place. That case, and the hangup case above, are open (#1151, #1087).
+- **The gate frees by request id.** A place is freed when an answer from
+  fs-manager whose request id matches an outstanding request on that
+  endpoint arrives, never per message received: hangups, unmatched (late,
+  already-released) messages and other senders' messages free nothing.
 - **CLONE_CWD is sent at once or not at all.** The process manager sends
   `FSMGR_IPC_CLONE_CWD_REQ` before it unparks the child
   (`pm_inherit_child_cwd`, `process_manager_spawn.c:1226-1263`), and the

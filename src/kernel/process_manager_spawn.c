@@ -1744,6 +1744,16 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
     }
     pm_fs_gates_peer();
     while (ipc_recv_for(pm_context_id, fs_reply_endpoint, &reply) == IPC_OK) {
+        /* Only fs-manager answers here: a message from any other source is
+         * dropped, so a stranger can neither free a place nor end a job's
+         * step (pm_fs_send_gate_from_peer).
+         * TODO(#1151): a stranger's messages still take ring slots until this
+         * drain, so a flood while the PM is parked elsewhere makes
+         * fs-manager's bounded retry give up and lose an answer, which keeps
+         * its place. */
+        if (!pm_fs_send_gate_from_peer(&g_pm.fs_reply_gate, &reply)) {
+            continue;
+        }
         /* Every message is offered to the gate first: an answer frees its
          * request's place by id whoever still awaits it, a late one included,
          * and fs-manager's hangup frees every place. */
@@ -3535,8 +3545,9 @@ static int pm_path_job_resolve_code(const pm_path_job_t* job, int code) {
 /* A `#!` script names its interpreter through a broker plan: the broker reads
  * the script from the PM's transfer buffer and answers with the host executor's
  * path and arguments, which replace the job's and are read in turn.
- * TODO: the plan request still blocks the PM until the broker answers
- * (pm_request_broker_spawn_plan); it belongs on the run loop like the read. */
+ * TODO(#1152): the plan request blocks the PM until the broker answers
+ * (pm_request_broker_spawn_plan), so the PM drains nothing meanwhile; it
+ * belongs on the run loop like the read. */
 static int pm_path_job_start_broker(uint32_t pm_context_id, pm_path_job_t* job,
                                     const wasmos_exec_format_match_t* match) {
     wasmos_exec_broker_plan_t plan;

@@ -72,10 +72,17 @@ void pm_fs_send_gate_destroy(pm_fs_send_gate_t* gate);
  * each send and on every pass of its run loop. */
 void pm_fs_send_gate_peer(pm_fs_send_gate_t* gate, uint32_t endpoint, uint32_t context);
 
-/* Offers a message received on the gate's endpoint. An answer whose request id
- * matches an outstanding request frees that place; the hangup of the peer's
- * context frees every place; anything else frees nothing. Returns the places
- * freed. */
+/* 1 when `msg` is the peer's to act on: a kernel hangup (judged by the
+ * context it names), or a message whose source is the peer's endpoint. Any
+ * context can send to the process manager's reply and control endpoints and
+ * the request ids are sequential, so a message from any other source is a
+ * stranger's: it answers nothing and frees nothing. */
+int pm_fs_send_gate_from_peer(const pm_fs_send_gate_t* gate, const ipc_message_t* msg);
+
+/* Offers a message received on the gate's endpoint. An answer from the peer
+ * (pm_fs_send_gate_from_peer) whose request id matches an outstanding request
+ * frees that place; the hangup of the peer's context frees every place;
+ * anything else frees nothing. Returns the places freed. */
 uint32_t pm_fs_send_gate_received(pm_fs_send_gate_t* gate, const ipc_message_t* msg);
 
 /* Sends request `msg` to `destination` with ipc_kernel_send_owed when a place

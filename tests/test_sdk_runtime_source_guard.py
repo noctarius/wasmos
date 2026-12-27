@@ -66,7 +66,12 @@ class SdkRuntimeSourceGuardTest(unittest.TestCase):
     def test_a_module_source_named_like_a_runtime_source_links(self):
         """Regression: #1136 -- the guard matched basenames, so a -pie
         module's own svc_watch.c or coroutines_core.c was refused."""
-        for name in ("svc_watch.c", "coroutines_core.c", "ipc_future_wasm.c"):
+        for name in (
+            "svc_watch.c",
+            "sysfs_owner.c",
+            "coroutines_core.c",
+            "ipc_future_wasm.c",
+        ):
             with self.subTest(source=name):
                 self._write(name, "int helper(void) { return 0; }\n")
                 run = self._link_pie(name)
@@ -77,11 +82,11 @@ class SdkRuntimeSourceGuardTest(unittest.TestCase):
     def test_the_runtime_sources_are_refused(self):
         for rel in (
             "src/shared/libsys/svc_watch.c",
+            "src/shared/libsys/sysfs_owner.c",
             "src/shared/coroutines/coroutines_core.c",
             "src/shared/coroutines/coroutines_wasm.c",
             "src/libsys/wasm/ipc_future_wasm.c",
             "src/libsys/wasm/service_runtime_wasm.c",
-            "src/libsys/wasm/sysfs_owner_wasm.c",
         ):
             with self.subTest(source=rel):
                 run = self._link_pie(os.path.join(ROOT, rel))

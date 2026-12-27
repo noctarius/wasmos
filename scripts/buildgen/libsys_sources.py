@@ -25,3 +25,9 @@ def svc_watch(root):
     """Service-name watches and awaits (wasmos_sys_svc_watch_* and
     wasmos_sys_native_svc_watch_*): one source for either runtime."""
     return [Path(root) / DIR / "svc_watch.c"]
+
+
+def sysfs_owner(root):
+    """The sysfs owner helper (wasmos_sys_sysfs_owner_* and
+    wasmos_sys_native_sysfs_owner_*): one source for either runtime."""
+    return [Path(root) / DIR / "sysfs_owner.c"]

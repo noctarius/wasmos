@@ -317,6 +317,26 @@ makes no libc file call. The AssemblyScript `File`/`fs` binding
   Sources); `libsys.zig` (`svcWatch*`, `svcAwaitStart`) binds the native ones
   with the same contract.
 
+`wasmos_sys_sysfs_owner_*` -- the owner side of the sysfs protocol
+([sysfs](40-sysfs.md), "Ownership"):
+- The owner binds to an event loop whose endpoint serves nothing but the
+  owner, finds sysfs through the `sysfs` class (subscribe first, enumerate
+  second), and registers its whole tree again whenever a sysfs appears.
+- Registrations go one request at a time, in the order they were made, one
+  subtree per REGISTER; the rest wait in a queue held in a transfer buffer the
+  owner owns, so the helper needs no allocator.
+- A render or stream request is served only from a buffer the requesting
+  sysfs itself lent: READ|WRITE for a render, READ for a stream request.
+  Anything else is refused `WASMOS_ERR_SYSFS_BAD_REQUEST` unread.
+- Init, add and unregister return packed codes (`WASMOS_ERR_LIBSYS_BAD_ARGS`,
+  `WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL`, `WASMOS_NOMEM`, a send's status).
+- One source, `src/shared/libsys/sysfs_owner.c`, implements both the WASM
+  functions and the native `wasmos_sys_native_sysfs_owner_*` ones (Shared
+  Sources). Stream serving (`wasmos_sys_sysfs_owner_serve_streams`,
+  `wasmos_sys_sysfs_stream_answer`) is WASM-only; the native helper serves
+  LEAF renders, as doc 40 states. `libsys.zig` (`sysfsOwner*`) binds the
+  native functions.
+
 `wasmos_sys_svc_lookup_retry(proc_endpoint, reply_endpoint, name, request_id_base, attempts)`:
 - Sends `SVC_IPC_LOOKUP_REQ (0x221)` for the named service, up to
   `attempts` times (at least once) with `sched_yield()` between attempts;
@@ -381,7 +401,8 @@ whose endpoints can share one set of handlers adds them to a single loop instead
 ### Native Variant
 
 The native C runtime (`src/libsys/native/*.c`, `libsys_native.h`) provides the same
-event loop, intents, handlers, IPC futures, and name watches for native ELF
+event loop, intents, handlers, IPC futures, name watches and the sysfs owner
+helper for native ELF
 services (compositor, font service, network stack). It works on the native driver
 API (`wasmos_driver_api_t`) rather than WASM imports.
 `src/libsys/native/zig/libsys.zig` binds it for Zig.
@@ -414,12 +435,17 @@ re-exports the defines.
 | Source | WASM entry points | Native entry points |
 |---|---|---|
 | `svc_watch.c` | `wasmos_sys_svc_watch_*`, `wasmos_sys_svc_await_start` | `wasmos_sys_native_svc_watch_*`, `wasmos_sys_native_svc_await_start` |
+| `sysfs_owner.c` | `wasmos_sys_sysfs_owner_*`, `wasmos_sys_sysfs_stream_answer` | `wasmos_sys_native_sysfs_owner_*` |
+
+A feature only one runtime offers stays in the shared source behind that
+runtime's define: `sysfs_owner.c`'s stream serving is WASM-only.
 
 A shared source is written against a transport surface, which an internal glue
 header maps onto the runtime: `transport_wasm.h` onto the WASM event loop
 (`wasmos/libsys.h`), the transfer-buffer host calls and `wasmos_sched_ticks`;
 `transport_native.h` onto the native event loop and the driver API table it
-borrows. The surface is static inline functions over runtime-typed ids:
+borrows. The surface is static inline functions over runtime-typed ids and
+buffer views:
 
 | Name | WASM | Native |
 |---|---|---|
@@ -432,11 +458,27 @@ borrows. The surface is static inline functions over runtime-typed ids:
 | `transport_pack_name16(name, words)` | `wasmos_ipc_pack_name16` | `wasmos_sys_ipc_pack_name16_native` |
 | `transport_xfer_stage(loop, bytes, size, &id)` | `wasmos_xfer_stage` | `api->xfer_buffer_acquire`, then a copy through the mapping |
 | `transport_xfer_release(loop, id)` | `wasmos_xfer_buffer_release` | `api->xfer_buffer_release` |
+| `TRANSPORT_ENDPOINT_NONE` | -1 | `WASMOS_SYS_NATIVE_ENDPOINT_NONE` |
+| `transport_serve_ready(loop)` | a non-NULL loop | `api` also has the borrow, lent-buffer mapping, `ipc_send` and `sched_current_pid` entries |
+| `transport_xfer_t`; `transport_xfer_acquire(loop, size, &xfer)` | the id; `wasmos_xfer_buffer_acquire` | the id and its mapping; `api->xfer_buffer_acquire` |
+| `transport_xfer_read`, `_write`, `_copy` (owned buffer, offset) | `wasmos_xfer_buffer_read` / `_write`, a stack chunk between two buffers | a copy through the mapping |
+| `transport_xfer_lend_read(loop, grantee, id)` | `wasmos_xfer_buffer_borrow(..., READ)` | `api->xfer_buffer_borrow(..., READ)` |
+| `transport_lent_t`; `transport_lent_open(loop, id, lender, writable, &lent)` | `wasmos_ipc_endpoint_owner`, then `wasmos_xfer_buffer_lent_by` | `api->xfer_buffer_lent_borrow`, then `api->xfer_buffer_map_borrowed` |
+| `transport_lent_size`, `_read`, `_write`, `_close` | the transfer capacity; the read/write host calls; nothing to close | the mapping's size; a bounded copy; `api->xfer_buffer_unmap_borrowed` |
+| `transport_reply(loop, to, type, request_id, arg0, arg1)` | `wasmos_ipc_send` | `api->ipc_send` as `api->sched_current_pid()` |
+
+A buffer a peer lent is opened only when that peer -- the process owning the
+request's source endpoint -- lent it with the rights asked for; a process's own
+buffers and buffers a third process lent it are not, since buffer ids are not
+secret ([DMA Transfers](12-dma-transfers.md)).
 
 An intent's request id 0 is "no request" in both runtimes. The public records
 keep the layouts each runtime's header fixes; where they differ -- a WASM watch
 marks "unbound" and "no buffer" with -1 in `endpoint` and `buffer_id`, a native
-one with its `bound` and `has_buffer` flags -- the shared source maps both onto
+one with its `bound` and `has_buffer` flags; a WASM sysfs owner marks a held
+buffer by a non-negative id and a request in flight by a non-zero
+`sent_request`, a native one with its `has_*` and `in_flight` flags and keeps
+the queue's and the lookup's mappings -- the shared source maps both onto
 one set of accessors in a record section of its own, and defines each
 runtime's public functions as wrappers over its shared ones. Native ring 3 is
 freestanding, and a Zig guest compiles the WASM build against its compat

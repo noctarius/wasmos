@@ -2560,8 +2560,8 @@ The coroutine runtime lives in `src/shared/coroutines`, split by target:
 - libsys logic above the core that does not depend on the runtime is one
   source in `src/shared/libsys`, selected by the same define, because it
   settles futures of the core built for that runtime; an internal transport
-  header per runtime maps the event loop, intents, transfer buffers and the
-  tick counter onto it
+  header per runtime maps the event loop, intents, transfer buffers (owned and
+  lent), replies and the tick counter onto it
   ([libsys](14-libsys-and-service-runtime.md), "Shared Sources").
   `scripts/buildgen/libsys_sources.py` names those sources.
 
@@ -2572,9 +2572,10 @@ The coroutine runtime lives in `src/shared/coroutines`, split by target:
 | IPC futures | `ipc_future_native.c` | `ipc_future_wasm.c`; `src/libc/assemblyscript/eventloop.ts` |
 | Service runtime and entry | `service_runtime_native.c`, `service_async_entry_native.c` | `service_runtime_wasm.c`, `service_async_entry_wasm.c`, `app_async_entry_wasm.c`, `go_async_app_wasm.c` |
 | Service watch and await | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`) | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`) |
+| sysfs owner | `src/shared/libsys/sysfs_owner.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`) | `src/shared/libsys/sysfs_owner.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`); stream serving WASM-only |
 | Language bindings | `zig/libsys.zig` | `src/libc/{rust/coroutine.rs,zig/coroutine.zig,go/coroutine.go}`, `go_coroutine_trampoline.c` |
 | Kernel gap for M:N | native `futex_wait`/`futex_wake`, or parking on endpoints | none; one worker per instance |
-| Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, IPC futures, service runtime and watch); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |
+| Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, IPC futures, service runtime, watch and sysfs owner); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |
 
 ### 49.4 Recommended sequencing (supersedes §44 phase boundaries where they conflict)
 

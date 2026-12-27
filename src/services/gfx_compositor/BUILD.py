@@ -83,8 +83,8 @@ def build(b):
     objs += tc.compile(
         [
             *libsys_sources.svc_watch(root),
+            *libsys_sources.sysfs_owner(root),
             *coroutines_sources.native(root),
-            libsys / "sysfs_owner_native.c",
         ],
         flags=CFLAGS + sys_inc + [coroutines_sources.NATIVE_DEFINE],
         subdir="obj/gfx_compositor",

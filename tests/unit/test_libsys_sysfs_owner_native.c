@@ -1,11 +1,11 @@
 /* test_libsys_sysfs_owner_native.c - host tests for the native libsys sysfs
- * owner helper (src/libsys/native/sysfs_owner_native.c, contract in
+ * owner helper (the native build of src/shared/libsys/sysfs_owner.c, contract in
  * wasmos/libsys_native.h, "sysfs owners"; protocol in
  * docs/architecture/40-sysfs.md). The cases mirror
  * tests/unit/test_libsys_sysfs_owner.c, the WASM helper's suite, wherever the
  * contract carries over (streams do not: the native helper serves LEAF renders
  * only), and add what is the native helper's own: the render buffer reached
- * through a borrowed mapping that is always unmapped, and packed refusal codes.
+ * through a borrowed mapping that is always unmapped.
  *
  * Only the wasmos_driver_api_t table is stubbed; the event loop and the helper
  * are the real sources. The process manager and sysfs are a scripted inbox the

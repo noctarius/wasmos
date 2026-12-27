@@ -1034,9 +1034,13 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
  * The helper serves LEAF renders and, once wasmos_sys_sysfs_owner_serve_streams
  * is called, STREAM requests (40-sysfs.md, "Owner Streams"). It answers
  * SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ with WASMOS_ERR_SYSFS_BAD_REQUEST, so an
- * owner using it registers no LISTED_DIR. Native services use its native
+ * owner using it registers no LISTED_DIR. A render or stream request whose
+ * buffer is not the requesting sysfs's own lend -- READ|WRITE for a render,
+ * READ for a stream request -- is refused WASMOS_ERR_SYSFS_BAD_REQUEST without
+ * being read (wasmos_xfer_buffer_lent_by). Native services use its native
  * counterpart, wasmos_sys_native_sysfs_owner_* in wasmos/libsys_native.h,
- * which serves LEAF renders only. */
+ * which serves LEAF renders only; one source implements both
+ * (src/shared/libsys/sysfs_owner.c). */
 
 /* The most bytes one render writes; on_render gets a buffer of at most this
  * many, on the stack of the loop's poll. */
@@ -1113,10 +1117,11 @@ struct wasmos_sys_sysfs_owner {
 
 /* Bind an owner to `loop`, which must already be initialised and whose
  * endpoint serves nothing but this owner, install its handlers, and start
- * finding sysfs. on_refused may be NULL. Returns 0, or -1 for a NULL argument,
- * a full handler table, or a subscription that could not be staged or sent.
- * TODO(#664): wasmos_sys_sysfs_owner_init, _add and _unregister return a bare
- * -1 that names none of these refusals, so a caller cannot tell them apart. */
+ * finding sysfs. on_refused may be NULL. Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS
+ * for a NULL owner, loop or callback (on_refused aside) or a negative
+ * proc_endpoint; WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL; WASMOS_NOMEM when the
+ * class name could not be staged; or the status of a subscription that could
+ * not be sent. */
 int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_event_loop_t* loop,
                                     int32_t proc_endpoint, wasmos_sys_sysfs_render_fn on_render,
                                     wasmos_sys_sysfs_replay_fn on_replay,
@@ -1125,13 +1130,17 @@ int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_
 /* Queue one node for registration (the wasmos_sysfs_entry_t fields; `target`
  * is the LINK target, NULL otherwise). parent_token 0 makes `name` a path from
  * /sys. Sent at the next flush. Returns 0, also when no sysfs is known and the
- * node is dropped; -1 for a malformed entry or a queue that could not grow. */
+ * node is dropped; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL or uninitialised
+ * owner or a malformed entry (token 0, an empty or over-long name, a target on
+ * anything but a LINK or a LINK without one); WASMOS_NOMEM when the queue
+ * could not grow, or the code of a queue buffer that could not be written. */
 int32_t wasmos_sys_sysfs_owner_add(wasmos_sys_sysfs_owner_t* owner, uint64_t parent_token,
                                    uint64_t token, uint8_t kind, const char* name,
                                    const char* target);
 
 /* Queue the removal of the node `token` names and everything below it. Sent at
- * the next flush, after every request queued before it. Returns as _add. */
+ * the next flush, after every request queued before it. Returns as _add;
+ * token 0 is WASMOS_ERR_LIBSYS_BAD_ARGS. */
 int32_t wasmos_sys_sysfs_owner_unregister(wasmos_sys_sysfs_owner_t* owner, uint64_t token);
 
 /* Send the next queued request if none is in flight; the rest follow, one

@@ -86,7 +86,10 @@ its counterpart in native libsys (`wasmos/libsys_native.h`, "sysfs owners";
 lifetimes over a native event loop, with each render buffer reached through a
 borrowed mapping that is unmapped before the answer. It serves LEAF renders
 only, no streams, and the native event loop it is bound to serves nothing but
-the owner, on an endpoint of its own beside the service's main one. The
+the owner, on an endpoint of its own beside the service's main one. Both are
+built from one source ([libsys](14-libsys-and-service-runtime.md), "Shared
+Sources"), and both act only on a buffer the requesting sysfs itself lent:
+any other buffer a request names is refused unread. The
 process manager runs in the kernel and lists its subtrees, which the helper
 does not serve, so it speaks the protocol itself (`process_manager_sysfs.c`),
 as does the test-only owner, `examples/c/sysfs_probe`.

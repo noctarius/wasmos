@@ -1926,6 +1926,17 @@ linked feature documents for rationale and rollout plans.
   unchanged; `libc.wlp`'s exports and `libc.a`'s defined globals are too. An
   `SVC_IPC_NAME_EVENT` naming no endpoint is not a bind in either runtime
   (#1133; the native copy reported it).
+- The sysfs owner helper is one source for both runtimes,
+  `src/shared/libsys/sysfs_owner.c` (#1116 step 3), over the same transport
+  surface, which gained owned-buffer acquire/read/write/copy, a READ lend,
+  opening a buffer a peer lent (checked against the requester, mapped on
+  native), and a reply send. Stream serving stays WASM-only. The WASM helper
+  refuses a render or stream request whose buffer the requesting sysfs did
+  not lend (#1140; it read and wrote any buffer it could reach), and its
+  init, add and unregister return packed codes (`WASMOS_ERR_LIBSYS_BAD_ARGS`,
+  `WASMOS_NOMEM`, ...) where they returned -1 (#664). `libc.wlp`'s exports and
+  `libc.a`'s defined globals are unchanged; `libc.wlp` imports
+  `ipc_endpoint_owner` and `xfer_buffer_lent_by` for that check.
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native
@@ -2573,14 +2584,16 @@ linked feature documents for rationale and rollout plans.
   `HRNG_IPC_GET_BYTES_REQ` to the `hrng` provider per READ, found by an async
   class subscribe + enumerate; `HRNG_NOT_READY` without one), all `S_IFCHR`
   size 0. `sysinit.rc` links `/dev -> /sys/devices/char`. Owner helper in
-  libsys (`src/libsys/wasm/sysfs_owner_wasm.c`): class subscribe +
+  libsys (`src/shared/libsys/sysfs_owner.c`, one source for the WASM and the
+  native runtime, #1116): class subscribe +
   enumerate, one request in flight with the rest queued in order in an
   owner-owned transfer buffer, one subtree per REGISTER (a refusal costs that
   record alone), replay on every sysfs ADD and after an entitlement timeout,
-  LEAF renders by token (LIST/LOOKUP refused). Its native counterpart
-  (`src/libsys/native/sysfs_owner_native.c`, #1070) keeps that contract on a
-  native event loop of its own, maps each render buffer only for the render,
-  serves no streams and returns packed codes. The gfx compositor uses it on an
+  LEAF renders by token (LIST/LOOKUP refused), only from a buffer the
+  requesting sysfs itself lent (#1140), and packed refusal codes. Its native
+  counterpart (`wasmos_sys_native_sysfs_owner_*`, #1070) keeps that contract on
+  a native event loop of its own, maps each render buffer only for the render
+  and serves no streams. The gfx compositor uses it on an
   endpoint and loop of its own, parked with its gfx endpoint in one select
   set, for `gfx/pointer` (the pointer's position, "x y", rendered from the
   compositor's own state at OPEN); the QEMU tests read it back before every

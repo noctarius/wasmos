@@ -331,7 +331,9 @@ int32_t wasmos_sys_net_resolve_native(wasmos_driver_api_t* api, uint32_t source_
  * for the SVC_IPC_REGISTER_RESP. `source_endpoint` is both the endpoint being
  * registered and the one the reply lands on. Returns the reply's arg0, which
  * the process manager always sets to 0, or -1 when the api table is unusable,
- * the send fails, or the reply is not a register response. */
+ * the send fails, or the reply is not a register response.
+ * TODO(#664): the bare -1 names no refusal, so a caller cannot tell an unusable
+ * api table from a failed send or an unexpected reply. */
 int32_t wasmos_sys_svc_register_native(wasmos_driver_api_t* api, uint32_t proc_endpoint,
                                        uint32_t source_endpoint, const uint8_t* name,
                                        uint32_t name_len, uint32_t request_id);
@@ -641,14 +643,15 @@ wasmos_future_t* wasmos_sys_native_svc_await_start(wasmos_sys_native_svc_watch_s
  * mapping, and unmaps it before answering, on every path. A buffer that is
  * not the requesting sysfs's own READ|WRITE lend is refused
  * WASMOS_ERR_SYSFS_BAD_REQUEST without being mapped, as the WASM helper
- * refuses a request it cannot read.
+ * refuses it. Implemented by src/shared/libsys/sysfs_owner.c, the source the
+ * WASM helper is built from, compiled with WASMOS_COROUTINES_RUNTIME_NATIVE.
  *
  * Differences from the WASM helper: the native helper serves LEAF renders
  * only -- it installs no STREAM handlers, so an owner using it registers no
  * STREAM and no LISTED_DIR (SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ are answered
- * WASMOS_ERR_SYSFS_BAD_REQUEST); its queue and each descriptor are bounded by
- * WASMOS_SYS_NATIVE_SYSFS_BUFFER_MAX, since the driver API reports no
- * transfer-buffer capacity; and every refusal is a packed code.
+ * WASMOS_ERR_SYSFS_BAD_REQUEST); and its queue and each descriptor are bounded
+ * by WASMOS_SYS_NATIVE_SYSFS_BUFFER_MAX, since the driver API reports no
+ * transfer-buffer capacity.
  *
  * The owner's loop. The loop the owner is bound to serves nothing but the
  * owner: its handlers take every SVC_IPC_CLASS_EVENT, SYSFS_RENDER_REQ,

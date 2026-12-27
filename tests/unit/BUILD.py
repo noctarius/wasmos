@@ -73,6 +73,13 @@ HOST_ASM = R(
     if _ARCH in ("arm64", "aarch64")
     else "src/libsys/native/coroutine_native_x86_64.S"
 )
+# The fiber switch of a native payload's bridge runtime, for the host's own
+# architecture (test_nbridge_fibers).
+NBRIDGE_HOST_ASM = R(
+    "src/libnbridge/native/nbridge_switch_aarch64.S"
+    if _ARCH in ("arm64", "aarch64")
+    else "src/libnbridge/native/nbridge_switch_x86_64.S"
+)
 
 # The arch headers matching the host, for a suite whose kernel source reaches an
 # arch inline (arch/arch_context.h selects on WASMOS_ARCH_AARCH64). The syscall
@@ -270,6 +277,8 @@ TESTS = [
     # gnu11: mmap's MAP_ANON is a POSIX extension glibc hides under -std=c11.
     (CC, 'test_nbridge_heap', ['-std=gnu11', *C11[1:], '-DWASMOS_NBRIDGE_HEAP_TEST_SEAMS=1', "-I" + R('tests/unit'), "-I" + R('src/libnbridge/include'), '-iquote', R('src/libnbridge/native'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_nbridge_heap.c'), R('src/libnbridge/native/nbridge_heap.c')]),
     (RUN, 'test_nbridge_heap', []),
+    (CC, 'test_nbridge_fibers', ['-std=gnu11', *C11[1:], '-pthread', "-I" + R('tests/unit'), "-I" + R('src/libnbridge/include'), '-iquote', R('src/libnbridge/native'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_nbridge_fibers.c'), R('src/libnbridge/native/nbridge.c'), NBRIDGE_HOST_ASM]),
+    (RUN, 'test_nbridge_fibers', []),
     (CC, 'test_wasmos_app_start', [R('tests/unit/test_wasmos_app_start.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_start', []),
     (CC, 'test_wasmos_app_assets', [R('tests/unit/test_wasmos_app_assets.c'), *WASMOS_APP_PARSER]),
@@ -1504,50 +1513,79 @@ def build(b):
 
     # dylink.0 link sets through host WARP (docs/architecture/41-dynamic-
     # libraries.md): the link-set core binds, WARP's host JIT runs. Both host
-    # architectures WARP generates code for.
-    dylink_test = unit / "test_warp_dylink.cpp"
-    if warp_host:
+    # architectures WARP generates code for. test_warp_dylink checks the link
+    # set; test_warp_interleave interleaves green-thread activations of one
+    # (docs/architecture/32, §52), each on a native stack of its own. They
+    # share the loader (warp_link_set.cpp) and the activation scheduler
+    # (warp_activations.cpp).
+    # ENABLE_ADVANCED_APIS: the compile overload that binds imported globals
+    # (WasmModule.hpp), which a link set's __memory_base, __table_base and GOT
+    # entries need.
+    link_set_tests = [
+        ("test_warp_dylink", unit / "test_warp_dylink.cpp", "fixtures/dylink"),
+        (
+            "test_warp_interleave",
+            unit / "test_warp_interleave.cpp",
+            "fixtures/interleave",
+        ),
+    ]
+    link_set_shared = [unit / "warp_link_set.cpp", unit / "warp_activations.cpp"]
+    # The interleave fixtures' sources, with the flags of their build.sh (the
+    # modules are checked in).
+    for src in ("solo.c", "main.c", "liba.c", "libb.c"):
         b.index(
-            dylink_test,
+            unit / "fixtures/interleave" / src,
             [
-                clangxx,
-                *warp_host["flags"],
-                "-DENABLE_ADVANCED_APIS=1",
-                "-iquote",
-                str(R("src/kernel/include")),
-                f"-I{unit}",
+                clang,
+                "--target=wasm32-unknown-unknown",
+                "-O2",
+                "-nostdlib",
+                "-fno-builtin",
+                "-mno-bulk-memory",
+                "-fPIC",
+                "-fvisibility=default",
             ],
         )
-    if warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64"):
+    link_set_runs = warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64")
+    link_set_flags = (
+        warp_host["flags"]
+        + [
+            "-DENABLE_ADVANCED_APIS=1",
+            "-pthread",
+            "-iquote",
+            str(R("src/kernel/include")),
+            f"-I{unit}",
+        ]
+        if warp_host
+        else []
+    )
+    if warp_host and not link_set_runs:
+        for src in link_set_shared + [t[1] for t in link_set_tests]:
+            b.index(src, [clangxx, *link_set_flags])
+    if link_set_runs:
         host = b.toolchain("host")
-        objs = host.compile(
-            warp_host["sources"] + [dylink_test],
-            # ENABLE_ADVANCED_APIS: the compile overload that binds imported
-            # globals (WasmModule.hpp), which a link set's __memory_base,
-            # __table_base and GOT entries need.
-            cxxflags=warp_host["flags"]
-            + [
-                "-DENABLE_ADVANCED_APIS=1",
-                "-iquote",
-                str(R("src/kernel/include")),
-                f"-I{unit}",
-            ],
+        shared = host.compile(
+            warp_host["sources"] + link_set_shared,
+            cxxflags=link_set_flags,
             subdir="obj/warp_dylink_test",
         )
-        objs += host.compile(
+        shared += host.compile(
             [R("src/kernel/dylink.c")],
             cflags=["-std=c11", "-iquote", str(R("src/kernel/include"))],
             subdir="obj/warp_dylink_test",
         )
-        test = "test_warp_dylink"
-        b.command(
-            [test],
-            [clangxx, *objs, "-o", test],
-            inputs=objs,
-            description=f"LINK[host] {test}",
-        )
-        built.append(test)
-        steps.append([f"./{test}", str(R("tests/unit/fixtures/dylink"))])
+        for test, src, fixtures in link_set_tests:
+            objs = shared + host.compile(
+                [src], cxxflags=link_set_flags, subdir="obj/warp_dylink_test"
+            )
+            b.command(
+                [test],
+                [clangxx, *objs, "-pthread", "-o", test],
+                inputs=objs,
+                description=f"LINK[host] {test}",
+            )
+            built.append(test)
+            steps.append([f"./{test}", str(unit / fixtures)])
 
     # The threads-proposal atomics through host WARP: every 0xFE opcode against
     # a reference model, and two threads contending in instances over one

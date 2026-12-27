@@ -407,6 +407,20 @@ So every request `fs_manager` sends a backend is a RECORD
   descriptors count against `FSMGR_CLIENT_STREAM_READS` (16) instead, the 17th
   refused `WASMOS_ERR_FS_STREAM_LIMIT`. A record the heap cannot supply is
   refused `WASMOS_NOMEM`.
+- Every request of the process manager's carries a deadline,
+  `FSMGR_PM_REQUEST_TIMEOUT_MS` (15 s, equal to the process manager's own step
+  deadline), counted from the turn `fs_manager` takes it and entered in the
+  main loop's next deadline. At the deadline the process manager is answered
+  `WASMOS_TIMEOUT` and the record is marked answered, and only then is the
+  submission cancelled, since the cancel may run its callback inside the call:
+  exactly one answer reaches the process manager. An answered record leaves
+  the reserve, waits for its submission's callback, and that callback changes
+  no client state, except that a late OPEN's backend fd is closed again. A
+  timed-out CLOSE frees the process manager's descriptor slot at the
+  deadline; one the cancel took out of the channel's backlog never reached
+  the backend, so its descriptor becomes an induced CLOSE. The answer frees
+  the process manager's place on its reply endpoint
+  ([Completion Ports](33-completion-ports.md), "The Process Manager").
 
 Requests `fs_manager` makes of its own accord -- a backend's identity, the
 mount points -- are records or submissions too, answered to nobody. A channel

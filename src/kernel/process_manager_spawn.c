@@ -1223,6 +1223,27 @@ broker_plan_fail:
     return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
 }
 
+/* Names fs-manager, as g_pm.fs_endpoint and its owner now name it, to both
+ * send gates; a different one than their requests went to frees their places
+ * (pm_fs_send_gate_peer). */
+static void pm_fs_gates_peer(void) {
+    uint32_t fs_endpoint = pm_atomic_load_u32(&g_pm.fs_endpoint);
+    uint32_t fs_context = 0;
+
+    if (fs_endpoint == IPC_ENDPOINT_NONE ||
+        ipc_endpoint_owner(fs_endpoint, &fs_context) != IPC_OK) {
+        fs_context = 0;
+    }
+    pm_fs_send_gate_peer(&g_pm.fs_reply_gate, fs_endpoint, fs_context);
+    pm_fs_send_gate_peer(&g_pm.fs_ctrl_gate, fs_endpoint, fs_context);
+}
+
+/* Has fs-manager copy the parent's working directory to the child before the
+ * child is unparked. FSMGR_IPC_CLONE_CWD_REQ is a plain send made only when
+ * g_pm.fs_ctrl_gate has a free place, never queued: from the gate's FIFO or an
+ * owed list it could arrive after the child's own first request
+ * (docs/architecture/33-completion-ports.md, "The Process Manager"). Without
+ * it the child starts at the root. */
 static int pm_inherit_child_cwd(uint32_t pm_context_id, uint32_t parent_context_id,
                                 uint32_t child_pid) {
     process_t* child = 0;
@@ -1257,7 +1278,12 @@ static int pm_inherit_child_cwd(uint32_t pm_context_id, uint32_t parent_context_
     req.arg1 = child->context_id;
     req.arg2 = 0;
     req.arg3 = 0;
-    if (ipc_send_from(pm_context_id, g_pm.fs_endpoint, &req) != IPC_OK) {
+    pm_fs_gates_peer();
+    int rc = pm_fs_send_gate_try_plain(&g_pm.fs_ctrl_gate, pm_context_id, g_pm.fs_endpoint, &req);
+    if (rc != 0) {
+        klog_printf("[pm] cwd not inherited: clone for context %u not sent (%s)\n",
+                    (unsigned)child->context_id,
+                    wasmos_status_str((wasmos_status_t)rc));
         return PM_SPAWN_INTERNAL_ERR_SEND;
     }
     return 0;
@@ -1313,11 +1339,23 @@ static void pm_path_job_end_grant(pm_path_job_t* job) {
     }
 }
 
+/* Takes a job whose step waits for a place out of g_pm.fs_reply_gate's FIFO.
+ * It held no place, so none is freed; a step that was sent keeps its place
+ * until fs-manager answers it (docs/architecture/33-completion-ports.md, "The
+ * Process Manager"). */
+static void pm_path_job_ungate(pm_path_job_t* job) {
+    if (job->gated) {
+        pm_fs_send_gate_leave(&g_pm.fs_reply_gate, job);
+        job->gated = 0;
+    }
+}
+
 /* Releases everything the job holds and frees the record. The reserved
  * lifecycle messages of a watched spawn are the caller's to post or cancel
  * before this; a reply still reserved is given up, since a job freed without
  * answering has nobody left to answer. */
 static void pm_path_job_free(pm_path_job_t* job) {
+    pm_path_job_ungate(job);
     pm_reply_drop(&job->reply);
     pm_path_job_end_grant(job);
     if (job->has_buf) {
@@ -1363,34 +1401,67 @@ static void pm_path_job_fail(uint32_t pm_context_id, pm_path_job_t* job, int cod
     pm_path_job_free(job);
 }
 
-/* Sends one step of the read from fs_reply_endpoint under a fresh request id,
- * so a late answer to an earlier step is never taken for this one. */
-static int pm_path_job_send(uint32_t pm_context_id, pm_path_job_t* job, uint8_t step, uint32_t type,
-                            uint32_t arg0, uint32_t arg1, uint32_t arg2, uint32_t arg3) {
+/* Sends the job's recorded step (send_type, send_args) from fs_reply_endpoint
+ * under a fresh request id, so a late answer to an earlier step is never taken
+ * for this one. The step goes through g_pm.fs_reply_gate as an owed message,
+ * which a full fs-manager queue never refuses: at once when the gate has a
+ * place and no step waits, otherwise it waits in the gate's FIFO (job->gated)
+ * until pm_path_jobs_release sends it. `released` says the gate released the
+ * job into a place kept for it. The deadline restarts when the step is sent.
+ * Returns 0 when sent or waiting; on a refusal the job's step is IDLE. */
+static int pm_path_job_send_step(pm_path_job_t* job, int released) {
     ipc_message_t req;
+    int rc;
 
-    job->request_id = g_pm.fs_request_id++;
-    req.type = type;
+    req.type = job->send_type;
     req.source = g_pm.fs_reply_endpoint;
     req.destination = g_pm.fs_endpoint;
-    req.request_id = job->request_id;
-    req.arg0 = arg0;
-    req.arg1 = arg1;
-    req.arg2 = arg2;
-    req.arg3 = arg3;
-    if (ipc_send_from(pm_context_id, g_pm.fs_endpoint, &req) != IPC_OK) {
+    req.request_id = g_pm.fs_request_id++;
+    req.arg0 = job->send_args[0];
+    req.arg1 = job->send_args[1];
+    req.arg2 = job->send_args[2];
+    req.arg3 = job->send_args[3];
+    if (released) {
+        rc = pm_fs_send_gate_send_released(&g_pm.fs_reply_gate, g_pm.fs_endpoint, &req);
+    } else {
+        pm_fs_gates_peer();
+        rc = pm_fs_send_gate_request(&g_pm.fs_reply_gate, job, g_pm.fs_endpoint, &req);
+    }
+    if (rc == PM_FS_SEND_GATE_WAITING) {
+        job->gated = 1;
+        return 0;
+    }
+    job->gated = 0;
+    if (rc != 0) {
         job->step = PM_PATH_READ_IDLE;
         return PM_SPAWN_INTERNAL_ERR_SEND;
     }
-    job->step = step;
+    job->request_id = req.request_id;
     job->deadline = timer_ticks() + timer_ms_to_ticks(PM_FS_REPLY_TIMEOUT_MS);
     return 0;
 }
 
-/* Sends every CLOSE g_pm.fs_orphans still owes. A send the endpoint refuses
- * stays owed and is retried on the next pass of the run loop, which comes at
- * the latest after WASMOS_PM_POLL_INTERVAL_MS. */
-static void pm_fs_orphans_pump(uint32_t pm_context_id) {
+/* Records one step of the read and sends it (pm_path_job_send_step). The
+ * deadline covers a wait for a place as well as the answer: a gate that
+ * frees no place in time fails the step as an unanswered one does. */
+static int pm_path_job_send(pm_path_job_t* job, uint8_t step, uint32_t type, uint32_t arg0,
+                            uint32_t arg1, uint32_t arg2, uint32_t arg3) {
+    job->step = step;
+    job->send_type = type;
+    job->send_args[0] = arg0;
+    job->send_args[1] = arg1;
+    job->send_args[2] = arg2;
+    job->send_args[3] = arg3;
+    job->deadline = timer_ticks() + timer_ms_to_ticks(PM_FS_REPLY_TIMEOUT_MS);
+    return pm_path_job_send_step(job, 0);
+}
+
+/* Sends every CLOSE g_pm.fs_orphans still owes while g_pm.fs_reply_gate has a
+ * place and no path job's step waits for one; the rest wait for a later pass
+ * of pm_path_jobs_step, which runs after every drain that frees a place. A
+ * CLOSE is an owed message and is sent once: a refusal (fs-manager gone, no
+ * memory for the record) ends its orphan. */
+static void pm_fs_orphans_pump(void) {
     uint32_t fs_endpoint = pm_atomic_load_u32(&g_pm.fs_endpoint);
     pm_fs_orphan_t* orphan = 0;
     ipc_message_t req;
@@ -1404,8 +1475,19 @@ static void pm_fs_orphans_pump(uint32_t pm_context_id) {
         req.arg1 = 0;
         req.arg2 = 0;
         req.arg3 = 0;
-        if (ipc_send_from(pm_context_id, fs_endpoint, &req) != IPC_OK) {
+        int rc = pm_fs_send_gate_try_owed(&g_pm.fs_reply_gate, fs_endpoint, &req);
+        if (rc == WASMOS_FULL) {
             return;
+        }
+        if (rc != 0) {
+            /* TODO(#1139): a CLOSE refused for want of memory leaves the descriptor
+             * open in fs-manager, holding one of the PM's slots there until
+             * fs-manager ends. */
+            klog_printf("[pm] fs close of fd %d not sent (%s)\n",
+                        (int)orphan->fd,
+                        wasmos_status_str((wasmos_status_t)rc));
+            pm_fs_orphan_send_refused(orphan);
+            continue;
         }
         pm_fs_orphan_sent(orphan, req.request_id);
     }
@@ -1413,17 +1495,17 @@ static void pm_fs_orphans_pump(uint32_t pm_context_id) {
 
 /* Hands fs-manager's fd to g_pm.fs_orphans, which closes it without the job
  * waiting: nothing the job does next depends on the answer. The descriptor
- * belongs to the PM's own context, so it must be closed even when the first
- * CLOSE is refused, or it holds one of the PM's slots in fs-manager for good. */
-static void pm_path_job_close_fd(uint32_t pm_context_id, pm_path_job_t* job) {
+ * belongs to the PM's own context, so one never closed holds one of the PM's
+ * slots in fs-manager for good. */
+static void pm_path_job_close_fd(pm_path_job_t* job) {
     if (job->fd < 0) {
         return;
     }
-    /* TODO: a failed record allocation leaves the descriptor open in
+    /* TODO(#1139): a failed record allocation leaves the descriptor open in
      * fs-manager; the PM has no other place to remember it. */
     (void)pm_fs_orphan_close(&g_pm.fs_orphans, pm_atomic_load_u32(&g_pm.fs_endpoint), job->fd);
     job->fd = -1;
-    pm_fs_orphans_pump(pm_context_id);
+    pm_fs_orphans_pump();
 }
 
 /* Writes the job's path into its transfer buffer, where STAT and OPEN read it.
@@ -1468,8 +1550,7 @@ static int pm_path_job_start_read(uint32_t pm_context_id, pm_path_job_t* job) {
     }
     job->has_grant = 1;
     pm_path_job_drop_data(job);
-    int rc = pm_path_job_send(pm_context_id,
-                              job,
+    int rc = pm_path_job_send(job,
                               PM_PATH_READ_STAT,
                               FS_IPC_STAT_REQ,
                               job->path_len,
@@ -1485,7 +1566,8 @@ static int pm_path_job_start_read(uint32_t pm_context_id, pm_path_job_t* job) {
 /* Ends the read with `status` (0 = the whole file is in `data`) and hands the
  * job to its completion. */
 static void pm_path_job_finish_read(uint32_t pm_context_id, pm_path_job_t* job, int status) {
-    pm_path_job_close_fd(pm_context_id, job);
+    pm_path_job_close_fd(job);
+    pm_path_job_ungate(job);
     job->step = PM_PATH_READ_IDLE;
     pm_path_job_end_grant(job);
     pm_path_job_read_done(pm_context_id, job, status);
@@ -1538,8 +1620,7 @@ static void pm_path_job_send_read(uint32_t pm_context_id, pm_path_job_t* job) {
     if (want > cap) {
         want = cap;
     }
-    if (pm_path_job_send(pm_context_id,
-                         job,
+    if (pm_path_job_send(job,
                          PM_PATH_READ_READ,
                          FS_IPC_READ_REQ,
                          (uint32_t)job->fd,
@@ -1592,8 +1673,7 @@ static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
         job->data = ptr_cast(uint8_t, phys_to_virt(phys));
         job->size = (uint32_t)result;
         job->got = 0u;
-        if (pm_path_job_stage_path(job) != 0 || pm_path_job_send(pm_context_id,
-                                                                 job,
+        if (pm_path_job_stage_path(job) != 0 || pm_path_job_send(job,
                                                                  PM_PATH_READ_OPEN,
                                                                  FS_IPC_OPEN_REQ,
                                                                  job->path_len,
@@ -1637,6 +1717,22 @@ static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
     }
 }
 
+/* Sends the steps g_pm.fs_reply_gate releases, oldest first, one into each
+ * free place. Places free only as this run loop drains answers (or fs-manager
+ * ends), so every pass of pm_path_jobs_step calls it after its drain and no
+ * released step waits for a later wake. A released step the send refuses
+ * fails its read, which gives the place back to the next waiter. */
+static void pm_path_jobs_release(uint32_t pm_context_id) {
+    pm_path_job_t* job = 0;
+    while ((job = (pm_path_job_t*)pm_fs_send_gate_next(&g_pm.fs_reply_gate)) != 0) {
+        job->gated = 0;
+        if (pm_path_job_send_step(job, 1) != 0) {
+            pm_path_job_log_failure(job, "send", 0);
+            pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_SEND);
+        }
+    }
+}
+
 void pm_path_jobs_step(uint32_t pm_context_id) {
     uint32_t fs_reply_endpoint = pm_atomic_load_u32(&g_pm.fs_reply_endpoint);
     ipc_message_t reply;
@@ -1646,13 +1742,21 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
     if (fs_reply_endpoint == IPC_ENDPOINT_NONE) {
         return;
     }
+    pm_fs_gates_peer();
     while (ipc_recv_for(pm_context_id, fs_reply_endpoint, &reply) == IPC_OK) {
+        /* Every message is offered to the gate first: an answer frees its
+         * request's place by id whoever still awaits it, a late one included,
+         * and fs-manager's hangup frees every place. */
+        (void)pm_fs_send_gate_received(&g_pm.fs_reply_gate, &reply);
+        if (reply.type == WASMOS_IPC_HANGUP) {
+            continue;
+        }
         /* An answer no job awaits is to an orphan's CLOSE or abandoned OPEN
          * (g_pm.fs_orphans), or to a step of a job that has already given up
          * on it. */
         for (job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it); job;
              job = (pm_path_job_t*)list_next(&it)) {
-            if (job->in_use && job->step != PM_PATH_READ_IDLE &&
+            if (job->in_use && job->step != PM_PATH_READ_IDLE && !job->gated &&
                 job->request_id == reply.request_id) {
                 pm_path_job_on_reply(pm_context_id, job, &reply);
                 break;
@@ -1663,25 +1767,44 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
                 &g_pm.fs_orphans, reply.request_id, reply.type, (int32_t)reply.arg0);
         }
     }
+    pm_path_jobs_release(pm_context_id);
     /* A deadline covers one step, so a large file is bounded per chunk rather
      * than as a whole. A filesystem that stops answering fails the request
-     * instead of leaving it, and its caller, waiting forever. */
+     * instead of leaving it, and its caller, waiting forever. The step's place
+     * stays held until fs-manager answers it, which fs-manager does within its
+     * own deadline (docs/architecture/33-completion-ports.md, "The Process
+     * Manager"); a step still waiting for a place held none. */
     uint64_t now = timer_ticks();
     for (job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it); job;
          job = (pm_path_job_t*)list_next(&it)) {
         if (job->in_use && job->step != PM_PATH_READ_IDLE && now >= job->deadline) {
-            klog_printf("[pm] %s fs read failed: %s (the filesystem never answered)\n",
+            klog_printf("[pm] %s fs read failed: %s (%s)\n",
                         pm_path_job_label(job),
-                        job->path);
+                        job->path,
+                        job->gated ? "no place at fs-manager freed in time"
+                                   : "the filesystem never answered");
             /* An OPEN that answers later still opens a descriptor for the PM. */
-            if (job->step == PM_PATH_READ_OPEN) {
+            if (job->step == PM_PATH_READ_OPEN && !job->gated) {
                 (void)pm_fs_orphan_open_abandoned(
                     &g_pm.fs_orphans, pm_atomic_load_u32(&g_pm.fs_endpoint), job->request_id);
             }
             pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_RECV);
         }
     }
-    pm_fs_orphans_pump(pm_context_id);
+    pm_fs_orphans_pump();
+}
+
+void pm_fs_ctrl_drain(uint32_t pm_context_id) {
+    uint32_t fs_ctrl_endpoint = pm_atomic_load_u32(&g_pm.fs_ctrl_endpoint);
+    ipc_message_t msg;
+
+    if (fs_ctrl_endpoint == IPC_ENDPOINT_NONE) {
+        return;
+    }
+    pm_fs_gates_peer();
+    while (ipc_recv_for(pm_context_id, fs_ctrl_endpoint, &msg) == IPC_OK) {
+        (void)pm_fs_send_gate_received(&g_pm.fs_ctrl_gate, &msg);
+    }
 }
 
 /* ---- Spawn request handlers ----------------------------------------------

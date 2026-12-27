@@ -599,7 +599,7 @@ static void test_a_cancelled_request_ends_once(void) {
     fsmgr_sub_t* sub = submit(link, FSMGR_LINK_CONTROL, FS_IPC_STAT_REQ, 0, &r, &rc);
     pump();
     CHECK(sub && b->nheld == 1, "held");
-    fsmgr_link_cancel(sub);
+    (void)fsmgr_link_cancel(sub);
     pump();
     CHECK(r.calls == 1 && r.status == WASMOS_ERR_CHAN_CANCELLED, "ended once, CANCELLED");
     b_complete(b, 0, 0);
@@ -685,6 +685,79 @@ static void test_taking_a_link_down_ends_each_submission_once(void) {
     CHECK(g_set.links == 0, "freed once its channels closed");
 }
 
+/* fs-manager's deadline on the process manager's requests (doc 33, "The
+ * Process Manager", D-i) answers and marks the record BEFORE it cancels,
+ * because the cancel ends a backlogged request and an admitted one without a
+ * target range inside the call. The cancel says whether the backend ever saw
+ * the request: a CLOSE taken out of the backlog never reached it, so its
+ * descriptor is closed for nobody on the induced-CLOSE queue, and that CLOSE
+ * goes out. */
+static void test_a_cancel_says_whether_the_backend_saw_the_request(void) {
+    reset();
+    (void)f_new();
+    party_t* b = backend_new();
+    fsmgr_link_t* link = link_up(b);
+    b->hold = 1;
+    static rec_t held[63];
+    static fsmgr_sub_t* subs[63];
+    memset(held, 0, sizeof(held));
+    int32_t rc = 0;
+    for (int i = 0; i < 63; ++i) {
+        subs[i] = submit(link, FSMGR_LINK_CONTROL, FS_IPC_STAT_REQ, 0, &held[i], &rc);
+        CHECK(subs[i] && rc == 0, "a STAT on control");
+    }
+    pump();
+    CHECK(b->nheld == 63, "the backend holds a full CQ of them");
+    rec_t close_rec;
+    memset(&close_rec, 0, sizeof(close_rec));
+    fsmgr_sub_t* close_sub = submit(link, FSMGR_LINK_CONTROL, FS_IPC_CLOSE_REQ, 0, &close_rec, &rc);
+    pump();
+    CHECK(close_sub && rc == 0 && b->closes_seen == 0u, "the CLOSE waits in the backlog");
+    CHECK(fsmgr_link_cancel(close_sub) == 1, "a backlogged request never reached the backend");
+    CHECK(close_rec.calls == 1 && close_rec.status == WASMOS_ERR_CHAN_CANCELLED,
+          "its callback ran inside the cancel");
+    CHECK(fsmgr_link_cancel(subs[0]) == 0, "an admitted request reached the backend");
+    CHECK(held[0].calls == 1 && held[0].status == WASMOS_ERR_CHAN_CANCELLED,
+          "an admitted request without a target range ends inside the cancel too");
+    fsmgr_link_close_fd(link, 9);
+    b_complete(b, 0, 0);
+    pump();
+    CHECK(held[0].calls == 1, "the late completion is discarded");
+    CHECK(b->closes_seen == 1u, "the discard CLOSE went out once a slot freed");
+    for (int i = 1; i < b->nheld; ++i) {
+        b_complete(b, i, 0);
+    }
+    pump();
+    CHECK(fsmgr_link_inflight(link) == 0u, "nothing in flight");
+}
+
+/* An admitted request with a target range ends at the backend's late
+ * completion, not inside the cancel: the backend may still write the range
+ * until then. */
+static void test_a_cancelled_range_ends_at_its_late_completion(void) {
+    reset();
+    (void)f_new();
+    party_t* b = backend_new();
+    party_t* a = party_new();
+    fsmgr_link_t* link = link_up(b);
+    b->hold = 1;
+    uint32_t grant = 0;
+    uint32_t buf = app_buffer(a, 8192, WASMOS_SYS_CHAN_WRITE, &grant);
+    wasmos_sys_chan_target_t t = target_of(buf, grant, 0, 4096);
+    rec_t r;
+    memset(&r, 0, sizeof(r));
+    int32_t rc = 0;
+    fsmgr_sub_t* sub = submit(link, FSMGR_LINK_CONTROL, FS_IPC_READ_REQ, &t, &r, &rc);
+    pump();
+    CHECK(sub && b->nheld == 1, "held");
+    CHECK(fsmgr_link_cancel(sub) == 0, "the backend saw it");
+    pump();
+    CHECK(r.calls == 0, "kept while the backend may write the range");
+    b_complete(b, 0, 0);
+    pump();
+    CHECK(r.calls == 1 && r.status == WASMOS_ERR_CHAN_CANCELLED, "ended once, at the late answer");
+}
+
 int main(void) {
     test_channel_choice_and_process_manager();
     test_a_backend_seen_twice_is_opened_once();
@@ -698,6 +771,8 @@ int main(void) {
     test_a_cancelled_request_ends_once();
     test_a_backend_end_ends_each_submission_once();
     test_taking_a_link_down_ends_each_submission_once();
+    test_a_cancel_says_whether_the_backend_saw_the_request();
+    test_a_cancelled_range_ends_at_its_late_completion();
     printf("test_fs_manager_link: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -527,9 +527,9 @@ fsmgr_sub_t* fsmgr_link_submit(fsmgr_link_t* link, fsmgr_link_kind_t kind, uint3
     return sub;
 }
 
-void fsmgr_link_cancel(fsmgr_sub_t* sub) {
+int fsmgr_link_cancel(fsmgr_sub_t* sub) {
     if (!sub) {
-        return;
+        return 0;
     }
     if (sub->state == FSMGR_SUB_WAITING) {
         fsmgr_link_t* link = sub->link;
@@ -550,11 +550,18 @@ void fsmgr_link_cancel(fsmgr_sub_t* sub) {
         free(sub->payload);
         sub->payload = 0;
         sub_finish(sub, WASMOS_ERR_CHAN_CANCELLED, none, 0, 0);
-        return;
+        return 1;
     }
     if (sub->state == FSMGR_SUB_SUBMITTED) {
+        /* The record is a view; until the end the library's own op, its
+         * peer, carries the queue state. */
+        const wasmos_sys_chan_op_t* op = sub->view.peer ? sub->view.peer : &sub->view;
+        const int waiting =
+            op->state == WASMOS_SYS_CHAN_OP_WAIT || op->state == WASMOS_SYS_CHAN_OP_WAIT_SLICE;
         wasmos_sys_chan_cancel(&sub->view);
+        return waiting;
     }
+    return 0;
 }
 
 /* ------------------------------------------------------------ induced CLOSE */

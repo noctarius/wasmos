@@ -565,6 +565,8 @@ TESTS = [
     (RUN, 'test_pm_shutdown', []),
     (CC, 'test_pm_fs_orphans', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), R('tests/unit/test_pm_fs_orphans.c'), R('src/kernel/pm_fs_orphans.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_pm_fs_orphans', []),
+    (CC, 'test_pm_fs_send_gate', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), R('tests/unit/test_pm_fs_send_gate.c'), R('src/kernel/pm_fs_send_gate.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c')]),
+    (RUN, 'test_pm_fs_send_gate', []),
     (CC, 'test_pm_sysfs_format', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_pm_sysfs_format.c'), R('src/kernel/pm_sysfs_format.c')]),
     (RUN, 'test_pm_sysfs_format', []),
     (CC, 'test_pm_caps', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), R('tests/unit/test_pm_caps.c'), R('src/kernel/process_manager_caps.c'), R('src/kernel/diag_doorbell.c')]),

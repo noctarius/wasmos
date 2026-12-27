@@ -1,7 +1,7 @@
 /* test_pm_fs_orphans.c -- the process manager's table of fs-manager descriptors
  * it no longer wants (pm_fs_orphans.h): every descriptor handed to it has its
- * CLOSE sent and answered eventually, however often the endpoint refused the
- * send, and an abandoned OPEN that succeeds late is closed too.
+ * CLOSE sent once, when the PM's send gate has a place for it, and an abandoned
+ * OPEN that succeeds late is closed too.
  *
  * Regression: 2026-12-02-pm-path-read-fd-leak -- a path read closed its
  * descriptor fire-and-forget and forgot it, so a CLOSE the endpoint refused
@@ -30,22 +30,38 @@ static void table_init(list_t* orphans) {
     assert(list_init(orphans, sizeof(pm_fs_orphan_t), LIST_IMPL_LINKED, 0) == 0);
 }
 
-/* A CLOSE the endpoint refused is still owed, and is offered again until it is
- * sent and answered. */
-static void test_a_refused_close_is_offered_again(void) {
+/* A CLOSE waiting for a place at the send gate has not been sent, and is
+ * offered on every pass until it is sent once and answered. */
+static void test_an_unsent_close_waits_for_a_place(void) {
     list_t orphans;
     table_init(&orphans);
 
     assert(pm_fs_orphan_close(&orphans, FS_EP, 3) == 0);
     pm_fs_orphan_t* o = pm_fs_orphan_next_unsent(&orphans, FS_EP);
     assert(o && o->fd == 3);
-    /* The send failed: the caller does not mark it sent. */
+    /* The gate had no free place: nothing was sent, nothing is marked. */
     o = pm_fs_orphan_next_unsent(&orphans, FS_EP);
     assert(o && o->fd == 3);
     pm_fs_orphan_sent(o, 100u);
     assert(pm_fs_orphan_next_unsent(&orphans, FS_EP) == 0);
     assert(pm_fs_orphans_live(&orphans) == 1u);
     assert(pm_fs_orphan_reply(&orphans, 100u, FS_IPC_RESP, 0) == 1);
+    assert(pm_fs_orphans_live(&orphans) == 0u);
+    list_destroy(&orphans);
+}
+
+/* An orphan's CLOSE is sent once: it is an owed message, which a full queue
+ * never refuses, so a send that is refused (fs-manager gone, no memory for the
+ * record) ends the orphan instead of offering the CLOSE again. */
+static void test_a_refused_close_is_not_sent_again(void) {
+    list_t orphans;
+    table_init(&orphans);
+
+    assert(pm_fs_orphan_close(&orphans, FS_EP, 8) == 0);
+    pm_fs_orphan_t* o = pm_fs_orphan_next_unsent(&orphans, FS_EP);
+    assert(o && o->fd == 8);
+    pm_fs_orphan_send_refused(o);
+    assert(pm_fs_orphan_next_unsent(&orphans, FS_EP) == 0);
     assert(pm_fs_orphans_live(&orphans) == 0u);
     list_destroy(&orphans);
 }
@@ -153,7 +169,8 @@ static void test_a_negative_fd_is_refused(void) {
 }
 
 int main(void) {
-    test_a_refused_close_is_offered_again();
+    test_an_unsent_close_waits_for_a_place();
+    test_a_refused_close_is_not_sent_again();
     test_a_busy_close_ends_the_orphan();
     test_a_hard_refusal_ends_the_close();
     test_a_late_successful_open_is_closed();

@@ -175,6 +175,7 @@ CORE = [
     "pm_sysfs_format.c",
     "process_manager_spawn.c",
     "pm_fs_orphans.c",
+    "pm_fs_send_gate.c",
     "process_manager_caps.c",
     "process_manager_errors.c",
     "process_manager_shutdown.c",

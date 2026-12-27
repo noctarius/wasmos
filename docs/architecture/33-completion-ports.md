@@ -1444,16 +1444,21 @@ end to end:
   as a hangup is delivered: into the ring, the slot past `IPC_QUEUE_DEPTH`
   included, or onto the endpoint's pending list. It is refused only when the
   record cannot be allocated (`WASMOS_NOMEM`) or the destination is not a live
-  message endpoint (`WASMOS_NOENT`), never for a full queue. Every request the
-  kernel sends fs-manager uses it: the path jobs' STAT, OPEN, READ and CLOSE,
-  the orphan table's CLOSEs, `FSMGR_IPC_CLONE_CWD`, and kernel init's
-  `FSMGR_IPC_MOUNT_WAIT`. The records are bounded by the kernel's own
+  message endpoint (`IPC_ERR_NOENT`, `IPC_ERR_UNSUPPORTED` for a notification
+  endpoint, `IPC_ERR_INVALID` for none), never for a full queue. Every request
+  the kernel sends fs-manager uses it but one: the path jobs' STAT, OPEN, READ
+  and CLOSE, the orphan table's CLOSEs, and kernel init's
+  `FSMGR_IPC_MOUNT_WAIT`. `FSMGR_IPC_CLONE_CWD` is a plain send (below). The records are bounded by the kernel's own
   outstanding requests, which the next point bounds per endpoint.
 - **Its reply endpoints (almost) never fill.** The process manager keeps at
   most `IPC_QUEUE_DEPTH` requests outstanding per reply endpoint
-  (`fs_reply_endpoint`, `fs_ctrl_endpoint`). A path job whose next step finds
-  its endpoint at that bound waits in a FIFO of the process manager's own and
-  is sent when an answer frees a place. The other messages that endpoint
+  (`fs_reply_endpoint`, `fs_ctrl_endpoint`; `pm_fs_send_gate.h`). A path job
+  whose next step finds its endpoint at that bound waits in a FIFO of the
+  process manager's own and is sent when an answer frees a place; its step
+  deadline covers that wait and starts again when the step is sent. The
+  orphan table's CLOSEs go from `fs_reply_endpoint` and hold places there
+  too: one is sent only when a place is free and no job waits, and otherwise
+  stays unsent until a later pass, so it never passes a waiting job. The other messages that endpoint
   receives are owed (hangups), and an owed message takes a ring slot when
   one is free, so with a hangup already queued the 32nd answer can find the
   ring full for the moment before the process manager drains it
@@ -1515,8 +1520,8 @@ end to end:
     callback of an answered record frees its handle and record and does
     nothing else, with one exception: a late OPEN completion's backend fd is
     discard-closed. It never closes, opens or rewrites a process-manager
-    descriptor slot (`fsmgr_relay_done`'s fd bookkeeping,
-    `fs_manager.c:2724-2727`, runs only for an unanswered record).
+    descriptor slot (`fsmgr_relay_done`'s fd bookkeeping runs only for an
+    unanswered record; `pending_on_done` ends an answered one before it).
   - **The answer comes before the range is free.** This is the one exception
     to "a relay answers its client only after the range is released"
     (§"Reply sinks"): a READ with a buffer target is answered at the

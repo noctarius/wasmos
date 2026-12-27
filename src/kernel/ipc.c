@@ -22,11 +22,12 @@
 
 /* A kernel message owed to `destination`: a WASMOS_IPC_HANGUP, a child
  * lifecycle event reserved with ipc_owed_reserve, a reply reserved with
- * ipc_reply_reserve, or a borrow offer reserved with ipc_offer_reserve.
+ * ipc_reply_reserve, a borrow offer reserved with ipc_offer_reserve, or a
+ * kernel request sent with ipc_kernel_send_owed.
  *
  * Allocated when the obligation is created -- an endpoint's first send to a
- * destination, ipc_context_watch[_once], ipc_owed_reserve, ipc_reply_reserve or
- * ipc_offer_reserve -- and never at delivery,
+ * destination, ipc_context_watch[_once], ipc_owed_reserve, ipc_reply_reserve,
+ * ipc_offer_reserve or ipc_kernel_send_owed -- and never at delivery,
  * so the message cannot go undelivered for want of memory or queue space. It
  * lives on exactly one list at a time: the owing side's (an endpoint's
  * contacts, the context watches, a process's watch slot, or the server's record
@@ -45,7 +46,8 @@ struct ipc_owed {
     uint32_t owner_context_id;
     uint32_t type;
     uint32_t source;
-    /* The request a reserved reply answers; 0 for every other owed message. */
+    /* The request a reserved reply answers, or a kernel owed request's own id;
+     * 0 for every other owed message. */
     uint32_t request_id;
     /* 1 for a reserved reply: counted in the destination's replies_owed until it
      * enters the destination's ring or is cancelled. */
@@ -109,10 +111,10 @@ typedef struct {
      * consequence -- that destination never hears this endpoint die, and holds
      * its state -- is otherwise invisible. */
     uint32_t contacts_overflowed;
-    /* Hangups owed TO this endpoint that found its ring full, oldest first.
-     * Non-empty only while the ring holds IPC_QUEUE_SLOTS messages: each receive
-     * moves the oldest into the slot it freed, so a pending hangup still arrives
-     * after everything queued before it. */
+    /* Owed messages (ipc_owed_t) to this endpoint that found its ring full,
+     * oldest first. Non-empty only while the ring holds IPC_QUEUE_SLOTS
+     * messages: each receive moves the oldest into the slot it freed, so a
+     * pending message still arrives after everything queued before it. */
     ipc_owed_t* pending_head;
     ipc_owed_t* pending_tail;
     /* Reserved replies owed TO this endpoint that have not entered its ring:
@@ -1738,6 +1740,53 @@ void ipc_offer_cancel(ipc_owed_t* offer) {
     ipc_owed_cancel(offer);
 }
 
+/* The owner is read under the destination's lock and the record allocated
+ * with no lock held; ipc_owed_deliver checks the owner again at delivery, so a
+ * destination released and issued again in between drops the record. */
+int ipc_kernel_send_owed(uint32_t destination, const ipc_message_t* message) {
+    int rc = IPC_OK;
+    uint32_t owner = 0;
+    ipc_owed_t* record = 0;
+
+    if (!message || destination == IPC_ENDPOINT_NONE) {
+        return IPC_ERR_INVALID;
+    }
+    ipc_endpoint_t* ep = ipc_endpoint_acquire(destination, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
+    if (!ep) {
+        return rc;
+    }
+    owner = ep->header.owner_context_id;
+    ksync_spinlock_unlock(&ep->lock);
+
+    record = (ipc_owed_t*)kmem_alloc(sizeof(*record));
+    if (!record) {
+        return WASMOS_NOMEM;
+    }
+    record->next = 0;
+    record->destination = destination;
+    record->destination_owner = owner;
+    record->owner_context_id = 0;
+    record->type = message->type;
+    record->source = message->source;
+    record->request_id = message->request_id;
+    record->reply = 0;
+    record->offer_lender = 0;
+    record->arg0 = message->arg0;
+    record->arg1 = message->arg1;
+    record->arg2 = message->arg2;
+    record->arg3 = message->arg3;
+#ifdef WASMOS_IPC_TEST_SEAMS
+    if (g_ipc_test_before_owed_deliver) {
+        g_ipc_test_before_owed_deliver(destination);
+    }
+#endif
+    ipc_owed_deliver(record);
+    /* After delivery, with the destination's lock dropped: noting the contact
+     * takes the source's lock (one endpoint lock at a time). */
+    ipc_endpoint_note_contact(message->source, destination);
+    return IPC_OK;
+}
+
 /* Take one of `lender`'s IPC_OFFERS_OWED_MAX places toward `grantee_endpoint`,
  * under that endpoint's lock, and report its owner. Returns IPC_OK, the
  * acquire's code, WASMOS_FULL at the bound, or WASMOS_NOMEM when the count
@@ -2328,6 +2377,7 @@ void (*g_ipc_test_before_grant_insert)(uint32_t endpoint, uint32_t grantee_endpo
 void (*g_ipc_test_after_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint) = 0;
 
 void (*g_ipc_test_before_watch_insert)(uint32_t context_id, uint32_t destination) = 0;
+void (*g_ipc_test_before_owed_deliver)(uint32_t destination) = 0;
 
 uint32_t ipc_test_offers_in_flight(uint32_t endpoint, uint32_t lender) {
     ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);

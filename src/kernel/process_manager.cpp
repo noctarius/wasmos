@@ -144,31 +144,35 @@ class ProcessManager {
                       sizeof(pm_app_state_t),
                       (list_impl_t)WASMOS_PM_LIST_IMPL,
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
-            return -1;
+            return WASMOS_NOMEM;
         }
         if (list_init(&g_pm.waits,
                       sizeof(pm_wait_state_t),
                       (list_impl_t)WASMOS_PM_LIST_IMPL,
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
-            return -1;
+            return WASMOS_NOMEM;
         }
         if (list_init(&g_pm.services,
                       sizeof(pm_service_entry_t),
                       (list_impl_t)WASMOS_PM_LIST_IMPL,
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
-            return -1;
+            return WASMOS_NOMEM;
         }
         if (list_init(&g_pm.path_jobs,
                       sizeof(pm_path_job_t),
                       (list_impl_t)WASMOS_PM_LIST_IMPL,
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
-            return -1;
+            return WASMOS_NOMEM;
         }
         if (list_init(&g_pm.fs_orphans,
                       sizeof(pm_fs_orphan_t),
                       (list_impl_t)WASMOS_PM_LIST_IMPL,
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
-            return -1;
+            return WASMOS_NOMEM;
+        }
+        if (pm_fs_send_gate_init(&g_pm.fs_reply_gate) != 0 ||
+            pm_fs_send_gate_init(&g_pm.fs_ctrl_gate) != 0) {
+            return WASMOS_NOMEM;
         }
         g_pm.spawn.in_use = 0;
         g_pm.spawn.reply = 0;
@@ -398,12 +402,7 @@ class ProcessManager {
          * select set for the poll interval, which bounds how long a participant
          * waits to be notified. Does not return once the last one has answered. */
         pm_shutdown_step(process->context_id);
-        uint32_t fs_ctrl_endpoint = pm_atomic_load_u32(&g_pm.fs_ctrl_endpoint);
-        if (fs_ctrl_endpoint != IPC_ENDPOINT_NONE) {
-            ipc_message_t ignored;
-            while (ipc_recv_for(process->context_id, fs_ctrl_endpoint, &ignored) == IPC_OK) {
-            }
-        }
+        pm_fs_ctrl_drain(process->context_id);
 
         uint32_t proc_endpoint = pm_atomic_load_u32(&g_pm.proc_endpoint);
         int recv_rc = ipc_recv_for(process->context_id, proc_endpoint, &msg);

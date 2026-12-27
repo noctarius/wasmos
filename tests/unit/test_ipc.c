@@ -3974,6 +3974,213 @@ static void test_owed_reservation_validates_its_destination(void) {
     ipc_endpoints_release_owner(ctx);
 }
 
+/* ---- Kernel owed sends (ipc_kernel_send_owed) ----------------------------- *
+ * The process manager's requests to fs-manager are owed messages
+ * (docs/architecture/33-completion-ports.md, "The Process Manager"): a full
+ * fs-manager queue never refuses them, so a spawn by path never fails for want
+ * of a queue slot at fs-manager.
+ *
+ * Regression: #1138 -- the process manager sent its path-read steps with
+ * ipc_send_from, and fs-manager's full queue refused a step, which failed the
+ * spawn by path (process_manager_spawn.c, pm_path_job_send). The path jobs are
+ * not built on the host; these cases pin the transport contract they rely on. */
+
+/* The full request a kernel owed send carries: every word distinct, the
+ * request id included, so a case tells it from any ordinary message. */
+static ipc_message_t owed_request_of(uint32_t source, uint32_t a0) {
+    ipc_message_t m = msg_of(source, 0x7101u, a0);
+    m.request_id = 0x51000000u | a0;
+    return m;
+}
+
+/* A request sent to an endpoint whose ring is full lands on its pending list,
+ * and arrives, with every word intact, after everything queued before it. */
+static void test_a_kernel_owed_send_waits_behind_a_full_queue(void) {
+    uint32_t ctx = fresh_ctx();
+    uint32_t ep = 0;
+    uint32_t i, ordinary = 0, owed = 0;
+    ipc_message_t m;
+
+    CHECK(ipc_endpoint_create(ctx, &ep) == IPC_OK, "the server endpoint exists");
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        CHECK(ksend(ep, i) == IPC_OK, "the queue fills");
+    }
+    CHECK(ksend(ep, 99u) == IPC_ERR_FULL, "and refuses an ordinary send");
+    m = owed_request_of(0x1234u, 1u);
+    CHECK(ipc_kernel_send_owed(ep, &m) == IPC_OK, "the first owed request takes the spare slot");
+    m = owed_request_of(0x1234u, 2u);
+    CHECK(ipc_kernel_send_owed(ep, &m) == IPC_OK, "the second is not refused for a full queue");
+    m = owed_request_of(0x1234u, 3u);
+    CHECK(ipc_kernel_send_owed(ep, &m) == IPC_OK, "nor is the third");
+    CHECK(count_of(ep) == IPC_QUEUE_SLOTS, "the ring holds one owed request past its depth");
+
+    while (ipc_recv(ep, &m) == IPC_OK) {
+        if (m.type == 0x7101u) {
+            owed++;
+            CHECK(m.arg0 == owed, "owed requests keep the order they were sent in");
+            CHECK(m.request_id == (0x51000000u | owed), "carrying their request id");
+            CHECK(m.source == 0x1234u && m.destination == ep, "from the source, to the endpoint");
+            CHECK(m.arg1 == owed + 1u && m.arg2 == owed + 2u && m.arg3 == owed + 3u,
+                  "with every argument word");
+            continue;
+        }
+        CHECK(owed == 0u, "an owed request never overtakes traffic queued before it");
+        ordinary++;
+    }
+    CHECK(ordinary == IPC_QUEUE_DEPTH, "every ordinary message is delivered");
+    CHECK(owed == 3u, "and every owed request after them");
+    ipc_endpoints_release_owner(ctx);
+}
+
+static uint32_t g_owed_recycle_ep;
+static uint32_t g_owed_recycle_old;
+static uint32_t g_owed_recycle_new;
+static uint32_t g_owed_recycle_again;
+
+/* Runs between the send's reading of the destination's owner and its
+ * delivery: the destination's owner is released and its id issued to another
+ * context. */
+static void owed_recycle_hook(uint32_t destination) {
+    g_ipc_test_before_owed_deliver = 0;
+    CHECK(destination == g_owed_recycle_ep, "the hook sees the send's destination");
+    ipc_endpoints_release_owner(g_owed_recycle_old);
+    ipc_test_set_next_endpoint_id(g_owed_recycle_ep, 1);
+    CHECK(ipc_endpoint_create(g_owed_recycle_new, &g_owed_recycle_again) == IPC_OK &&
+              g_owed_recycle_again == g_owed_recycle_ep,
+          "another context is issued the same id before delivery");
+}
+
+/* A destination whose owner changed between the send and its delivery drops
+ * the request: a recycled id never receives a request meant for its previous
+ * owner. Covers delivery into the ring and from the pending list. */
+static void test_a_kernel_owed_send_to_a_changed_owner_is_dropped(void) {
+    uint32_t i;
+    ipc_message_t m;
+
+    g_owed_recycle_old = fresh_ctx();
+    g_owed_recycle_new = fresh_ctx();
+    CHECK(ipc_endpoint_create(g_owed_recycle_old, &g_owed_recycle_ep) == IPC_OK,
+          "the server endpoint exists");
+    g_ipc_test_before_owed_deliver = owed_recycle_hook;
+    m = owed_request_of(0x1234u, 1u);
+    CHECK(ipc_kernel_send_owed(g_owed_recycle_ep, &m) == IPC_OK,
+          "the send is accepted: its destination was live when it was sent");
+    g_ipc_test_before_owed_deliver = 0;
+    CHECK(count_of(g_owed_recycle_again) == 0u, "the new owner receives nothing");
+    ipc_endpoints_release_owner(g_owed_recycle_new);
+
+    /* On the pending list: the destination goes with its owner, and the id's
+     * next owner inherits nothing. */
+    g_owed_recycle_old = fresh_ctx();
+    g_owed_recycle_new = fresh_ctx();
+    CHECK(ipc_endpoint_create(g_owed_recycle_old, &g_owed_recycle_ep) == IPC_OK,
+          "a second server endpoint exists");
+    for (i = 0; i < IPC_QUEUE_SLOTS; ++i) {
+        m = owed_request_of(0x1234u, i);
+        CHECK(ipc_kernel_send_owed(g_owed_recycle_ep, &m) == IPC_OK, "the ring fills");
+    }
+    m = owed_request_of(0x1234u, 77u);
+    CHECK(ipc_kernel_send_owed(g_owed_recycle_ep, &m) == IPC_OK, "one more waits pending");
+    ipc_endpoints_release_owner(g_owed_recycle_old);
+    ipc_test_set_next_endpoint_id(g_owed_recycle_ep, 1);
+    CHECK(ipc_endpoint_create(g_owed_recycle_new, &g_owed_recycle_again) == IPC_OK &&
+              g_owed_recycle_again == g_owed_recycle_ep,
+          "another context is issued the same id");
+    CHECK(count_of(g_owed_recycle_again) == 0u, "and inherits nothing owed to the old owner");
+    ipc_endpoints_release_owner(g_owed_recycle_new);
+}
+
+/* A destination that is not a live message endpoint refuses the send before
+ * anything is allocated. */
+static void test_a_kernel_owed_send_to_a_gone_endpoint_creates_nothing(void) {
+    uint32_t ctx = fresh_ctx();
+    uint32_t ep = 0, note = 0;
+    int before = 0;
+    ipc_message_t m = owed_request_of(0x1234u, 1u);
+
+    CHECK(ipc_endpoint_create(ctx, &ep) == IPC_OK, "an endpoint exists");
+    CHECK(ipc_notification_create(ctx, &note) == IPC_OK, "a notification endpoint exists");
+    ipc_endpoints_release_owner(ctx);
+
+    before = g_slab_requests;
+    CHECK(ipc_kernel_send_owed(ep, &m) == IPC_ERR_NOENT, "a released endpoint is refused NOENT");
+    CHECK(ipc_kernel_send_owed(0x7FFFFF00u, &m) == IPC_ERR_NOENT, "an unknown endpoint too");
+    CHECK(g_slab_requests == before, "and neither refusal allocated a record");
+
+    ctx = fresh_ctx();
+    CHECK(ipc_notification_create(ctx, &note) == IPC_OK, "a live notification endpoint exists");
+    before = g_slab_requests;
+    CHECK(ipc_kernel_send_owed(note, &m) == IPC_ERR_UNSUPPORTED,
+          "a notification endpoint carries no message");
+    CHECK(ipc_kernel_send_owed(IPC_ENDPOINT_NONE, &m) == IPC_ERR_INVALID,
+          "no endpoint is refused INVALID");
+    CHECK(ipc_kernel_send_owed(note, 0) == IPC_ERR_INVALID, "a NULL message is refused INVALID");
+    CHECK(g_slab_requests == before, "and none of these allocated a record");
+    ipc_endpoints_release_owner(ctx);
+}
+
+/* A record that cannot be allocated refuses the send with WASMOS_NOMEM, and
+ * nothing reaches the destination. */
+static void test_a_kernel_owed_send_without_memory_creates_nothing(void) {
+    uint32_t ctx = fresh_ctx();
+    uint32_t ep = 0;
+    ipc_message_t m = owed_request_of(0x1234u, 1u);
+
+    CHECK(ipc_endpoint_create(ctx, &ep) == IPC_OK, "the server endpoint exists");
+    /* With the slab refusing, kmem falls back to its early arena, so the
+     * arena is used up first: records reserved and given up until one cannot
+     * be allocated. */
+    ipc_owed_t* owed = 0;
+    int rc = IPC_OK;
+    g_malloc_fail = 1;
+    for (uint32_t i = 0; i < 65536u && rc == IPC_OK; ++i) {
+        rc = ipc_owed_reserve(ep, ep, WASMOS_IPC_HANGUP, &owed);
+        ipc_owed_cancel(owed);
+    }
+    CHECK(rc == IPC_ERR_FULL, "kmem has nothing left");
+    CHECK(ipc_kernel_send_owed(ep, &m) == WASMOS_NOMEM, "the send is refused NOMEM");
+    g_malloc_fail = 0;
+    CHECK(count_of(ep) == 0u, "nothing is queued");
+    CHECK(ipc_recv(ep, &m) == IPC_EMPTY, "and nothing arrives later");
+    ipc_endpoints_release_owner(ctx);
+}
+
+/* ipc_kernel_send_owed has no host call or system call, so a guest reaches the
+ * transport only through ipc_send_from, which stops at IPC_QUEUE_DEPTH: a
+ * guest's request to a full endpoint is refused and takes neither the spare
+ * slot nor a place on the pending list, which stay the kernel's. */
+static void test_a_guest_send_cannot_pass_a_full_queue(void) {
+    uint32_t guest_ctx = fresh_ctx();
+    uint32_t server_ctx = fresh_ctx();
+    uint32_t guest_ep = 0, server_ep = 0;
+    uint32_t i, from_guest = 0, owed = 0;
+    ipc_message_t m;
+
+    CHECK(ipc_endpoint_create(guest_ctx, &guest_ep) == IPC_OK, "the guest endpoint exists");
+    CHECK(ipc_endpoint_create(server_ctx, &server_ep) == IPC_OK, "the server endpoint exists");
+    for (i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        m = msg_of(guest_ep, 0x7102u, i);
+        CHECK(ipc_send_from(guest_ctx, server_ep, &m) == IPC_OK, "the guest fills the queue");
+    }
+    m = owed_request_of(guest_ep, 1u);
+    CHECK(ipc_send_from(guest_ctx, server_ep, &m) == IPC_ERR_FULL,
+          "the guest's next request is refused");
+    CHECK(count_of(server_ep) == IPC_QUEUE_DEPTH, "and lands nowhere");
+    m = owed_request_of(IPC_ENDPOINT_NONE, 2u);
+    CHECK(ipc_kernel_send_owed(server_ep, &m) == IPC_OK, "the kernel's owed request still lands");
+    while (ipc_recv(server_ep, &m) == IPC_OK) {
+        if (m.type == 0x7101u) {
+            CHECK(m.arg0 == 2u, "only the kernel's owed request arrives past the depth");
+            owed++;
+        } else {
+            from_guest++;
+        }
+    }
+    CHECK(from_guest == IPC_QUEUE_DEPTH && owed == 1u, "nothing of the guest's passed the depth");
+    ipc_endpoints_release_owner(guest_ctx);
+    ipc_endpoints_release_owner(server_ctx);
+}
+
 /* ---- Reserved replies (ipc_reply_*) -------------------------------------- *
  * A kernel-resident server (the process manager) reserves the reply to each
  * request it takes and answers through the reservation
@@ -4971,6 +5178,15 @@ int main(void) {
          test_an_owed_message_never_reaches_a_recycled_id},
         {"O5 owed reservation validates its destination",
          test_owed_reservation_validates_its_destination},
+        {"KO1 a kernel owed send waits behind a full queue",
+         test_a_kernel_owed_send_waits_behind_a_full_queue},
+        {"KO2 a kernel owed send to a changed owner is dropped",
+         test_a_kernel_owed_send_to_a_changed_owner_is_dropped},
+        {"KO3 a kernel owed send to a gone endpoint creates nothing",
+         test_a_kernel_owed_send_to_a_gone_endpoint_creates_nothing},
+        {"KO4 a kernel owed send without memory creates nothing",
+         test_a_kernel_owed_send_without_memory_creates_nothing},
+        {"KO5 a guest send cannot pass a full queue", test_a_guest_send_cannot_pass_a_full_queue},
         {"O6 a guest cannot send a child event", test_a_guest_cannot_send_a_child_event},
         {"O6 a guest cannot send an interrupt event", test_a_guest_cannot_send_an_interrupt_event},
         {"RR1 a reserved reply reaches a full client", test_a_reserved_reply_reaches_a_full_client},

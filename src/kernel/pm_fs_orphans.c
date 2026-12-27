@@ -71,6 +71,10 @@ void pm_fs_orphan_sent(pm_fs_orphan_t* orphan, uint32_t request_id) {
     orphan->request_id = request_id;
 }
 
+void pm_fs_orphan_send_refused(pm_fs_orphan_t* orphan) {
+    orphan->in_use = 0;
+}
+
 int pm_fs_orphan_reply(list_t* orphans, uint32_t request_id, uint32_t type, int32_t arg0) {
     list_iter_t it;
     for (pm_fs_orphan_t* o = (pm_fs_orphan_t*)list_first(orphans, &it); o;

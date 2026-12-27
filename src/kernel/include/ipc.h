@@ -162,7 +162,8 @@ int ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id);
  * watched: 1 when a select set watches it.
  * contact_count: destinations its teardown will send a hangup to.
  * refused_count: sends it refused because its queue was full.
- * pending_hangups: hangups owed to it that wait for room in its ring. */
+ * pending_hangups: owed messages (ipc_owed_t: hangups and the rest) that wait
+ * for room in its ring. */
 typedef struct {
     uint32_t id;
     uint32_t owner_context_id;
@@ -401,6 +402,29 @@ void ipc_owed_post(ipc_owed_t* owed, uint32_t arg0, uint32_t arg1, uint32_t arg2
  * cancelled offer no longer toward its lender's IPC_OFFERS_OWED_MAX. A NULL
  * record is ignored. Call with no IPC lock held. */
 void ipc_owed_cancel(ipc_owed_t* owed);
+/* Send a copy of *message, request_id included, to `destination` as an owed
+ * message (docs/architecture/33-completion-ports.md, "The Process Manager"):
+ * the record is allocated here and delivered as a hangup is, into the ring --
+ * the slot past IPC_QUEUE_DEPTH included -- or onto the endpoint's pending
+ * list, behind everything queued before it. It is never refused for a full
+ * queue. The context that owns `destination` when it is sent is recorded, and
+ * delivery is dropped if the endpoint belongs to anyone else by then (released
+ * and its id issued again). message->source is not checked: the caller is
+ * kernel code naming an endpoint it speaks for, and the destination it sends
+ * to is remembered as that endpoint's contact as ipc_send_from remembers it.
+ *
+ * For the requests the kernel itself makes of a service: the process
+ * manager's fs-manager requests and kernel init's mount wait. Kernel-internal;
+ * no host call or system call reaches it, so a guest's sends stay bounded by
+ * IPC_QUEUE_DEPTH. The records outstanding are bounded by the caller's own
+ * outstanding requests (pm_fs_send_gate.h).
+ *
+ * Returns IPC_OK; IPC_ERR_INVALID for a NULL message or IPC_ENDPOINT_NONE;
+ * IPC_ERR_NOENT for a destination that does not exist; IPC_ERR_UNSUPPORTED for
+ * a notification endpoint; WASMOS_NOMEM when the record cannot be allocated.
+ * Every refusal leaves nothing allocated and nothing queued. Call with no IPC
+ * lock held. */
+int ipc_kernel_send_owed(uint32_t destination, const ipc_message_t* message);
 
 /* Borrow offers (docs/architecture/33-completion-ports.md, "Opening a
  * channel"): the WASMOS_IPC_BORROW_OFFER notice a BUFFER_BORROW_OFFER borrow
@@ -622,6 +646,11 @@ uint32_t ipc_test_context_watch_count(uint32_t context_id, uint32_t destination)
  * the destination's or the watched context's release can run. NULL (the
  * default) calls nothing. */
 extern void (*g_ipc_test_before_watch_insert)(uint32_t context_id, uint32_t destination);
+/* Called by ipc_kernel_send_owed after it has recorded the destination's owner
+ * and allocated the record, before it delivers it: the window in which the
+ * destination's owner can be released and its id issued again. NULL (the
+ * default) calls nothing. */
+extern void (*g_ipc_test_before_owed_deliver)(uint32_t destination);
 #endif
 
 #endif

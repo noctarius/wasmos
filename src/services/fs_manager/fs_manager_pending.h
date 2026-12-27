@@ -36,6 +36,13 @@
 /* Stream READs (READs on sysfs descriptors) one context holds at fs-manager
  * before the next is answered WASMOS_ERR_FS_STREAM_LIMIT. */
 #define FSMGR_CLIENT_STREAM_READS 16u
+/* fs-manager's deadline on a request of the process manager's, counted from
+ * the turn fs-manager takes it and covering every backend step of it (doc 33,
+ * "The Process Manager"). Equal to the process manager's own step deadline
+ * (PM_FS_REPLY_TIMEOUT_MS), so it fails no step that succeeds within it, and
+ * below WASMOS_BLOCK_HOLD_MS (30 s). Its purpose is the answer that frees the
+ * process manager's place on its reply endpoint. */
+#define FSMGR_PM_REQUEST_TIMEOUT_MS 15000u
 
 /* What a record counts against at intake (fsmgr_pending_admit). */
 typedef enum {
@@ -93,6 +100,15 @@ typedef struct fsmgr_pending {
     uint8_t aborting;
     /* UNMOUNT: the quiesce has been submitted. */
     uint8_t quiesce_sent;
+    /* A request of the process manager's, carrying `deadline_ms`. */
+    uint8_t pm;
+    /* The client was answered WASMOS_TIMEOUT at the deadline
+     * (fsmgr_pending_answered): the record waits only for its submission's
+     * callback, which changes no client state (one exception: a late OPEN's
+     * backend fd is closed again). */
+    uint8_t answered;
+    /* pm: fsmgr_now_ms() at which the record is answered WASMOS_TIMEOUT. */
+    uint32_t deadline_ms;
     int32_t abort_code;
     /* The submission outstanding to the backend, or NULL between steps. The
      * record ends only in that submission's callback while it is set. */
@@ -194,6 +210,24 @@ fsmgr_pending_t* fsmgr_pending_next_idle_for_backend(fsmgr_pending_table_t* tabl
  * answered and no client state is touched when they complete. Returns the
  * number of records affected. */
 uint32_t fsmgr_pending_orphan_client(fsmgr_pending_table_t* table, int32_t endpoint);
+
+/* The first record of the process manager's, not yet answered, whose deadline
+ * is at or before `now_ms` (wrapping millisecond clock), or NULL. A caller
+ * answers each one it is handed (fsmgr_pending_answered) before asking
+ * again. */
+fsmgr_pending_t* fsmgr_pending_next_overdue(fsmgr_pending_table_t* table, uint32_t now_ms);
+
+/* The earliest deadline among the process manager's records not yet answered,
+ * in *out_ms. Returns 1, or 0 when there is none. */
+int fsmgr_pending_next_deadline(const fsmgr_pending_table_t* table, uint32_t now_ms,
+                                uint32_t* out_ms);
+
+/* Mark `entry` answered and take it out of the process manager's reserve: a
+ * reserved record is replaced in the reserve by one from the heap and goes to
+ * the heap when it is freed, so records held by a backend that never answers
+ * do not use up the reserve. A heap that has nothing to give leaves the
+ * record in the reserve. */
+void fsmgr_pending_answered(fsmgr_pending_table_t* table, fsmgr_pending_t* entry);
 
 /* Records in flight. */
 uint32_t fsmgr_pending_count(const fsmgr_pending_table_t* table);

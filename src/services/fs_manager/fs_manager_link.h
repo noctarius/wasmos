@@ -231,11 +231,15 @@ fsmgr_sub_t* fsmgr_link_submit(fsmgr_link_t* link, fsmgr_link_kind_t kind, uint3
                                const wasmos_sys_chan_target_t* target, uint32_t flags,
                                fsmgr_sub_cb cb, void* user, int32_t* out_status);
 
-/* End a submission early with WASMOS_ERR_CHAN_CANCELLED: one waiting in the
- * stream FIFO or the channel's backlog ends now; one the backend took ends at
- * its late completion (a target range: when the backend can no longer write
- * it). Cancelling a submission that ended changes nothing. */
-void fsmgr_link_cancel(fsmgr_sub_t* sub);
+/* End a submission early with WASMOS_ERR_CHAN_CANCELLED. One waiting in the
+ * stream FIFO or the channel's backlog, and one admitted without a target
+ * range, ends inside this call, so its callback may already have freed what
+ * `user` names when it returns; one admitted with a target range ends when the
+ * backend can no longer write it (its late completion, the close
+ * acknowledgement or the hangup). Returns 1 when the backend never received
+ * the request (it was still waiting), 0 when it did or the submission had
+ * ended. Cancelling a submission that ended changes nothing. */
+int fsmgr_link_cancel(fsmgr_sub_t* sub);
 
 /* Close `backend_fd` at the backend for nobody (an ended client's file, or the
  * file of an OPEN nobody will hear of): sent on the control channel while

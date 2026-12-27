@@ -284,6 +284,89 @@ static void test_only_a_backends_records_between_steps_are_found(void) {
     table_teardown(&table);
 }
 
+/* A record of the process manager's with its deadline set, as fs-manager arms
+ * one at intake (doc 33, "The Process Manager", D-i). */
+static fsmgr_pending_t* pm_record(fsmgr_pending_table_t* table, uint32_t now_ms) {
+    fsmgr_pending_t* e = fsmgr_pending_alloc(table, FSMGR_STEP_FORWARD, 9, 1);
+    assert(e);
+    e->pm = 1;
+    e->deadline_ms = now_ms + FSMGR_PM_REQUEST_TIMEOUT_MS;
+    return e;
+}
+
+/* Regression: #1138 -- the process manager's place on its reply endpoint is
+ * freed only by an answer, so every request of its gets one in bounded time.
+ * The deadline is 15 s from intake, enters the next-deadline computation, and
+ * hands out each overdue record of the process manager's until it is answered;
+ * an answered record and anyone else's record have no deadline. */
+static void test_the_process_managers_requests_time_out_at_15_s(void) {
+    fsmgr_pending_table_t table;
+    uint32_t next = 0;
+    table_setup(&table);
+    assert(FSMGR_PM_REQUEST_TIMEOUT_MS == 15000u);
+    assert(!fsmgr_pending_next_deadline(&table, 0, &next));
+    fsmgr_pending_t* other = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 9, 0);
+    assert(other && !fsmgr_pending_next_deadline(&table, 0, &next));
+    fsmgr_pending_t* first = pm_record(&table, 1000);
+    fsmgr_pending_t* second = pm_record(&table, 4000);
+    assert(fsmgr_pending_next_deadline(&table, 2000, &next) && next == 16000u);
+    assert(fsmgr_pending_next_overdue(&table, 15999) == 0);
+    assert(fsmgr_pending_next_overdue(&table, 16000) == first);
+    fsmgr_pending_answered(&table, first);
+    assert(first->answered);
+    assert(fsmgr_pending_next_overdue(&table, 16000) == 0);
+    assert(fsmgr_pending_next_deadline(&table, 16000, &next) && next == 19000u);
+    assert(fsmgr_pending_next_overdue(&table, 30000) == second);
+    fsmgr_pending_answered(&table, second);
+    assert(fsmgr_pending_next_overdue(&table, 30000) == 0);
+    assert(!fsmgr_pending_next_deadline(&table, 30000, &next));
+    table_teardown(&table);
+}
+
+/* The millisecond clock wraps; a deadline past the wrap is still ahead. */
+static void test_a_deadline_across_the_clock_wrap(void) {
+    fsmgr_pending_table_t table;
+    uint32_t next = 0;
+    table_setup(&table);
+    fsmgr_pending_t* e = pm_record(&table, 0xFFFFF000u);
+    assert(fsmgr_pending_next_overdue(&table, 0xFFFFFFF0u) == 0);
+    assert(fsmgr_pending_next_deadline(&table, 0xFFFFFFF0u, &next) && next == e->deadline_ms);
+    assert(fsmgr_pending_next_overdue(&table, e->deadline_ms) == e);
+    table_teardown(&table);
+}
+
+/* Read-hang (D-i): a backend that never answers holds every record answered at
+ * the deadline until its late callback. Answered records leave the reserve, so
+ * 100 of them held at once still leave the process manager its 64 reserved
+ * records, and each held one goes back to the heap, not the reserve. */
+static void test_answered_records_leave_the_reserve(void) {
+    fsmgr_pending_table_t table;
+    fsmgr_pending_t* held[100];
+    table_setup(&table);
+    for (int i = 0; i < 100; ++i) {
+        held[i] = pm_record(&table, 0);
+        fsmgr_pending_answered(&table, held[i]);
+        assert(!held[i]->from_reserve);
+    }
+    assert(table.reserve_free == FSMGR_PENDING_PM_RESERVE);
+    assert(fsmgr_pending_count(&table) == 100u);
+    for (int i = 0; i < 100; ++i) {
+        fsmgr_pending_free(&table, held[i]);
+    }
+    assert(table.reserve_free == FSMGR_PENDING_PM_RESERVE);
+    assert(fsmgr_pending_count(&table) == 0u);
+    /* A heap with nothing to give leaves an answered record in the reserve. */
+    fsmgr_pending_t* e = pm_record(&table, 0);
+    assert(e->from_reserve);
+    g_heap_left = 0;
+    fsmgr_pending_answered(&table, e);
+    assert(e->answered && e->from_reserve);
+    g_heap_left = -1;
+    fsmgr_pending_free(&table, e);
+    assert(table.reserve_free == FSMGR_PENDING_PM_RESERVE);
+    table_teardown(&table);
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -297,6 +380,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_reused_record_carries_nothing_over),
         WASMOS_TEST_CASE(test_an_ended_client_leaves_its_records_in_flight_unanswered),
         WASMOS_TEST_CASE(test_only_a_backends_records_between_steps_are_found),
+        WASMOS_TEST_CASE(test_the_process_managers_requests_time_out_at_15_s),
+        WASMOS_TEST_CASE(test_a_deadline_across_the_clock_wrap),
+        WASMOS_TEST_CASE(test_answered_records_leave_the_reserve),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_pending: ok\n");

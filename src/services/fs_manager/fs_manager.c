@@ -285,7 +285,7 @@ static void pending_cancel_or_end(fsmgr_pending_t* entry, wasmos_error_code_t co
     }
     entry->aborting = 1;
     entry->abort_code = code;
-    fsmgr_link_cancel(entry->sub);
+    (void)fsmgr_link_cancel(entry->sub);
 }
 
 /* End a record and answer its client, if it still has one, with `code`. */
@@ -305,6 +305,8 @@ static void pending_abort(fsmgr_pending_t* entry, wasmos_error_code_t code) {
  * WASMOS_ERR_FS_STREAM_LIMIT); a record that cannot be allocated is answered
  * WASMOS_NOMEM -- the process manager's only once its reserve and the heap are
  * both spent (fs_manager_pending.h). Returns NULL when it answered. */
+static uint32_t fsmgr_now_ms(void);
+
 static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend, int32_t source,
                                            int32_t request_id, int32_t context) {
     int32_t rc = fsmgr_pending_admit(&g_pending, context, g_req_count);
@@ -323,6 +325,10 @@ static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend, i
     entry->context = context;
     entry->count = (uint8_t)g_req_count;
     entry->chan_kind = (uint8_t)g_req_kind;
+    if (g_req_pm) {
+        entry->pm = 1;
+        entry->deadline_ms = fsmgr_now_ms() + FSMGR_PM_REQUEST_TIMEOUT_MS;
+    }
     return entry;
 }
 
@@ -1753,6 +1759,49 @@ static void fsmgr_mount_pending_expire(void) {
 /* Milliseconds until the nearest deadline a mount or an unmount waits on, or -1
  * when none does. The main loop bounds its wait with it, since nothing else
  * wakes it when a backend simply never arrives or never ends. */
+/* Answer every request of the process manager's past FSMGR_PM_REQUEST_TIMEOUT_MS
+ * with WASMOS_TIMEOUT (doc 33, "The Process Manager"). The answer and the mark
+ * come BEFORE the cancel, because the cancel runs the submission's callback
+ * inside it for a request still waiting and for one admitted without a target
+ * range: the callback finds the record answered and only frees it, so exactly
+ * one answer reaches the process manager. A timed-out CLOSE frees the process
+ * manager's descriptor slot here, so a backend that never answers cannot use
+ * up its slots; when the cancel took that CLOSE out of the backlog, the
+ * backend never saw it, and its descriptor is closed for nobody instead. */
+static void fsmgr_pm_time_out(fsmgr_pending_t* entry) {
+    const int32_t client = entry->client;
+    const int32_t request_id = entry->client_request_id;
+    const int closing = entry->type == FS_IPC_CLOSE_REQ && entry->fd >= 0;
+    const int32_t backend = entry->backend;
+    const int32_t backend_fd = entry->fd;
+    fs_client_state_t* state =
+        entry->context >= 0 ? fsmgr_client_lookup(&g_clients, entry->context) : 0;
+    fsmgr_sub_t* sub = entry->sub;
+
+    fsmgr_pending_answered(&g_pending, entry);
+    entry->client = -1;
+    if (closing && entry->client_fd >= 0 && state) {
+        fsmgr_client_fd_close(state, entry->client_fd);
+    }
+    if (client >= 0) {
+        send_fs_error(client, request_id, WASMOS_TIMEOUT);
+    }
+    if (!sub) {
+        pending_end(entry);
+        return;
+    }
+    if (fsmgr_link_cancel(sub) && closing) {
+        pending_discard_close(backend, backend_fd);
+    }
+}
+
+static void fsmgr_pm_deadlines(void) {
+    fsmgr_pending_t* entry;
+    while ((entry = fsmgr_pending_next_overdue(&g_pending, fsmgr_now_ms())) != 0) {
+        fsmgr_pm_time_out(entry);
+    }
+}
+
 static int32_t fsmgr_next_deadline_ms(void) {
     uint32_t now = fsmgr_now_ms();
     int32_t best = -1;
@@ -1767,6 +1816,14 @@ static int32_t fsmgr_next_deadline_ms(void) {
             if (best < 0 || left < best) {
                 best = left;
             }
+        }
+    }
+    uint32_t pm_deadline = 0;
+    if (fsmgr_pending_next_deadline(&g_pending, now, &pm_deadline)) {
+        int32_t left = (int32_t)(pm_deadline - now);
+        left = left > 0 ? left : 0;
+        if (best < 0 || left < best) {
+            best = left;
         }
     }
     return best;
@@ -3225,6 +3282,16 @@ static void pending_on_done(void* user, int32_t status, const uint32_t reply[4],
     const int32_t r3 = (int32_t)reply[3];
 
     entry->sub = 0;
+    if (entry->answered) {
+        /* The process manager was answered at the deadline; its descriptor
+         * table may have changed since, so nothing of it is touched. Only a
+         * late OPEN's backend fd is closed again, since nobody holds it. */
+        if (status == 0 && entry->type == FS_IPC_OPEN_REQ && r0 >= 0) {
+            pending_discard_close(entry->backend, r0);
+        }
+        pending_end(entry);
+        return;
+    }
     if (entry->aborting) {
         pending_abort(entry, (wasmos_error_code_t)entry->abort_code);
         return;
@@ -3370,6 +3437,7 @@ static void handle_fd_req(fs_client_state_t* state, int32_t source, int32_t requ
     }
     entry->type = type;
     entry->client_fd = client_fd;
+    entry->fd = backend_fd;
     entry->client_buffer = buffer_id;
     entry->client_grant = client_borrow;
     if (type == FS_IPC_READ_REQ || type == FS_IPC_SEEK_REQ || type == FS_IPC_CLOSE_REQ) {
@@ -3658,6 +3726,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * -- is observed rather than announced to them. */
         fsmgr_units_retire();
         fsmgr_mount_pending_expire();
+        fsmgr_pm_deadlines();
         if (ready == FSMGR_READY_ANY || ready == g_fs_endpoint) {
             fsmgr_request_drain();
         }

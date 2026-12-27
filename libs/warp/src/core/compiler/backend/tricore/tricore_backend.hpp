@@ -237,6 +237,10 @@ public:
   void emitAtomicAlignmentCheck(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2) const;
 
   ///
+  /// @brief Shadow-stack pointer check of a link-set member; not implemented on this backend (throws)
+  void emitShadowStackCheck(uint32_t const linkDataOffset) const;
+
+  ///
   /// @brief Full memory barrier for threads-proposal atomics; not implemented on this backend (throws)
   void executeAtomicFence() const;
 

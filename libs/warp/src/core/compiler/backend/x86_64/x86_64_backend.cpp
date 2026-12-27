@@ -2671,6 +2671,16 @@ StackElement Backend::executeLinearMemoryLoad(OPCode const opcode, uint32_t cons
   return targetRegElem.elem;
 }
 
+void Backend::emitShadowStackCheck(uint32_t const linkDataOffset) {
+  RegAllocTracker regAllocTracker{};
+  REG const valueReg{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false).reg};
+  RegDisp const valueRegDisp{getMemRegDisp(VariableStorage::linkData(MachineType::I32, linkDataOffset))};
+  as_.INSTR(MOV_r32_rm32).setR(valueReg).setM4RM(valueRegDisp.reg, valueRegDisp.disp)();
+  // Unsigned: below a bound of 0 lies no value
+  as_.INSTR(CMP_r32_rm32).setR(valueReg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::shadowStackLow)();
+  as_.cTRAP(TrapCode::SHADOW_STACK_OVERFLOW, CC::B);
+}
+
 void Backend::emitAtomicAlignmentCheck(Stack::iterator const addrElem, uint32_t const offset, uint32_t const sizeLog2) {
   uint32_t const alignMask{(1_U32 << sizeLog2) - 1_U32};
   if (alignMask == 0U) {

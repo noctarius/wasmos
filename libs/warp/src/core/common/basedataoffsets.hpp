@@ -179,8 +179,16 @@ constexpr int32_t binaryModuleStartAddressOffset{tableAddressOffset + 8}; ///< s
 
 constexpr int32_t linkStatusAddressOffset{binaryModuleStartAddressOffset + 8}; ///< store the address of linked status
 
+///
+/// @brief How many bytes before the start of the linear memory the u32 lower bound of a link-set member's shadow-stack
+/// pointer is stored (WASMOS docs/architecture/32-coroutines-futures-promises.md, §52.3): a global.set of the member's
+/// imported env.__stack_pointer to a value below it traps with TrapCode::SHADOW_STACK_OVERFLOW; 0 is no bound. The
+/// embedder writes it; the runtime clears it at instantiation
+///
+constexpr int32_t shadowStackLow{linkStatusAddressOffset + 8};
+
 /// @brief Pointer to the last frame for stacktrace collection
-constexpr int32_t lastFrameRefPtr{linkStatusAddressOffset + 8};
+constexpr int32_t lastFrameRefPtr{shadowStackLow + 8};
 
 //*************************************End of location definitions*************************************************** */
 

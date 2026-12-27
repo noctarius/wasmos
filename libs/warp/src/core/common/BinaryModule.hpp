@@ -36,8 +36,9 @@ public:
   /// revision (1: page-aligned basedata and mutable imported globals in the globals section; 2: the canonical signature
   /// map of an imported table and the body offset of every exported function; 3: the memory-size record of a link-set
   /// member; 4: the link-set binding section, the link-set member flag and the segment bases; 5: the start function's
-  /// body offset), so a binary compiled before a revision is refused rather than run with another layout
-  static constexpr uint32_t versionNumber{(5U << 16U) | 3U};
+  /// body offset; 6: the basedata field Basedata::FromEnd::shadowStackLow), so a binary compiled before a revision is
+  /// refused rather than run with another layout
+  static constexpr uint32_t versionNumber{(6U << 16U) | 3U};
 
   /// @brief Default constructor
   BinaryModule() VB_NOEXCEPT = default;

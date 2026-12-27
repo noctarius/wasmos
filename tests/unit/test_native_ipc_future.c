@@ -1039,6 +1039,53 @@ static int test_a_timer_a_native_park_hook_arms_bounds_the_wait(void) {
     return 0;
 }
 
+/* A pre-park hook that adds endpoint 56 to the loop it names, once. */
+static wasmos_sys_native_event_loop_t* g_adding_loop;
+static int g_add_once;
+static void on_park_add_endpoint(void* user) {
+    (void)user;
+    order_mark('A');
+    if (g_add_once) {
+        g_add_once = 0;
+        (void)wasmos_sys_native_event_loop_add_endpoint(g_adding_loop, 56u);
+    }
+}
+
+/* Regression: #1114 -- park() built its select set before the pre-park hooks
+ * ran, so an endpoint a hook added was missing from the set the park waited
+ * on, and a message on it could not wake that park. The set a park waits on
+ * holds what the hooks added. */
+static int test_an_endpoint_a_native_park_hook_adds_wakes_that_park(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_park_hook_t add = {.on_park = on_park_add_endpoint};
+    reset_transport();
+    reset_loop_state();
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_select_listen = fake_select_listen;
+    api.ipc_select_wait = fake_select_wait;
+    api.ipc_select_destroy = fake_select_destroy;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    g_adding_loop = &loop;
+    g_add_once = 1;
+    if (wasmos_sys_native_event_loop_add_park_hook(&loop, &add) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 1u ||
+        strcmp(g_order, "A") != 0) {
+        return __LINE__;
+    }
+    if (g_listen_count != 2u || g_listen_eps[0] != 55u || g_listen_eps[1] != 56u ||
+        g_wait_select != 300u + g_listen_calls) {
+        return __LINE__; /* the wait is on a set that watches the hook's endpoint */
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 2u ||
+        g_listen_calls != 1u || g_destroy_calls != 0u) {
+        return __LINE__; /* built once: the next park reuses it */
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1059,6 +1106,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_native_park_rebuilds_its_set_on_a_new_generation),
         WASMOS_TEST_CASE(test_native_timers_and_hangup_hooks),
         WASMOS_TEST_CASE(test_a_timer_a_native_park_hook_arms_bounds_the_wait),
+        WASMOS_TEST_CASE(test_an_endpoint_a_native_park_hook_adds_wakes_that_park),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

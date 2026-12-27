@@ -183,9 +183,20 @@ export abstract class ParkHook {
  * that status. Protocol-specific validation lives here so application state
  * machines never observe a reply of the wrong type.
  */
+/**
+ * Validates an IpcFuture's reply: 0 resolves, a negative status rejects with
+ * it, and IPC_FUTURE_RESENT -- answered after sending a request on the same
+ * record (IpcFuture.send), the same one again or the next of an exchange --
+ * settles nothing and the future waits for the next reply. Any other value,
+ * RESENT with no request in flight included, rejects. Mirrors the C bridge's
+ * reply_status (wasmos/libsys.h, doc 32 §51).
+ */
 export abstract class ReplyStatus {
     abstract call(reply: IpcMessage): i32;
 }
+
+/** A ReplyStatus answer: a request on the same record is in flight again. */
+export const IPC_FUTURE_RESENT: i32 = 1;
 
 class Intent {
     inUse: bool = false;
@@ -1172,6 +1183,10 @@ export class IpcFuture extends OnMessage {
         this.requestId = 0;
         const validator = this.replyStatus;
         const status = validator !== null ? validator.call(this.reply) : 0;
+        /* RESENT keeps the future waiting only when a request is in flight
+         * again; answered without a send it rejects below, as nothing would
+         * ever settle the future otherwise. */
+        if (status == IPC_FUTURE_RESENT && this.active) return;
         if (status == 0) {
             /* Resolved with a non-zero marker, not the reply itself: a usize
              * value would be a raw pointer. Continuations read `reply`. */

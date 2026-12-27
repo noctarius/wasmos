@@ -69,6 +69,7 @@ import {
     defaultLoop,
     EventLoop,
     HangupHook,
+    IPC_FUTURE_RESENT,
     IpcFuture,
     IpcMessage,
     OnLoopEvent,
@@ -1262,6 +1263,65 @@ function testASendAwaitsItsDestination(): i32 {
     return 0;
 }
 
+/**
+ * Asks for the same request again on its first reply and answers
+ * IPC_FUTURE_RESENT; accepts the reply after that. With `resend` false it
+ * answers RESENT without sending anything.
+ */
+class ResendOnce extends ReplyStatus {
+    operation: IpcFuture | null = null;
+    loop: EventLoop | null = null;
+    replies: i32 = 0;
+    constructor(public resend: bool) {
+        super();
+    }
+    call(reply: IpcMessage): i32 {
+        this.replies++;
+        if (this.replies > 1) return 0;
+        if (this.resend) {
+            const operation = <IpcFuture>this.operation;
+            if (operation.send(<EventLoop>this.loop, PEER, SELF, TYPE_REQ, 2, 0, 0, 0) === null) {
+                return WASMOS_ERR_LIBSYS_BAD_ARGS;
+            }
+        }
+        return IPC_FUTURE_RESENT;
+    }
+}
+
+/**
+ * A reply status that sends on the same record again and answers
+ * IPC_FUTURE_RESENT keeps the future waiting for the next reply, as the C
+ * bridge's WASMOS_SYS_IPC_FUTURE_RESENT does (doc 32 §51); RESENT with nothing
+ * sent rejects, since nothing would settle the future otherwise.
+ */
+function testAResentRequestKeepsTheFutureWaiting(): i32 {
+    const loop = freshLoop();
+    const status = new ResendOnce(true);
+    const operation = new IpcFuture(status);
+    status.operation = operation;
+    status.loop = loop;
+    const future = operation.send(loop, PEER, SELF, TYPE_REQ, 1, 0, 0, 0);
+    if (future === null) return 2751;
+    const first = operation.requestId;
+    plant(SELF, TYPE_RESP, first, PEER, 0, 0, 0, 0);
+    if (loop.poll(2) != 1) return 2752;
+    if (future.state != FutureState.Pending || !operation.active) return 2753;
+    if (operation.requestId == first) return 2754;
+    plant(SELF, TYPE_RESP, operation.requestId, PEER, 5, 0, 0, 0);
+    if (loop.poll(2) != 1) return 2755;
+    if (future.state != FutureState.Ready || operation.reply.arg0 != 5) return 2756;
+
+    const idle = new ResendOnce(false);
+    const lone = new IpcFuture(idle);
+    const rejected = lone.send(loop, PEER, SELF, TYPE_REQ, 0, 0, 0, 0);
+    if (rejected === null) return 2757;
+    plant(SELF, TYPE_RESP, lone.requestId, PEER, 0, 0, 0, 0);
+    if (loop.poll(2) != 1) return 2758;
+    if (rejected.state != FutureState.Failed) return 2759;
+    if (rejected.status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) return 2760;
+    return 0;
+}
+
 // ----------------------------------------- doorbells, timers, hooks (doc 33)
 
 /** A notification endpoint of this process, added to the loop as a doorbell. */
@@ -1506,6 +1566,7 @@ export function runTests(): i32 {
         testRequestIdsStayPositive,
         testAServersHangupRejectsItsFuture,
         testASendAwaitsItsDestination,
+        testAResentRequestKeepsTheFutureWaiting,
         testDoorbellsAreTakenOnEveryPoll,
         testTimersFireInDeadlineOrder,
         testHangupHooksAndTheHandlerSeeOneHangup,

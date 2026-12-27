@@ -509,6 +509,137 @@ static int test_stream_refusals(void) {
     return 0;
 }
 
+/* After a FINISH step consumed all the input it was given, the stream's
+ * input is closed: a later step that hands more answers WASMOS_INVAL rather
+ * than 0 forever (zlib's deflate refuses input in its FINISH state with
+ * Z_BUF_ERROR, which is otherwise "no progress"). */
+static int test_finish_closes_input(void) {
+    wasmos_z_stream_t* s = NULL;
+    if (wasmos_z_deflate_new(WASMOS_Z_GZIP, 6, &s) != 0)
+        return __LINE__;
+    uint8_t tiny[4];
+    uint32_t fed = 0u, used = 0u, made = 0u;
+    int32_t rc = 0;
+    /* Hand all 4096 bytes with FINISH into a 4-byte output, until consumed. */
+    for (int i = 0; i < 100000 && fed < 4096u; ++i) {
+        rc = wasmos_z_step(
+            s, g_noise + fed, 4096u - fed, &used, tiny, sizeof(tiny), &made, WASMOS_Z_FINISH);
+        if (rc != 0)
+            return __LINE__;
+        fed += used;
+    }
+    if (fed != 4096u)
+        return __LINE__;
+    if (wasmos_z_step(s, g_noise, 10u, &used, tiny, sizeof(tiny), &made, WASMOS_Z_FINISH) !=
+            WASMOS_INVAL ||
+        used != 0u || made != 0u)
+        return __LINE__;
+    /* Without new input the stream finishes as before. */
+    for (int i = 0; i < 100000 && rc == 0; ++i)
+        rc = wasmos_z_step(s, NULL, 0u, &used, tiny, sizeof(tiny), &made, WASMOS_Z_FINISH);
+    if (rc != WASMOS_Z_END)
+        return __LINE__;
+    wasmos_z_free(s);
+    return 0;
+}
+
+/* A gzip file of several members (RFC 1952 2.2; pigz, bgzip, `cat a.gz
+ * b.gz`) decompresses to the members' contents in order, as WASMOS_Z_GZIP
+ * and as WASMOS_Z_AUTO, one-shot and streamed; bytes after a member that do
+ * not start one are TRAILING, a member cut short TRUNCATED. zlib and raw
+ * deflate have no members: what follows their end stays TRAILING. */
+static int test_gzip_members(void) {
+    uint8_t world[64];
+    uint32_t wlen = 0u;
+    if (wasmos_z_compress(
+            WASMOS_Z_GZIP, 9, (const uint8_t*)"world", 5u, world, sizeof(world), &wlen) != 0)
+        return __LINE__;
+    uint8_t two[sizeof(k_gzip_hello) + 64u + 8u];
+    const uint32_t hl = (uint32_t)sizeof(k_gzip_hello);
+    memcpy(two, k_gzip_hello, hl);
+    memcpy(two + hl, world, wlen);
+    const uint32_t tl = hl + wlen;
+    uint8_t out[32];
+    uint32_t n = 0u;
+    const uint32_t formats[] = {WASMOS_Z_GZIP, WASMOS_Z_AUTO};
+    for (int f = 0; f < 2; ++f) {
+        memset(out, 0, sizeof(out));
+        if (wasmos_z_decompress(formats[f], two, tl, out, sizeof(out), &n) != 0 || n != 10u ||
+            memcmp(out, "helloworld", 10u) != 0)
+            return __LINE__;
+        /* The second member's content does not fit. */
+        if (wasmos_z_decompress(formats[f], two, tl, out, 5u, &n) != WASMOS_ERR_ZLIB_NO_SPACE)
+            return __LINE__;
+        if (wasmos_z_decompress(formats[f], two, tl, out, 10u, &n) != 0 || n != 10u)
+            return __LINE__;
+        /* Every cut inside the second member is TRUNCATED. */
+        for (uint32_t cut = hl + 1u; cut < tl; ++cut) {
+            if (wasmos_z_decompress(formats[f], two, cut, out, sizeof(out), &n) !=
+                WASMOS_ERR_ZLIB_TRUNCATED) {
+                fprintf(stderr, "format %u cut %u\n", formats[f], cut);
+                return __LINE__;
+            }
+        }
+        memset(out, 0, sizeof(out));
+        if (stream_decompress(formats[f], two, tl, out, sizeof(out), 1u, 1u) != 10 ||
+            memcmp(out, "helloworld", 10u) != 0)
+            return __LINE__;
+        if (stream_decompress(formats[f], two, tl, out, sizeof(out), tl, 32u) != 10)
+            return __LINE__;
+    }
+    /* A member, then bytes that start no member. */
+    memcpy(two + hl, "junk", 4u);
+    if (wasmos_z_decompress(WASMOS_Z_GZIP, two, hl + 4u, out, sizeof(out), &n) !=
+        WASMOS_ERR_ZLIB_TRAILING)
+        return __LINE__;
+    /* A member, then a second whose header is cut after its first byte. */
+    two[hl] = 0x1fu;
+    if (wasmos_z_decompress(WASMOS_Z_GZIP, two, hl + 1u, out, sizeof(out), &n) !=
+        WASMOS_ERR_ZLIB_TRUNCATED)
+        return __LINE__;
+    /* A member, then the gzip magic and a header no member has (CM 7). */
+    memcpy(two + hl, "\x1f\x8b\x07\x00\x00\x00\x00\x00\x00\xff", 10u);
+    if (wasmos_z_decompress(WASMOS_Z_GZIP, two, hl + 10u, out, sizeof(out), &n) !=
+        WASMOS_ERR_ZLIB_DATA)
+        return __LINE__;
+    /* A stream ends after the last member: following bytes stay unconsumed. */
+    memcpy(two + hl, world, wlen);
+    memcpy(two + tl, "junk", 4u);
+    wasmos_z_stream_t* s = NULL;
+    uint32_t used = 0u, made = 0u;
+    if (wasmos_z_inflate_new(WASMOS_Z_GZIP, &s) != 0)
+        return __LINE__;
+    if (wasmos_z_step(s, two, tl + 4u, &used, out, sizeof(out), &made, WASMOS_Z_RUN) !=
+            WASMOS_Z_END ||
+        used != tl || made != 10u)
+        return __LINE__;
+    wasmos_z_free(s);
+    /* A member that ends a RUN step: the stream waits for what follows. */
+    if (wasmos_z_inflate_new(WASMOS_Z_GZIP, &s) != 0)
+        return __LINE__;
+    if (wasmos_z_step(s, two, hl, &used, out, sizeof(out), &made, WASMOS_Z_RUN) != 0 ||
+        used != hl || made != 5u)
+        return __LINE__;
+    if (wasmos_z_step(s, two + hl, wlen, &used, out, sizeof(out), &made, WASMOS_Z_RUN) != 0 ||
+        used != wlen || made != 5u)
+        return __LINE__;
+    if (wasmos_z_step(s, NULL, 0u, &used, out, sizeof(out), &made, WASMOS_Z_FINISH) !=
+            WASMOS_Z_END ||
+        made != 0u)
+        return __LINE__;
+    wasmos_z_free(s);
+    /* zlib streams have no members. */
+    uint8_t zz[2u * sizeof(k_zlib_hello)];
+    memcpy(zz, k_zlib_hello, sizeof(k_zlib_hello));
+    memcpy(zz + sizeof(k_zlib_hello), k_zlib_hello, sizeof(k_zlib_hello));
+    if (wasmos_z_decompress(WASMOS_Z_ZLIB, zz, sizeof(zz), out, sizeof(out), &n) !=
+            WASMOS_ERR_ZLIB_TRAILING ||
+        wasmos_z_decompress(WASMOS_Z_AUTO, zz, sizeof(zz), out, sizeof(out), &n) !=
+            WASMOS_ERR_ZLIB_TRAILING)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     fill();
     /* Randomized order: a case that leaks state must not be able to make its
@@ -526,6 +657,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_invalid),
         WASMOS_TEST_CASE(test_streams),
         WASMOS_TEST_CASE(test_stream_refusals),
+        WASMOS_TEST_CASE(test_finish_closes_input),
+        WASMOS_TEST_CASE(test_gzip_members),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

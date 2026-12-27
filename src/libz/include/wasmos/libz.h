@@ -32,8 +32,7 @@
 #define WASMOS_Z_DEFLATE 0u /* raw deflate, no header or check value (RFC 1951) */
 #define WASMOS_Z_ZLIB 1u    /* a 2-byte header and an Adler-32 (RFC 1950) */
 #define WASMOS_Z_GZIP 2u    /* a gzip member: header, CRC-32 and length (RFC 1952) */
-/* Decompression only: zlib or gzip, told apart by the stream's first bytes. A
- * gzip input ends with its first member. */
+/* Decompression only: zlib or gzip, told apart by the stream's first bytes. */
 #define WASMOS_Z_AUTO 3u
 
 /* Compression levels: 0 stores, 1 is the fastest, 9 the smallest;
@@ -67,10 +66,15 @@ int32_t wasmos_z_compress(uint32_t format, int32_t level, const uint8_t* src, ui
                           uint8_t* dst, uint32_t cap, uint32_t* out_len);
 
 /* Decompresses the one stream of `format` that the `len` bytes at `src` hold
- * into `dst` (`cap` bytes); the decompressed size goes to *out_len.
- * WASMOS_ERR_ZLIB_DATA, _TRUNCATED, _TRAILING, _DICTIONARY name what is wrong
- * with the input and _NO_SPACE a `dst` too short for the result; on any of
- * them *out_len is 0 and the bytes of `dst` are unspecified. */
+ * into `dst` (`cap` bytes); the decompressed size goes to *out_len. Gzip
+ * input (WASMOS_Z_GZIP, or WASMOS_Z_AUTO starting with a gzip header) may
+ * hold several members back to back (RFC 1952 2.2: pigz, bgzip,
+ * `cat a.gz b.gz`), which decompress to their contents in order; a byte
+ * after a member begins another when it is ID1 (0x1f). WASMOS_ERR_ZLIB_DATA,
+ * _TRUNCATED, _TRAILING (bytes after the stream, or after the last member,
+ * that begin none), _DICTIONARY name what is wrong with the input and
+ * _NO_SPACE a `dst` too short for the result; on any of them *out_len is 0
+ * and the bytes of `dst` are unspecified. */
 int32_t wasmos_z_decompress(uint32_t format, const uint8_t* src, uint32_t len, uint8_t* dst,
                             uint32_t cap, uint32_t* out_len);
 
@@ -104,20 +108,26 @@ void wasmos_z_free(wasmos_z_stream_t* stream);
  * caller's to hand again.
  *
  * A compressing stream takes WASMOS_Z_RUN, _FLUSH or _FINISH; once a step
- * passed WASMOS_Z_FINISH, every later step passes it too (else WASMOS_INVAL).
- * It answers 0 while the stream goes on -- with _FLUSH or _FINISH, a step that
- * filled `dst` has more to write -- and WASMOS_Z_END once _FINISH wrote the
- * whole stream, trailer included.
+ * passed WASMOS_Z_FINISH, every later step passes it too, and once such a
+ * step consumed all of its `src`, every later step passes an empty `src`
+ * (else WASMOS_INVAL, moving nothing). It answers 0 while the stream goes on
+ * -- with _FLUSH or _FINISH, a step that filled `dst` has more to write --
+ * and WASMOS_Z_END once _FINISH wrote the whole stream, trailer included.
  *
  * A decompressing stream treats _RUN and _FLUSH alike. It answers 0 while the
  * stream goes on, WASMOS_Z_END once it read the stream's end and checked its
  * check value (bytes after the end stay unconsumed), and
- * WASMOS_ERR_ZLIB_DATA or _DICTIONARY for a bad stream. With _FINISH, a step
- * that consumed all of `src` with room left in `dst` but did not reach the end
- * answers WASMOS_ERR_ZLIB_TRUNCATED.
+ * WASMOS_ERR_ZLIB_DATA or _DICTIONARY for a bad stream. A gzip stream goes on
+ * across members as wasmos_z_decompress does: after a member's end it
+ * answers 0 until the next byte, or a _FINISH step with an empty `src`,
+ * decides -- ID1 begins the next member, any other byte ends the stream
+ * (WASMOS_Z_END, the byte unconsumed), and so does that _FINISH. With
+ * _FINISH, a step that consumed all of `src` with room left in `dst` inside
+ * a member answers WASMOS_ERR_ZLIB_TRUNCATED.
  *
- * A step on an ended stream answers WASMOS_Z_END and moves nothing. A step
- * that moves nothing because `src` is empty or `dst` is full answers 0. */
+ * A step on an ended stream answers WASMOS_Z_END and moves nothing. Apart
+ * from the answers above, a step that moves nothing because `src` is empty
+ * or `dst` is full answers 0. */
 int32_t wasmos_z_step(wasmos_z_stream_t* stream, const uint8_t* src, uint32_t len,
                       uint32_t* consumed, uint8_t* dst, uint32_t cap, uint32_t* produced,
                       uint32_t flush);

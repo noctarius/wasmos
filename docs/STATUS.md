@@ -1681,8 +1681,9 @@ linked feature documents for rationale and rollout plans.
   zlib-ng 2.3.3 (`libs/zlib-ng`, unmodified) in zlib-compat mode with
   architecture optimizations off (`scripts/buildgen/zlib_sources.py`), behind
   the flat API of `wasmos/libz.h` (one-shot calls, bound, CRC-32 and
-  Adler-32, compressing and decompressing streams; error domain `zlib`, id
-  50) and zlib's own `zlib.h` API, which it exports unchanged. Bound for C,
+  Adler-32, compressing and decompressing streams, gzip files of several
+  members; error domain `zlib`, id 50) and zlib's own `zlib.h` API, which it
+  exports unchanged. Bound for C,
   Zig, Rust, Go and AssemblyScript; static programs link `libz.a`. The
   Kconfig "Libraries" menu holds its switch, `WASMOS_LIB_ZLIB` (default y):
   off, the library, its SDK headers and bindings and its probes are neither

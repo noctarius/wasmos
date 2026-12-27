@@ -781,7 +781,8 @@ impl EventLoop {
     /// Arms `timer` to run `on_expire(user)` once, `deadline_ms` from now
     /// (re-arming it if armed). A park is bounded by the earliest timer, and a
     /// poll runs the expired ones before it dispatches. The timer must stay in
-    /// place until it expires or is cancelled. Returns 0 or WASMOS_INVAL.
+    /// place until it expires or is cancelled. Returns 0, or
+    /// WASMOS_ERR_LIBSYS_BAD_ARGS for a negative `deadline_ms`.
     pub fn add_timer(
         &mut self,
         timer: &mut Timer,
@@ -796,7 +797,8 @@ impl EventLoop {
         unsafe { wasmos_sys_wasm_event_loop_cancel_timer(self, timer) }
     }
     /// Adds `hook`, which then runs for every hangup the loop delivers, in the
-    /// order hooks were added. Returns 0 or WASMOS_INVAL.
+    /// order hooks were added. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a
+    /// hook without a callback.
     pub fn add_hangup_hook(&mut self, hook: &mut HangupHook) -> i32 {
         unsafe { wasmos_sys_wasm_event_loop_add_hangup_hook(self, hook) }
     }
@@ -804,8 +806,8 @@ impl EventLoop {
     pub fn remove_hangup_hook(&mut self, hook: &mut HangupHook) {
         unsafe { wasmos_sys_wasm_event_loop_remove_hangup_hook(self, hook) }
     }
-    /// Adds `hook`, which then runs immediately before every park. Returns 0
-    /// or WASMOS_INVAL.
+    /// Adds `hook`, which then runs immediately before every park. Returns 0,
+    /// or WASMOS_ERR_LIBSYS_BAD_ARGS for a hook without a callback.
     pub fn add_park_hook(&mut self, hook: &mut ParkHook) -> i32 {
         unsafe { wasmos_sys_wasm_event_loop_add_park_hook(self, hook) }
     }

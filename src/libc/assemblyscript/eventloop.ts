@@ -576,11 +576,11 @@ export class EventLoop {
      * Arm `timer` to run `onExpire` once, `deadlineMs` milliseconds from now in
      * scheduler ticks, rounding up; an armed timer is re-armed. A park is
      * bounded by the earliest timer, and a poll runs every expired timer after
-     * its wait, before it dispatches. Returns 0, or WASMOS_INVAL for a negative
-     * deadlineMs.
+     * its wait, before it dispatches. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS
+     * for a negative deadlineMs.
      */
     addTimer(timer: Timer, deadlineMs: i32, onExpire: OnLoopEvent): i32 {
-        if (deadlineMs < 0) return WASMOS_INVAL;
+        if (deadlineMs < 0) return WASMOS_ERR_LIBSYS_BAD_ARGS;
         this.cancelTimer(timer);
         const ticks = <u32>((<u64>deadlineMs * SCHED_TICK_HZ + 999) / 1000);
         timer.deadlineTick = <u32>sched_ticks() + ticks;

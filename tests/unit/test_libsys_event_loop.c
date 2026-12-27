@@ -1469,9 +1469,10 @@ static void test_timers_fire_in_deadline_order(void) {
               wasmos_sys_event_loop_add_timer(&loop, &cancelled, 40, on_bell, (void*)"x") == 0 &&
               wasmos_sys_event_loop_add_timer(&loop, &middle, 60, on_bell, (void*)"middle") == 0,
           "four timers armed out of order");
-    CHECK(wasmos_sys_event_loop_add_timer(&loop, &late, -1, on_bell, 0) == WASMOS_INVAL &&
-              wasmos_sys_event_loop_add_timer(&loop, &late, 1, 0, 0) == WASMOS_INVAL,
-          "a negative deadline or a NULL callback is refused");
+    CHECK(wasmos_sys_event_loop_add_timer(&loop, &late, -1, on_bell, 0) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, &late, 1, 0, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a negative deadline or a NULL callback is refused as BAD_ARGS");
     wasmos_sys_event_loop_cancel_timer(&loop, &cancelled);
 
     CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0, "the first park ends on a timer");
@@ -1514,8 +1515,8 @@ static void test_hangup_hooks_and_the_handler_see_one_hangup(void) {
               wasmos_sys_event_loop_add_hangup_hook(&loop, &two) == 0 &&
               wasmos_sys_event_loop_add_hangup_hook(&loop, &one) == 0,
           "two hooks added, one of them twice");
-    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &empty) == WASMOS_INVAL,
-          "a hook without a callback is refused");
+    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &empty) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a hook without a callback is refused as BAD_ARGS");
     inbox_push_hangup(PEER_EP);
     CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "the hangup is delivered once");
     CHECK(g_trace_count == 3 && strcmp(g_trace[0].who, "hook1") == 0 &&
@@ -1538,6 +1539,33 @@ static void on_park_hook(void* user) {
 
 /* Pre-park hooks run immediately before every park, in the order they were
  * added, and not on a poll that does not park or on a drain. */
+/* The timer and hook refusals name the libsys domain, as the native loop's do
+ * (test_libsys_event_loop_native.c, test_timer_and_hook_refusals_are_bad_args). */
+static void test_timer_and_hook_refusals_are_bad_args(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_timer_t timer;
+    wasmos_sys_hangup_hook_t hangup = {0, 0, 0};
+    wasmos_sys_park_hook_t park = {0, 0, 0};
+    memset(&timer, 0, sizeof(timer));
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    CHECK(wasmos_sys_event_loop_add_timer(NULL, &timer, 1, on_bell, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, NULL, 1, on_bell, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, &timer, 1, NULL, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, &timer, -1, on_bell, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a timer refusal is BAD_ARGS");
+    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &hangup) == WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_hangup_hook(NULL, &hangup) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a hangup hook refusal is BAD_ARGS");
+    CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &park) == WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_park_hook(NULL, &park) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a park hook refusal is BAD_ARGS");
+}
+
 static void test_park_hooks_run_before_every_park(void) {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_park_hook_t first = {0, on_park_hook, (void*)"park1"};
@@ -1755,6 +1783,7 @@ int main(void) {
         {"L43 hangup hooks and the handler see one hangup",
          test_hangup_hooks_and_the_handler_see_one_hangup},
         {"L44 pre-park hooks run before every park", test_park_hooks_run_before_every_park},
+        {"L48 timer and hook refusals are BAD_ARGS", test_timer_and_hook_refusals_are_bad_args},
         {"L45 add_doorbell refusals", test_add_doorbell_refusals},
         {"L46 a timer a park hook arms bounds the park",
          test_a_timer_a_park_hook_arms_bounds_the_park},

@@ -438,7 +438,8 @@ pub const EventLoop = extern struct {
     /// Arms `timer` to run `on_expire(user)` once, `deadline_ms` from now
     /// (re-arming it if armed). A park is bounded by the earliest timer, and a
     /// poll runs the expired ones before it dispatches. The timer must stay in
-    /// place until it expires or is cancelled. Returns 0 or WASMOS_INVAL.
+    /// place until it expires or is cancelled. Returns 0, or
+    /// WASMOS_ERR_LIBSYS_BAD_ARGS for a negative `deadline_ms`.
     pub fn addTimer(self: *EventLoop, timer: *Timer, deadline_ms: i32, on_expire: LoopFn, user: ?*anyopaque) i32 {
         return wasmos_sys_wasm_event_loop_add_timer(self, timer, deadline_ms, on_expire, user);
     }
@@ -447,7 +448,8 @@ pub const EventLoop = extern struct {
         wasmos_sys_wasm_event_loop_cancel_timer(self, timer);
     }
     /// Adds `hook` (its `on_hangup` set), which then runs for every hangup the
-    /// loop delivers, in the order hooks were added. Returns 0 or WASMOS_INVAL.
+    /// loop delivers, in the order hooks were added. Returns 0, or
+    /// WASMOS_ERR_LIBSYS_BAD_ARGS for a hook without a callback.
     pub fn addHangupHook(self: *EventLoop, hook: *HangupHook) i32 {
         return wasmos_sys_wasm_event_loop_add_hangup_hook(self, hook);
     }
@@ -456,7 +458,8 @@ pub const EventLoop = extern struct {
         wasmos_sys_wasm_event_loop_remove_hangup_hook(self, hook);
     }
     /// Adds `hook` (its `on_park` set), which then runs immediately before
-    /// every park. Returns 0 or WASMOS_INVAL.
+    /// every park. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a hook without a
+    /// callback.
     pub fn addParkHook(self: *EventLoop, hook: *ParkHook) i32 {
         return wasmos_sys_wasm_event_loop_add_park_hook(self, hook);
     }

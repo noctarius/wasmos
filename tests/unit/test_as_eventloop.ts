@@ -1360,7 +1360,7 @@ function testTimersFireInDeadlineOrder(): i32 {
     if (loop.addTimer(early, 20, new Mark("e")) != 0) return 2902;
     if (loop.addTimer(cancelled, 40, new Mark("x")) != 0) return 2903;
     if (loop.addTimer(middle, 60, new Mark("m")) != 0) return 2904;
-    if (loop.addTimer(late, -1, new Mark("l")) != WASMOS_INVAL) return 2905;
+    if (loop.addTimer(late, -1, new Mark("l")) != WASMOS_ERR_LIBSYS_BAD_ARGS) return 2905;
     loop.cancelTimer(cancelled);
     loop.poll(1);
     if (lastTimeoutMs() != 20) return 2906;

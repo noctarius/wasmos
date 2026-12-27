@@ -585,14 +585,14 @@ static inline void wasmos_sys_event_loop_cancel_timer(wasmos_sys_event_loop_t* l
  * is bounded by its earliest timer, and a poll runs every expired timer after
  * its wait, before it dispatches. The record must stay live until it expires
  * or is cancelled (wasmos_sys_event_loop_cancel_timer). Returns WASMOS_ERR_NONE,
- * or WASMOS_INVAL for a NULL loop, timer or callback, or a negative
- * deadline_ms. */
+ * or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, timer or callback, or a
+ * negative deadline_ms. */
 static inline int32_t wasmos_sys_event_loop_add_timer(wasmos_sys_event_loop_t* loop,
                                                       wasmos_sys_timer_t* timer,
                                                       int32_t deadline_ms,
                                                       wasmos_sys_loop_fn on_expire, void* user) {
     if (!loop || !timer || !on_expire || deadline_ms < 0) {
-        return WASMOS_INVAL;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     wasmos_sys_event_loop_cancel_timer(loop, timer);
     const uint32_t ticks =
@@ -634,12 +634,12 @@ static inline void wasmos_sys_event_loop_run_timers(wasmos_sys_event_loop_t* loo
  * delivers, after the intents addressed to the ended endpoint are released and
  * before the type or default handler. Hooks run in the order they were added;
  * the list has no size limit. Adding a hook that is already on the list changes
- * nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL loop, hook or
- * callback. */
+ * nothing. Returns WASMOS_ERR_NONE, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL
+ * loop, hook or callback. */
 static inline int32_t wasmos_sys_event_loop_add_hangup_hook(wasmos_sys_event_loop_t* loop,
                                                             wasmos_sys_hangup_hook_t* hook) {
     if (!loop || !hook || !hook->on_hangup) {
-        return WASMOS_INVAL;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     wasmos_sys_hangup_hook_t** link = &loop->hangup_hooks;
     for (; *link; link = &(*link)->next) {
@@ -674,12 +674,12 @@ static inline void wasmos_sys_event_loop_remove_hangup_hook(wasmos_sys_event_loo
  * remove itself from its callback, never another hook: the pass reads the next
  * hook before it runs one, so removing (or freeing) a later hook from a callback
  * cuts the pass short or runs a freed record. Adding a hook that is already on
- * the list changes nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL
- * loop, hook or callback. */
+ * the list changes nothing. Returns WASMOS_ERR_NONE, or
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, hook or callback. */
 static inline int32_t wasmos_sys_event_loop_add_park_hook(wasmos_sys_event_loop_t* loop,
                                                           wasmos_sys_park_hook_t* hook) {
     if (!loop || !hook || !hook->on_park) {
-        return WASMOS_INVAL;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     wasmos_sys_park_hook_t** link = &loop->park_hooks;
     for (; *link; link = &(*link)->next) {

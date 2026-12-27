@@ -615,12 +615,10 @@ func (loop *EventLoop) AddDoorbell(endpoint int32, onRing Callback, user unsafe.
 // AddTimer arms timer to call onExpire (a wasm table address) with user once,
 // deadlineMs milliseconds from now, re-arming it if armed. A park is bounded by
 // the earliest timer, and a poll runs the expired ones before it dispatches.
-// The timer must stay live until it expires or is cancelled. Returns 0 or
-// WASMOS_INVAL; a nil loop is WASMOS_INVAL (-1, #577).
+// The timer must stay live until it expires or is cancelled. Returns 0, or
+// WASMOS_ERR_LIBSYS_BAD_ARGS for a nil loop, timer or callback or a negative
+// deadlineMs.
 func (loop *EventLoop) AddTimer(timer *Timer, deadlineMs int32, onExpire Callback, user unsafe.Pointer) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddTimer(loop, timer, deadlineMs, onExpire, user)
 }
 
@@ -648,12 +646,9 @@ func (hook *HangupHook) Init(onHangup Callback, user unsafe.Pointer) {
 
 // AddHangupHook adds hook, which then runs for every hangup the loop delivers,
 // after the intents are released and before the type or default handler, in
-// the order hooks were added. Returns 0 or WASMOS_INVAL; a nil loop is
-// WASMOS_INVAL (-1, #577).
+// the order hooks were added. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a
+// nil loop or hook or a hook without a callback.
 func (loop *EventLoop) AddHangupHook(hook *HangupHook) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddHangupHook(loop, hook)
 }
 
@@ -675,11 +670,9 @@ func (hook *ParkHook) Init(onPark Callback, user unsafe.Pointer) {
 }
 
 // AddParkHook adds hook, which then runs immediately before every park of the
-// loop. Returns 0 or WASMOS_INVAL; a nil loop is WASMOS_INVAL (-1, #577).
+// loop. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a nil loop or hook or a
+// hook without a callback.
 func (loop *EventLoop) AddParkHook(hook *ParkHook) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddParkHook(loop, hook)
 }
 

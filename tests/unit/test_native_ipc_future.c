@@ -156,6 +156,7 @@ static int test_resolve_and_copy_reply(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 700u);
     wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
@@ -192,6 +193,7 @@ static int test_reject_send_failure_and_cancel(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 800u);
 
@@ -328,6 +330,7 @@ static int test_a_non_negative_rejection_is_named(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 850u);
     wasmos_sys_native_ipc_future_init(&positive, reject_from_arg0, NULL);
@@ -518,6 +521,7 @@ static int test_a_health_probe_is_answered_by_the_loop(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 900u);
     wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
@@ -671,6 +675,36 @@ static int test_native_intent_ids_are_never_zero(void) {
     return 0;
 }
 
+/* Regression: #1168. Every send awaits its destination first (doc 32 §51), so
+ * an api table without ipc_peer_await or sched_current_pid cannot carry a
+ * future: the future rejects with WASMOS_ERR_LIBSYS_BAD_ARGS and nothing is
+ * sent, where the bridge used to send without the await and leave a future no
+ * server end could reject. */
+static int test_a_send_without_a_peer_await_is_refused(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t operation;
+    wasmos_future_t* future;
+    uint32_t request_id = 1u;
+    int32_t status = 0;
+    uintptr_t value = 1u;
+
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 880u);
+    wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_native_ipc_future_send(
+        &loop, &operation, 44u, 55u, 1u, 0u, 0u, 0u, 0u, &request_id);
+    if (future != &operation.future || send_count != 0u || operation.active || request_id != 0u ||
+        !wasmos_future_poll(future, &status, &value) || status != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        value != 0u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* Regression: #798 -- a server that ends before it ever answered owes the
  * reply endpoint no hangup of its own, so the native bridge awaits the
  * destination before every send; a destination with no owner left rejects
@@ -731,6 +765,7 @@ static int test_another_peers_id_is_not_the_reply(void) {
     g_foreign_handled = 0;
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
     if (wasmos_sys_native_event_register(&loop, 0x502u, on_foreign, NULL) != 0) {
@@ -1299,6 +1334,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_loop_takes_from_its_added_endpoints),
         WASMOS_TEST_CASE(test_a_servers_hangup_rejects_its_future),
         WASMOS_TEST_CASE(test_a_send_awaits_its_destination),
+        WASMOS_TEST_CASE(test_a_send_without_a_peer_await_is_refused),
         WASMOS_TEST_CASE(test_native_intent_ids_are_never_zero),
         WASMOS_TEST_CASE(test_a_native_poll_takes_its_doorbells_every_time),
         WASMOS_TEST_CASE(test_a_native_park_rebuilds_its_set_on_a_new_generation),

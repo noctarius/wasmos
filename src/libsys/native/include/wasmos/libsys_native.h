@@ -805,7 +805,9 @@ void wasmos_sys_native_ipc_future_init(wasmos_sys_native_ipc_future_t* operation
  * endpoint, which must be one of the loop's), so its end reaches the loop as a
  * hangup even if it never answers, and that hangup rejects every future
  * addressed to it with WASMOS_PEER_GONE. A destination with no owner left
- * rejects the future with WASMOS_PEER_GONE and nothing is sent. */
+ * rejects the future with WASMOS_PEER_GONE and nothing is sent; so does a loop
+ * whose api lacks ipc_peer_await or sched_current_pid, with
+ * WASMOS_ERR_LIBSYS_BAD_ARGS. */
 wasmos_future_t* wasmos_sys_native_ipc_future_send(wasmos_sys_native_event_loop_t* loop,
                                                    wasmos_sys_native_ipc_future_t* operation,
                                                    uint32_t destination_endpoint,

@@ -171,6 +171,11 @@ int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t 
     return 0;
 }
 
+int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    (void)borrow_id;
+    return 0;
+}
+
 int32_t wasmos_console_write(int32_t ptr, int32_t len) {
     (void)ptr;
     (void)len;

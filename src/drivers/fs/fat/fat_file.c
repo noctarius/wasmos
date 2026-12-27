@@ -489,6 +489,16 @@ static int fat_read_direct_arm(fat_op_ctx_t* op, fat_block_t* blk) {
     return 1;
 }
 
+/* Stop landing this read in the client's buffer: drop the grant to the block
+ * server and remember the refusal, so every later sector of the read stages
+ * (fat_read_direct_arm answers 0) and fat_op_free has no grant to drop. */
+static void fat_read_direct_disarm(fat_op_ctx_t* op) {
+    if (op->zc_borrow > 0) {
+        (void)wasmos_xfer_buffer_unborrow(op->zc_borrow);
+    }
+    op->zc_borrow = -1;
+}
+
 /* Whole sectors the next direct request wants: what is left of the read, and
  * no more than one block request carries. fat_op_read then cuts it to the
  * sectors the disk holds contiguously from the file's position (op->run_sectors).
@@ -576,14 +586,16 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
                                op->zc_borrow,
                                op->done);
             /* The server may have transferred fewer than asked; advance by what
-             * it reported and let the loop issue the remainder.
-             * TODO: a server that refuses the transfer-buffer destination (a
-             * DMA mapping past its budget, say) fails this READ; fs-wfs reads
-             * the same blocks through its block buffer instead
-             * (wfs_read_task, WFS_READ_PC_DIRECT_DONE). */
+             * it reported and let the loop issue the remainder. Zero means it
+             * refused the destination -- the client's buffer -- or moved
+             * nothing: the grant is dropped and the rest of the read goes
+             * through the staged sector, as fs-wfs does (wfs_read_task,
+             * WFS_READ_PC_DIRECT_DONE). Nothing has advanced, so the loop
+             * resumes at the same sector. */
             op->io_run_sectors = fat_block_direct_sectors(blk);
             if (op->io_run_sectors == 0u) {
-                FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_IO);
+                fat_read_direct_disarm(op);
+                continue;
             }
             op->io_chunk = op->io_run_sectors * mnt->bytes_per_sector;
         } else {

@@ -190,6 +190,12 @@ int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t 
     return -1;
 }
 
+int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    (void)borrow_id;
+    assert(0 && "wasmos_xfer_buffer_unborrow: no case here touches a client buffer");
+    return -1;
+}
+
 /* READDIR writes its listing into the client's buffer, T_LISTING_BUFFER here;
  * the bytes are collected in g_stream so a case can assert on the listing the
  * client receives. No other client buffer is touched. */

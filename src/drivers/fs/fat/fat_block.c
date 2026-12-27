@@ -881,14 +881,21 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
     }
 
     /* A direct read never touched the staged sector, so its outcome says nothing
-     * about the cache either way — leave loaded_lba exactly as it was. */
+     * about the cache either way — leave loaded_lba exactly as it was.
+     *
+     * Any answer completes the request: a refusal refuses the DESTINATION (a
+     * server that may not map the client's buffer for DMA, or takes no
+     * transfer buffer), not the blocks, so it reports zero sectors moved and
+     * the op reads them through the staged sector instead (fat_op_read). A
+     * device that cannot read the blocks fails that staged read with its own
+     * reason. */
     if (blk->direct_read) {
         int32_t rsectors = reply.arg1;
-        uint8_t ok = (rtype == blk->wait_resp_type && rstatus == 0 && rsectors > 0) ? 1u : 0u;
-        blk->direct_sectors = ok ? (uint32_t)rsectors : 0u;
+        uint8_t moved = (rtype == blk->wait_resp_type && rstatus == 0 && rsectors > 0) ? 1u : 0u;
+        blk->direct_sectors = moved ? (uint32_t)rsectors : 0u;
         blk->direct_read = 0u;
         if (out_ok) {
-            *out_ok = ok;
+            *out_ok = 1;
         }
         return owner;
     }

@@ -1420,6 +1420,59 @@ function testParkHooksRunBeforeEveryPark(): i32 {
     return 0;
 }
 
+/** A pre-park hook that arms one timer on its loop, once. */
+class ArmTimerPark extends ParkHook {
+    calls: i32 = 0;
+    timer: Timer = new Timer();
+    constructor(
+        public loop: EventLoop,
+        public ms: i32,
+    ) {
+        super();
+    }
+    call(): void {
+        this.calls++;
+        if (!this.timer.armed && this.ms >= 0) {
+            this.loop.addTimer(this.timer, this.ms, new Mark("t"));
+            this.ms = -1;
+        }
+    }
+}
+
+/**
+ * Regression: #1108 -- the park's bound was computed before the pre-park hooks
+ * ran, so a timer a hook armed did not bound the park it ran for. It bounds
+ * that park, beating a later timeout; one already due means no park.
+ */
+function testATimerAParkHookArmsBoundsThePark(): i32 {
+    let loop = freshLoop();
+    order = "";
+    let hook = new ArmTimerPark(loop, 30);
+    loop.addParkHook(hook);
+    const timedBefore = timeoutWaitCount();
+    loop.poll(1);
+    if (hook.calls != 1) return 3201;
+    if (timeoutWaitCount() != timedBefore + 1 || lastTimeoutMs() != 30) return 3202;
+    if (order != "t") return 3203;
+
+    loop = freshLoop();
+    order = "";
+    hook = new ArmTimerPark(loop, 40);
+    loop.addParkHook(hook);
+    loop.pollTimeout(1, 1000);
+    if (lastTimeoutMs() != 40 || order != "t") return 3204;
+
+    loop = freshLoop();
+    order = "";
+    hook = new ArmTimerPark(loop, 0);
+    loop.addParkHook(hook);
+    const waits = waitCount();
+    loop.poll(1);
+    if (hook.calls != 1 || waitCount() != waits) return 3205;
+    if (order != "t") return 3206;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1456,6 +1509,7 @@ export function runTests(): i32 {
         testTimersFireInDeadlineOrder,
         testHangupHooksAndTheHandlerSeeOneHangup,
         testParkHooksRunBeforeEveryPark,
+        testATimerAParkHookArmsBoundsThePark,
     ];
     return runShuffled(cases);
 }

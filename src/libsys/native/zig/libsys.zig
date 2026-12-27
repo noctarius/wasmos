@@ -36,8 +36,12 @@ pub const FutureGroup = c.wasmos_future_group_t;
 /// (`wasmos_sys_native_ipc_future_t`).
 pub const NativeIpcFuture = c.wasmos_sys_native_ipc_future_t;
 /// Predicate deciding whether a reply resolves or rejects an IPC future:
-/// zero resolves, anything else rejects.
+/// zero resolves, `ipc_future_resent` after sending a request on the same
+/// record keeps it waiting for the next reply, anything else rejects.
 pub const NativeIpcFutureReplyStatus = c.wasmos_sys_native_ipc_future_reply_status_fn;
+/// The predicate's answer for a reply it has answered by sending a request on
+/// the same record (`WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT`).
+pub const ipc_future_resent: i32 = c.WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT;
 /// Native service bootstrap record (`wasmos_sys_native_service_t`).
 pub const NativeService = c.wasmos_sys_native_service_t;
 /// Body of a native service, run as the root coroutine

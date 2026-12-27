@@ -188,11 +188,18 @@ typedef void (*wasmos_sys_native_random_complete_fn)(void* user, int32_t status)
 /* Caller-owned bridge between one non-blocking IPC request and a local future.
  * reply is copied before the future resolves, so its address remains valid for
  * the caller's operation lifetime. A reply_status callback returns zero to
- * resolve; any other value rejects, and a non-negative one becomes
- * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS because a future rejects only with a
- * negative status. */
+ * resolve, a negative status to reject with it, or
+ * WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT when it has sent a request on the same
+ * record (wasmos_sys_native_ipc_future_send) -- the same one again, or the next
+ * of an exchange the record carries from start to end: that reply settles
+ * nothing and the future waits for the next one. Any other value -- RESENT with
+ * no request in flight included -- rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS, because a future rejects only with a
+ * negative status. The WASM bridge's contract is the same
+ * (WASMOS_SYS_IPC_FUTURE_RESENT, doc 32 §51). */
 typedef int32_t (*wasmos_sys_native_ipc_future_reply_status_fn)(void* user,
                                                                 const nd_ipc_message_t* reply);
+#define WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT 1
 
 /* `active` is set between a successful send and the reply (or a cancel);
  * `reply` holds the last delivered message and is the value the future

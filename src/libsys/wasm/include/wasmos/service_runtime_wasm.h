@@ -23,8 +23,10 @@ typedef struct {
  * wasmos_async_app. Their root state owns the corresponding entry arguments. */
 /* Create the reply endpoint and event loop, run `prepare`, start the root task,
  * and pump it until it is dead: each pass resumes one task and, while the root
- * is parked on a future, polls the event loop (which parks on the loop's
- * select-set, so the pump sleeps rather than spins). Returns the root task's
+ * is parked on a future, handles the event loop. With another task of the
+ * runtime ready it drains what is queued without parking; with none it polls,
+ * which parks on the loop's select-set, so the pump sleeps rather than spins
+ * and never sleeps while a task could run. Returns the root task's
  * result, or the status its completion was rejected with (the module's own
  * packed failure code). The guest entry returns this, and it becomes the
  * process's exit status (#556). Otherwise a packed code:

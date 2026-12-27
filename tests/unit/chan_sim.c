@@ -144,6 +144,8 @@ void sim_kill(sim_t* s, uint32_t ctx) {
 
 /* --- the kops over the simulated kernel --- */
 
+#define SIM_PAGE 4096u
+
 int32_t k_acquire(void* k, uint32_t size, uint32_t* out_id, void** out_base, uint32_t* out_size) {
     kparty_t* p = k;
     sim_t* s = p->s;
@@ -157,7 +159,14 @@ int32_t k_acquire(void* k, uint32_t size, uint32_t* out_id, void** out_base, uin
     sbuf_t* b = &s->bufs[id - BUF_BASE];
     b->owner = p->ctx;
     b->size = size;
-    b->mem = calloc(1, size);
+    /* Page-aligned, as the kernel's mapping of an object's whole pages is
+     * (wasmos_sys_chan_kops_t, acquire): the ring headers at an object's
+     * start rely on it. */
+    size_t span = ((size_t)size + SIM_PAGE - 1u) & ~(size_t)(SIM_PAGE - 1u);
+    b->mem = aligned_alloc(SIM_PAGE, span ? span : SIM_PAGE);
+    if (b->mem) {
+        memset(b->mem, 0, span ? span : SIM_PAGE);
+    }
     b->live = 1;
     *out_id = id;
     *out_base = b->mem;

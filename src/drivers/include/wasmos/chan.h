@@ -184,7 +184,8 @@ typedef struct {
  * fill one over a simulated kernel.
  *  - acquire: a new transfer object of at least `size` bytes, owned by the
  *    caller and mapped into its memory: its id in *out_id, its bytes at
- *    *out_base (zeroed), its real size in *out_size;
+ *    *out_base (zeroed, page-aligned: a mapping of the object's whole pages),
+ *    its real size in *out_size;
  *  - release: unmap and release an owned object (revoking its borrows);
  *  - borrow: lend an owned object to the owner of `grantee_ep` with `flags`
  *    (READ / WRITE, OFFER); the borrow id;
@@ -194,7 +195,10 @@ typedef struct {
  *    object `buffer_id` with at least `flags`;
  *  - borrow_size: the object size behind a borrow the caller holds;
  *  - map_borrowed / unmap_borrowed: map a borrowed object into the caller's
- *    memory (READ | WRITE) at *out_base, and unmap it;
+ *    memory (READ | WRITE) at *out_base (page-aligned, the object's first
+ *    byte), and unmap it. The rings sit at offset 0 of their objects, so
+ *    both bases meet wasmos_ringbuf_hdr_t's 64-byte alignment; no offset a
+ *    peer names places a ring;
  *  - read / write: copy `n` bytes out of / into object `buffer_id` at `off`,
  *    which the caller owns (borrow_id 0) or holds through borrow `borrow_id`;
  *  - notification_create: a new notification endpoint the caller owns;

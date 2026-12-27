@@ -24,7 +24,7 @@ def build(b):
             b.root / "src/libaudiocodec/zig/audiocodec.zig",
             b.root / "src/libc/zig/wav.zig",
             b.root / "src/libaudiocodec/audiocodec.c",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",

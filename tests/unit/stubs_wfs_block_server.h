@@ -10,7 +10,7 @@
  * block-to-sector scaling shows up as a read of the wrong block rather than as a
  * silently different call.
  *
- * Nothing here reimplements scheduling. Tests link the real coroutine_wasm.c and
+ * Nothing here reimplements scheduling. Tests link the real coroutines_wasm.c and
  * ipc_future_wasm.c and drive them through wfs_stub_run_task.
  */
 #ifndef WASMOS_TEST_STUBS_WFS_BLOCK_SERVER_H

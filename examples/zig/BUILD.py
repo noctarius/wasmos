@@ -24,7 +24,7 @@ def _calculator(b):
         "calculator",
         [
             b.src("calculator/calculator.zig"),
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "src/libui/zig/libui.zig",
@@ -44,7 +44,7 @@ def _window_parent(b):
         [
             b.src("window_parent/window_parent.zig"),
             b.root / "src/libc/zig/driver.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -71,7 +71,7 @@ def _system_modal(b):
             [
                 b.src("system_modal/system_modal.zig"),
                 b.root / "src/libc/zig/driver.zig",
-                b.root / "src/libsys/wasm/coroutine_wasm.c",
+                b.root / "src/shared/coroutines/coroutines_wasm.c",
                 b.root / "src/libsys/wasm/ipc_future_wasm.c",
                 b.root / "src/libsys/wasm/service_runtime_wasm.c",
                 b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -93,7 +93,7 @@ def _filechooser_probe(b):
             b.src("filechooser_probe/filechooser_probe.zig"),
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/filechooser.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
@@ -113,7 +113,7 @@ def _hello(b):
         "hello_zig",
         [
             b.src("hello/hello_zig.zig"),
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
         ],

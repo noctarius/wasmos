@@ -8,7 +8,8 @@
 .globl WASMOS_NATIVE_CONTEXT_SWITCH
 .p2align 2
 /* Save the AArch64 AAPCS64 callee-saved register set and resume another
- * context. Context layout is wasmos_native_coroutine_context_t. */
+ * context. Context layout is wasmos_native_coroutine_context_t in
+ * wasmos/coroutine_native.h. */
 WASMOS_NATIVE_CONTEXT_SWITCH:
     mov x2, sp
     str x2, [x0, #0]

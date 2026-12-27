@@ -10,7 +10,7 @@
  * until someone reorders it or a harness runs the cases differently. That is
  * not hypothetical here: the Rust coroutine suite failed roughly 1 run in 10
  * because libtest ran its cases on parallel threads and they raced on
- * coroutine_wasm.c's g_current_runtime. Order-independence is a property worth
+ * coroutines_wasm.c's g_current_runtime. Order-independence is a property worth
  * testing, so this shuffles.
  *
  * Reproducibility is the whole trick. A randomized order that cannot be

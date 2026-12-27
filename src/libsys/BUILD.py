@@ -10,7 +10,6 @@ from wasmos_rules import NATIVE_RING3_CFLAGS
 # The service runtime and the manifest reader, built by src/libc/BUILD.py and
 # src/libcbor/BUILD.py.
 ARCHIVED = [
-    "coroutine_wasm.c",
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
     "svc_watch_wasm.c",
@@ -42,7 +41,12 @@ def build(b):
         f"-I{b.root / 'src/libc/include'}",
         f"-I{b.root / 'src/libsys/native/include'}",
     ]
-    for src in [*b.glob("native/*.c"), *b.glob("native/zig/*.c")]:
+    native_sources = [
+        *b.glob("native/*.c"),
+        *b.glob("native/zig/*.c"),
+        b.root / "src/shared/coroutines/coroutines_native.c",
+    ]
+    for src in native_sources:
         b.index(src, [native.tc.cc, *native.tc.cflags, *native_flags])
     libdir = b.exports["sdk.libdir"]
     pic = ["-fPIC", "-fvisibility=default"]

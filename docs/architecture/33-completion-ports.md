@@ -1353,7 +1353,7 @@ per channel, not the loop's 16 intents.
   same change set (AGENTS.md). Rust, Zig and Go bind the C records, and
   AssemblyScript ports them.
 - **Zig services serve through the C library.** A WASM Zig guest already
-  compiles libsys's runtime C sources into its module (`coroutine_wasm.c`,
+  compiles libsys's runtime C sources into its module (`coroutines_wasm.c`,
   `ipc_future_wasm.c`, `service_runtime_wasm.c`, listed in its `BUILD.py`)
   and reaches them through `extern fn` declarations; `ringbuf_shim.c` /
   `ringbuf.zig` are the same pattern for the ring. The channel library is

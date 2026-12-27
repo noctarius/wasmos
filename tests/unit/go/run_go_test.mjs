@@ -4,7 +4,7 @@
  * implementation, the Go binding's records are opaque blobs sized for wasm32 --
  * so it has to be exercised on that target. TinyGo builds the module against
  * the same wasmos-tinygo.json the Go examples use, which already compiles
- * coroutine_wasm.c into it; node instantiates it and calls runTests(), which
+ * coroutines_wasm.c into it; node instantiates it and calls runTests(), which
  * returns 0 or a marker identifying the failed assertion.
  *
  * The module is linked against the whole Go binding, so every host call

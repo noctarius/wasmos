@@ -1066,6 +1066,75 @@ function testChainRejectionsAreNamed(): i32 {
     return 0;
 }
 
+/** Yields once, then completes with 0. */
+class InnerTask extends Task {
+    steps: i32 = 0;
+
+    resume(out: Box): i32 {
+        out.value = 0;
+        return this.steps++ == 0 ? TASK_YIELDED : TASK_COMPLETE;
+    }
+}
+
+/**
+ * Runs a second runtime to completion from inside its own first resume, then
+ * awaits `future`, which no runtime has seen yet: the await parks this task on
+ * the outer runtime.
+ */
+class NestedOuterTask extends Task {
+    pc: i32 = 0;
+    inner: Runtime = new Runtime();
+    innerCoroutine: Coroutine = new Coroutine();
+    innerRun: i32 = 0;
+    firstAwait: i32 = 0;
+    status: i32 = 0;
+    value: usize = 0;
+    private box: Box = new Box();
+
+    constructor(private future: Future) {
+        super();
+    }
+
+    resume(out: Box): i32 {
+        if (this.pc == 0) {
+            this.pc = 1;
+            if (this.inner.asyncStart(this.innerCoroutine, new InnerTask()) === null) return -1;
+            this.innerRun = this.inner.run();
+            this.firstAwait = this.future.await(this.box);
+            if (this.firstAwait == AWAIT_PENDING) return TASK_YIELDED;
+            return -2;
+        }
+        this.status = this.future.await(this.box);
+        this.value = this.box.value;
+        out.value = this.value;
+        return this.status;
+    }
+}
+
+/* A run loop started inside a task restores the outer runtime when it returns,
+ * so the task can still await a future the outer runtime has not seen yet. */
+function testNestedRunRestoresTheOuterRuntime(): i32 {
+    const runtime = new Runtime();
+    const outer = new Coroutine();
+    const future = new Future();
+    const promise = new Promise();
+    future.init(promise);
+    const task = new NestedOuterTask(future);
+
+    if (runtime.asyncStart(outer, task) === null) return 4210;
+    if (runtime.run() != 1) return 4211;
+    if (task.innerRun != 2) return 4212;
+    if (task.innerCoroutine.state != CoroutineState.Dead) return 4213;
+    if (task.firstAwait != AWAIT_PENDING) return 4214;
+    if (future.runtime !== runtime) return 4215;
+    if (outer.state != CoroutineState.Waiting) return 4216;
+    if (!promise.resolve(19)) return 4217;
+    if (runtime.run() != 1) return 4218;
+    if (outer.state != CoroutineState.Dead) return 4219;
+    if (task.status != 0 || task.value != 19) return 4220;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
@@ -1086,6 +1155,7 @@ export function runTests(): i32 {
         testGroupPartialRegistrationUnlinks,
         testTaskCompletionPolarity,
         testChainRejectionsAreNamed,
+        testNestedRunRestoresTheOuterRuntime,
     ];
     return runShuffled(cases);
 }

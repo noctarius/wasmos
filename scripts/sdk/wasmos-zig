@@ -163,7 +163,7 @@ esac
 if [ "$loads_libc" = 1 ]; then
     for a in $extra; do
         case ${a##*/} in
-        coroutine_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
+        coroutines_wasm.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch_wasm.c | sysfs_owner_wasm.c)
             echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
                  "runtime; the module must not compile it as well" >&2
             exit 1

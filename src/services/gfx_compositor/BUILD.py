@@ -81,14 +81,14 @@ def build(b):
     objs += tc.compile(
         [
             libsys / "svc_watch_native.c",
-            libsys / "coroutine_native.c",
+            root / "src/shared/coroutines/coroutines_native.c",
             libsys / "sysfs_owner_native.c",
         ],
         flags=CFLAGS + sys_inc,
         subdir="obj/gfx_compositor",
     )
     objs += tc.compile(
-        [libsys / arch(b.cfg).coroutine_asm],
+        [root / "src/shared/coroutines" / arch(b.cfg).coroutine_asm],
         flags=NATIVE_RING3_CFLAGS,
         subdir="obj/gfx_compositor",
     )

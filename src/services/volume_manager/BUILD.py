@@ -15,7 +15,7 @@ def build(b):
             b.src("recognise_wfs.zig"),
             b.root / "src/drivers/block/partition/partition_table.zig",
             b.root / "src/drivers/block/partition/backends.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",

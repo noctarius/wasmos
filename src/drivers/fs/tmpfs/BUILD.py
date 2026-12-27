@@ -15,7 +15,7 @@ def build(b):
             b.src("fs_tmpfs.zig"),
             b.src("fs_tmpfs_store.zig"),
             b.root / "src/libc/zig/driver.zig",
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/service_runtime_wasm.c",
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",

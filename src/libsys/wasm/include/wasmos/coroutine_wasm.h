@@ -232,8 +232,7 @@ wasmos_future_t* wasmos_future_then(wasmos_wasm_runtime_t* runtime, wasmos_futur
  * `continuation`, inactive, and live until the child settles.  Returns NULL on
  * the same conditions as wasmos_future_then(), or when adopt_continuation is
  * NULL.  If the callback signals CHAIN_NEXT with a NULL or unregisterable next
- * future, the child is rejected with WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED.  Has no
- * native counterpart. */
+ * future, the child is rejected with WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED. */
 wasmos_future_t* wasmos_future_then_flat(wasmos_wasm_runtime_t* runtime, wasmos_future_t* future,
                                          wasmos_future_continuation_t* continuation,
                                          wasmos_future_continuation_t* adopt_continuation,

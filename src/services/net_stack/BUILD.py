@@ -42,7 +42,6 @@ ALTCP_TLS = [
 ]
 SERVICE = ["net_stack.c", "socket.c", "net_stack_ifcfg.c", "port.c"]
 LIBSYS = [
-    "coroutine_native.c",
     "heap_native.c",
     "ipc_future_native.c",
     "service_runtime_native.c",
@@ -116,8 +115,10 @@ def build(b):
         ],
     )
     objs += cc(b.srcs(*SERVICE), BASE + VENDOR_WARN + includes)
+    coroutines = root / "src/shared/coroutines"
     objs += cc([libsys / s for s in LIBSYS], BASE + includes)
-    objs += cc([libsys / arch(b.cfg).coroutine_asm], [])
+    objs += cc([coroutines / "coroutines_native.c"], BASE + includes)
+    objs += cc([coroutines / arch(b.cfg).coroutine_asm], [])
     objs += cc(
         [libsys / "zig/libsys_native.c"],
         BASE

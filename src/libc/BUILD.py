@@ -31,17 +31,18 @@ SOURCES = [
     "wasm_fp.c",
 ]
 
-# The service runtime (src/libsys/wasm), part of the C library: libc's file
-# calls (unistd.c) run on its event loop and FS request futures, so libc.a and
-# libc.wlp each define everything they call. The async entry shims and the Go
-# glue in the same directory are compiled into each module that uses them by
-# the SDK drivers, not archived (src/libsys/BUILD.py indexes them).
+# The service runtime (src/libsys/wasm, over the WASM coroutine runtime of
+# src/shared/coroutines), part of the C library: libc's file calls (unistd.c)
+# run on its event loop and FS request futures, so libc.a and libc.wlp each
+# define everything they call. The async entry shims and the Go glue in
+# src/libsys/wasm are compiled into each module that uses them by the SDK
+# drivers, not archived (src/libsys/BUILD.py indexes them).
 RUNTIME_SOURCES = [
-    "coroutine_wasm.c",
-    "ipc_future_wasm.c",
-    "service_runtime_wasm.c",
-    "svc_watch_wasm.c",
-    "sysfs_owner_wasm.c",
+    "src/shared/coroutines/coroutines_wasm.c",
+    "src/libsys/wasm/ipc_future_wasm.c",
+    "src/libsys/wasm/service_runtime_wasm.c",
+    "src/libsys/wasm/svc_watch_wasm.c",
+    "src/libsys/wasm/sysfs_owner_wasm.c",
 ]
 
 
@@ -49,7 +50,7 @@ def build(b):
     wasm32 = b.toolchain("wasm32")
     libdir = b.exports["sdk.libdir"]
     sources = [b.src("src/" + s) for s in SOURCES]
-    sources += [b.root / "src/libsys/wasm" / s for s in RUNTIME_SOURCES]
+    sources += [b.root / s for s in RUNTIME_SOURCES]
     objs = wasm32.compile(sources)
     # The math library: openlibm (libs/openlibm, a subtree, never edited), one
     # function per source and so one object per function in libc.a. A module --

@@ -92,7 +92,7 @@ class Arch:
     # llvm-objcopy --output-target / --binary-architecture for a raw blob.
     objcopy_target: str
     objcopy_binary_arch: str
-    # src/libsys/native/<file>: the native coroutine context switch.
+    # src/shared/coroutines/<file>: the native coroutine context switch.
     coroutine_asm: str
     # buildgen-tools.json keys of the QEMU binary and its firmware images.
     qemu_tool: str
@@ -146,7 +146,7 @@ ARCHES = {
         zig_target="x86_64-freestanding",
         objcopy_target="elf64-x86-64",
         objcopy_binary_arch="i386:x86-64",
-        coroutine_asm="coroutine_native_x86_64.S",
+        coroutine_asm="coroutines_x86_64.S",
         qemu_tool="qemu",
         firmware_code_tool="ovmf-code",
         firmware_vars_tool="ovmf-vars",
@@ -175,7 +175,7 @@ ARCHES = {
         zig_target="aarch64-freestanding",
         objcopy_target="elf64-littleaarch64",
         objcopy_binary_arch="aarch64",
-        coroutine_asm="coroutine_native_aarch64.S",
+        coroutine_asm="coroutines_aarch64.S",
         qemu_tool="qemu-aarch64",
         firmware_code_tool="aavmf-code",
         firmware_vars_tool="aavmf-vars",

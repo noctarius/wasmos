@@ -15,7 +15,7 @@ def build(b):
             b.src("terminal.zig"),
             b.src("grid.zig"),
             b.src("keys.zig"),
-            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/shared/coroutines/coroutines_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "src/libui/zig/libui.zig",

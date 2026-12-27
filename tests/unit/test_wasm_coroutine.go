@@ -1,7 +1,7 @@
 // test_wasm_coroutine.go - the Go binding for the shared C coroutine runtime.
 //
 // This suite runs on wasm32, unlike the Rust and Zig ones, which run on the
-// HOST against coroutine_wasm.c because their #[repr(C)] / extern struct
+// HOST against coroutines_wasm.c because their #[repr(C)] / extern struct
 // layouts are computed per target. Go cannot express the C layout: it models
 // every record as an opaque [N]uint32 blob sized for wasm32, so a host run
 // would exercise 64-bit pointers and a different ABI entirely. Building for

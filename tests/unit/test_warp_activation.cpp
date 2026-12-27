@@ -12,7 +12,7 @@
  * switcher carries it.
  *
  * A missing switch lets a trap of one activation unwind onto another's native
- * stack, which ends the process, so every case runs in a child process of its
+ * stack, which can end the process, so every case runs in a child process of its
  * own: the parent names the case's phase when the child ended, and how. A case
  * passes when its child exits 0. argv[1] is the fixture directory
  * (tests/unit/fixtures/interleave). Each case returns 0 to pass or __LINE__
@@ -51,13 +51,22 @@ using warp_link_set::stack_fence;
 
 std::string g_dir;
 
-/* Shadow stack a module gets from the layout, the region an activation gets
- * per module, and how long a case's child may take. Every fixture frame is
- * under 100 bytes. */
+/* Shadow stack a module gets from the layout, and how long a case's child may
+ * take. */
 constexpr uint32_t kModuleStack = 16u * 1024u;
-constexpr uint32_t kRegion = 4096u;
-constexpr uint32_t kPages = 16u;
 constexpr int kChildSeconds = 10;
+
+/* The activations' regions as activation.h has them: each kRegion bytes from
+ * a stack_low aligned to kPage, with a kGap-byte guard gap below it that no
+ * region overlaps and a switcher may protect. Up to kSlots activations of up
+ * to kMembers modules each have regions in the link set's kPages pages; every
+ * fixture frame is under 100 bytes. */
+constexpr uint32_t kPage = WARP_ACTIVATION_PAGE;
+constexpr uint32_t kRegion = kPage;
+constexpr uint32_t kGap = kPage;
+constexpr uint32_t kSlots = 3u;
+constexpr uint32_t kMembers = 3u;
+constexpr uint32_t kPages = 32u;
 
 /* --- Child processes ------------------------------------------------------- */
 
@@ -107,11 +116,23 @@ int isolated(const char* label, const std::function<int()>& body) {
     pid_t done = 0;
     for (int ms = 0; ms < kChildSeconds * 1000; ms += 10) {
         done = waitpid(pid, &status, WNOHANG);
+        if (done < 0 && errno == EINTR) {
+            done = 0;
+            continue;
+        }
         if (done != 0) {
             break;
         }
         const struct timespec tick = {0, 10 * 1000 * 1000};
         nanosleep(&tick, nullptr);
+    }
+    if (done < 0) {
+        std::fprintf(stderr,
+                     "  %s: waitpid: %s; the child's end is unknown, in phase \"%s\"\n",
+                     label,
+                     std::strerror(errno),
+                     g_report->phase);
+        return __LINE__;
     }
     if (done == 0) {
         kill(pid, SIGKILL);
@@ -173,8 +194,12 @@ struct Coroutine {
     Activation run;
     std::vector<warp_activation_member_t> members;
     warp_activation_t act = {};
-    uint32_t region = kRegion; /* bytes per module */
-    uint32_t region_top = 0;   /* member 0's region end; member k's lies k regions below */
+    uint32_t slot = 0; /* which of the kSlots region sets it has */
+    /* Member 0's __stack_pointer right after its first warp_activation_enter;
+     * with require_fresh_entry, the child ends there unless that is the top
+     * of its region. */
+    uint32_t entry_stack_pointer = 0;
+    bool require_fresh_entry = false;
 };
 
 Coroutine& coroutine(int32_t id) {
@@ -194,6 +219,20 @@ void host_suspend(uint8_t const* params, uint8_t* results, void* ctx) {
 
 const warp_link_set::HostImport k_host_imports[] = {{"env", "suspend", "(i)", &host_suspend}};
 
+/* The first byte at or above the layout's last module aligned to kPage:
+ * where the activations' regions and gaps start. */
+uint32_t regions_base(const LinkSet& ls) {
+    return (ls.layout.memory_end + kPage - 1u) & ~(kPage - 1u);
+}
+
+/* stack_low of slot `slot`'s region in member `member`: the regions follow
+ * each other upwards, slot by slot and member by member within a slot, each
+ * above a guard gap of its own. */
+uint32_t region_low(const LinkSet& ls, uint32_t slot, uint32_t member) {
+    const uint32_t index = slot * static_cast<uint32_t>(ls.members.size()) + member;
+    return regions_base(ls) + index * (kGap + kRegion) + kGap;
+}
+
 /* On the activation's native stack, right before its export call: its
  * regions, one per member, and its native stack fence go to the switcher. */
 void enter_first(Activation& a) {
@@ -203,12 +242,23 @@ void enter_first(Activation& a) {
         warp_activation_member_t& m = c.members[k];
         m.linmem = g_ls->members[k].wasm->getLinearMemoryRegion(0u, 0u);
         m.stack_pointer = warp_link_set::stack_pointer_cell(g_ls->members[k]);
-        m.stack_high = c.region_top - static_cast<uint32_t>(k) * c.region;
-        m.stack_low = m.stack_high - c.region;
+        m.stack_low = region_low(*g_ls, c.slot, static_cast<uint32_t>(k));
+        m.stack_high = m.stack_low + kRegion;
     }
     warp_activation_init(
         &c.act, c.members.data(), static_cast<uint32_t>(c.members.size()), a.fence);
     warp_activation_enter(&c.act);
+    c.entry_stack_pointer = c.members[0].stack_pointer ? *c.members[0].stack_pointer : 0u;
+    if (c.require_fresh_entry && c.entry_stack_pointer != c.members[0].stack_high) {
+        fail("activation %d entered with __stack_pointer %#x, not the top of its region [%#x, "
+             "%#x): warp_activation_enter does not install it (#1129)",
+             static_cast<int>(a.id),
+             c.entry_stack_pointer,
+             c.members[0].stack_low,
+             c.members[0].stack_high);
+        std::fflush(nullptr);
+        _exit(1);
+    }
 }
 
 void leave_last(Activation& a) {
@@ -222,6 +272,16 @@ int load_set(LinkSet& ls, const SetSpec& spec) {
         fail("loading %s failed at line %d", spec.label, rc);
         return rc;
     }
+    if (ls.members.size() > kMembers ||
+        static_cast<uint64_t>(region_low(ls, kSlots - 1u, kMembers - 1u)) + kRegion >
+            static_cast<uint64_t>(kPages) * kPage) {
+        fail("%s: %u slots of regions do not fit in %u pages above %#x",
+             spec.label,
+             kSlots,
+             kPages,
+             regions_base(ls));
+        return __LINE__;
+    }
     g_ls = &ls;
     warp_activations::Hooks hooks;
     hooks.before_call = enter_first;
@@ -230,39 +290,37 @@ int load_set(LinkSet& ls, const SetSpec& spec) {
     return 0;
 }
 
-/* The first byte above the layout's last module, 16-byte aligned: where the
- * activations' regions start. */
-uint32_t regions_base(const LinkSet& ls) {
-    return (ls.layout.memory_end + 15u) & ~15u;
-}
-
 /* Activation `id` of the running case on native stack `stack`, calling
  * `entry`(args) in member 0 unless `module` names another instance; its
- * regions are slot `slot` above regions_base, `region` bytes per member. */
+ * regions are slot `slot` (region_low). */
 void setup(Coroutine& c, int32_t id, int stack, const char* entry, std::vector<int32_t> args,
-           uint32_t slot, uint32_t region = kRegion) {
+           uint32_t slot) {
     c.run.id = id;
     c.run.entry = entry;
     c.run.args = std::move(args);
     c.run.stack_index = stack;
     c.run.user = &c;
-    c.region = region;
-    const uint32_t members = static_cast<uint32_t>(g_ls->members.size());
-    c.region_top = regions_base(*g_ls) + (slot + 1u) * members * region;
+    c.slot = slot;
 }
 
+/* start and finish of the scheduler in phase `what`; a switch that fails
+ * records the scheduler's failure. */
 bool start(Coroutine& c, const char* what) {
     phase(what);
     if (!warp_activations::start(c.run)) {
-        fail("%s: no thread", what);
+        fail("%s", warp_activations::failure());
         return false;
     }
     return true;
 }
 
-void finish(Coroutine& c, const char* what) {
+bool finish(Coroutine& c, const char* what) {
     phase(what);
-    warp_activations::finish(c.run);
+    if (!warp_activations::finish(c.run)) {
+        fail("%s", warp_activations::failure());
+        return false;
+    }
+    return true;
 }
 
 /* Whether activation `c` ended with `result` and no trap or exception. */
@@ -343,8 +401,9 @@ int test_an_activation_entered_below_a_suspended_one_reaches_the_host(void) {
         if (!start(a, "start A on the highest stack") || !start(b, "start B below A")) {
             return __LINE__;
         }
-        finish(a, "finish A");
-        finish(b, "finish B");
+        if (!finish(a, "finish A") || !finish(b, "finish B")) {
+            return __LINE__;
+        }
         return ended_clean(a, "A") && ended_clean(b, "B") ? 0 : __LINE__;
     });
 }
@@ -364,8 +423,9 @@ int test_an_activation_resumed_below_a_later_one_runs_to_its_end(void) {
         if (!start(a, "start A on the lowest stack") || !start(b, "start B above A")) {
             return __LINE__;
         }
-        finish(a, "finish A");
-        finish(b, "finish B");
+        if (!finish(a, "finish A") || !finish(b, "finish B")) {
+            return __LINE__;
+        }
         return ended_clean(a, "A") && ended_clean(b, "B") ? 0 : __LINE__;
     });
 }
@@ -387,12 +447,10 @@ int interleave(const char* label, const SetSpec& spec) {
         if (!start(c[0], "start A") || !start(c[1], "start B")) {
             return __LINE__;
         }
-        finish(c[0], "finish A");
-        if (!start(c[2], "start C")) {
+        if (!finish(c[0], "finish A") || !start(c[2], "start C") || !finish(c[2], "finish C") ||
+            !finish(c[1], "finish B")) {
             return __LINE__;
         }
-        finish(c[2], "finish C");
-        finish(c[1], "finish B");
         phase("check");
         const char* names[] = {"A", "B", "C"};
         for (int i = 0; i < 3; ++i) {
@@ -434,7 +492,9 @@ int test_a_trap_while_another_activation_is_suspended_is_reported_to_its_own_cal
         if (!ended_trapped(b, "B", vb::TrapCode::UNREACHABLE)) {
             return __LINE__;
         }
-        finish(a, "finish A");
+        if (!finish(a, "finish A")) {
+            return __LINE__;
+        }
         return ended_clean(a, "A") ? 0 : __LINE__;
     });
 }
@@ -459,7 +519,9 @@ int test_a_trap_in_a_library_while_another_activation_is_suspended_in_it_is_repo
         if (!ended_trapped(b, "B", vb::TrapCode::UNREACHABLE)) {
             return __LINE__;
         }
-        finish(a, "finish A");
+        if (!finish(a, "finish A")) {
+            return __LINE__;
+        }
         return ended_clean(a, "A") ? 0 : __LINE__;
     });
 }
@@ -480,41 +542,86 @@ int test_a_trap_after_the_first_activation_returned_is_reported_to_its_own_call(
         if (!start(a, "start A") || !start(b, "start B, which suspends before it traps")) {
             return __LINE__;
         }
-        finish(a, "finish A");
-        if (!ended_clean(a, "A")) {
+        if (!finish(a, "finish A") || !ended_clean(a, "A") || !finish(b, "resume B, which traps")) {
             return __LINE__;
         }
-        finish(b, "resume B, which traps");
         return ended_trapped(b, "B", vb::TrapCode::UNREACHABLE) ? 0 : __LINE__;
     });
 }
 
-/* Activation B, whose regions lie right above A's, recurses deeper than its
- * 1 KiB region while A is suspended: B's call ends in a trap, and A resumes
- * with its frames intact (#1131). B suspends nowhere and runs on a native
- * stack below A's. */
+/* The shadow-stack bytes one level of solo's `deep` takes: how much deeper
+ * the deepest frame of a 3-level call lies than that of a 2-level one, both
+ * made outside any activation on the module's own shadow stack. */
+uint32_t deep_level_bytes(LinkSet& ls) {
+    Member& m = ls.members[0];
+    m.wasm->callExportedFunctionWithName<1>(stack_fence(), "deep", 6, 0, 2);
+    m.wasm->callExportedFunctionWithName<1>(stack_fence(), "deep", 7, 0, 3);
+    const uint32_t two = call_u32(m, "s_frame_lo", 6);
+    const uint32_t three = call_u32(m, "s_frame_lo", 7);
+    return two > three ? two - three : 0u;
+}
+
+/* Activation B, whose region lies one guard gap above A's, recurses while A
+ * is suspended, deep enough that its frames, unbounded, run down through its
+ * whole region and the gap and kReach bytes into A's region, where A's
+ * frames lie. B's call ends in a trap and A resumes with its frames intact
+ * (#1131); whether the gap is protected or the switcher bounds B's frames
+ * otherwise is the switcher's choice. The trap is not one of the native
+ * stack: B suspends nowhere, so no import call checks a fence, and its native
+ * stack has room for every level. B enters at the top of its region (#1129)
+ * or the case ends there, and runs on a native stack below A's. */
 int test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour(void) {
     return isolated(__func__, [] {
         LinkSet ls;
         if (load_set(ls, k_solo) != 0) {
             return __LINE__;
         }
-        constexpr uint32_t kSmall = 1024u;
+        phase("measure a level of deep");
+        const uint32_t level = deep_level_bytes(ls);
+        if (level == 0u) {
+            fail("a level of deep takes no shadow stack");
+            return __LINE__;
+        }
+        constexpr uint32_t kReach = 4096u;
+        const uint32_t a_high = region_low(ls, 0u, 0u) + kRegion;
+        const uint32_t b_high = region_low(ls, 1u, 0u) + kRegion;
+        const int32_t depth = static_cast<int32_t>((b_high - a_high + kReach) / level + 1u);
         Coroutine a;
         Coroutine b;
-        setup(a, 0, 2, "task", {0, 1000, 2}, 0, kSmall);
-        setup(b, 1, 1, "deep", {1, 2000, 24}, 1, kSmall);
+        setup(a, 0, 2, "task", {0, 1000, 2}, 0u);
+        setup(b, 1, 1, "deep", {1, 2000, depth}, 1u);
+        b.require_fresh_entry = true;
         if (!start(a, "start A") || !start(b, "start B, which overflows its region")) {
             return __LINE__;
         }
-        const bool b_trapped = b.run.done && b.run.trapped;
-        finish(a, "finish A");
-        if (!b_trapped) {
-            fail("B %s without a trap (result %#x); A %s with %d corrupted words of its frames%s%s",
-                 b.run.done ? "ended" : "did not end",
-                 static_cast<unsigned>(b.run.result),
+        const Activation& r = b.run;
+        char outcome[128];
+        if (!r.done) {
+            std::snprintf(outcome, sizeof outcome, "did not end");
+        } else if (!r.trapped) {
+            std::snprintf(outcome,
+                          sizeof outcome,
+                          "ended without a trap (result %#x)",
+                          static_cast<unsigned>(r.result));
+        } else if (r.trap_code == static_cast<uint32_t>(vb::TrapCode::STACKFENCEBREACHED)) {
+            std::snprintf(
+                outcome, sizeof outcome, "trapped on its native stack: %s", r.error.c_str());
+        } else {
+            outcome[0] = '\0';
+        }
+        if (!finish(a, "finish A")) {
+            return __LINE__;
+        }
+        if (outcome[0] != '\0') {
+            fail("B, %d levels of %u bytes down from %#x, %s; A, whose region ends %u bytes "
+                 "below B's, %s with %d corrupted words of its frames%s%s",
+                 static_cast<int>(depth),
+                 level,
+                 b_high,
+                 outcome,
+                 b_high - a_high,
                  a.run.done ? "ended" : "did not end",
-                 a.run.result,
+                 static_cast<int>(a.run.result),
                  a.run.error.empty() ? "" : ", threw: ",
                  a.run.error.c_str());
             return __LINE__;
@@ -538,6 +645,16 @@ int main(int argc, char** argv) {
         return 2;
     }
     g_report = static_cast<Report*>(page);
+    /* waitpid in isolated() needs every child to stay waitable: an inherited
+     * SIG_IGN or SA_NOCLDWAIT would reap them on exit and fail it with
+     * ECHILD. */
+    struct sigaction child = {};
+    child.sa_handler = SIG_DFL;
+    sigemptyset(&child.sa_mask);
+    if (sigaction(SIGCHLD, &child, nullptr) != 0) {
+        std::perror("sigaction");
+        return 2;
+    }
     warp_link_set::init_environment();
     warp_link_set::set_host_imports(k_host_imports,
                                     sizeof(k_host_imports) / sizeof(k_host_imports[0]));

@@ -31,7 +31,9 @@
  * export call installs its own). warp_activation_leave saves all of it back
  * into `act` and clears the trap target, so the next activation's first
  * export call is an outermost one. A frame of act below stack_low of a member
- * traps instead of writing into another activation's region.
+ * traps, in act's own call, instead of writing into another activation's
+ * region: through the guard gap below the region, which the switcher may
+ * protect, or through a bound the switcher installs.
  *
  * Acceptance tests: tests/unit/test_warp_activation.cpp (#1129, #1130,
  * #1131). */
@@ -44,6 +46,10 @@
 extern "C" {
 #endif
 
+/* The alignment of a region's stack_low and the size of the guard gap below
+ * it: 64 KiB, a multiple of every host page size and of the wasm page. */
+#define WARP_ACTIVATION_PAGE 0x10000u
+
 /* One member of the link set as an activation sees it. */
 typedef struct warp_activation_member {
     /* The instance's linear memory base; its basedata lies below it. */
@@ -52,8 +58,11 @@ typedef struct warp_activation_member {
      * a module without one. */
     uint32_t* stack_pointer;
     /* The activation's shadow-stack region in this member, linear-memory
-     * offsets [stack_low, stack_high), 16-byte aligned. Caller-owned; regions
-     * of live activations do not overlap. */
+     * offsets [stack_low, stack_high). Caller-owned: stack_low is aligned to
+     * WARP_ACTIVATION_PAGE, stack_high to 16 bytes, and the
+     * WARP_ACTIVATION_PAGE bytes below stack_low are a guard gap that no
+     * region of a live activation overlaps, which the switcher may protect.
+     * Regions of live activations do not overlap. */
     uint32_t stack_low;
     uint32_t stack_high;
     /* Switcher-owned: the member's state while the activation is not

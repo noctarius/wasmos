@@ -177,6 +177,7 @@ def build(b):
         "src/libz",
         "src/libzstd",
         "src/libbz2",
+        "src/liblzma",
         "src/libui",
         "src/tools/warp_aot",
         "scripts/sdk",

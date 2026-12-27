@@ -70,6 +70,28 @@ NOT_STANDALONE = {
             "tree_view",
         )
     },
+    # lzma.h (liblzma's API, libs/xz) defines LZMA_API and includes its stdint,
+    # stddef and the lzma/*.h parts, each of which refuses to be included
+    # directly (#error "Never include this file directly").
+    **{
+        os.path.join("lzma", f"{part}.h"): "lzma.h"
+        for part in (
+            "base",
+            "bcj",
+            "block",
+            "check",
+            "container",
+            "delta",
+            "filter",
+            "hardware",
+            "index",
+            "index_hash",
+            "lzma12",
+            "stream_flags",
+            "version",
+            "vli",
+        )
+    },
 }
 
 

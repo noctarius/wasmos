@@ -68,3 +68,15 @@ def build(b):
             lang="go",
         )
         install(c, "examples/libbz2_go.wap", wap)
+    with b.component("WASMOS_PROBE_LIBLZMA_GO") as c:
+        # A fixed-layout main module that compresses with liblzma.wlp
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
+        wap = guest(
+            c,
+            "liblzma_go",
+            [c.src("liblzma_go/liblzma_go.go")],
+            manifest=c.src("liblzma_go/linker.metadata"),
+            lang="go",
+        )
+        install(c, "examples/liblzma_go.wap", wap)

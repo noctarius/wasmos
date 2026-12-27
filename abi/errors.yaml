@@ -921,3 +921,14 @@ domains:
       - { name: TRAILING,  description: "bytes after the last stream that begin no other (a stream begins with 'B')" }
       - { name: TOO_LARGE, description: "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it" }
       - { name: FAILED,    description: "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state" }
+  lzma:
+    id: 53
+    description: "liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM"
+    codes:
+      - { name: DATA,      description: "the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data" }
+      - { name: TRUNCATED, description: "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows" }
+      - { name: NO_SPACE,  description: "a one-shot call's output buffer is shorter than its result" }
+      - { name: TRAILING,  description: "bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)" }
+      - { name: TOO_LARGE, description: "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it" }
+      - { name: OPTIONS,   description: "the stream names a filter, filter option or integrity check type this build of liblzma does not support" }
+      - { name: FAILED,    description: "liblzma failed for a reason none of the other codes names: an inconsistent stream state" }

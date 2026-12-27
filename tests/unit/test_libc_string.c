@@ -1,6 +1,6 @@
 /* test_libc_string.c - unit tests for the wasmos libc memory functions
- * (mem.c, which native payloads compile too), the memcmp guards and the
- * timingsafe comparisons.
+ * (mem.c, which native payloads compile too), the memcmp guards, memchr and
+ * the timingsafe comparisons.
  * Compiled against the real string.c and mem.c on the host.
  *
  * memcmp is the entry point in string.c that did NOT guard its arguments: every
@@ -18,6 +18,7 @@
 #include "test_shuffle.h"
 
 int memcmp(const void* lhs, const void* rhs, size_t count);
+void* memchr(const void* s, int ch, size_t count);
 void* memcpy(void* dest, const void* src, size_t count);
 void* memmove(void* dest, const void* src, size_t count);
 void* memset(void* dest, int value, size_t count);
@@ -241,6 +242,27 @@ static int test_strncasecmp(void) {
     return 0;
 }
 
+/* memchr finds the first byte equal to (unsigned char)ch within `count`
+ * bytes, NULs included, compares as unsigned char (a negative `ch` finds its
+ * low byte), never looks past `count`, and answers NULL for a NULL range. */
+static int test_memchr(void) {
+    const unsigned char buf[8] = {'a', 0, 'b', 0xF0u, 'b', 'c', 'x', 'x'};
+    if (memchr(buf, 'b', sizeof(buf)) != buf + 2)
+        return __LINE__;
+    if (memchr(buf, 0, sizeof(buf)) != buf + 1)
+        return __LINE__;
+    if (memchr(buf, 'c', 6) != buf + 5 || memchr(buf, 'c', 5) != NULL)
+        return __LINE__;
+    if (memchr(buf, 'x', 6) != NULL || memchr(buf, 'x', sizeof(buf)) != buf + 6)
+        return __LINE__;
+    if (memchr(buf, (signed char)0xF0, sizeof(buf)) != buf + 3 ||
+        memchr(buf, 0x1F0, sizeof(buf)) != buf + 3)
+        return __LINE__;
+    if (memchr(buf, 'a', 0) != NULL || memchr(NULL, 'a', 4) != NULL)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -253,6 +275,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_memcmp_finds_the_first_difference_in_a_word),
         WASMOS_TEST_CASE(test_memcmp_equal_contents),
         WASMOS_TEST_CASE(test_strncasecmp),
+        WASMOS_TEST_CASE(test_memchr),
         WASMOS_TEST_CASE(test_timingsafe_bcmp),
         WASMOS_TEST_CASE(test_timingsafe_memcmp),
     };

@@ -77,3 +77,15 @@ def build(b):
             lang="rust",
         )
         install(c, "examples/libbz2_rust.wap", wap)
+    with b.component("WASMOS_PROBE_LIBLZMA_RUST") as c:
+        # A fixed-layout main module that compresses with liblzma.wlp
+        # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+        # Languages").
+        wap = guest(
+            c,
+            "liblzma_rust",
+            [c.src("liblzma_rust/liblzma_rust.rs")],
+            manifest=c.src("liblzma_rust/linker.metadata"),
+            lang="rust",
+        )
+        install(c, "examples/liblzma_rust.wap", wap)

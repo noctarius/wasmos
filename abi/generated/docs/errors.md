@@ -865,3 +865,15 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BZIP2_TRAILING` | -0x00340004 | bytes after the last stream that begin no other (a stream begins with 'B') |
 | `WASMOS_ERR_BZIP2_TOO_LARGE` | -0x00340005 | the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it |
 | `WASMOS_ERR_BZIP2_FAILED` | -0x00340006 | libbzip2 failed for a reason none of the other codes names: an inconsistent stream state |
+
+### `lzma` (domain 53) — liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_LZMA_DATA` | -0x00350001 | the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data |
+| `WASMOS_ERR_LZMA_TRUNCATED` | -0x00350002 | the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows |
+| `WASMOS_ERR_LZMA_NO_SPACE` | -0x00350003 | a one-shot call's output buffer is shorter than its result |
+| `WASMOS_ERR_LZMA_TRAILING` | -0x00350004 | bytes after the last stream and its padding that begin no other (a stream begins with 0xFD) |
+| `WASMOS_ERR_LZMA_TOO_LARGE` | -0x00350005 | the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it |
+| `WASMOS_ERR_LZMA_OPTIONS` | -0x00350006 | the stream names a filter, filter option or integrity check type this build of liblzma does not support |
+| `WASMOS_ERR_LZMA_FAILED` | -0x00350007 | liblzma failed for a reason none of the other codes names: an inconsistent stream state |

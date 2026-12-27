@@ -89,6 +89,14 @@ def main() -> int:
         help="a switched-on library's single header, staged at the sysroot's top level",
     )
     ap.add_argument(
+        "--include-subdir",
+        type=Path,
+        action="append",
+        default=[],
+        help="a switched-on library's header directory: DIR/*.h staged as <NAME/*.h>, "
+        "NAME being DIR's name",
+    )
+    ap.add_argument(
         "--library",
         action="append",
         default=[],
@@ -144,6 +152,11 @@ def main() -> int:
             copy(h, inc)
     for h in args.include_file:
         copy(h, inc)
+    # A switched-on library's headers that its top-level header includes from
+    # a directory of their own (lzma.h's "lzma/base.h", ...).
+    for d in args.include_subdir:
+        for h in sorted(d.glob("*.h")):
+            copy(h, inc / d.name)
     # src/drivers/include holds the headers wasmos/{ipc,proc,net}.h and libsys.h
     # include by bare name; they are part of the public surface.
     for h in drivers.glob("*.h"):

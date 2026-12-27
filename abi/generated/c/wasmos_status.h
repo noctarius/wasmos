@@ -83,6 +83,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_ZLIB = 50, /* libz.wlp (src/libz, wasmos/libz.h; docs/architecture/41-dynamic-libraries.md): deflate (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) compression and decompression over zlib-ng in zlib-compat mode, named without zlib's own Z_* codes. A NULL argument, an unknown format, level or flush is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_ZSTD = 51, /* libzstd.wlp (src/libzstd, wasmos/libzstd.h; docs/architecture/41-dynamic-libraries.md): Zstandard (RFC 8878) compression and decompression over zstd, named without zstd's own ZSTD_error_* codes. A NULL argument, a level outside zstd's range or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_BZIP2 = 52, /* libbz2.wlp (src/libbz2, wasmos/libbz2.h; docs/architecture/41-dynamic-libraries.md): bzip2 compression and decompression over libbzip2, named without libbzip2's own BZ_* codes. A NULL argument, a level outside 1..9, an unknown flag or step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
+    WASMOS_ERR_DOMAIN_LZMA = 53, /* liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -675,6 +676,13 @@ enum {
     WASMOS_ERR_BZIP2_TRAILING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 4), /* bytes after the last stream that begin no other (a stream begins with 'B') */
     WASMOS_ERR_BZIP2_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 5), /* the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it */
     WASMOS_ERR_BZIP2_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BZIP2, 6), /* libbzip2 failed for a reason none of the other codes names: an inconsistent stream state */
+    WASMOS_ERR_LZMA_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 1), /* the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data */
+    WASMOS_ERR_LZMA_TRUNCATED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 2), /* the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows */
+    WASMOS_ERR_LZMA_NO_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 3), /* a one-shot call's output buffer is shorter than its result */
+    WASMOS_ERR_LZMA_TRAILING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 4), /* bytes after the last stream and its padding that begin no other (a stream begins with 0xFD) */
+    WASMOS_ERR_LZMA_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 5), /* the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it */
+    WASMOS_ERR_LZMA_OPTIONS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 6), /* the stream names a filter, filter option or integrity check type this build of liblzma does not support */
+    WASMOS_ERR_LZMA_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 7), /* liblzma failed for a reason none of the other codes names: an inconsistent stream state */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -768,6 +776,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_ZLIB: return "zlib";
     case WASMOS_ERR_DOMAIN_ZSTD: return "zstd";
     case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
+    case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
     default: return "unknown";
     }
 }
@@ -1356,6 +1365,13 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_BZIP2_TRAILING: return "bzip2.TRAILING";
     case WASMOS_ERR_BZIP2_TOO_LARGE: return "bzip2.TOO_LARGE";
     case WASMOS_ERR_BZIP2_FAILED: return "bzip2.FAILED";
+    case WASMOS_ERR_LZMA_DATA: return "lzma.DATA";
+    case WASMOS_ERR_LZMA_TRUNCATED: return "lzma.TRUNCATED";
+    case WASMOS_ERR_LZMA_NO_SPACE: return "lzma.NO_SPACE";
+    case WASMOS_ERR_LZMA_TRAILING: return "lzma.TRAILING";
+    case WASMOS_ERR_LZMA_TOO_LARGE: return "lzma.TOO_LARGE";
+    case WASMOS_ERR_LZMA_OPTIONS: return "lzma.OPTIONS";
+    case WASMOS_ERR_LZMA_FAILED: return "lzma.FAILED";
     default: return "unknown";
     }
 }
@@ -1944,6 +1960,13 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_BZIP2_TRAILING: return "bytes after the last stream that begin no other (a stream begins with 'B')";
     case WASMOS_ERR_BZIP2_TOO_LARGE: return "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it";
     case WASMOS_ERR_BZIP2_FAILED: return "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state";
+    case WASMOS_ERR_LZMA_DATA: return "the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data";
+    case WASMOS_ERR_LZMA_TRUNCATED: return "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows";
+    case WASMOS_ERR_LZMA_NO_SPACE: return "a one-shot call's output buffer is shorter than its result";
+    case WASMOS_ERR_LZMA_TRAILING: return "bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)";
+    case WASMOS_ERR_LZMA_TOO_LARGE: return "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it";
+    case WASMOS_ERR_LZMA_OPTIONS: return "the stream names a filter, filter option or integrity check type this build of liblzma does not support";
+    case WASMOS_ERR_LZMA_FAILED: return "liblzma failed for a reason none of the other codes names: an inconsistent stream state";
     default: return "unknown error";
     }
 }

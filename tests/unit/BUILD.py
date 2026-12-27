@@ -18,6 +18,7 @@ import bzip2_sources
 import coroutines_sources
 import mbedtls_modules
 import openlibm_sources
+import xz_sources
 import zlib_sources
 import zstd_sources
 from wasmos_rules import lang_available, native_libsys_modules
@@ -260,6 +261,12 @@ BZIP2_LIB = 'unit_bzip2.a'
 # libbz2.c allocates through test_libbz2.c's recording pair.
 LIBBZ2 = ['-iquote', R('src/libbz2/include'), '-iquote', R('src/libc/include'), "-I" + R(bzip2_sources.DIR),
           *bzip2_sources.DEFINES, '-DLIBBZ2_MALLOC=test_bz2_malloc', '-DLIBBZ2_FREE=test_bz2_free']
+# liblzma in liblzma.wlp's configuration (scripts/buildgen/xz_sources.py),
+# compiled once by build() outside -Werror.
+XZ_LIB = 'unit_xz.a'
+# liblzma.c allocates through test_liblzma.c's recording pair.
+LIBLZMA = ['-iquote', R('src/liblzma/include'), '-iquote', R('src/libc/include'), *xz_sources.include(ROOT),
+           '-DLIBLZMA_MALLOC=test_lzma_malloc', '-DLIBLZMA_FREE=test_lzma_free']
 KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
@@ -736,6 +743,14 @@ TESTS = [
     (RUN, 'test_libbz2', []),
     (SAN, 'test_libbz2_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBBZ2, R('tests/unit/test_libbz2.c'), R('src/libbz2/libbz2.c'), *[str(p) for p in bzip2_sources.sources(ROOT)]]),
     (RUN, 'test_libbz2_asan', []),
+    # liblzma's .xz compression (wasmos/liblzma.h) and the liblzma API beside
+    # it, with multiple streams, every truncation, corrupt, unsupported and
+    # refused stream and the decoder's memory limit; then the same under
+    # AddressSanitizer/UBSan, since the decoder reads untrusted bytes.
+    (CC, 'test_liblzma', [*C11, *LIBLZMA, R('tests/unit/test_liblzma.c'), R('src/liblzma/liblzma.c'), XZ_LIB]),
+    (RUN, 'test_liblzma', []),
+    (SAN, 'test_liblzma_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBLZMA, *xz_sources.DEFINES, *xz_sources.internal_include(ROOT), R('tests/unit/test_liblzma.c'), R('src/liblzma/liblzma.c'), *[str(p) for p in xz_sources.sources(ROOT)]]),
+    (RUN, 'test_liblzma_asan', []),
     # TinyVG against the reference renderer's output and the shipped icons
     # (every SVG icon must convert; tinyvg.h).
     (CC, 'test_tinyvg', [*C11, "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
@@ -982,6 +997,15 @@ def build(b):
     )
     host.archive(BZIP2_LIB, bzip2_objs)
     built.append(BZIP2_LIB)
+
+    # liblzma for test_liblzma (XZ_LIB).
+    xz_objs = host.compile(
+        xz_sources.sources(ROOT),
+        flags=[*xz_sources.DEFINES, *xz_sources.internal_include(ROOT), "-w"],
+        subdir="obj/unit_xz",
+    )
+    host.archive(XZ_LIB, xz_objs)
+    built.append(XZ_LIB)
 
     # The Rust coroutine binding's host test links the two objects of the WASM
     # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and

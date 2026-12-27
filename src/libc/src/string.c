@@ -206,6 +206,21 @@ char* strrchr(const char* s, int ch) {
     return (char*)last;
 }
 
+void* memchr(const void* s, int ch, size_t count) {
+    const unsigned char* p = (const unsigned char*)s;
+    unsigned char needle = (unsigned char)ch;
+
+    if (!p) {
+        return 0;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (p[i] == needle) {
+            return (void*)(p + i);
+        }
+    }
+    return 0;
+}
+
 char* strstr(const char* haystack, const char* needle) {
     if (!haystack || !needle) {
         return 0;

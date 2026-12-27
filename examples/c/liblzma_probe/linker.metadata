@@ -1,0 +1,22 @@
+version = 1
+
+[package]
+name = "liblzma-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Decoding xz's default preset holds its 8 MiB dictionary, a preset-1
+# encoder about 9 MiB (wasmos/liblzma.h, "Memory").
+[link]
+initial_memory = 262144
+max_memory = 67108864
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

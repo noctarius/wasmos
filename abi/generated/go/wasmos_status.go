@@ -79,6 +79,7 @@ const (
 	WASMOS_ERR_DOMAIN_ZLIB uint16 = 50
 	WASMOS_ERR_DOMAIN_ZSTD uint16 = 51
 	WASMOS_ERR_DOMAIN_BZIP2 uint16 = 52
+	WASMOS_ERR_DOMAIN_LZMA uint16 = 53
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -665,6 +666,13 @@ const (
 	WASMOS_ERR_BZIP2_TRAILING int32 = -0x00340004 // bytes after the last stream that begin no other (a stream begins with 'B')
 	WASMOS_ERR_BZIP2_TOO_LARGE int32 = -0x00340005 // the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it
 	WASMOS_ERR_BZIP2_FAILED int32 = -0x00340006 // libbzip2 failed for a reason none of the other codes names: an inconsistent stream state
+	WASMOS_ERR_LZMA_DATA int32 = -0x00350001 // the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data
+	WASMOS_ERR_LZMA_TRUNCATED int32 = -0x00350002 // the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows
+	WASMOS_ERR_LZMA_NO_SPACE int32 = -0x00350003 // a one-shot call's output buffer is shorter than its result
+	WASMOS_ERR_LZMA_TRAILING int32 = -0x00350004 // bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)
+	WASMOS_ERR_LZMA_TOO_LARGE int32 = -0x00350005 // the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it
+	WASMOS_ERR_LZMA_OPTIONS int32 = -0x00350006 // the stream names a filter, filter option or integrity check type this build of liblzma does not support
+	WASMOS_ERR_LZMA_FAILED int32 = -0x00350007 // liblzma failed for a reason none of the other codes names: an inconsistent stream state
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -815,6 +823,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "zstd"
 	case WASMOS_ERR_DOMAIN_BZIP2:
 		return "bzip2"
+	case WASMOS_ERR_DOMAIN_LZMA:
+		return "lzma"
 	default:
 		return "unknown"
 	}
@@ -1984,6 +1994,20 @@ func WasmosStrerror(c int32) string {
 		return "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it"
 	case WASMOS_ERR_BZIP2_FAILED:
 		return "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state"
+	case WASMOS_ERR_LZMA_DATA:
+		return "the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data"
+	case WASMOS_ERR_LZMA_TRUNCATED:
+		return "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows"
+	case WASMOS_ERR_LZMA_NO_SPACE:
+		return "a one-shot call's output buffer is shorter than its result"
+	case WASMOS_ERR_LZMA_TRAILING:
+		return "bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)"
+	case WASMOS_ERR_LZMA_TOO_LARGE:
+		return "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it"
+	case WASMOS_ERR_LZMA_OPTIONS:
+		return "the stream names a filter, filter option or integrity check type this build of liblzma does not support"
+	case WASMOS_ERR_LZMA_FAILED:
+		return "liblzma failed for a reason none of the other codes names: an inconsistent stream state"
 	default:
 		return "unknown error"
 	}

@@ -32,12 +32,14 @@ ZIG_VA_LIMIT = 32768
 # The libraries a Kconfig switch leaves out (Kconfig "Libraries"), by soname
 # stem: scripts/sdk_stage.py stages a switched-on one's bindings and removes a
 # switched-off one's archive and link stub from the sysroot. Its headers come
-# from the exports "sdk.include_dirs" (directories) and "sdk.include_files"
-# (single headers) its manifest adds to when on.
+# from the exports "sdk.include_dirs" (directories), "sdk.include_files"
+# (single headers) and "sdk.include_subdirs" (a directory of headers staged
+# under its own name, liblzma's lzma/) its manifest adds to when on.
 SWITCHED_LIBRARIES = {
     "libz": "WASMOS_LIB_ZLIB",
     "libzstd": "WASMOS_LIB_ZSTD",
     "libbz2": "WASMOS_LIB_BZIP2",
+    "liblzma": "WASMOS_LIB_LZMA",
 }
 AS_SOURCES = [
     "src/libc/assemblyscript/wasmos.ts",
@@ -88,6 +90,9 @@ def build(b):
         inputs += b.glob("*.h", root=d) + b.glob("wasmos/*.h", root=d)
     include_files = b.exports.get("sdk.include_files", [])
     inputs += include_files
+    include_subdirs = b.exports.get("sdk.include_subdirs", [])
+    for d in include_subdirs:
+        inputs += b.glob("*.h", root=d)
     inputs += b.glob("wasmos-*") + b.glob("Platform/*.cmake")
     inputs += [
         b.src("default-manifest.toml"),
@@ -100,6 +105,7 @@ def build(b):
         root / "src/libc/assemblyscript/library/libz.ts",
         root / "src/libc/assemblyscript/library/libzstd.ts",
         root / "src/libc/assemblyscript/library/libbz2.ts",
+        root / "src/libc/assemblyscript/library/liblzma.ts",
         root / "scripts/wasm_inspect.py",
         root / "scripts/wasm_stack_check.py",
         root / "scripts/sdk_needed.py",
@@ -148,6 +154,8 @@ def build(b):
         argv += ["--include-dir", d]
     for f in include_files:
         argv += ["--include-file", f]
+    for d in include_subdirs:
+        argv += ["--include-subdir", d]
     for name, symbol in SWITCHED_LIBRARIES.items():
         argv += ["--library" if b.cfg.get(symbol, False) else "--library-off", name]
     for name, tool in (

@@ -58,6 +58,9 @@ char* strrchr(const char* s, int ch);
 /* First occurrence of `needle` in `haystack`, or NULL. An empty needle matches
  * at `haystack`. Plain O(n*m) scan, no Boyer-Moore. */
 char* strstr(const char* haystack, const char* needle);
+/* First byte equal to (unsigned char)ch within the first `count` bytes of
+ * `s`, NULs included, or NULL. */
+void* memchr(const void* s, int ch, size_t count);
 /* The memory functions (src/libc/src/mem.c) are libc's and every native
  * payload's. */
 /* Copies `count` bytes forward in 32/8/1-byte steps. NOT overlap-safe: use

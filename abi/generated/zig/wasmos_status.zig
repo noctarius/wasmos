@@ -71,6 +71,7 @@ pub const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 pub const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 pub const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
 pub const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
+pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -654,6 +655,13 @@ pub const WASMOS_ERR_BZIP2_NO_SPACE: i32 = -0x00340003; // a one-shot call's out
 pub const WASMOS_ERR_BZIP2_TRAILING: i32 = -0x00340004; // bytes after the last stream that begin no other (a stream begins with 'B')
 pub const WASMOS_ERR_BZIP2_TOO_LARGE: i32 = -0x00340005; // the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it
 pub const WASMOS_ERR_BZIP2_FAILED: i32 = -0x00340006; // libbzip2 failed for a reason none of the other codes names: an inconsistent stream state
+pub const WASMOS_ERR_LZMA_DATA: i32 = -0x00350001; // the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data
+pub const WASMOS_ERR_LZMA_TRUNCATED: i32 = -0x00350002; // the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows
+pub const WASMOS_ERR_LZMA_NO_SPACE: i32 = -0x00350003; // a one-shot call's output buffer is shorter than its result
+pub const WASMOS_ERR_LZMA_TRAILING: i32 = -0x00350004; // bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)
+pub const WASMOS_ERR_LZMA_TOO_LARGE: i32 = -0x00350005; // the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it
+pub const WASMOS_ERR_LZMA_OPTIONS: i32 = -0x00350006; // the stream names a filter, filter option or integrity check type this build of liblzma does not support
+pub const WASMOS_ERR_LZMA_FAILED: i32 = -0x00350007; // liblzma failed for a reason none of the other codes names: an inconsistent stream state
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -736,6 +744,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_ZLIB => "zlib",
         WASMOS_ERR_DOMAIN_ZSTD => "zstd",
         WASMOS_ERR_DOMAIN_BZIP2 => "bzip2",
+        WASMOS_ERR_DOMAIN_LZMA => "lzma",
         else => "unknown",
     };
 }
@@ -1324,6 +1333,13 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_BZIP2_TRAILING => "bzip2.TRAILING",
         WASMOS_ERR_BZIP2_TOO_LARGE => "bzip2.TOO_LARGE",
         WASMOS_ERR_BZIP2_FAILED => "bzip2.FAILED",
+        WASMOS_ERR_LZMA_DATA => "lzma.DATA",
+        WASMOS_ERR_LZMA_TRUNCATED => "lzma.TRUNCATED",
+        WASMOS_ERR_LZMA_NO_SPACE => "lzma.NO_SPACE",
+        WASMOS_ERR_LZMA_TRAILING => "lzma.TRAILING",
+        WASMOS_ERR_LZMA_TOO_LARGE => "lzma.TOO_LARGE",
+        WASMOS_ERR_LZMA_OPTIONS => "lzma.OPTIONS",
+        WASMOS_ERR_LZMA_FAILED => "lzma.FAILED",
         else => "unknown",
     };
 }
@@ -1911,6 +1927,13 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_BZIP2_TRAILING => "bytes after the last stream that begin no other (a stream begins with 'B')",
         WASMOS_ERR_BZIP2_TOO_LARGE => "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it",
         WASMOS_ERR_BZIP2_FAILED => "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state",
+        WASMOS_ERR_LZMA_DATA => "the input is not a valid sequence of .xz streams: no .xz magic, a corrupt header, block or index, stream padding that is not a multiple of four bytes, or an integrity check (CRC32, CRC64, SHA-256) that does not match the data",
+        WASMOS_ERR_LZMA_TRUNCATED => "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_LZMA_FINISH that no more input follows",
+        WASMOS_ERR_LZMA_NO_SPACE => "a one-shot call's output buffer is shorter than its result",
+        WASMOS_ERR_LZMA_TRAILING => "bytes after the last stream and its padding that begin no other (a stream begins with 0xFD)",
+        WASMOS_ERR_LZMA_TOO_LARGE => "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it",
+        WASMOS_ERR_LZMA_OPTIONS => "the stream names a filter, filter option or integrity check type this build of liblzma does not support",
+        WASMOS_ERR_LZMA_FAILED => "liblzma failed for a reason none of the other codes names: an inconsistent stream state",
         else => "unknown error",
     };
 }
@@ -4487,8 +4510,45 @@ pub fn bzip2ErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `lzma` domain's codes as Zig errors, `Lzma<Code>`.
+pub const LzmaError = error{
+    LzmaData,
+    LzmaTruncated,
+    LzmaNoSpace,
+    LzmaTrailing,
+    LzmaTooLarge,
+    LzmaOptions,
+    LzmaFailed,
+};
+/// The `LzmaError` a packed `lzma` code names, or null for any other code.
+pub fn lzmaErrorFromCode(c: i32) ?LzmaError {
+    return switch (c) {
+        WASMOS_ERR_LZMA_DATA => error.LzmaData,
+        WASMOS_ERR_LZMA_TRUNCATED => error.LzmaTruncated,
+        WASMOS_ERR_LZMA_NO_SPACE => error.LzmaNoSpace,
+        WASMOS_ERR_LZMA_TRAILING => error.LzmaTrailing,
+        WASMOS_ERR_LZMA_TOO_LARGE => error.LzmaTooLarge,
+        WASMOS_ERR_LZMA_OPTIONS => error.LzmaOptions,
+        WASMOS_ERR_LZMA_FAILED => error.LzmaFailed,
+        else => null,
+    };
+}
+/// The packed code a `LzmaError` stands for, or null for any other error.
+pub fn lzmaErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.LzmaData => WASMOS_ERR_LZMA_DATA,
+        error.LzmaTruncated => WASMOS_ERR_LZMA_TRUNCATED,
+        error.LzmaNoSpace => WASMOS_ERR_LZMA_NO_SPACE,
+        error.LzmaTrailing => WASMOS_ERR_LZMA_TRAILING,
+        error.LzmaTooLarge => WASMOS_ERR_LZMA_TOO_LARGE,
+        error.LzmaOptions => WASMOS_ERR_LZMA_OPTIONS,
+        error.LzmaFailed => WASMOS_ERR_LZMA_FAILED,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -4544,6 +4604,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (zlibErrorFromCode(c)) |e| return e;
     if (zstdErrorFromCode(c)) |e| return e;
     if (bzip2ErrorFromCode(c)) |e| return e;
+    if (lzmaErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -4600,6 +4661,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (zlibErrorCode(e)) |c| return c;
     if (zstdErrorCode(e)) |c| return c;
     if (bzip2ErrorCode(e)) |c| return c;
+    if (lzmaErrorCode(e)) |c| return c;
     return null;
 }
 

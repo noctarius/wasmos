@@ -1,0 +1,8 @@
+config WASMOS_LIB_LZMA
+    bool "liblzma.wlp (.xz compression over xz-utils' liblzma)"
+    default y
+    help
+      The shared library liblzma.wlp in /boot/system/lib, its static
+      liblzma.a, its headers (<lzma.h> with <lzma/*.h>, <wasmos/liblzma.h>)
+      and language bindings in the SDK, and the liblzma probes. Off, none of
+      them is built or installed.

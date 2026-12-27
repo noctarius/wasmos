@@ -1,7 +1,5 @@
 /* solo.wasm: a position-independent main module with no library, a link set
- * of one; fixed.wasm: the same source as a fixed-layout main module, which
- * defines and exports its __stack_pointer (build.sh). Its activations suspend
- * inside its own frames. */
+ * of one. Its activations suspend inside its own frames. */
 #include "interleave.h"
 
 INTERLEAVE_LEVEL(s)
@@ -29,6 +27,26 @@ int32_t deep(int32_t id, int32_t seed, int32_t depth) {
     s_reset(id);
     int32_t down = 0;
     return s_level(id, seed, depth, depth, 0, no_suspend, &down);
+}
+
+/* The deepest level of task_then_deep's chain: suspends, then, once resumed,
+ * builds `depth` frames more below the suspended ones. Returns their corrupted
+ * words. */
+static int32_t deep_after_suspend(int32_t id, int32_t seed, int32_t depth, void* cb) {
+    (void)cb;
+    interleave_suspend(id);
+    int32_t down = 0;
+    return s_level(id, seed, depth, depth, 0, no_suspend, &down);
+}
+
+/* `depth` frames on the shadow stack, suspended at the deepest; once resumed,
+ * `depth` frames more below them, which do not suspend. Returns the corrupted
+ * words of the upper frames | those of the lower ones << 8. */
+int32_t task_then_deep(int32_t id, int32_t seed, int32_t depth) {
+    s_reset(id);
+    int32_t down = 0;
+    int32_t bad = s_level(id, seed, depth, depth, 0, deep_after_suspend, &down);
+    return bad | (down << 8);
 }
 
 /* Suspends once and returns 0, calling nothing after the suspension. */

@@ -180,7 +180,12 @@ struct SetSpec {
 };
 
 const SetSpec k_solo = {"solo", {{"solo.wasm", ""}}, {{"s", 0u}}};
-const SetSpec k_fixed = {"fixed", {{"fixed.wasm", ""}}, {{"s", 0u}}};
+/* A fixed-layout main module, which defines and exports its __stack_pointer,
+ * with the library it calls: the kernel loads it as a link-set member only
+ * with dylink.0 or a library (activation.h). */
+const SetSpec k_fixed = {"fixed -> libb -> main",
+                         {{"fixed.wasm", ""}, {"libb.wlp", "libb.wlp"}},
+                         {{"m", 0u}, {"b", 1u}, {"cb", 0u}}};
 const SetSpec k_pair = {"main2 -> libb -> main",
                         {{"main2.wasm", ""}, {"libb.wlp", "libb.wlp"}},
                         {{"m", 0u}, {"b", 1u}, {"cb", 0u}}};
@@ -201,6 +206,9 @@ struct Coroutine {
      * of its region. */
     uint32_t entry_stack_pointer = 0;
     bool require_fresh_entry = false;
+    /* An export call outside every activation: it runs and suspends on its
+     * own native stack like an activation, but never enters the switcher. */
+    bool outside = false;
 };
 
 Coroutine& coroutine(int32_t id) {
@@ -213,6 +221,10 @@ void host_suspend(uint8_t const* params, uint8_t* results, void* ctx) {
     int32_t id = 0;
     std::memcpy(&id, params, sizeof id);
     Coroutine& c = coroutine(id);
+    if (c.outside) {
+        warp_activations::yield_to_driver(id);
+        return;
+    }
     warp_activation_leave(&c.act);
     warp_activations::yield_to_driver(id);
     warp_activation_enter(&c.act);
@@ -238,6 +250,9 @@ uint32_t region_low(const LinkSet& ls, uint32_t slot, uint32_t member) {
  * regions, one per member, and its native stack fence go to the switcher. */
 void enter_first(Activation& a) {
     Coroutine& c = *static_cast<Coroutine*>(a.user);
+    if (c.outside) {
+        return;
+    }
     c.members.assign(g_ls->members.size(), warp_activation_member_t{});
     for (size_t k = 0; k < g_ls->members.size(); ++k) {
         warp_activation_member_t& m = c.members[k];
@@ -263,7 +278,10 @@ void enter_first(Activation& a) {
 }
 
 void leave_last(Activation& a) {
-    warp_activation_leave(&static_cast<Coroutine*>(a.user)->act);
+    Coroutine& c = *static_cast<Coroutine*>(a.user);
+    if (!c.outside) {
+        warp_activation_leave(&c.act);
+    }
 }
 
 /* Loads `spec` in the child and makes its member 0 the default entry. */
@@ -468,7 +486,7 @@ int test_interleaved_activations_of_one_module_keep_their_frames(void) {
 }
 
 /* A fixed-layout main module's __stack_pointer is the global it defines and
- * exports. */
+ * exports. Each activation calls from it into libb and back. */
 int test_interleaved_activations_of_a_fixed_layout_main_module_keep_their_frames(void) {
     return interleave(__func__, k_fixed);
 }
@@ -640,6 +658,94 @@ int test_a_suspended_activation_puts_back_every_members_stack_pointer(void) {
     });
 }
 
+/* Regression: #1129 -- an export call outside every activation resumed with
+ * the state the switcher recorded at init instead of its own.
+ *
+ * Activation A, on native stack `a_stack`, starts and suspends. An export
+ * call O outside every activation (the process's own export call, which no
+ * coroutine runs) then suspends in a host call on native stack `o_stack` with
+ * frames on the module's own shadow stack. A resumes and ends meanwhile, so
+ * the switcher enters and leaves it while O is suspended. O resumes with the
+ * __stack_pointer, the stack fences and the trap target it suspended with:
+ * the frames it builds after its resumption lie below its suspended ones on
+ * the module's own shadow stack, not over them, and it runs to its end with
+ * every word intact. A ends intact in its own region. */
+int outside_call_resumed(const char* label, int o_stack, int a_stack) {
+    return isolated(label, [o_stack, a_stack] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        const uint32_t own_low = ls.plan[0].stack_low;
+        const uint32_t own_high = *warp_link_set::stack_pointer_cell(ls.members[0]);
+        Coroutine o;
+        Coroutine a;
+        setup(o, 5, o_stack, "task_then_deep", {5, 5000, 2}, 0u);
+        o.outside = true;
+        setup(a, 0, a_stack, "task", {0, 1000, 2}, 0u);
+        if (!start(a, "start A") || !start(o, "start O outside every activation") ||
+            !finish(a, "finish A while O is suspended") || !ended_clean(a, "A")) {
+            return __LINE__;
+        }
+        if (!finish(o, "resume O, which builds frames below its suspended ones") ||
+            !ended_clean(o, "O")) {
+            return __LINE__;
+        }
+        phase("check O's frames");
+        const uint32_t lo = call_u32(ls.members[0], "s_frame_lo", 5);
+        const uint32_t hi = call_u32(ls.members[0], "s_frame_hi", 5);
+        if (lo < own_low || hi > own_high || lo >= hi) {
+            fail("O's frames [%#x, %#x) outside the module's own shadow stack [%#x, %#x)",
+                 lo,
+                 hi,
+                 own_low,
+                 own_high);
+            return __LINE__;
+        }
+        return frames_within(k_solo, a, "A") ? 0 : __LINE__;
+    });
+}
+
+/* A's native stack lies below O's, so only the shadow stack tells them
+ * apart. */
+int test_an_outside_call_resumed_after_an_activation_left_keeps_its_frames(void) {
+    return outside_call_resumed(__func__, 2, 0);
+}
+
+/* A's native stack lies above O's: O's calls after its resumption are checked
+ * against its own stack fences, not A's. */
+int test_an_outside_call_resumed_below_an_activations_native_stack_runs_to_its_end(void) {
+    return outside_call_resumed(__func__, 0, 2);
+}
+
+/* Regression: #1130 -- a trap of an export call outside every activation,
+ * resumed after an activation left, unwound to no trap target. A starts and
+ * suspends; O starts outside every activation and suspends before it traps;
+ * A resumes and ends; O resumes and its trap ends O's own call. */
+int test_a_trap_of_an_outside_call_resumed_after_an_activation_left_is_reported_to_its_own_call(
+    void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        Coroutine o;
+        Coroutine a;
+        setup(o, 5, 2, "boom", {5, 1}, 0u);
+        o.outside = true;
+        setup(a, 0, 0, "task", {0, 1000, 2}, 0u);
+        if (!start(a, "start A") ||
+            !start(o, "start O outside every activation, which suspends before it traps") ||
+            !finish(a, "finish A while O is suspended") || !ended_clean(a, "A")) {
+            return __LINE__;
+        }
+        if (!finish(o, "resume O, which traps")) {
+            return __LINE__;
+        }
+        return ended_trapped(o, "O", vb::TrapCode::UNREACHABLE) ? 0 : __LINE__;
+    });
+}
+
 /* The shadow-stack bytes one level of `deep` (exported by member `member`,
  * whose frame record is `prefix`) takes: how much deeper the deepest frame of
  * a 3-level call lies than that of a 2-level one, both made outside any
@@ -704,15 +810,20 @@ int test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour(void) {
 }
 
 /* The same in a fixed-layout main module, whose __stack_pointer is the global
- * it defines and exports. */
+ * it defines and exports: A is suspended in its callback below libb. */
 int test_a_shadow_stack_overflow_in_a_fixed_layout_main_module_traps(void) {
-    return overflow(__func__, k_fixed, 0u, "deep", "s");
+    return overflow(__func__, k_fixed, 0u, "deep", "m");
 }
 
 /* The same in a library: A is suspended in main's callback below libb, with
  * frames in libb, and B recurses in libb itself. */
 int test_a_shadow_stack_overflow_in_a_library_traps(void) {
     return overflow(__func__, k_pair, 1u, "b_deep", "b");
+}
+
+/* The same in the library of a fixed-layout main module. */
+int test_a_shadow_stack_overflow_in_the_library_of_a_fixed_layout_main_module_traps(void) {
+    return overflow(__func__, k_fixed, 1u, "b_deep", "b");
 }
 
 } // namespace
@@ -759,9 +870,16 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_a_shadow_stack_overflow_in_a_fixed_layout_main_module_traps),
         WASMOS_TEST_CASE(test_a_shadow_stack_overflow_in_a_library_traps),
         WASMOS_TEST_CASE(
+            test_a_shadow_stack_overflow_in_the_library_of_a_fixed_layout_main_module_traps),
+        WASMOS_TEST_CASE(
             test_interleaved_activations_of_a_fixed_layout_main_module_keep_their_frames),
         WASMOS_TEST_CASE(test_a_call_outside_every_activation_keeps_off_a_suspended_ones_region),
         WASMOS_TEST_CASE(test_a_suspended_activation_puts_back_every_members_stack_pointer),
+        WASMOS_TEST_CASE(test_an_outside_call_resumed_after_an_activation_left_keeps_its_frames),
+        WASMOS_TEST_CASE(
+            test_an_outside_call_resumed_below_an_activations_native_stack_runs_to_its_end),
+        WASMOS_TEST_CASE(
+            test_a_trap_of_an_outside_call_resumed_after_an_activation_left_is_reported_to_its_own_call),
     };
     /* Every case runs, each in its own child, and every failure is named. */
     const int count = static_cast<int>(sizeof(cases) / sizeof(cases[0]));

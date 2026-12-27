@@ -77,7 +77,12 @@ struct SetSpec {
 };
 
 const SetSpec k_solo = {"solo", {{"solo.wasm", ""}}, {{"s", 0u}}};
-const SetSpec k_fixed = {"fixed", {{"fixed.wasm", ""}}, {{"s", 0u}}};
+/* A fixed-layout main module, which defines and exports its __stack_pointer,
+ * with the library it calls: the kernel loads it as a link-set member only
+ * with dylink.0 or a library (activation.h). */
+const SetSpec k_fixed = {"fixed -> libb -> main",
+                         {{"fixed.wasm", ""}, {"libb.wlp", "libb.wlp"}},
+                         {{"m", 0u}, {"b", 1u}, {"cb", 0u}}};
 const SetSpec k_pair = {"main2 -> libb -> main",
                         {{"main2.wasm", ""}, {"libb.wlp", "libb.wlp"}},
                         {{"m", 0u}, {"b", 1u}, {"cb", 0u}}};
@@ -450,7 +455,7 @@ int test_interleaved_activations_of_one_module_keep_their_frames(void) {
 }
 
 /* A fixed-layout main module's __stack_pointer is the global it defines and
- * exports. */
+ * exports. Each activation calls from it into libb and back. */
 int test_interleaved_activations_of_a_fixed_layout_main_module_keep_their_frames(void) {
     return interleave(k_fixed);
 }
@@ -476,9 +481,11 @@ struct Subject {
 };
 
 /* An imported env.__stack_pointer of a position-independent main module and
- * of a library, and the defined one a fixed-layout main module exports. */
+ * of a library, of the library under a fixed-layout main module too, and the
+ * defined one a fixed-layout main module exports. */
 const Subject k_solo_sp = {&k_solo, 0u, "s_set_sp", "deep"};
-const Subject k_fixed_sp = {&k_fixed, 0u, "s_set_sp", "deep"};
+const Subject k_fixed_sp = {&k_fixed, 0u, "m_set_sp", "deep"};
+const Subject k_fixed_library_sp = {&k_fixed, 1u, "b_set_sp", "b_deep"};
 const Subject k_library_sp = {&k_pair, 1u, "b_set_sp", "b_deep"};
 
 /* How far below the top of the member's own shadow stack the bound cases
@@ -707,6 +714,12 @@ int test_frames_below_the_bound_trap_in_a_library(void) {
     return frames_below_the_bound_trap(k_library_sp);
 }
 
+/* The library of a fixed-layout main module, laid out in its library region,
+ * is bounded like any library. */
+int test_frames_below_the_bound_trap_in_the_library_of_a_fixed_layout_main_module(void) {
+    return frames_below_the_bound_trap(k_fixed_library_sp);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -736,6 +749,8 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_frames_below_the_bound_trap_in_a_fixed_layout_main_module),
         WASMOS_TEST_CASE(test_a_library_stack_pointer_set_below_the_bound_traps),
         WASMOS_TEST_CASE(test_frames_below_the_bound_trap_in_a_library),
+        WASMOS_TEST_CASE(
+            test_frames_below_the_bound_trap_in_the_library_of_a_fixed_layout_main_module),
     };
     warp_link_set::init_environment();
     warp_link_set::set_host_imports(k_host_imports,

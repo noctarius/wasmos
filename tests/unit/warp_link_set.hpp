@@ -139,7 +139,9 @@ struct LinkSet {
  * object has room for twice as many), with `stack_size` bytes of shadow
  * stack per module that imports __stack_pointer, binds every import,
  * instantiates every module over its window and initialises them dependencies
- * first (doc 41, "Initialisation"). Returns 0 or __LINE__. */
+ * first (doc 41, "Initialisation"). Returns 0 or __LINE__; refuses a single
+ * module without dylink.0, which the kernel loads as a plain module, not as a
+ * link set. */
 int load(LinkSet& ls, const std::string& dir, const std::vector<File>& files, uint32_t pages,
          uint32_t stack_size);
 

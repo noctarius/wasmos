@@ -568,6 +568,11 @@ int load(LinkSet& ls, const std::string& dir, const std::vector<File>& files, ui
         members[i].stack_size =
             imports_global(set[i].module, "env", "__stack_pointer") ? stack_size : 0u;
     }
+    /* The kernel loads a module with neither dylink.0 nor a library as a plain
+     * module, not as a link set (wasm_driver_start, src/kernel/warp_driver.cpp). */
+    if (count == 1u && set[0].module.has_dylink == 0) {
+        return __LINE__;
+    }
     if (dylink_check_roles(members.data(), count) != 0) {
         return __LINE__;
     }

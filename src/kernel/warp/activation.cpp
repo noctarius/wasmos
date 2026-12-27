@@ -39,6 +39,12 @@ void store_field(uint8_t* linmem, int32_t from_end, uint64_t value) {
 
 /* Basedata::FromEnd::shadowStackLow, a u32: WARP traps a global.set of the
  * instance's __stack_pointer to a value below it, and never for 0. */
+uint32_t load_bound(const uint8_t* linmem) {
+    uint32_t value = 0;
+    std::memcpy(&value, linmem - Basedata::FromEnd::shadowStackLow, sizeof value);
+    return value;
+}
+
 void store_bound(uint8_t* linmem, uint32_t value) {
     std::memcpy(linmem - Basedata::FromEnd::shadowStackLow, &value, sizeof value);
 }
@@ -51,8 +57,6 @@ void warp_activation_init(warp_activation_t* act, warp_activation_member_t* memb
     act->count = count;
     act->native_stack_fence = native_stack_fence;
     for (uint32_t i = 0; i < count; ++i) {
-        members[i].outside_stack_pointer =
-            members[i].stack_pointer != nullptr ? *members[i].stack_pointer : 0u;
         members[i].saved_stack_pointer = members[i].stack_high;
         members[i].saved_trap_reentry = 0;
         members[i].saved_trap_handler = 0;
@@ -66,9 +70,17 @@ void warp_activation_enter(warp_activation_t* act) {
     const uint64_t native_fence = stack_fence + STACKSIZE_LEFT_BEFORE_NATIVE_CALL;
     for (uint32_t i = 0; i < act->count; ++i) {
         warp_activation_member_t& m = act->members[i];
+        warp_activation_outside_t& o = m.outside;
         if (m.stack_pointer != nullptr) {
+            o.stack_pointer = *m.stack_pointer;
             *m.stack_pointer = m.saved_stack_pointer;
         }
+        o.stack_fence = load_field(m.linmem, Basedata::FromEnd::stackFence);
+        o.native_stack_fence = load_field(m.linmem, Basedata::FromEnd::nativeStackFence);
+        o.trap_reentry = load_field(m.linmem, Basedata::FromEnd::trapStackReentry);
+        o.trap_handler = load_field(m.linmem, Basedata::FromEnd::trapHandlerPtr);
+        o.frame_ref = load_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr);
+        o.shadow_stack_low = load_bound(m.linmem);
         store_field(m.linmem, Basedata::FromEnd::stackFence, stack_fence);
         store_field(m.linmem, Basedata::FromEnd::nativeStackFence, native_fence);
         store_field(m.linmem, Basedata::FromEnd::trapStackReentry, m.saved_trap_reentry);
@@ -81,16 +93,19 @@ void warp_activation_enter(warp_activation_t* act) {
 void warp_activation_leave(warp_activation_t* act) {
     for (uint32_t i = 0; i < act->count; ++i) {
         warp_activation_member_t& m = act->members[i];
+        const warp_activation_outside_t& o = m.outside;
         if (m.stack_pointer != nullptr) {
             m.saved_stack_pointer = *m.stack_pointer;
-            *m.stack_pointer = m.outside_stack_pointer;
+            *m.stack_pointer = o.stack_pointer;
         }
         m.saved_trap_reentry = load_field(m.linmem, Basedata::FromEnd::trapStackReentry);
         m.saved_trap_handler = load_field(m.linmem, Basedata::FromEnd::trapHandlerPtr);
         m.saved_frame_ref = load_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr);
-        store_field(m.linmem, Basedata::FromEnd::trapStackReentry, 0);
-        store_field(m.linmem, Basedata::FromEnd::trapHandlerPtr, 0);
-        store_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr, 0);
-        store_bound(m.linmem, 0u);
+        store_field(m.linmem, Basedata::FromEnd::stackFence, o.stack_fence);
+        store_field(m.linmem, Basedata::FromEnd::nativeStackFence, o.native_stack_fence);
+        store_field(m.linmem, Basedata::FromEnd::trapStackReentry, o.trap_reentry);
+        store_field(m.linmem, Basedata::FromEnd::trapHandlerPtr, o.trap_handler);
+        store_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr, o.frame_ref);
+        store_bound(m.linmem, o.shadow_stack_low);
     }
 }

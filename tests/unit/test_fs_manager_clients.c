@@ -38,13 +38,23 @@ static void table_free(fs_client_table_t* table) {
     table->chunks = 0;
 }
 
-/* Hand out the next orphan, report its close sent with `request_id`, and confirm
- * it -- the whole happy path of one file. */
-static void close_next_orphan(fs_client_table_t* table, int32_t request_id) {
-    fsmgr_client_fd_t* fd = fsmgr_client_next_orphan(table);
-    assert(fd);
-    fsmgr_client_orphan_sent(fd, request_id);
-    assert(fsmgr_client_orphan_closed(table, request_id, 0) == 1);
+/* The files a release handed out to close, as (backend endpoint, backend fd). */
+typedef struct {
+    uint32_t n;
+    int32_t endpoint[FSMGR_CLIENT_FD_CAP];
+    int32_t fd[FSMGR_CLIENT_FD_CAP];
+} closes_t;
+
+static void record_close(void* user, int32_t backend_endpoint, int32_t backend_fd) {
+    closes_t* c = (closes_t*)user;
+    assert(c->n < FSMGR_CLIENT_FD_CAP);
+    c->endpoint[c->n] = backend_endpoint;
+    c->fd[c->n] = backend_fd;
+    c->n++;
+}
+
+static void release(fs_client_table_t* table, int32_t context_id, closes_t* closes) {
+    fsmgr_client_release(table, context_id, record_close, closes);
 }
 
 /* fsmgr_clients_list_open, returning the bytes written; asserts it succeeded. */
@@ -187,7 +197,7 @@ static void test_a_span_too_small_for_one_record_is_refused(void) {
 }
 
 /* A released client's files are being closed for a process that is gone; they
- * are not its, nor anyone's, to list. */
+ * are not its, nor anyone's, to list: the slot is free at once. */
 static void test_a_released_clients_files_are_not_listed(void) {
     fs_client_table_t table = {0};
     fs_client_state_t* a = fsmgr_client_get(&table, 7);
@@ -196,7 +206,8 @@ static void test_a_released_clients_files_are_not_listed(void) {
     uint32_t records = 0, next = 0;
 
     assert(fsmgr_client_fd_open(a, 40, 2, "/x", &fd) == 0);
-    fsmgr_client_release(&table, 7);
+    closes_t closes = {0};
+    release(&table, 7, &closes);
     assert(list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next) == 0);
     assert(records == 0);
     table_free(&table);
@@ -227,15 +238,17 @@ static void test_a_context_keeps_one_state(void) {
 
 static void test_a_released_client_has_no_state(void) {
     fs_client_table_t table = {0};
+    closes_t closes = {0};
     (void)fsmgr_client_get(&table, 7);
     (void)fsmgr_client_get(&table, 8);
-    fsmgr_client_release(&table, 7);
+    release(&table, 7, &closes);
     assert(fsmgr_client_lookup(&table, 7) == 0);
     assert(fsmgr_client_lookup(&table, 8) != 0);
     /* Releasing what is not held changes nothing. */
-    fsmgr_client_release(&table, 7);
-    fsmgr_client_release(&table, 99);
+    release(&table, 7, &closes);
+    release(&table, 99, &closes);
     assert(fsmgr_client_lookup(&table, 8) != 0);
+    assert(closes.n == 0u);
     table_free(&table);
 }
 
@@ -248,15 +261,16 @@ static void test_a_released_slot_is_reused(void) {
     fs_client_table_t table = {0};
     g_chunks_allocated = 0;
 
+    closes_t closes = {0};
     fs_client_state_t* gone = fsmgr_client_get(&table, 7);
-    fsmgr_client_release(&table, 7);
+    release(&table, 7, &closes);
     assert(fsmgr_client_get(&table, 8) == gone);
 
     /* Process churn: many more short-lived clients than one chunk holds, never
      * more than two alive at once, must not grow the table past one chunk. */
     for (int32_t ctx = 100; ctx < 100 + 4 * FS_CLIENT_CHUNK_CAP; ++ctx) {
         assert(fsmgr_client_get(&table, ctx));
-        fsmgr_client_release(&table, ctx);
+        release(&table, ctx, &closes);
     }
     assert(g_chunks_allocated == 1u);
     table_free(&table);
@@ -273,8 +287,9 @@ static void test_a_reused_slot_carries_nothing_over(void) {
     gone->fds[3].in_use = 1;
     gone->fds[3].backend_endpoint = 42;
     gone->fds[3].backend_fd = 5;
-    fsmgr_client_release(&table, 7);
-    close_next_orphan(&table, 1);
+    closes_t closes = {0};
+    release(&table, 7, &closes);
+    assert(closes.n == 1u);
 
     fs_client_state_t* fresh = fsmgr_client_get(&table, 8);
     assert(fresh->context_id == 8);
@@ -293,123 +308,56 @@ static void test_a_reused_slot_carries_nothing_over(void) {
  * for closing, each exactly once. */
 static void test_a_released_clients_open_files_are_handed_out_to_close(void) {
     fs_client_table_t table = {0};
+    closes_t closes = {0};
     fs_client_state_t* gone = fsmgr_client_get(&table, 7);
     gone->fds[0] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 40, .backend_fd = 3};
     gone->fds[9] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 41, .backend_fd = 12};
-    fsmgr_client_release(&table, 7);
+    release(&table, 7, &closes);
 
     int seen_40 = 0, seen_41 = 0;
-    for (int32_t i = 0; i < 2; ++i) {
-        fsmgr_client_fd_t* fd = fsmgr_client_next_orphan(&table);
-        assert(fd);
-        seen_40 += (fd->backend_endpoint == 40 && fd->backend_fd == 3);
-        seen_41 += (fd->backend_endpoint == 41 && fd->backend_fd == 12);
-        fsmgr_client_orphan_sent(fd, 10 + i);
+    assert(closes.n == 2u);
+    for (uint32_t i = 0; i < closes.n; ++i) {
+        seen_40 += (closes.endpoint[i] == 40 && closes.fd[i] == 3);
+        seen_41 += (closes.endpoint[i] == 41 && closes.fd[i] == 12);
     }
     assert(seen_40 == 1 && seen_41 == 1);
-    assert(fsmgr_client_next_orphan(&table) == 0);
+    /* Released twice (a second hangup): nothing is handed out again. */
+    release(&table, 7, &closes);
+    assert(closes.n == 2u);
     table_free(&table);
 }
 
-/* While its files are still open on a backend, a released client's slot is
- * nobody's: it answers no lookup, stands in no directory, and is not handed to a
- * new client -- whose state would otherwise be the dead one's open files. */
-static void test_a_releasing_slot_is_nobodys_until_its_files_are_closed(void) {
+/* The files' closes are the backends' business from the release on (induced
+ * CLOSEs, fs_manager_link.h), so the slot is free at once: it answers no
+ * lookup and is handed to the next client, which starts with no open files. */
+static void test_a_released_slot_with_open_files_is_free_at_once(void) {
     fs_client_table_t table = {0};
+    closes_t closes = {0};
     fs_client_state_t* gone = fsmgr_client_get(&table, 7);
     snprintf(gone->cwd, sizeof(gone->cwd), "%s", "/wfs/docs");
     gone->fds[2] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 40, .backend_fd = 3};
-    fsmgr_client_release(&table, 7);
+    release(&table, 7, &closes);
 
     assert(fsmgr_client_lookup(&table, 7) == 0);
-    assert(gone->releasing);
-    assert(gone->cwd[0] == '\0');
-    assert(fsmgr_client_get(&table, 8) != gone);
-
-    close_next_orphan(&table, 1);
     assert(!gone->in_use);
-    assert(fsmgr_client_get(&table, 9) == gone);
+    fs_client_state_t* fresh = fsmgr_client_get(&table, 8);
+    assert(fresh == gone);
+    assert(strcmp(fresh->cwd, "/") == 0);
+    assert(!fresh->fds[2].in_use);
     table_free(&table);
 }
 
 /* A released client whose backend already took its files away (the backend died
- * or was unmounted) has nothing to close, and its slot must not be stranded. */
-static void test_a_releasing_slot_with_nothing_left_is_freed(void) {
+ * or was unmounted, fsmgr_forget_backend_in_clients) has nothing to close. */
+static void test_a_forgotten_file_is_not_closed(void) {
     fs_client_table_t table = {0};
+    closes_t closes = {0};
     fs_client_state_t* gone = fsmgr_client_get(&table, 7);
     gone->fds[2] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 40, .backend_fd = 3};
-    fsmgr_client_release(&table, 7);
-    gone->fds[2].in_use = 0; /* as fsmgr_forget_backend_in_clients does */
+    gone->fds[2].in_use = 0;
+    release(&table, 7, &closes);
 
-    assert(fsmgr_client_next_orphan(&table) == 0);
-    assert(!gone->in_use);
-    table_free(&table);
-}
-
-/* Regression: 2026-11-02-orphan-close-lost-on-failure
- * Handing a released client's file out erased its record before the close was
- * even sent, so a send refused by a full queue, or a close the backend refused
- * as FS_BUSY, lost the only record of a file still open on the backend. The
- * record must last until a reply confirms the close. */
-static void test_an_orphan_survives_a_close_that_did_not_happen(void) {
-    fs_client_table_t table = {0};
-    fs_client_state_t* gone = fsmgr_client_get(&table, 7);
-    gone->fds[4] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 40, .backend_fd = 6};
-    fsmgr_client_release(&table, 7);
-
-    /* The send failed, so nothing was reported: the same file comes back. */
-    fsmgr_client_fd_t* fd = fsmgr_client_next_orphan(&table);
-    assert(fd && fd->backend_endpoint == 40 && fd->backend_fd == 6);
-    fd = fsmgr_client_next_orphan(&table);
-    assert(fd && fd->backend_endpoint == 40 && fd->backend_fd == 6);
-
-    /* Sent, then refused as busy: eligible again. */
-    fsmgr_client_orphan_sent(fd, 21);
-    assert(fsmgr_client_next_orphan(&table) == 0);
-    assert(fsmgr_client_orphan_closed(&table, 21, 1) == 1);
-    fd = fsmgr_client_next_orphan(&table);
-    assert(fd && fd->backend_fd == 6);
-
-    /* Sent again and confirmed: gone, and the slot with it. */
-    fsmgr_client_orphan_sent(fd, 22);
-    assert(fsmgr_client_orphan_closed(&table, 22, 0) == 1);
-    assert(fsmgr_client_next_orphan(&table) == 0);
-    assert(!gone->in_use);
-    table_free(&table);
-}
-
-/* Regression: 2026-11-02-orphan-close-count-drift
- * Outstanding closes were a counter decremented for ANY message on the release
- * endpoint, so a hangup from a dying backend counted as a reply, and a backend
- * that died with closes outstanding never gave its share back -- sixteen of
- * those and cleanup stopped on every mount. Only a reply naming an outstanding
- * close counts, and a forgotten file stops counting. */
-static void test_only_a_matching_reply_completes_a_close(void) {
-    fs_client_table_t table = {0};
-    fs_client_state_t* gone = fsmgr_client_get(&table, 7);
-    gone->fds[0] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 40, .backend_fd = 3};
-    gone->fds[1] = (fsmgr_client_fd_t){.in_use = 1, .backend_endpoint = 41, .backend_fd = 4};
-    fsmgr_client_release(&table, 7);
-
-    fsmgr_client_fd_t* a = fsmgr_client_next_orphan(&table);
-    fsmgr_client_orphan_sent(a, 31);
-    fsmgr_client_fd_t* b = fsmgr_client_next_orphan(&table);
-    fsmgr_client_orphan_sent(b, 32);
-    assert(fsmgr_client_orphans_in_flight(&table) == 2u);
-
-    assert(fsmgr_client_orphan_closed(&table, 0, 0) == 0); /* a hangup: no request id */
-    assert(fsmgr_client_orphan_closed(&table, 99, 0) == 0);
-    assert(fsmgr_client_orphans_in_flight(&table) == 2u);
-
-    assert(fsmgr_client_orphan_closed(&table, 31, 0) == 1);
-    assert(fsmgr_client_orphans_in_flight(&table) == 1u);
-
-    /* The other backend dies: fs-manager forgets its files, and the close it
-     * never answered stops counting. */
-    b->in_use = 0;
-    b->closing = 0;
-    assert(fsmgr_client_orphans_in_flight(&table) == 0u);
-    assert(fsmgr_client_next_orphan(&table) == 0);
+    assert(closes.n == 0u);
     assert(!gone->in_use);
     table_free(&table);
 }
@@ -424,10 +372,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_released_slot_is_reused),
         WASMOS_TEST_CASE(test_a_reused_slot_carries_nothing_over),
         WASMOS_TEST_CASE(test_a_released_clients_open_files_are_handed_out_to_close),
-        WASMOS_TEST_CASE(test_a_releasing_slot_is_nobodys_until_its_files_are_closed),
-        WASMOS_TEST_CASE(test_a_releasing_slot_with_nothing_left_is_freed),
-        WASMOS_TEST_CASE(test_an_orphan_survives_a_close_that_did_not_happen),
-        WASMOS_TEST_CASE(test_only_a_matching_reply_completes_a_close),
+        WASMOS_TEST_CASE(test_a_released_slot_with_open_files_is_free_at_once),
+        WASMOS_TEST_CASE(test_a_forgotten_file_is_not_closed),
         WASMOS_TEST_CASE(test_an_open_file_is_listed_with_its_path),
         WASMOS_TEST_CASE(test_a_reopened_slot_lists_the_new_path_only),
         WASMOS_TEST_CASE(test_a_listing_continues_from_its_cursor),

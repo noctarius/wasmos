@@ -11,20 +11,21 @@ native = false
 stack_pages = 32
 heap_pages = 32
 
-# Link-time memory in bytes (docs/toolchain.md). The per-client table grows from
-# libc's malloc heap, which grows linear memory with `memory.grow`, one
-# FS_CLIENT_CHUNK_CAP-slot chunk (about 55 KiB, most of it FSMGR_PATH_MAX working
-# directories) at a time; the runtime refuses to grow past the declared maximum.
-# At the toolchain default of one page, min == max, so the table could not grow
-# at all: the first chunk only just fit, and the 33rd concurrent client had none.
-# max_memory MUST exceed initial_memory for the heap to grow.
-#
-# The static data includes the request-record table, whose records each carry
-# two FSMGR_PATH_MAX (1 KiB) paths -- a request's path is rewritten in its record
-# on every symbolic-link hop -- so the image alone needs about 190 KiB.
+# Link-time memory in bytes (docs/toolchain.md). The per-client table, the
+# request records and the backend links grow from libc's malloc heap, which
+# grows linear memory with `memory.grow`; the runtime refuses to grow past the
+# declared maximum, and max_memory MUST exceed initial_memory for the heap to
+# grow. A client-table chunk is about 55 KiB (most of it FSMGR_PATH_MAX working
+# directories); a request record about 2.3 KiB, since it carries two
+# FSMGR_PATH_MAX paths rewritten on every symbolic-link hop. Every backend
+# channel maps its client windows (SQ, CQ) into linear memory: about 3 MiB for
+# FS_BACKEND_CAP backends' control, ipc and data channels and sysfs's stream
+# pool (docs/architecture/33-completion-ports.md, "Memory budget"). 64 MiB
+# leaves the heap room for the process manager's reserve and every capped
+# client's requests at once.
 [link]
 initial_memory = 262144
-max_memory = 2097152
+max_memory = 67108864
 
 [deps]
 wants = ["class:block"]

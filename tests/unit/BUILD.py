@@ -722,6 +722,8 @@ TESTS = [
     (RUN, 'test_fs_backend_trust', []),
     (CC, 'test_fs_init_chan', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_init_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_fs_init_chan', []),
+    (CC, 'test_fs_manager_link', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/services/fs_manager'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_manager_link.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_link.c')]),
+    (RUN, 'test_fs_manager_link', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
     (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES, *LOOP_WASM]),

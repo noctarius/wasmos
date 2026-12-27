@@ -521,7 +521,8 @@ pub const IpcFuture = extern struct {
 /// An IpcFuture pre-armed for the filesystem protocol
 /// (`wasmos_sys_wasm_fs_request_t`): its future resolves only on an
 /// FS_IPC_RESP reply and rejects with the packed code an FS_IPC_ERROR reply
-/// carries, after sending the same message again on WASMOS_ERR_FS_BUSY. The
+/// carries, after sending the same message again on
+/// WASMOS_ERR_FS_CLIENT_INFLIGHT (doc 33, "Plain IPC"). The
 /// fields after `ipc` are that message, kept by the C helper for the retry.
 pub const FsRequest = extern struct {
     ipc: IpcFuture = .{},
@@ -529,7 +530,7 @@ pub const FsRequest = extern struct {
     reply_endpoint: i32 = 0,
     msg_type: i32 = 0,
     args: [4]i32 = .{ 0, 0, 0, 0 },
-    busy_tries: i32 = 0,
+    inflight_tries: i32 = 0,
     /// Re-arms the request with the FS reply validator installed.
     pub fn init(self: *FsRequest) void {
         wasmos_sys_wasm_fs_request_init(self);

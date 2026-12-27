@@ -189,10 +189,11 @@ static void chan_att_free(wasmos_sys_chan_client_t* cl, wasmos_sys_chan_att_t* a
 
 /* The last reference went: undo the borrow or reborrow. A refusal with
  * DMA_MAPPED keeps the record for the poll's retry; any other answer, success
- * included, forgets it and runs a waiting detach. Returns the unborrow's
- * status. */
+ * included, forgets it and runs a waiting detach. A lent buffer's record that
+ * only inline requests referenced holds no reborrow (borrow_id 0) and is
+ * forgotten. Returns the unborrow's status. */
 static int32_t chan_att_unborrow(wasmos_sys_chan_client_t* cl, wasmos_sys_chan_att_t* att) {
-    int32_t rc = cl->kops->unborrow(cl->k, att->borrow_id);
+    int32_t rc = att->borrow_id != 0u ? cl->kops->unborrow(cl->k, att->borrow_id) : 0;
     if (rc == WASMOS_ERR_XFER_BUFFER_DMA_MAPPED) {
         if (!att->retry) {
             att->retry = 1;
@@ -244,18 +245,30 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
     return att;
 }
 
-/* An attachment of a buffer the caller holds as a borrower, created by
- * reborrowing `upstream` on the first reference. Returns it with one more
- * reference, or NULL with *out_rc set. */
+/* An attachment of a buffer the caller holds as a borrower. With `lend` the
+ * service is lent it: `upstream` is reborrowed on the first such reference.
+ * Without, the record only tracks the ranges of requests whose result the
+ * library copies into the buffer itself (an INLINE submit_to), and no
+ * reborrow is made for them. Returns it with one more reference, or NULL with
+ * *out_rc set. */
 static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
-                                                uint32_t upstream, uint32_t rights,
+                                                uint32_t upstream, uint32_t rights, int lend,
                                                 int32_t* out_rc) {
     wasmos_sys_chan_client_t* cl = chan->cl;
     wasmos_sys_chan_att_t* att = chan_att_find(cl, chan->service_ep, buffer_id, upstream);
     if (att) {
-        if ((rights & ~att->rights) != 0u) {
+        if (lend && att->borrow_id != 0u && (rights & ~att->rights) != 0u) {
             *out_rc = WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION;
             return 0;
+        }
+        if (lend && att->borrow_id == 0u) {
+            int32_t borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, rights);
+            if (borrow < 0) {
+                *out_rc = borrow;
+                return 0;
+            }
+            att->borrow_id = (uint32_t)borrow;
+            att->rights = rights;
         }
         chan_att_reuse(cl, att);
         return att;
@@ -265,10 +278,13 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
         *out_rc = size;
         return 0;
     }
-    int32_t borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, rights);
-    if (borrow < 0) {
-        *out_rc = borrow;
-        return 0;
+    int32_t borrow = 0;
+    if (lend) {
+        borrow = cl->kops->reborrow(cl->k, upstream, chan->service_ep, rights);
+        if (borrow < 0) {
+            *out_rc = borrow;
+            return 0;
+        }
     }
     att = chan_att_new(cl,
                        chan->service_ep,
@@ -278,7 +294,9 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
                        rights,
                        (uint64_t)(uint32_t)size);
     if (!att) {
-        (void)cl->kops->unborrow(cl->k, (uint32_t)borrow);
+        if (borrow != 0) {
+            (void)cl->kops->unborrow(cl->k, (uint32_t)borrow);
+        }
         *out_rc = WASMOS_NOMEM;
         return 0;
     }
@@ -758,7 +776,14 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
     /* The submission's reference: the library takes it here and drops it when
      * the request ends, before the end is reported. */
     if (target->upstream_borrow != 0u) {
-        att = chan_att_get_lent(chan, target->buffer_id, target->upstream_borrow, rights, &rc);
+        /* An INLINE result is copied into the range by the library through
+         * the caller's own borrow, so the service is lent nothing for it. */
+        att = chan_att_get_lent(chan,
+                                target->buffer_id,
+                                target->upstream_borrow,
+                                rights,
+                                target->capacity > chan->params.inline_bytes,
+                                &rc);
         if (!att) {
             return rc;
         }
@@ -1651,7 +1676,8 @@ int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
         return WASMOS_ERR_CHAN_CLOSED;
     }
     int32_t rc = 0;
-    wasmos_sys_chan_att_t* att = chan_att_get_lent(chan, buffer_id, upstream_borrow, rights, &rc);
+    wasmos_sys_chan_att_t* att =
+        chan_att_get_lent(chan, buffer_id, upstream_borrow, rights, 1, &rc);
     if (!att) {
         return rc;
     }

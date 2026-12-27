@@ -758,8 +758,10 @@ policy; the workbench is an app like any other.
   manager's answer (or one has waited past the stall limit), since the
   process manager gives a new process its starter's working directory. A
   directory that is not there and a package that cannot be read or parsed are
-  skipped; a request refused `FS_BUSY` is sent again after a pause, at most
-  eight times, after which the scan fails. A failing scan still moves the
+  skipped; a request refused `WASMOS_ERR_FS_CLIENT_INFLIGHT` (fs-manager's cap
+  on the workbench's plain-IPC requests in flight, doc 33, "Plain IPC") is
+  sent again after a pause, at most eight times, after which the scan fails;
+  `FS_BUSY` is final. A failing scan still moves the
   working directory back to the root, unless the filesystem stopped answering
   (a request unanswered for 3000 ticks abandons the scan). The manifest is read
   with libsys `wasmos/wap_meta.h` (`app_catalog.c`).

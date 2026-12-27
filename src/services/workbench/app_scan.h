@@ -28,9 +28,12 @@
  * `reply_endpoint`. The scan owns one transfer buffer, lent fs-manager
  * READ|WRITE once and reused by every request, and releases it at the end. A
  * directory that is not there and a package that cannot be read or parsed are
- * skipped. A request a backend refuses as WASMOS_ERR_FS_BUSY is sent again
- * after a pause (app_scan_tick), a bounded number of times; past that, and on
- * any other failure of the filesystem, the scan fails. A failing scan still
+ * skipped. A request fs-manager refuses as WASMOS_ERR_FS_CLIENT_INFLIGHT (its
+ * cap on this process's plain-IPC requests in flight,
+ * docs/architecture/33-completion-ports.md, "Plain IPC") is sent again after a
+ * pause (app_scan_tick), a bounded number of times; past that, and on any
+ * other failure of the filesystem, WASMOS_ERR_FS_BUSY included, the scan
+ * fails. A failing scan still
  * moves the working directory back to the root when the filesystem answers.
  *
  * A scan with a lookup (app_scan_set_lookup) asks it about every `*.wap` entry
@@ -113,10 +116,10 @@ int32_t app_scan_set_lookup(app_scan_t* scan, app_scan_lookup_fn lookup, void* u
 int app_scan_busy(const app_scan_t* scan);
 
 /* Drive the scan's timers; call it from the owner's loop on every pass. A
- * request refused as busy is sent again once its pause is over, and a request
- * that has waited more than `stall_ticks` scheduler ticks (the filesystem
- * stopped answering) is given up: its intent is cancelled and `done` is called
- * with WASMOS_TIMEOUT. */
+ * request refused FS_CLIENT_INFLIGHT is sent again once its pause is over, and
+ * a request that has waited more than `stall_ticks` scheduler ticks (the
+ * filesystem stopped answering) is given up: its intent is cancelled and `done`
+ * is called with WASMOS_TIMEOUT. */
 void app_scan_tick(app_scan_t* scan, int32_t now_ticks, int32_t stall_ticks);
 
 #endif /* WORKBENCH_APP_SCAN_H */

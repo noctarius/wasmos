@@ -342,7 +342,8 @@
         "test_fat_shutdown.py",
         "test_fs_write_smoke.py",
         "test_sysfs.py",
-        "test_fs_backend_channel.py"
+        "test_fs_backend_channel.py",
+        "test_fs_backend_link.py"
       ]
     },
     {

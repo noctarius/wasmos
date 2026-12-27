@@ -13,11 +13,13 @@
 /* The job's transfer buffer: one READ/WRITE chunk, and every path a request
  * names (RENAME names two, NUL-separated). */
 #define JOB_CHUNK 16384
-/* Times a request answered WASMOS_ERR_FS_BUSY (retryable: the backend has no
- * free op context) is sent again, each after JOB_BUSY_PAUSE_TICKS scheduler
- * ticks, before the job fails. */
-#define JOB_FS_BUSY_RETRIES 8
-#define JOB_BUSY_PAUSE_TICKS 10
+/* Times a request answered WASMOS_ERR_FS_CLIENT_INFLIGHT (the one retryable fs
+ * code: this process already has 16 plain-IPC requests in flight,
+ * docs/architecture/33-completion-ports.md, "Plain IPC") is sent again, each
+ * after JOB_INFLIGHT_PAUSE_TICKS scheduler ticks, before the job fails.
+ * WASMOS_ERR_FS_BUSY is final. */
+#define JOB_FS_INFLIGHT_RETRIES 8
+#define JOB_INFLIGHT_PAUSE_TICKS 10
 #define PART_SUFFIX ".part"
 
 typedef enum {
@@ -47,10 +49,10 @@ struct appreg_job {
     void* user;
 
     job_step_t step;
-    int32_t request_id;   /* the intent in flight, 0 for none */
-    int32_t sent_at;      /* scheduler tick it was sent at */
-    int32_t busy_retries; /* FS_BUSY answers to the current request */
-    int32_t retry_at;     /* tick to send it again at, 0 when not waiting */
+    int32_t request_id;       /* the intent in flight, 0 for none */
+    int32_t sent_at;          /* scheduler tick it was sent at */
+    int32_t inflight_retries; /* FS_CLIENT_INFLIGHT answers to the current request */
+    int32_t retry_at;         /* tick to send it again at, 0 when not waiting */
 
     int32_t buffer; /* the transfer buffer, -1 when none */
     int32_t grant;  /* fs-manager's READ|WRITE borrow of it */
@@ -120,7 +122,7 @@ static void reset(appreg_job_t* j) {
     j->part_made = 0;
     j->request_id = 0;
     j->retry_at = 0;
-    j->busy_retries = 0;
+    j->inflight_retries = 0;
     j->step = JOB_IDLE;
 }
 
@@ -224,7 +226,7 @@ static int32_t send_verify(appreg_job_t* j) {
     return WASMOS_ERR_NONE;
 }
 
-/* The current step's request, again (after FS_BUSY). */
+/* The current step's request, again (after FS_CLIENT_INFLIGHT). */
 static int32_t resend(appreg_job_t* j) {
     switch (j->step) {
     case JOB_MKDIR:
@@ -265,7 +267,7 @@ static void fail(appreg_job_t* j, int32_t status) {
  * <target>.part, then unlink <target>.part. A step that cannot be sent is
  * passed over. */
 static void undo(appreg_job_t* j) {
-    j->busy_retries = 0;
+    j->inflight_retries = 0;
     if (j->src_fd >= 0) {
         const int32_t fd = j->src_fd;
         j->src_fd = -1;
@@ -320,8 +322,8 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
         ok ? WASMOS_ERR_NONE
            : (msg->type == FS_IPC_ERROR && msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_FS_IO);
     j->request_id = 0;
-    if (code == WASMOS_ERR_FS_BUSY) {
-        if (++j->busy_retries > JOB_FS_BUSY_RETRIES) {
+    if (code == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
+        if (++j->inflight_retries > JOB_FS_INFLIGHT_RETRIES) {
             if (j->step >= JOB_UNDO_SRC)
                 undo(j);
             else if (j->step == JOB_UNLINK)
@@ -331,12 +333,12 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         /* Sent again by appreg_job_tick once the pause is over. */
-        j->retry_at = wasmos_sched_ticks() + JOB_BUSY_PAUSE_TICKS;
+        j->retry_at = wasmos_sched_ticks() + JOB_INFLIGHT_PAUSE_TICKS;
         if (j->retry_at == 0)
             j->retry_at = 1;
         return;
     }
-    j->busy_retries = 0;
+    j->inflight_retries = 0;
     switch (j->step) {
     case JOB_MKDIR: {
         if (!ok && code != WASMOS_ERR_FS_EXISTS) {

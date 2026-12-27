@@ -2245,8 +2245,8 @@ channel clients applies to it, and the data channel never holds it.
   context in flight at once; a synchronous caller has at most one per
   coroutine. The senders still on plain IPC retry it with the bounded resend
   loops they already have (the libsys fs layer's 256 yields,
-  `ipc_future_wasm.c:255-259`, until PR 3b; the direct clients' own loops
-  until PR 4). A loop that gives up before one of the sender's requests is
+  `fs_reply_status` in `ipc_future_wasm.c`, until PR 3b; the direct clients'
+  own loops until PR 4). A loop that gives up before one of the sender's requests is
   answered (a backend holding for up to 30 s outlasts 256 yields) fails the
   call with `WASMOS_ERR_FS_CLIENT_INFLIGHT`; it does not wait for an answer.
   Then PR 4 refuses `FS_IPC_*` over plain IPC from every context but the

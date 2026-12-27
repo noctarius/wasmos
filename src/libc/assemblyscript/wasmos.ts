@@ -1,7 +1,7 @@
 import {
     WASMOS_ERR_FS_BACKEND_IPC,
     WASMOS_ERR_FS_BUFFER,
-    WASMOS_ERR_FS_BUSY,
+    WASMOS_ERR_FS_CLIENT_INFLIGHT,
     WASMOS_ERR_FS_NOT_READY,
     WASMOS_FULL,
     WASMOS_INVAL,
@@ -167,11 +167,11 @@ let g_fsReplyEndpoint: i32 = -1;
 let g_fsLastError: i32 = 0;
 
 /**
- * How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
- * BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT,
- * src/libsys/wasm/include/wasmos/libsys.h).
+ * How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before it
+ * reports CLIENT_INFLIGHT, as the C binding does
+ * (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, src/libsys/wasm/include/wasmos/libsys.h).
  */
-const FS_BUSY_RETRY_LIMIT: i32 = 256;
+const FS_INFLIGHT_RETRY_LIMIT: i32 = 256;
 /**
  * How many sends of one FS request find fs-manager's queue full before the
  * request fails, as the C binding does (WASMOS_SYS_FS_SEND_RETRY_LIMIT).
@@ -465,8 +465,8 @@ export class FileStat {
  */
 
 /** The FS reply rule: FS_IPC_RESP resolves; an FS_IPC_ERROR rejects with the
- * packed code it carries (BUSY included, retried by fsRequest); anything else
- * is WASMOS_ERR_FS_BACKEND_IPC. */
+ * packed code it carries (CLIENT_INFLIGHT included, retried by fsRequest);
+ * anything else is WASMOS_ERR_FS_BACKEND_IPC. */
 class FsReplyStatus extends ReplyStatus {
     call(reply: IpcMessage): i32 {
         if (reply.type == FS_IPC_RESP) return 0;
@@ -524,9 +524,12 @@ function fsLoop(): EventLoop | null {
 }
 
 /*
- * Send one FS request and wait for its FS_IPC_RESP. A WASMOS_ERR_FS_BUSY answer
- * says nothing about the request: it is sent again, a yield apart, up to
- * FS_BUSY_RETRY_LIMIT tries; a full fs-manager queue is retried likewise up to
+ * Send one FS request and wait for its FS_IPC_RESP. A
+ * WASMOS_ERR_FS_CLIENT_INFLIGHT answer (fs-manager's cap on this context's
+ * plain-IPC requests in flight, docs/architecture/33-completion-ports.md,
+ * "Plain IPC") says nothing about the request: it is sent again, a yield apart,
+ * up to FS_INFLIGHT_RETRY_LIMIT tries, while WASMOS_ERR_FS_BUSY is final; a
+ * full fs-manager queue is retried likewise up to
  * FS_SEND_RETRY_LIMIT sends. Before the send the endpoint awaits fs-manager
  * (ipc_peer_await), so its end is reported even before it ever answered.
  *
@@ -555,7 +558,7 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
     }
     g_fsAwaited = endpoint;
 
-    let busyTries = 1;
+    let inflightTries = 1;
     let fullSends = 1;
     for (;;) {
         request.init(request.replyStatus);
@@ -599,8 +602,8 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
             return new FsResponse(reply.arg0, reply.arg1, reply.arg2, reply.arg3);
         }
         const code = future.status;
-        if (code == WASMOS_ERR_FS_BUSY && busyTries < FS_BUSY_RETRY_LIMIT) {
-            busyTries++;
+        if (code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflightTries < FS_INFLIGHT_RETRY_LIMIT) {
+            inflightTries++;
             thread_yield();
             continue;
         }
@@ -1114,8 +1117,8 @@ export namespace ipc {
  * parks until the reply arrives.
  *
  * Failures collapse to null / false. When the filesystem refused the request,
- * fsLastError() names its packed WASMOS_ERR_FS_* code; WASMOS_ERR_FS_BUSY is
- * retried before it is reported.
+ * fsLastError() names its packed WASMOS_ERR_FS_* code;
+ * WASMOS_ERR_FS_CLIENT_INFLIGHT is retried before it is reported.
  */
 export namespace fs {
     // Owner-push staging: own a buffer holding the NUL-terminated path, grant the

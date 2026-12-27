@@ -63,7 +63,11 @@
 #define FC_BUTTONS_H 40
 #define FC_BUTTON_W 90
 #define FC_LIST_H (FC_H - FC_BAR_H - FC_FIELD_H - FC_BUTTONS_H - 4 * 8)
-#define FC_FS_BUSY_RETRIES 8
+/* Attempts of a request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT,
+ * the one retryable fs code: this process already has 16 plain-IPC requests
+ * in flight (docs/architecture/33-completion-ports.md, "Plain IPC").
+ * WASMOS_ERR_FS_BUSY is final. */
+#define FC_FS_INFLIGHT_RETRIES 8
 /* Requests one client may have waiting at a time. */
 #define FC_REQUESTS_PER_CLIENT 4
 
@@ -303,7 +307,7 @@ typedef enum {
 static fc_fs_step_t g_step = FS_IDLE;
 static int32_t g_fs_request_id = 0x40000000;
 static int32_t g_fs_inflight = 0;
-static int32_t g_fs_busy_tries = 0;
+static int32_t g_fs_inflight_tries = 0;
 static int32_t g_fs_buffer = -1;
 static int32_t g_list_grant = -1;
 static int32_t g_list_cap = 0;
@@ -426,7 +430,7 @@ static void fc_fs_advance(int32_t code, int32_t r0, int32_t r1);
 static void fc_fs_start(fc_fs_step_t step, const char* path) {
     g_step = step;
     str_copy(g_step_path, sizeof(g_step_path), path);
-    g_fs_busy_tries = 0;
+    g_fs_inflight_tries = 0;
     if (step == FS_NAV_LIST) {
         g_list_cursor = 0;
         g_stream_len = 0;
@@ -725,7 +729,8 @@ static void fc_on_fs(void* user, const wasmos_ipc_message_t* msg) {
     if (g_step == FS_NAV_LIST && msg->type == FS_IPC_RESP && msg->arg0 == 0 &&
         fc_list_take(msg->arg1, msg->arg3))
         return;
-    if (msg->arg0 == WASMOS_ERR_FS_BUSY && ++g_fs_busy_tries < FC_FS_BUSY_RETRIES) {
+    if (msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
+        ++g_fs_inflight_tries < FC_FS_INFLIGHT_RETRIES) {
         fc_fs_release();
         if (fc_fs_issue() == 0)
             return;

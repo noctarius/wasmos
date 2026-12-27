@@ -5,10 +5,13 @@
 //
 // Regression: #653 -- every reply other than FS_IPC_RESP surfaced as
 // ErrBadResponse, so a caller could not tell NOT_FOUND from NOT_DIR or a
-// protocol fault, and fs-manager's retryable WASMOS_ERR_FS_BUSY failed the call
-// at once. The C binding (libc_fs_exchange, src/libc/src/unistd.c) retries BUSY
-// and returns the packed code the error reply carries; a reply carrying another
-// request's id is a leftover and is skipped.
+// protocol fault, and fs-manager's retryable answer failed the call at once.
+// The C binding (libc_fs_exchange, src/libc/src/unistd.c) retries
+// WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code
+// (docs/architecture/33-completion-ports.md, "Plain IPC"), and returns every
+// other packed code the error reply carries, WASMOS_ERR_FS_BUSY included,
+// without a retry; a reply carrying another request's id is a leftover and is
+// skipped.
 //
 // Each case returns 0 or a marker; runTests returns the first non-zero.
 
@@ -16,10 +19,11 @@ package main
 
 // The fds the fake answers differently (run_go_test.mjs).
 const (
-	fdNotFound   = 1 // an error reply carrying WASMOS_ERR_FS_NOT_FOUND
-	fdBusyTwice  = 2 // BUSY twice, then a response
-	fdStaleFirst = 3 // a reply for another request id, then a response
-	fdBusyAlways = 4 // BUSY on every send
+	fdNotFound       = 1 // an error reply carrying WASMOS_ERR_FS_NOT_FOUND
+	fdInflightTwice  = 2 // CLIENT_INFLIGHT twice, then a response
+	fdStaleFirst     = 3 // a reply for another request id, then a response
+	fdInflightAlways = 4 // CLIENT_INFLIGHT on every send
+	fdBusyAlways     = 5 // BUSY on every send
 )
 
 func Main(args []string) int32 { return 0 }
@@ -45,7 +49,7 @@ func runTests() int32 {
 		return 2
 	}
 
-	if err := closeFd(fdBusyTwice); err != ErrOK {
+	if err := closeFd(fdInflightTwice); err != ErrOK {
 		return 3
 	}
 	if fsSends() != 3 {
@@ -62,15 +66,26 @@ func runTests() int32 {
 		return 7
 	}
 
-	if err := closeFd(fdBusyAlways); int32(err) != WASMOS_ERR_FS_BUSY {
+	if err := closeFd(fdInflightAlways); int32(err) != WASMOS_ERR_FS_CLIENT_INFLIGHT {
 		return 8
 	}
-	// 256 tries, as C's WASMOS_SYS_FS_BUSY_RETRY_LIMIT.
+	// 256 tries, as C's WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT.
 	if fsSends() != 256 {
 		return 9
 	}
 	if fsYields() != 255 {
 		return 10
+	}
+
+	// BUSY is final: one send, no yield, and the call fails with it.
+	if err := closeFd(fdBusyAlways); int32(err) != WASMOS_ERR_FS_BUSY {
+		return 11
+	}
+	if fsSends() != 1 {
+		return 12
+	}
+	if fsYields() != 0 {
+		return 13
 	}
 	return 0
 }

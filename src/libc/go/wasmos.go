@@ -22,10 +22,10 @@ const (
 	fsIPCError     int32 = 0x4FF
 )
 
-// fsBusyRetryLimit is how many WASMOS_ERR_FS_BUSY answers one FS request takes
-// before it reports BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT,
-// src/libsys/wasm/include/wasmos/libsys.h).
-const fsBusyRetryLimit = 256
+// fsInflightRetryLimit is how many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS
+// request takes before it reports CLIENT_INFLIGHT, as the C binding does
+// (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, src/libsys/wasm/include/wasmos/libsys.h).
+const fsInflightRetryLimit = 256
 
 const (
 	// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
@@ -719,8 +719,10 @@ func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (i
 }
 
 // fsExchange sends one request to fs-manager and returns its FS_IPC_RESP
-// whole. An FS_IPC_ERROR returns the packed code it carries; BUSY is retried
-// up to fsBusyRetryLimit times; any other reply is ErrBadResponse.
+// whole. An FS_IPC_ERROR returns the packed code it carries;
+// WASMOS_ERR_FS_CLIENT_INFLIGHT is retried up to fsInflightRetryLimit times
+// (docs/architecture/33-completion-ports.md, "Plain IPC") and every other code,
+// WASMOS_ERR_FS_BUSY included, is final; any other reply is ErrBadResponse.
 //
 // TODO(#139): a synchronous exchange: the call blocks in a receive on the
 // reply endpoint until fs-manager answers, so a caller with an event loop of
@@ -738,7 +740,7 @@ func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (
 		return IPCReply{}, err
 	}
 
-	for busyTries := 1; ; busyTries++ {
+	for inflightTries := 1; ; inflightTries++ {
 		requestID := nextFSRequestID()
 		if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
 			return IPCReply{}, ErrHostCallFailed
@@ -762,9 +764,10 @@ func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (
 		if reply.Type != fsIPCError || code >= 0 {
 			return IPCReply{}, ErrBadResponse
 		}
-		// BUSY says nothing about the request: fs-manager had no record free.
-		// The backend is given a turn to retire one, and the request goes again.
-		if code == WASMOS_ERR_FS_BUSY && busyTries < fsBusyRetryLimit {
+		// CLIENT_INFLIGHT says nothing about the request: this context already
+		// has 16 plain-IPC requests in flight at fs-manager. The process yields
+		// so one of them can be answered, and the request goes again.
+		if code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflightTries < fsInflightRetryLimit {
 			_ = threadYield()
 			continue
 		}

@@ -141,32 +141,36 @@ function fakeMailbox() {
 /* A fake fs-manager on FS_ENDPOINT for the FS request path
  * (test_fs_request.go). A request is answered on the sender's endpoint
  * according to its arg0 -- for CLOSE, the fd: 1 an FS_IPC_ERROR carrying
- * WASMOS_ERR_FS_NOT_FOUND, 2 BUSY twice and then a response, 3 a reply for
- * another request id and then a response, 4 BUSY every time. Every other value
- * is answered with a response. fs_sends and fs_yields (module wasmos_test)
- * report the requests sent and the yields taken since they were last read. */
+ * WASMOS_ERR_FS_NOT_FOUND, 2 CLIENT_INFLIGHT twice and then a response, 3 a
+ * reply for another request id and then a response, 4 CLIENT_INFLIGHT every
+ * time, 5 BUSY every time. Every other value is answered with a response.
+ * fs_sends and fs_yields (module wasmos_test) report the requests sent and the
+ * yields taken since they were last read. */
 const FS_ENDPOINT = 11;
 const FS_IPC_RESP = 0x480;
 const FS_IPC_ERROR = 0x4ff;
 const WASMOS_ERR_FS_NOT_FOUND = -0x00040005;
 const WASMOS_ERR_FS_BUSY = -0x0004000b;
+const WASMOS_ERR_FS_CLIENT_INFLIGHT = -0x00040033;
 const WASMOS_ERR_FS_IO = -0x0004000d;
 function fakeFs(push) {
   let sends = 0;
-  let busy = 0;
+  let inflight = 0;
   let yields = 0;
   return {
     send: (src, requestId, arg0) => {
       sends++;
       if (arg0 === 1) {
         push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_NOT_FOUND);
-      } else if (arg0 === 2 && busy < 2) {
-        busy++;
-        push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_BUSY);
+      } else if (arg0 === 2 && inflight < 2) {
+        inflight++;
+        push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_CLIENT_INFLIGHT);
       } else if (arg0 === 3) {
         push(src, FS_IPC_ERROR, requestId + 1000, FS_ENDPOINT, WASMOS_ERR_FS_IO);
         push(src, FS_IPC_RESP, requestId, FS_ENDPOINT, 0);
       } else if (arg0 === 4) {
+        push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_CLIENT_INFLIGHT);
+      } else if (arg0 === 5) {
         push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_BUSY);
       } else {
         push(src, FS_IPC_RESP, requestId, FS_ENDPOINT, 0);
@@ -179,7 +183,7 @@ function fakeFs(push) {
     sends: () => {
       const n = sends;
       sends = 0;
-      busy = 0;
+      inflight = 0;
       return n;
     },
     yields: () => {

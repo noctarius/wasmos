@@ -126,9 +126,10 @@ extern "wasmos" fn mutex_unlock(ptr: i32) callconv(.c) i32;
 /// each domain's codes as a Zig error set.
 pub const status = @import("wasmos_status.zig");
 
-/// How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
-/// BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT, libsys.h).
-const FS_BUSY_RETRY_LIMIT: u32 = 256;
+/// How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before
+/// it reports CLIENT_INFLIGHT, as the C binding does
+/// (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, libsys.h).
+const FS_INFLIGHT_RETRY_LIMIT: u32 = 256;
 
 /// Failure modes of this module. A request the filesystem refuses fails with
 /// the `status.DomainError` its packed code names -- `FsNotFound`, `FsNotDir`,
@@ -393,7 +394,7 @@ fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!st
     }
 
     const reply_endpoint = try ensureFsReplyEndpoint();
-    var busy_tries: u32 = 0;
+    var inflight_tries: u32 = 0;
     while (true) {
         const request_id = nextFsRequestId();
         if (ipc_send(endpoint, reply_endpoint, msg_type, request_id, arg0, arg1, arg2, arg3) != 0) {
@@ -413,10 +414,13 @@ fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!st
         if (answer.type != FS_IPC_ERROR) {
             return Error.BadResponse;
         }
-        // BUSY says nothing about the request: fs-manager had no record free.
-        // The backend is given a turn to retire one, and the request goes again.
-        busy_tries += 1;
-        if (code == status.WASMOS_ERR_FS_BUSY and busy_tries < FS_BUSY_RETRY_LIMIT) {
+        // CLIENT_INFLIGHT says nothing about the request: this context already
+        // has 16 plain-IPC requests in flight at fs-manager
+        // (docs/architecture/33-completion-ports.md, "Plain IPC"). The process
+        // yields so one of them can be answered, and the request goes again.
+        // It is the one retryable fs code; WASMOS_ERR_FS_BUSY is final.
+        inflight_tries += 1;
+        if (code == status.WASMOS_ERR_FS_CLIENT_INFLIGHT and inflight_tries < FS_INFLIGHT_RETRY_LIMIT) {
             _ = thread_yield();
             continue;
         }

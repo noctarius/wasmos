@@ -818,13 +818,14 @@ config WASMOS_TEST_FAULTS
       build that is not a test's.
 
 config WASMOS_KEYRING_CA_READ_FAULTS
-    bool "Keyring: answer its first two TLS CA bundle reads as busy"
+    bool "Keyring: answer its first two TLS CA bundle reads as in-flight capped"
     depends on WASMOS_TEST_FAULTS
     default n
     help
       The keyring replaces the answer to its first two reads of the TLS CA
-      bundle with fs.BUSY, so the retry of a bundle read that fails for want
-      of a resource runs at every boot (tests/test_keyring_ca_roots.py,
+      bundle with fs.CLIENT_INFLIGHT, so the retry of a bundle read that
+      fails for want of a resource runs at every boot
+      (tests/test_keyring_ca_roots.py,
       configs/fragments/keyring-ca-faults.config).
 
 config WASMOS_SCHED_SMP_STRESS

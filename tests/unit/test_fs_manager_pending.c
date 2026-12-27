@@ -1,8 +1,12 @@
 /* test_fs_manager_pending.c — the FS manager's table of requests in flight to
- * backends (fs_manager_pending.h): the ids a record is matched by, what ends a
- * record's claim on a client, and finding every record a backend holds.
+ * backends (fs_manager_pending.h): a table with no fixed size, the process
+ * manager's reserved records, the caps on every other plain-IPC sender, what
+ * ends a record's claim on a client, and finding the records a backend holds
+ * between steps.
  *
  * src/services/fs_manager/fs_manager_pending.c is the only source linked in.
+ * fsmgr_pending_mem_alloc is supplied here over malloc and can be told to fail,
+ * which is how a case exhausts the heap.
  *
  * The cases report through assert(), not through a failure counter: the first
  * failure aborts the process, and main() prints "ok" only if every case ran to
@@ -12,200 +16,287 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test_shuffle.h"
 
 #include "fs_manager_pending.h"
+#include "wasmos_driver_abi.h"
 
-static void test_a_new_record_is_in_flight_under_a_positive_id(void) {
+/* Allocations left before the heap reports exhaustion; negative: unlimited. */
+static int32_t g_heap_left = -1;
+static uint32_t g_heap_live;
+
+void* fsmgr_pending_mem_alloc(uint32_t size) {
+    if (g_heap_left == 0) {
+        return 0;
+    }
+    if (g_heap_left > 0) {
+        g_heap_left--;
+    }
+    g_heap_live++;
+    return malloc(size);
+}
+
+void fsmgr_pending_mem_free(void* p) {
+    g_heap_live--;
+    free(p);
+}
+
+static void table_setup(fsmgr_pending_table_t* table) {
+    g_heap_left = -1;
+    g_heap_live = 0;
+    assert(fsmgr_pending_init(table) == FSMGR_PENDING_PM_RESERVE);
+}
+
+/* Free every record in flight and the reserve, so a case leaks nothing. */
+static void table_teardown(fsmgr_pending_table_t* table) {
+    while (table->live) {
+        fsmgr_pending_free(table, table->live);
+    }
+    while (table->reserve) {
+        fsmgr_pending_t* next = table->reserve->next;
+        fsmgr_pending_mem_free(table->reserve);
+        table->reserve = next;
+    }
+    assert(g_heap_live == 0u);
+    g_heap_left = -1;
+}
+
+static void test_a_new_record_is_in_flight_with_nothing_attached(void) {
     fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
+    table_setup(&table);
+    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
     assert(entry);
-    assert(entry->id > 0);
+    assert(entry->in_use);
     assert(entry->backend == 40);
     assert(entry->step == FSMGR_STEP_FORWARD);
-    /* Nothing lent, owned or answered until the caller says so. */
+    /* Nothing lent, owned, submitted or answered until the caller says so. */
     assert(entry->client == -1);
     assert(entry->context == -1);
-    assert(entry->borrow == -1);
-    assert(entry->buffer == -1);
     assert(entry->client_grant == -1);
-    assert(entry->data_borrow == -1);
-    /* No path request until the caller makes one, and no link followed. */
+    assert(entry->client_buffer == -1);
+    assert(entry->publish_ep == -1);
+    assert(entry->sub == 0);
+    assert(!entry->aborting);
     assert(entry->req_type == 0);
     assert(entry->hops == 0);
-    assert(fsmgr_pending_find(&table, entry->id) == entry);
     assert(fsmgr_pending_count(&table) == 1u);
+    table_teardown(&table);
 }
 
-/* Two clients may send the same request id to the same backend, so a reply is
- * matched by fs-manager's own id, and each record must hold a different one. */
-static void test_two_clients_with_one_request_id_are_told_apart(void) {
+/* The table has no fixed size (doc 33, "Plain IPC"): the 65th record in flight
+ * is taken like the first, and a freed one goes back to the heap. */
+static void test_the_table_grows_past_64(void) {
     fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    fsmgr_pending_t* a = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    fsmgr_pending_t* b = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    assert(a && b);
-    a->client = 100;
-    a->client_request_id = 7;
-    b->client = 200;
-    b->client_request_id = 7;
-    assert(a->id != b->id);
-    assert(fsmgr_pending_find(&table, a->id)->client == 100);
-    assert(fsmgr_pending_find(&table, b->id)->client == 200);
-}
-
-/* A late reply to a step of a chain must not complete the step after it. */
-static void test_a_renewed_record_no_longer_answers_to_its_old_id(void) {
-    fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_READ_PATH_OPEN, 40);
-    int32_t old_id = entry->id;
-    int32_t new_id = fsmgr_pending_renew(&table, entry);
-    assert(new_id > 0);
-    assert(new_id != old_id);
-    assert(fsmgr_pending_find(&table, old_id) == 0);
-    assert(fsmgr_pending_find(&table, new_id) == entry);
-}
-
-/* Ids wrap to 1, never to zero or a negative, and never onto a record still in
- * flight -- a long-held request outlives any number of others. */
-static void test_ids_wrap_past_the_records_still_in_flight(void) {
-    fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    table.next_id = 1;
-    fsmgr_pending_t* held = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    assert(held->id == 1);
-    table.next_id = INT32_MAX;
-    fsmgr_pending_t* last = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    assert(last->id == INT32_MAX);
-    fsmgr_pending_t* wrapped = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    assert(wrapped->id == 2);
-}
-
-static void test_a_full_table_refuses_and_a_freed_slot_is_reused(void) {
-    fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    fsmgr_pending_t* first = 0;
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
+    table_setup(&table);
+    for (uint32_t i = 0; i < 200u; ++i) {
+        fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
         assert(entry);
-        if (!first) {
-            first = entry;
-        }
+        entry->context = (int32_t)(1000u + i); /* 200 contexts: no cap reached */
     }
-    assert(fsmgr_pending_count(&table) == FSMGR_PENDING_CAP);
-    assert(fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40) == 0);
-    int32_t freed_id = first->id;
-    fsmgr_pending_free(first);
-    assert(fsmgr_pending_find(&table, freed_id) == 0);
-    fsmgr_pending_t* again = fsmgr_pending_alloc(&table, FSMGR_STEP_MKDIR, 41);
-    assert(again == first);
-    assert(again->step == FSMGR_STEP_MKDIR);
-    assert(again->backend == 41);
+    assert(fsmgr_pending_count(&table) == 200u);
+    /* Not one of the process manager's reserved records was taken. */
+    assert(table.reserve_free == FSMGR_PENDING_PM_RESERVE);
+    table_teardown(&table);
 }
 
-/* A record reused after a client's request carries none of it over: a stale
- * client, fd or grant would be answered or released on the next request's
+/* A plain-IPC sender other than the process manager has at most
+ * FSMGR_IPC_CLIENT_INFLIGHT requests in flight: the 17th is answered
+ * WASMOS_ERR_FS_CLIENT_INFLIGHT (retryable), another context is not affected,
+ * and one ending makes room. */
+static void test_the_17th_request_of_one_context_is_capped(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    fsmgr_pending_t* first = 0;
+    for (uint32_t i = 0; i < FSMGR_IPC_CLIENT_INFLIGHT; ++i) {
+        assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == 0);
+        fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
+        entry->context = 7;
+        entry->count = FSMGR_COUNT_IPC;
+        first = first ? first : entry;
+    }
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == WASMOS_ERR_FS_CLIENT_INFLIGHT);
+    assert(fsmgr_pending_admit(&table, 8, FSMGR_COUNT_IPC) == 0);
+    fsmgr_pending_free(&table, first);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == 0);
+    table_teardown(&table);
+}
+
+/* The process manager is never capped: its requests count as nothing, however
+ * many of them are in flight. */
+static void test_the_process_managers_requests_are_never_capped(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    for (uint32_t i = 0; i < 3u * FSMGR_IPC_CLIENT_INFLIGHT; ++i) {
+        assert(fsmgr_pending_admit(&table, 1, FSMGR_COUNT_NONE) == 0);
+        fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 1);
+        assert(entry);
+        entry->context = 1;
+        entry->count = FSMGR_COUNT_NONE;
+    }
+    assert(fsmgr_pending_admit(&table, 1, FSMGR_COUNT_NONE) == 0);
+    table_teardown(&table);
+}
+
+/* A context's stream READs count against FSMGR_CLIENT_STREAM_READS, and the
+ * 17th is WASMOS_ERR_FS_STREAM_LIMIT (final); 16 of them waiting do not count
+ * against the plain-IPC cap, so the same context still reaches its files. */
+static void test_stream_reads_have_their_own_cap(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    for (uint32_t i = 0; i < FSMGR_CLIENT_STREAM_READS; ++i) {
+        assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_STREAM) == 0);
+        fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 50, 0);
+        entry->context = 7;
+        entry->count = FSMGR_COUNT_STREAM;
+    }
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_STREAM) == WASMOS_ERR_FS_STREAM_LIMIT);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == 0);
+    table_teardown(&table);
+}
+
+/* The process manager's records come from its reserve first, so an exhausted
+ * heap does not fail its module reads; past the reserve they come from the
+ * heap, and with both spent the allocation fails (the caller answers
+ * WASMOS_NOMEM). Any other record fails as soon as the heap is spent. A
+ * reserved record goes back to the reserve, not the heap. */
+static void test_the_process_manager_draws_on_its_reserve_first(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    g_heap_left = 0;
+    assert(fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0) == 0);
+    fsmgr_pending_t* held[FSMGR_PENDING_PM_RESERVE];
+    for (uint32_t i = 0; i < FSMGR_PENDING_PM_RESERVE; ++i) {
+        held[i] = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 1);
+        assert(held[i] && held[i]->from_reserve);
+    }
+    assert(table.reserve_free == 0u);
+    assert(fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 1) == 0);
+    g_heap_left = 1;
+    fsmgr_pending_t* from_heap = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 1);
+    assert(from_heap && !from_heap->from_reserve);
+    fsmgr_pending_free(&table, held[0]);
+    assert(table.reserve_free == 1u);
+    g_heap_left = 0;
+    assert(fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 1) == held[0]);
+    table_teardown(&table);
+}
+
+/* A record taken again carries none of the last request over: a stale client,
+ * fd, grant or submission would be answered or cancelled on the next request's
  * behalf. */
 static void test_a_reused_record_carries_nothing_over(void) {
     fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_CHDIR_STAT, 40);
+    table_setup(&table);
+    g_heap_left = 0; /* every record is a reserved one, reused in turn */
+    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_CHDIR_STAT, 40, 1);
     entry->client = 100;
     entry->context = 9;
-    entry->borrow = 5;
-    entry->buffer = 6;
     entry->client_fd = 3;
     entry->fd = 4;
     entry->result = 77;
     entry->client_grant = 7;
-    entry->data_borrow = 8;
+    entry->client_buffer = 6;
+    entry->aborting = 1;
+    entry->quiesce_sent = 1;
+    entry->sub = (struct fsmgr_sub*)entry;
     entry->req_type = FS_IPC_STAT_REQ;
     entry->hops = 39;
     strcpy(entry->path, "/wfs/docs");
     strcpy(entry->path2, "/wfs/other");
-    fsmgr_pending_free(entry);
-    fsmgr_pending_t* reused = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 41);
+    fsmgr_pending_free(&table, entry);
+    fsmgr_pending_t* reused = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 41, 1);
     assert(reused == entry);
     assert(reused->client == -1);
     assert(reused->context == -1);
-    assert(reused->borrow == -1);
-    assert(reused->buffer == -1);
     assert(reused->client_fd == -1);
     assert(reused->fd == -1);
     assert(reused->result == 0);
     assert(reused->client_grant == -1);
-    assert(reused->data_borrow == -1);
+    assert(reused->client_buffer == -1);
+    assert(!reused->aborting && !reused->quiesce_sent);
+    assert(reused->sub == 0);
     assert(reused->req_type == 0);
     assert(reused->hops == 0);
     assert(reused->path[0] == '\0');
     assert(reused->path2[0] == '\0');
+    table_teardown(&table);
 }
 
 /* A client that ended is answered by nobody, but its records stay in flight:
- * their replies still arrive, and what was lent for them is still lent. */
+ * their submissions still end, and what they name is still reborrowed. */
 static void test_an_ended_client_leaves_its_records_in_flight_unanswered(void) {
     fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    fsmgr_pending_t* gone = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    fsmgr_pending_t* also_gone = fsmgr_pending_alloc(&table, FSMGR_STEP_READ_PATH_READ, 41);
-    fsmgr_pending_t* other = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
+    table_setup(&table);
+    fsmgr_pending_t* gone = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
+    fsmgr_pending_t* also_gone = fsmgr_pending_alloc(&table, FSMGR_STEP_READ_PATH_READ, 41, 0);
+    fsmgr_pending_t* other = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
     gone->client = 100;
     gone->context = 9;
-    gone->borrow = 5;
+    gone->client_grant = 5;
     also_gone->client = 100;
     also_gone->context = 9;
     other->client = 200;
     other->context = 10;
     assert(fsmgr_pending_orphan_client(&table, 100) == 2u);
-    assert(fsmgr_pending_find(&table, gone->id) == gone);
+    assert(gone->in_use);
     assert(gone->client == -1);
     assert(gone->context == -1);
-    assert(gone->borrow == 5);
+    assert(gone->client_grant == 5);
     assert(also_gone->client == -1);
     assert(other->client == 200);
     assert(other->context == 10);
     /* No record answers nobody: the internal requests are not anyone's. */
     assert(fsmgr_pending_orphan_client(&table, -1) == 0u);
     assert(fsmgr_pending_count(&table) == 3u);
+    table_teardown(&table);
 }
 
-/* A backend that ended takes every request it held with it; each is found,
- * failed and freed in turn, and the other backends' are left alone. */
-static void test_every_record_a_backend_holds_is_found(void) {
+/* A backend that ended fails the records it holds between steps -- an unmount
+ * waiting to send its quiesce -- each found, failed and freed in turn. A
+ * record with a submission outstanding is not handed out: it ends in its
+ * callback, so a hangup and a class REMOVE that race end it once. */
+static void test_only_a_backends_records_between_steps_are_found(void) {
     fsmgr_pending_table_t table;
-    memset(&table, 0, sizeof(table));
-    (void)fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40);
-    fsmgr_pending_t* kept = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 41);
-    (void)fsmgr_pending_alloc(&table, FSMGR_STEP_READDIR, 40);
-    (void)fsmgr_pending_alloc(&table, FSMGR_STEP_UNMOUNT, 40);
+    table_setup(&table);
+    fsmgr_pending_t* submitted = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
+    submitted->sub = (struct fsmgr_sub*)submitted;
+    fsmgr_pending_t* kept = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 41, 0);
+    (void)fsmgr_pending_alloc(&table, FSMGR_STEP_UNMOUNT, 40, 0);
+    (void)fsmgr_pending_alloc(&table, FSMGR_STEP_UNMOUNT, 40, 0);
     uint32_t failed = 0;
     fsmgr_pending_t* entry;
-    while ((entry = fsmgr_pending_next_for_backend(&table, 40)) != 0) {
-        assert(entry->backend == 40);
-        fsmgr_pending_free(entry);
+    while ((entry = fsmgr_pending_next_idle_for_backend(&table, 40)) != 0) {
+        assert(entry->backend == 40 && entry->sub == 0);
+        fsmgr_pending_free(&table, entry);
         failed++;
     }
-    assert(failed == 3u);
+    assert(failed == 2u);
+    assert(fsmgr_pending_count(&table) == 2u);
+    assert(fsmgr_pending_next_idle_for_backend(&table, 41) == kept);
+    /* Freeing a record twice is a no-op, not a double free. */
+    submitted->sub = 0;
+    fsmgr_pending_free(&table, submitted);
+    fsmgr_pending_free(&table, submitted);
     assert(fsmgr_pending_count(&table) == 1u);
-    assert(fsmgr_pending_next_for_backend(&table, 41) == kept);
+    table_teardown(&table);
 }
 
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
     static const wasmos_test_void_case_t cases[] = {
-        WASMOS_TEST_CASE(test_a_new_record_is_in_flight_under_a_positive_id),
-        WASMOS_TEST_CASE(test_two_clients_with_one_request_id_are_told_apart),
-        WASMOS_TEST_CASE(test_a_renewed_record_no_longer_answers_to_its_old_id),
-        WASMOS_TEST_CASE(test_ids_wrap_past_the_records_still_in_flight),
-        WASMOS_TEST_CASE(test_a_full_table_refuses_and_a_freed_slot_is_reused),
+        WASMOS_TEST_CASE(test_a_new_record_is_in_flight_with_nothing_attached),
+        WASMOS_TEST_CASE(test_the_table_grows_past_64),
+        WASMOS_TEST_CASE(test_the_17th_request_of_one_context_is_capped),
+        WASMOS_TEST_CASE(test_the_process_managers_requests_are_never_capped),
+        WASMOS_TEST_CASE(test_stream_reads_have_their_own_cap),
+        WASMOS_TEST_CASE(test_the_process_manager_draws_on_its_reserve_first),
         WASMOS_TEST_CASE(test_a_reused_record_carries_nothing_over),
         WASMOS_TEST_CASE(test_an_ended_client_leaves_its_records_in_flight_unanswered),
-        WASMOS_TEST_CASE(test_every_record_a_backend_holds_is_found),
+        WASMOS_TEST_CASE(test_only_a_backends_records_between_steps_are_found),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_pending: ok\n");

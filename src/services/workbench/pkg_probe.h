@@ -42,9 +42,9 @@ int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t reply_endp
                                void* user);
 
 /* Drive the probes' timers; call it from the owner's loop on every pass. A
- * request refused FS_BUSY is sent again once its pause is over, and one that
- * has waited more than `stall_ticks` scheduler ticks is given up: its probe
- * ends with WASMOS_TIMEOUT. */
+ * request refused FS_CLIENT_INFLIGHT is sent again once its pause is over, and
+ * one that has waited more than `stall_ticks` scheduler ticks is given up: its
+ * probe ends with WASMOS_TIMEOUT. */
 void pkg_probe_tick(int32_t now_ticks, int32_t stall_ticks);
 
 #endif /* WORKBENCH_PKG_PROBE_H */

@@ -4,10 +4,12 @@
  *
  * Regression: #653 -- every reply other than FS_IPC_RESP collapsed to null /
  * false with its packed code dropped, so a caller could not tell NOT_FOUND
- * from NOT_DIR or a protocol fault, and fs-manager's retryable
- * WASMOS_ERR_FS_BUSY failed the call at once. The C binding (libc_fs_exchange,
- * src/libc/src/unistd.c) retries BUSY and returns the packed code the error
- * reply carries; a reply carrying another request's id is a leftover and is
+ * from NOT_DIR or a protocol fault, and fs-manager's retryable answer failed
+ * the call at once. The C binding (libc_fs_exchange, src/libc/src/unistd.c)
+ * retries WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code
+ * (docs/architecture/33-completion-ports.md, "Plain IPC"), and returns every
+ * other packed code the error reply carries, WASMOS_ERR_FS_BUSY included,
+ * without a retry; a reply carrying another request's id is a leftover and is
  * skipped. The AS calls keep their null / false results; fsLastError() names
  * the code of the last refusal.
  *
@@ -34,6 +36,7 @@ import {
     WASMOS_ERR_FS_BACKEND_IPC,
     WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_BUSY,
+    WASMOS_ERR_FS_CLIENT_INFLIGHT,
     WASMOS_ERR_FS_NOT_FOUND,
     WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED,
     WASMOS_ERR_XFER_BUFFER_NO_BACKING,
@@ -103,12 +106,13 @@ const FS_ENDPOINT = 11;
 
 /* The fake's answers (FS_MODE_* in run_as_test.mjs). */
 const FS_MODE_NOT_FOUND = 1;
-const FS_MODE_BUSY_TWICE = 2;
+const FS_MODE_INFLIGHT_TWICE = 2;
 const FS_MODE_STALE_FIRST = 3;
-const FS_MODE_BUSY_ALWAYS = 4;
+const FS_MODE_INFLIGHT_ALWAYS = 4;
 const FS_MODE_ENDS = 5;
 const FS_MODE_ON_WAIT = 6;
 const FS_MODE_ENDS_AT_SEND = 7;
+const FS_MODE_BUSY_ALWAYS = 8;
 
 function testAnErrorReplyNamesItsCode(): i32 {
     reset();
@@ -119,9 +123,9 @@ function testAnErrorReplyNamesItsCode(): i32 {
     return 0;
 }
 
-function testBusyIsRetriedUntilAnswered(): i32 {
+function testClientInflightIsRetriedUntilAnswered(): i32 {
     reset();
-    fsMode(FS_MODE_BUSY_TWICE);
+    fsMode(FS_MODE_INFLIGHT_TWICE);
     if (!new File(3).close()) return 201;
     if (fsSends() != 3) return 202;
     if (fsYields() < 2) return 203;
@@ -136,14 +140,25 @@ function testAReplyForAnotherRequestIsSkipped(): i32 {
     return 0;
 }
 
-function testBusyThatNeverClearsEndsAsBusy(): i32 {
+function testClientInflightThatNeverClearsEndsAsClientInflight(): i32 {
     reset();
-    fsMode(FS_MODE_BUSY_ALWAYS);
+    fsMode(FS_MODE_INFLIGHT_ALWAYS);
     if (new File(3).close()) return 401;
-    if (fsLastError() != WASMOS_ERR_FS_BUSY) return 402;
-    // 256 tries, as C's WASMOS_SYS_FS_BUSY_RETRY_LIMIT.
+    if (fsLastError() != WASMOS_ERR_FS_CLIENT_INFLIGHT) return 402;
+    // 256 tries, as C's WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT.
     if (fsSends() != 256) return 403;
     if (fsYields() != 255) return 404;
+    return 0;
+}
+
+/** BUSY is final: one send, no yield, and the call fails with it. */
+function testBusyIsFinal(): i32 {
+    reset();
+    fsMode(FS_MODE_BUSY_ALWAYS);
+    if (new File(3).close()) return 1401;
+    if (fsLastError() != WASMOS_ERR_FS_BUSY) return 1402;
+    if (fsSends() != 1) return 1403;
+    if (fsYields() != 0) return 1404;
     return 0;
 }
 
@@ -301,9 +316,10 @@ function testAServerThatEndsBeforeTheSendIsPeerGone(): i32 {
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
         testAnErrorReplyNamesItsCode,
-        testBusyIsRetriedUntilAnswered,
+        testClientInflightIsRetriedUntilAnswered,
         testAReplyForAnotherRequestIsSkipped,
-        testBusyThatNeverClearsEndsAsBusy,
+        testClientInflightThatNeverClearsEndsAsClientInflight,
+        testBusyIsFinal,
         testAFailedExchangeReplacesAnEarlierCode,
         testIpcReceiveTakesAWholeMessage,
         testSeekReturnsTheCodeItFailedWith,

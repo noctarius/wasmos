@@ -348,8 +348,8 @@ static void test_an_oversized_inline_object_is_refused(void) {
 /* A child task that cannot be started is a broken invariant of this driver,
  * not a busy one: every child record is zeroed (NEW) before its start, so the
  * start refuses only a runtime that is not there. The read fails
- * WASMOS_ERR_FS_INTERNAL, which nothing retries -- FS_BUSY would tell
- * fs-manager to try a request again that can never succeed
+ * WASMOS_ERR_FS_INTERNAL, which nothing retries -- FS_BUSY would report an
+ * object in use, which is not the cause
  * (docs/architecture/33-completion-ports.md, "Backends and `FS_BUSY`"). */
 static void test_a_child_task_that_cannot_start_is_an_internal_failure(void) {
     static uint8_t buf[64];

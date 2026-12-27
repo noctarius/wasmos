@@ -1,7 +1,7 @@
 /* test_pm_fs_orphans.c -- the process manager's table of fs-manager descriptors
- * it no longer wants (pm_fs_orphans.h): every descriptor handed to it is closed
- * eventually, whatever happened to the first CLOSE, and an abandoned OPEN that
- * succeeds late is closed too.
+ * it no longer wants (pm_fs_orphans.h): every descriptor handed to it has its
+ * CLOSE sent and answered eventually, however often the endpoint refused the
+ * send, and an abandoned OPEN that succeeds late is closed too.
  *
  * Regression: 2026-12-02-pm-path-read-fd-leak -- a path read closed its
  * descriptor fire-and-forget and forgot it, so a CLOSE the endpoint refused
@@ -9,8 +9,8 @@
  * timed out on its OPEN discarded the late answer carrying the new descriptor.
  * Each leak held one of the PM's descriptor slots in fs-manager for good, and
  * once they were spent every spawn by path failed. The timeouts and the full
- * queue cannot be produced on the host; these cases drive the table that now
- * owns the descriptors through the same answers.
+ * queue cannot be produced on the host; these cases drive the table that owns
+ * the descriptors through the same answers.
  *
  * The cases report through assert(); main() prints "ok" only if all ran.
  */
@@ -50,27 +50,27 @@ static void test_a_refused_close_is_offered_again(void) {
     list_destroy(&orphans);
 }
 
-/* FS_BUSY is transient: the CLOSE goes back to be sent again. */
-static void test_a_busy_close_is_sent_again(void) {
+/* FS_BUSY is final, and fs-manager never paces the process manager, so no
+ * answer to its CLOSE is retryable (docs/architecture/33-completion-ports.md,
+ * "Plain IPC"): a BUSY answer ends the orphan, and the CLOSE is sent once. */
+static void test_a_busy_close_ends_the_orphan(void) {
     list_t orphans;
     table_init(&orphans);
 
     assert(pm_fs_orphan_close(&orphans, FS_EP, 4) == 0);
     pm_fs_orphan_t* o = pm_fs_orphan_next_unsent(&orphans, FS_EP);
+    assert(o && o->fd == 4);
     pm_fs_orphan_sent(o, 200u);
     assert(pm_fs_orphan_reply(&orphans, 200u, FS_IPC_ERROR, WASMOS_ERR_FS_BUSY) == 1);
-    o = pm_fs_orphan_next_unsent(&orphans, FS_EP);
-    assert(o && o->fd == 4);
-    pm_fs_orphan_sent(o, 201u);
-    /* The answer to the first send no longer names anything. */
-    assert(pm_fs_orphan_reply(&orphans, 200u, FS_IPC_RESP, 0) == 0);
-    assert(pm_fs_orphan_reply(&orphans, 201u, FS_IPC_RESP, 0) == 1);
+    assert(pm_fs_orphan_next_unsent(&orphans, FS_EP) == 0);
     assert(pm_fs_orphans_live(&orphans) == 0u);
+    /* A second answer under the same id names nothing. */
+    assert(pm_fs_orphan_reply(&orphans, 200u, FS_IPC_RESP, 0) == 0);
     list_destroy(&orphans);
 }
 
-/* Any refusal other than FS_BUSY ends the orphan: fs-manager will not close
- * that descriptor, and asking again would never stop. */
+/* Any refusal ends the orphan: fs-manager will not close that descriptor, and
+ * asking again would never stop. */
 static void test_a_hard_refusal_ends_the_close(void) {
     list_t orphans;
     table_init(&orphans);
@@ -154,7 +154,7 @@ static void test_a_negative_fd_is_refused(void) {
 
 int main(void) {
     test_a_refused_close_is_offered_again();
-    test_a_busy_close_is_sent_again();
+    test_a_busy_close_ends_the_orphan();
     test_a_hard_refusal_ends_the_close();
     test_a_late_successful_open_is_closed();
     test_a_late_failed_open_ends_the_orphan();

@@ -229,10 +229,14 @@ typedef struct {
     uint8_t active;
 } wasmos_sys_wasm_ipc_future_t;
 
-/* How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
- * BUSY. The FS bindings of every language share it (libc's file calls through
- * this record; the AS, Go, Zig and Rust fsRequest twins by value). */
-#define WASMOS_SYS_FS_BUSY_RETRY_LIMIT 256
+/* How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before
+ * it reports CLIENT_INFLIGHT: fs-manager caps a plain-IPC sender other than
+ * the process manager at 16 requests in flight, and that code is the one
+ * retryable fs code (docs/architecture/33-completion-ports.md, "Plain IPC").
+ * WASMOS_ERR_FS_BUSY is final and never retried. The FS bindings of every
+ * language share the bound (libc's file calls through this record; the AS, Go,
+ * Zig and Rust fsRequest twins by value). */
+#define WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT 256
 /* How many sends of one request libc's file calls make while fs-manager's
  * queue is full (WASMOS_FULL) before the call fails: WASMOS_IPC_SEND_RETRY_LIMIT,
  * the bound of wasmos_ipc_send_retry (src/libc/include/wasmos/ipc.h). The FS
@@ -247,10 +251,13 @@ typedef struct {
  * for protocols with their own response shape; this record resolves only on an
  * FS_IPC_RESP and rejects with the packed code an FS_IPC_ERROR reply carries.
  * libc's file calls are this record waited on by libc's own loop
- * (src/libc/src/unistd.c). A WASMOS_ERR_FS_BUSY answer is not a verdict on the
- * request: the record sends the same message again, up to
- * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message.
- * Each send -- the first and a BUSY resend -- is made once, and its failure
+ * (src/libc/src/unistd.c). A WASMOS_ERR_FS_CLIENT_INFLIGHT answer is not a
+ * verdict on the request: fs-manager refused it because this context already
+ * has 16 plain-IPC requests in flight (docs/architecture/33-completion-ports.md,
+ * "Plain IPC"), so the record sends the same message again, up to
+ * WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT tries, which is why it keeps the message.
+ * Every other FS_IPC_ERROR code, WASMOS_ERR_FS_BUSY included, is final.
+ * Each send -- the first and a CLIENT_INFLIGHT resend -- is made once, and its failure
  * rejects the request: WASMOS_FULL for a full fs-manager queue (no retry here:
  * a caller that wants one sends the request again on a later turn of its
  * loop), WASMOS_PEER_GONE when fs-manager's endpoint no longer exists, and
@@ -261,7 +268,7 @@ typedef struct {
     int32_t reply_endpoint;
     int32_t msg_type;
     int32_t args[4];
-    int32_t busy_tries;
+    int32_t inflight_tries;
 } wasmos_sys_wasm_fs_request_t;
 
 /* A typed asynchronous filesystem operation.  It owns the transfer buffer
@@ -857,14 +864,14 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation);
 
 /* ipc_future_init() with the FS reply predicate installed: an FS_IPC_RESP
  * resolves; an FS_IPC_ERROR rejects with the packed code its arg0 carries,
- * after retrying WASMOS_ERR_FS_BUSY; anything else, an error reply carrying no
+ * after retrying WASMOS_ERR_FS_CLIENT_INFLIGHT; anything else, an error reply carrying no
  * code included, rejects with WASMOS_ERR_FS_BACKEND_IPC. */
 void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request);
-/* ipc_future_send() for an FS request, recording the message for a BUSY
- * retry. Returns NULL when fs_endpoint or reply_endpoint is negative; a send
+/* ipc_future_send() for an FS request, recording the message for a
+ * CLIENT_INFLIGHT retry. Returns NULL when fs_endpoint or reply_endpoint is negative; a send
  * that fails rejects the future with WASMOS_ERR_FS_BACKEND_IPC.
- * *out_request_id names the first send only: a BUSY retry goes out under a new
- * id, so a caller cancels through the record (wasmos_sys_wasm_ipc_future_cancel
+ * *out_request_id names the first send only: a CLIENT_INFLIGHT retry goes out
+ * under a new id, so a caller cancels through the record (wasmos_sys_wasm_ipc_future_cancel
  * on request->ipc), which follows the live one. */
 wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  wasmos_sys_wasm_fs_request_t* request,

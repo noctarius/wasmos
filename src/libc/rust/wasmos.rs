@@ -135,13 +135,17 @@ pub enum Error {
     Fs(i32),
 }
 
-/// `WASMOS_ERR_FS_BUSY` (abi/errors.yaml): fs-manager had no record free for
-/// the request. It says nothing about the request itself, which goes again.
-const WASMOS_ERR_FS_BUSY: i32 = -0x0004_000B;
+/// `WASMOS_ERR_FS_CLIENT_INFLIGHT` (abi/errors.yaml): fs-manager refused the
+/// request because this context already has 16 plain-IPC requests in flight
+/// (docs/architecture/33-completion-ports.md, "Plain IPC"). It says nothing
+/// about the request itself, which goes again; it is the one retryable fs
+/// code, and `WASMOS_ERR_FS_BUSY` is final.
+const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x0004_0033;
 
-/// How many `WASMOS_ERR_FS_BUSY` answers one FS request takes before it reports
-/// BUSY, as the C binding does (`WASMOS_SYS_FS_BUSY_RETRY_LIMIT`, libsys.h).
-const FS_BUSY_RETRY_LIMIT: u32 = 256;
+/// How many `WASMOS_ERR_FS_CLIENT_INFLIGHT` answers one FS request takes before
+/// it reports CLIENT_INFLIGHT, as the C binding does
+/// (`WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT`, libsys.h).
+const FS_INFLIGHT_RETRY_LIMIT: u32 = 256;
 
 static mut G_FS_REPLY_ENDPOINT: i32 = -1;
 static mut G_FS_REQUEST_ID: i32 = 1;
@@ -483,7 +487,7 @@ fn fs_request_words(
     }
 
     let reply_endpoint = ensure_fs_reply_endpoint()?;
-    let mut busy_tries: u32 = 0;
+    let mut inflight_tries: u32 = 0;
     loop {
         let request_id = next_fs_request_id();
         if unsafe {
@@ -517,10 +521,11 @@ fn fs_request_words(
         if answer.r#type != FS_IPC_ERROR || code >= 0 {
             return Err(Error::BadResponse);
         }
-        // The backend is given a turn to retire a record, and the request goes
+        // Past fs-manager's cap on this context's requests in flight, the
+        // process yields so one of them can be answered, and the request goes
         // again.
-        busy_tries += 1;
-        if code == WASMOS_ERR_FS_BUSY && busy_tries < FS_BUSY_RETRY_LIMIT {
+        inflight_tries += 1;
+        if code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflight_tries < FS_INFLIGHT_RETRY_LIMIT {
             unsafe {
                 let _ = thread_yield();
             }

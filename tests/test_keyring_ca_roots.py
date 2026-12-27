@@ -33,7 +33,8 @@ bundle the test writes:
 - KeyringAbsentCaBundleTest: no bundle at all, answered the same way.
 - KeyringCaReadRetryTest, in a tree configured with
   configs/fragments/keyring-ca-faults.config: the keyring's first two bundle
-  reads are answered fs.BUSY, and the third, after a pause, holds the roots.
+  reads are answered fs.CLIENT_INFLIGHT, and the third, after a pause, holds
+  the roots.
 """
 
 import base64
@@ -416,7 +417,7 @@ _RETRY_REQUIRED = os.environ.get("WASMOS_REQUIRE_KEYRING_CA_FAULTS", "") == "1"
     "the tree is not configured with configs/fragments/keyring-ca-faults.config",
 )
 class KeyringCaReadRetryTest(_BundleSession, unittest.TestCase):
-    """The keyring's first two bundle reads are answered fs.BUSY
+    """The keyring's first two bundle reads are answered fs.CLIENT_INFLIGHT
     (WASMOS_KEYRING_CA_READ_FAULTS)."""
 
     @classmethod
@@ -434,19 +435,19 @@ class KeyringCaReadRetryTest(_BundleSession, unittest.TestCase):
         cert, _ = _make_ca(d, "wasmos-test-root-retry")
         return cert
 
-    def test_a_busy_bundle_read_is_made_again(self) -> None:
+    def test_an_inflight_capped_bundle_read_is_made_again(self) -> None:
         """Regression: #1061 -- one bundle read that failed for want of a
         resource left the keyring without roots until its next start."""
         log = self.boot_log()
         again = re.compile(
-            rb"\[keyring\] cannot read the bundle \(fs\.BUSY\), read again"
+            rb"\[keyring\] cannot read the bundle \(fs\.CLIENT_INFLIGHT\), read again"
         )
         # The console and the kernel log each carry the keyring's lines once.
         seen = max(
             len(again.findall(self.session.buf)),
             len(again.findall(self.session.syslog_tail(1 << 20).encode())),
         )
-        self.assertEqual(seen, 2, "both busy answers are retried")
+        self.assertEqual(seen, 2, "both CLIENT_INFLIGHT answers are retried")
         published = PUBLISHED.search(log)
         self.assertIsNotNone(published, f"no roots after the retries\n{log[-3000:]!r}")
         self.assertEqual(int(published.group(1)), 1)

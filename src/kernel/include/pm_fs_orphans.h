@@ -18,10 +18,11 @@
  *   OPEN_PENDING   an OPEN was abandoned; its answer, if it carries an fd,
  *                  becomes a CLOSE_UNSENT orphan, and any other answer ends it.
  *   CLOSE_UNSENT   the CLOSE has not been accepted by the endpoint yet (the
- *                  queue was full, or fs-manager answered FS_BUSY); the caller
- *                  sends it on its next pass.
- *   CLOSE_PENDING  the CLOSE is in flight; FS_BUSY sends it back to
- *                  CLOSE_UNSENT, any other answer ends it.
+ *                  queue was full); the caller sends it on its next pass.
+ *   CLOSE_PENDING  the CLOSE is in flight; any answer ends it. fs-manager
+ *                  never paces the process manager, so no answer to it is
+ *                  retryable (docs/architecture/33-completion-ports.md,
+ *                  "Plain IPC"), and FS_BUSY is final.
  *
  * Every orphan records the fs-manager endpoint it was opened against. A
  * descriptor lives in that fs-manager instance, so once the PM's filesystem

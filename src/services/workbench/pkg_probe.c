@@ -12,10 +12,13 @@
  * assets probe reads (the scan's limits, app_scan.c). */
 #define PROBE_MAX_ASSET_OFFSET WASMOS_APP_MAX_ASSET_BYTES
 #define PROBE_CHUNK 4096
-/* A request refused FS_BUSY -- the scan shares this process's fs connection --
- * is sent again after a pause, a bounded number of times, as the scan does. */
-#define PROBE_BUSY_RETRIES 8
-#define PROBE_BUSY_PAUSE_TICKS 10
+/* A request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT -- the scan
+ * shares this process's cap of 16 plain-IPC requests in flight,
+ * docs/architecture/33-completion-ports.md, "Plain IPC" -- is sent again after
+ * a pause, a bounded number of times, as the scan does. WASMOS_ERR_FS_BUSY is
+ * final. */
+#define PROBE_INFLIGHT_RETRIES 8
+#define PROBE_INFLIGHT_PAUSE_TICKS 10
 
 typedef enum { PROBE_OPEN, PROBE_READ, PROBE_CLOSE } probe_step_t;
 
@@ -37,12 +40,12 @@ typedef struct probe {
     uint32_t want; /* bytes the READ in flight asked for */
     int32_t status;
     uint32_t mask;
-    /* The request in flight, to send again after FS_BUSY or give up on. */
+    /* The request in flight, to send again after FS_CLIENT_INFLIGHT or give up on. */
     int32_t request_id; /* 0 for none */
     int32_t type, a0, a1, a2, a3;
     int32_t sent_at;
     int32_t retry_at; /* tick to send it again at, 0 when not waiting */
-    int32_t busy_retries;
+    int32_t inflight_retries;
 } probe_t;
 
 static probe_t* g_probes;
@@ -76,7 +79,7 @@ static int32_t probe_send(probe_t* p, probe_step_t step, int32_t type, int32_t a
     p->a1 = a1;
     p->a2 = a2;
     p->a3 = a3;
-    p->busy_retries = 0;
+    p->inflight_retries = 0;
     return probe_resend(p);
 }
 
@@ -182,10 +185,10 @@ static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg) {
     probe_t* p = (probe_t*)user;
     const int ok = msg->type == FS_IPC_RESP && msg->arg0 >= 0;
     p->request_id = 0;
-    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_BUSY &&
-        ++p->busy_retries <= PROBE_BUSY_RETRIES) {
+    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
+        ++p->inflight_retries <= PROBE_INFLIGHT_RETRIES) {
         /* Sent again by pkg_probe_tick once the pause is over. */
-        p->retry_at = wasmos_sched_ticks() + PROBE_BUSY_PAUSE_TICKS;
+        p->retry_at = wasmos_sched_ticks() + PROBE_INFLIGHT_PAUSE_TICKS;
         if (p->retry_at == 0)
             p->retry_at = 1;
         return;

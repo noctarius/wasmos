@@ -30,7 +30,7 @@ WASM service (client)
        │  FS IPC (0x400–0x4FF)
        ▼
   fs_manager  ← VFS router; multiplexes by path prefix
-       │  FS IPC (forwarded)
+       │  completion channels (the same FS_IPC_* opcodes)
        ├──► fs_fat    ← FAT12/16/32, read-write
        ├──► fs_wfs    ← WFS, journalled, read-write
        ├──► fs_init   ← read-only in-memory initramfs
@@ -38,10 +38,13 @@ WASM service (client)
        └──► fs_sysfs  ← system introspection at /sys, rendered by its owners
 ```
 
-All inter-layer communication uses the same FS IPC opcode set. `fs_manager`
-acts as a transparent proxy: it receives a request from a client, determines
-which backend owns the path, forwards the request, and relays the reply. It
-never waits for that reply (see Deferred Replies below).
+Both layers use the same FS opcode set. A client reaches `fs_manager` by plain
+IPC; `fs_manager` reaches every backend only over completion channels
+([Completion Ports](33-completion-ports.md), "The backend link"), one request
+per SQ record and one completion per CQ slot. `fs_manager` acts as a
+transparent proxy: it receives a request from a client, determines which
+backend owns the path, submits the request, and relays the completion. It never
+waits for that completion (see Deferred Replies below).
 
 ---
 
@@ -241,10 +244,12 @@ covering filesystem holds there — the other half of shadowing.
 the table always comes from the service that owns it.
 
 Backends do NOT push a registration. `fs_manager` SUBSCRIBES to the `fs.backend`
-service class and enumerates it, then PULLS each provider's identity with
-`FSMGR_IPC_BACKEND_INFO_REQ` (see Backend Identity below), so the backend set is
-rebuilt from the registry on every (re)start and a backend that registers later
-arrives as a class event. `FS_IPC_READY (0x404)` survives only as a liveness
+service class and enumerates it, then opens each provider's channels and PULLS
+its identity with `FSMGR_IPC_BACKEND_INFO_REQ` on the control channel (see
+Backend Identity below), so the backend set is rebuilt from the registry on
+every (re)start and a backend that registers later arrives as a class event.
+Both requests to the process manager are answered on the main loop; neither is
+waited for. `FS_IPC_READY (0x404)` survives only as a liveness
 question a backend answers.
 
 #### Client State
@@ -254,7 +259,6 @@ question a backend answers.
 
 typedef struct {
     uint8_t    in_use;
-    uint8_t    releasing;            /* process ended; held until its files are closed */
     int32_t    context_id;           /* the key */
     fs_mount_t mount;                /* FS_MOUNT_ROOT (0) or FS_MOUNT_BACKEND (1) */
     int32_t    backend_endpoint;     /* -1 only when nothing is mounted at "/" */
@@ -310,13 +314,14 @@ way, because the process manager watches the child's context
 pinning it.
 
 The files an ended client left open are closed on their backends, because a
-backend's open-file table lives as long as the backend does. The slot is held,
-marked `releasing`, until `fs_manager` has sent each close from a dedicated
-release endpoint whose replies its main loop drains, with at most
-`FSMGR_RELEASE_CLOSES_MAX` in flight so a backend never replies into a full
-queue. That works because a backend keys an open file by the sender's CONTEXT,
-not by the endpoint the open arrived on: every endpoint of `fs_manager` may name
-a file `fs_manager` opened.
+backend's open-file table lives as long as the backend does. The slot is free
+at once; each file becomes an induced CLOSE on its backend's control channel,
+at most `FSMGR_RELEASE_CLOSES_MAX` (16) in flight per backend and the rest in
+that backend's growable queue, so a burst of ended clients never queues the
+process manager's requests behind more than 16 of them. A mount with a CLOSE
+still owed to it is busy. That works because a backend keys an open file by the
+CHANNEL CLIENT's context, `fs_manager`'s, not by the channel the open arrived
+on: every channel of `fs_manager` may name a file `fs_manager` opened.
 
 #### Open-File Listing (`lsof`)
 
@@ -333,8 +338,8 @@ client context or every one, and a cursor; fs-manager overwrites it with
 `fsmgr_open_file_t` records (context, fd, path) and answers at once with the
 cursor to continue from, 0 when done. A position names a (client slot, fd)
 pair and slots never move, so a listing in several answers repeats and skips
-nothing open throughout. Released clients, whose files are being closed for a
-process that has ended, are not listed. A caller may list its own files; any
+nothing open throughout. A released client's files, being closed for a process
+that has ended, belong to no slot and are not listed. A caller may list its own files; any
 other's need `fs.inspect`. The `lsof` utility maps contexts to processes with
 `proc_info_stats`.
 
@@ -348,50 +353,72 @@ as one does that holds a transfer while its disk driver restarts and the
 restart's own module read comes through `fs_manager`.
 
 So every request `fs_manager` sends a backend is a RECORD
-(`fs_manager_pending.h`), and the service returns to its loop:
+(`fs_manager_pending.h`) with one SUBMISSION outstanding on the backend's link
+(`fs_manager_link.h`), and the service returns to its loop:
 
-- The request goes out from the reply endpoint under `fs_manager`'s OWN request
-  id. Two clients may use one id at one backend, and their replies would be
-  indistinguishable; the client's id is kept in the record and is what the
-  client is answered with.
-- The main loop parks on the service, reply and release endpoints and the
-  sysfs owner endpoint together, serves the owner endpoint and drains the reply
-  endpoint each turn. The owner endpoint carries the renders of `/sys/mounts`
-  ([sysfs](40-sysfs.md), "Never Blocking"): a read of it is a request
-  `fs_manager` routes to sysfs and holds as a record, and sysfs asks
+- The backend link ([Completion Ports](33-completion-ports.md), "The backend
+  link"): per backend endpoint a control channel (the process manager's
+  requests and `fs_manager`'s own: BACKEND_INFO, mount points, the unmount
+  quiesce, induced CLOSEs), an ipc channel (every other plain-IPC client's), a
+  data channel (channel clients'), and for sysfs a pool of stream channels for
+  READs that may wait without end. The channels are opened once per backend
+  endpoint, at its first sighting, with no deadline; nothing on them is
+  refusable, so `fs_manager` has no release endpoint and no retry timer.
+- The main loop parks on the service endpoint, the reply endpoint (the process
+  manager's start-up answers and every backend's `WASMOS_IPC_HANGUP`), the
+  sysfs owner endpoint and the channel client's doorbell, and polls the
+  channel client every turn. The owner endpoint carries the renders of
+  `/sys/mounts` ([sysfs](40-sysfs.md), "Never Blocking"): a read of it is a
+  request `fs_manager` routes to sysfs and holds as a record, and sysfs asks
   `fs_manager` for the value, which this loop answers while the record waits.
-  An answer is matched to its record by id and completes it: the client is
-  answered, an OPEN's backend fd becomes a client fd, a CLOSE releases one.
-  Every request is answered with one message, so a record ends with its first
-  answer.
-- A request of several steps is one record that advances on each answer:
-  `READ_PATH` is an open, a read and a close, and the record carries the backend
-  fd and the outcome between them. Each step gets a fresh id, so a late answer
-  to one step is never read as the next.
-- What `fs_manager` lends or owns for a request belongs to its record and is
-  given back when the record ends, BEFORE the client is answered: the reborrow
-  of the client's grant is unborrowed, and the buffer `fs_manager` supplies a
-  path in (READDIR's directory, a chdir target, a mount point) is released. That
-  buffer is one per record, since several such requests are in flight at once.
-- A backend's `WASMOS_IPC_HANGUP` on the reply endpoint, or its class REMOVE,
-  fails every record it held with `WASMOS_ERR_FS_BACKEND_IPC`; an unmount's
-  quiesce is answered as done regardless, since the mount is gone either way.
-  A client's hangup leaves its records in flight, because their answers still
-  arrive and their grants are still lent, but answers nobody; a file opened for
-  an ended client is closed again.
-- The table holds 64 records. A client request that finds none free is refused
-  with `WASMOS_ERR_FS_BUSY`, which is retryable.
+- A record with a submission outstanding ends only in that submission's
+  callback, exactly once: with the backend's completion (the client is
+  answered, an OPEN's backend fd becomes a client fd, a CLOSE releases one), or
+  with `WASMOS_ERR_FS_BACKEND_IPC` when the channel closed or the backend
+  ended. An abort or a step deadline cancels the submission, and the record
+  ends in the CANCELLED callback; the backend's late completion is discarded by
+  the channel library and reaches no record.
+- A request of several steps is one record that submits its next step from its
+  callback: `READ_PATH` is an open, a read and a close, and the record carries
+  the backend fd and the outcome between them.
+- Paths travel in the SQ record (`wasmos_fs_path_req_t`, the mount-relative
+  tail after it), and a walk that meets a symbolic link completes with
+  `WASMOS_ERR_FS_SYMLINK_REDIRECT` and the target as its result, which
+  `fs_manager` receives in its result buffer. A client's buffer is named as
+  the request's target by `fs_manager`'s borrow of it (`upstream_borrow`): the
+  library reborrows it to the backend once for every request outstanding on
+  it, and undoes the reborrow before the last one's callback runs, so the
+  client is answered with no grant of `fs_manager`'s beneath its buffer. A
+  target overlapping a range one of the client's outstanding requests holds is
+  refused `WASMOS_ERR_FS_BUSY`, final.
+- A backend's end (its hangup on the reply endpoint) ends every submission on
+  its channels, and the backend leaves the namespace; a class REMOVE takes its
+  link down the same way. An unmount's quiesce is answered as done regardless,
+  since the mount is gone either way. A client's hangup leaves its records in
+  flight, because their submissions still end and their targets are still
+  reborrowed, but answers nobody; a file opened for an ended client is closed
+  again.
+- The table has no fixed size. The process manager is recognised by the owner
+  of the endpoint it sent from, never by what a request names; its requests
+  ride the control channel, are never capped, and draw on 64 records reserved
+  for it before the heap. Every other plain-IPC sender has at most
+  `FSMGR_IPC_CLIENT_INFLIGHT` (16) requests in flight; the 17th is refused
+  `WASMOS_ERR_FS_CLIENT_INFLIGHT`, which is retryable. Its READs on sysfs
+  descriptors count against `FSMGR_CLIENT_STREAM_READS` (16) instead, the 17th
+  refused `WASMOS_ERR_FS_STREAM_LIMIT`. A record the heap cannot supply is
+  refused `WASMOS_NOMEM`.
 
-Requests `fs_manager` makes of its own accord -- a backend's identity on
-registration, the mount points after one -- are records too, answered to
-nobody. They need no ordering of their own: a backend serves one sender's
-requests in the order sent, and every request that could observe a mount point
-(an ancestor's MKDIR, a listing of its parent) goes to the backend covering that
-parent from the same reply endpoint.
+Requests `fs_manager` makes of its own accord -- a backend's identity, the
+mount points -- are records or submissions too, answered to nobody. A channel
+keeps no order, so what must be ordered is chained: a mount's ancestors are
+made one MKDIR at a time, each submitted from the previous one's callback, and
+the mount is published only after its own mount point is made, so a listing of
+its parent answered after MOUNT shows it. An unmount's quiesce is submitted
+once the backend's last outstanding request has ended.
 
-The startup registration of `fs.vfs` and the class subscription and lookup are
-the remaining synchronous calls, to the process manager. They precede any spawn
-by path, so nothing can yet be waiting on `fs_manager`.
+The startup registration of `fs.vfs` is the remaining synchronous call, to the
+process manager. It precedes the ready signal and any spawn by path, so
+nothing can yet be waiting on `fs_manager`.
 
 ---
 
@@ -464,8 +491,9 @@ grantor/borrower/mapper, lifecycle, ABI) is in
 stack uses it.
 
 The **client owns** the buffer (it holds the lifecycle — it reads the result out
-after the call returns). fs-manager is only a **transient borrower** that
-reborrows to the backend; the backend writes/reads the client's buffer directly.
+after the call returns). fs-manager is only a **transient borrower** whose
+channel library reborrows to the backend; the backend writes/reads the client's
+buffer directly.
 
 For a file read/write (`open`/`read`/`write`/`stat`/`unlink`/…), the client:
 
@@ -474,22 +502,28 @@ For a file read/write (`open`/`read`/`write`/`stat`/`unlink`/…), the client:
    reused across a chunk loop (re-granting per chunk would hit `ALREADY_BORROWED`).
 3. Sends the request with **`arg2 = buffer_id`, `arg3 = b1`** (the FS op's other
    args are unchanged, e.g. `fd`/`len`/`path_len`).
-4. fs-manager `reborrow`s `b1` to the routed backend → `b2`, forwards
-   `arg2 = buffer_id`, `arg3 = b2`; the backend reads/writes the client buffer by
-   `buffer_id`. fs-manager `unborrow`s `b2` (its own reborrow) after the reply.
+4. fs-manager submits the request on the routed backend's channel with the
+   client's buffer as its target, named by `b1` (`upstream_borrow`). The channel
+   library reborrows `b1` to the backend → `b2` on the first request naming the
+   buffer, shares `b2` among every request outstanding on it, and unborrows it
+   before the last one's callback runs; fs-manager makes no attach, detach or
+   unborrow call. A READ's count is the target's capacity. A target of at most
+   the channel's `inline_bytes` (256) is no reborrow at all: the result rides
+   the CQ slot and the library copies it into the range through `b1`. A WRITE's
+   bytes ride the SQ record while 16 + length fits `max_request` (4064), read
+   out of the client's buffer, and beyond that the buffer is the target with
+   READ.
 5. The client reads any result out of its own buffer and `release`s it — the
    release cascade-revokes `b1` (fs-manager never unborrows the client's grant).
 
-No copy through `fs_manager` occurs — the backend writes straight into the
-client's buffer. A PATH is the exception: `fs_manager` reads it out of the
-client's buffer, joins and normalizes it, and sends the backend the
-mount-relative result in a buffer `fs_manager` owns and lends READ|WRITE at the
-full transfer-buffer size. It is the client of that exchange, so it owns that
-buffer (doc 12); a backend that meets a symbolic link writes the target into it
-(see "Symbolic Links"). An OPEN's buffer also names the client the open is
-for: after the path and its NUL, at the next multiple of 4, a
-`wasmos_fs_open_desc_t` (`wasmos_driver_abi.h`) carries the client's context,
-0 for an open `fs_manager` makes for itself. A backend that serves every
+No copy through `fs_manager` occurs for a large transfer — the backend writes
+straight into the client's buffer. A PATH is the exception: `fs_manager` reads
+it out of the client's buffer, joins and normalizes it, and sends the backend
+the mount-relative result in the SQ record (`wasmos_fs_path_req_t`), declaring
+`FSMGR_PATH_MAX` bytes of result in its own result buffer, where a backend that
+meets a symbolic link returns the target (see "Symbolic Links"). An OPEN's
+record also names the client the open is for: `opener_context` carries the
+client's context, 0 for an open `fs_manager` makes for itself. A backend that serves every
 process alike reads only the path; sysfs passes the context to the owner of a
 stream ([sysfs](40-sysfs.md), "Owner Streams"). The client's buffer is never
 rewritten in place. The kernel PM reads the packages it spawns as such a client
@@ -518,10 +552,10 @@ copies out of the caller-owned object with the caller's own authority
 and lends fs-manager WRITE: `arg0` = cursor, `arg1` = capacity, `arg2` = the
 buffer, `arg3` = the grant. fs-manager checks that the client lent that buffer
 WRITE and that `arg3` is that very grant (`xfer_buffer_lent_borrow`, so a
-client cannot name another client's borrow), reborrows it to the backend, and
-sends the
-backend a `wasmos_fs_readdir_desc_t` (`wasmos_driver_abi.h`) followed by the
-mount-relative path in its own buffer. The backend writes one line per entry --
+client cannot name another client's borrow), and submits a
+`wasmos_fs_readdir_req_t` (`wasmos_driver_abi.h`) followed by the
+mount-relative path, with the client's buffer as the target named by that
+grant. The backend writes one line per entry --
 the name, "/" for a directory or "/@" for a symbolic link (not followed;
 no name contains '/', so neither marker can be mistaken for part of one), a
 '\n' -- whole lines only, and answers once:

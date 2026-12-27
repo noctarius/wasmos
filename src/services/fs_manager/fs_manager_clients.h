@@ -39,39 +39,19 @@ fs_client_state_t* fsmgr_client_lookup(fs_client_table_t* table, int32_t context
  * is exhausted. */
 fs_client_state_t* fsmgr_client_get(fs_client_table_t* table, int32_t context_id);
 
+/* Hands one open file of a released client to the caller, which closes it at
+ * its backend (fs_manager_link.h, fsmgr_link_close_fd). */
+typedef void (*fsmgr_client_close_fn)(void* user, int32_t backend_endpoint, int32_t backend_fd);
+
 /* Release the state held for `context_id`, whose process has ended. Releasing a
  * context with no state is a no-op.
  *
- * Its working directory is dropped at once. A client with no open files is freed
- * at once; one with open files keeps its slot, marked `releasing`, until every
- * file is confirmed closed on its backend (fsmgr_client_orphan_closed) or its
- * backend is gone -- those files are still open there, and the slot is where the
- * record of them lives until then. */
-void fsmgr_client_release(fs_client_table_t* table, int32_t context_id);
-
-/* The next file of a released client that needs a close sent: open, and not
- * already awaiting one. NULL when there is none. Released slots left with no
- * open files are freed on the way.
- *
- * The caller sends the close and reports it with fsmgr_client_orphan_sent. A
- * close that could not be sent is simply not reported: the file stays eligible
- * and is returned again by a later call. */
-fsmgr_client_fd_t* fsmgr_client_next_orphan(fs_client_table_t* table);
-
-/* Record that the close for `fd` went out with `request_id`. */
-void fsmgr_client_orphan_sent(fsmgr_client_fd_t* fd, int32_t request_id);
-
-/* The reply to the close sent with `request_id` arrived. With `retry` set (the
- * backend was transiently unable to serve it) the file becomes eligible again;
- * otherwise its record is dropped and a released slot left empty is freed.
- * Returns 1 when `request_id` named an outstanding close, 0 for any other
- * message -- including a hangup, which carries none. */
-int fsmgr_client_orphan_closed(fs_client_table_t* table, int32_t request_id, int retry);
-
-/* Closes sent and not yet answered. Derived from the records, not counted
- * separately, so a backend that dies with closes outstanding stops counting
- * against the cap as soon as its files are forgotten. */
-uint32_t fsmgr_client_orphans_in_flight(const fs_client_table_t* table);
+ * Every open file is handed to `close_fd` once, and the slot is free at once:
+ * the files' closes are the backends' induced CLOSEs from then on, queued per
+ * backend until sent (docs/architecture/33-completion-ports.md, "The backend
+ * link"), and a mount stays busy while any of them is owed. */
+void fsmgr_client_release(fs_client_table_t* table, int32_t context_id,
+                          fsmgr_client_close_fn close_fd, void* user);
 
 /* Forget every open file in `state` without closing anything on a backend. Each
  * slot keeps its path buffer for the next file it holds. */
@@ -93,8 +73,7 @@ void fsmgr_client_fd_close(fs_client_state_t* state, int32_t fd);
 /* Write the open files of the client whose context is `context_id` -- or of
  * every client, when `any` is set -- into `out` (`cap` bytes) as
  * fsmgr_open_file_t records, starting at position `cursor` (0 for the first
- * call). Released clients are skipped: their files are being closed for a
- * process that no longer exists. *out_written gets the bytes written,
+ * call). *out_written gets the bytes written,
  * *out_records the record count, and *out_next the cursor to continue from, or
  * 0 once the walk is complete. A position names a (client slot, fd) pair, and
  * slots never move, so continuing visits each file open throughout exactly

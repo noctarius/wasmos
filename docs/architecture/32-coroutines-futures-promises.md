@@ -2936,9 +2936,10 @@ Rust, Go and Zig shims keep a synchronous exchange of their own (`fsRequest`,
 `wasmos::fs::request_async`, and `wasmos.fs.requestAsync`) submit an FS
 protocol message through a caller-owned `FSRequest` and return its future. The
 future resolves on `FS_IPC_RESP`, rejects with the packed code an
-`FS_IPC_ERROR` reply carries, and on `WASMOS_ERR_FS_BUSY` yields and sends the
-recorded message again, up to `WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries.
-Each send -- the first and every BUSY resend -- is made once, and a failed one
+`FS_IPC_ERROR` reply carries, and on `WASMOS_ERR_FS_CLIENT_INFLIGHT` (doc 33,
+"Plain IPC") yields and sends the recorded message again, up to
+`WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT` (256) tries; `WASMOS_ERR_FS_BUSY` is
+final. Each send -- the first and every CLIENT_INFLIGHT resend -- is made once, and a failed one
 rejects the future: with `WASMOS_FULL` when fs-manager's queue is full (the
 record never retries; a caller with a retry policy sends again on a later turn
 of its loop, as libc does), with `WASMOS_PEER_GONE` when fs-manager's endpoint

@@ -4,10 +4,13 @@
 //!
 //! Regression: #653 -- every reply other than FS_IPC_RESP surfaced as
 //! `Error::BadResponse`, so a caller could not tell NOT_FOUND from NOT_DIR or a
-//! protocol fault, and fs-manager's retryable WASMOS_ERR_FS_BUSY failed the call
-//! at once. The C binding (libc_fs_exchange, src/libc/src/unistd.c) retries BUSY
-//! and returns the packed code the error reply carries; a reply carrying
-//! another request's id is a leftover and is skipped.
+//! protocol fault, and fs-manager's retryable answer failed the call at once.
+//! The C binding (libc_fs_exchange, src/libc/src/unistd.c) retries
+//! WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code
+//! (docs/architecture/33-completion-ports.md, "Plain IPC"), and returns every
+//! other packed code the error reply carries, WASMOS_ERR_FS_BUSY included,
+//! without a retry; a reply carrying another request's id is a leftover and is
+//! skipped.
 //!
 //! `fs::mkdir` is the request under test. `Scenario` selects the answers the
 //! fake queues for each request on the caller's reply endpoint.
@@ -50,8 +53,9 @@ const WASMOS_NOENT: i32 = -4;
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     NotFound,
-    BusyTwice,
+    InflightTwice,
     StaleFirst,
+    InflightAlways,
     BusyAlways,
 }
 
@@ -145,11 +149,12 @@ pub extern "C" fn ipc_send(
             request_id,
             status::WASMOS_ERR_FS_NOT_FOUND,
         )),
-        Scenario::BusyTwice if sends <= 2 => {
-            f.queue
-                .push_back(reply(FS_IPC_ERROR, request_id, status::WASMOS_ERR_FS_BUSY))
-        }
-        Scenario::BusyTwice => f.queue.push_back(reply(FS_IPC_RESP, request_id, 0)),
+        Scenario::InflightTwice if sends <= 2 => f.queue.push_back(reply(
+            FS_IPC_ERROR,
+            request_id,
+            status::WASMOS_ERR_FS_CLIENT_INFLIGHT,
+        )),
+        Scenario::InflightTwice => f.queue.push_back(reply(FS_IPC_RESP, request_id, 0)),
         Scenario::StaleFirst => {
             f.queue.push_back(reply(
                 FS_IPC_ERROR,
@@ -158,6 +163,11 @@ pub extern "C" fn ipc_send(
             ));
             f.queue.push_back(reply(FS_IPC_RESP, request_id, 0));
         }
+        Scenario::InflightAlways => f.queue.push_back(reply(
+            FS_IPC_ERROR,
+            request_id,
+            status::WASMOS_ERR_FS_CLIENT_INFLIGHT,
+        )),
         Scenario::BusyAlways => {
             f.queue
                 .push_back(reply(FS_IPC_ERROR, request_id, status::WASMOS_ERR_FS_BUSY))
@@ -213,8 +223,8 @@ fn an_error_reply_carries_its_code() {
 }
 
 #[test]
-fn busy_is_retried_until_the_request_is_answered() {
-    reset(Scenario::BusyTwice);
+fn client_inflight_is_retried_until_the_request_is_answered() {
+    reset(Scenario::InflightTwice);
     assert_eq!(wasmos::fs::mkdir("/a"), Ok(()));
     let (sends, yields, _) = counts();
     assert_eq!(sends, 3);
@@ -230,12 +240,23 @@ fn a_reply_for_another_request_is_skipped() {
 }
 
 #[test]
-fn busy_that_never_clears_ends_as_busy() {
+fn client_inflight_that_never_clears_ends_as_client_inflight() {
+    reset(Scenario::InflightAlways);
+    assert_eq!(
+        wasmos::fs::mkdir("/a"),
+        Err(wasmos::Error::Fs(status::WASMOS_ERR_FS_CLIENT_INFLIGHT))
+    );
+    let (sends, yields, _) = counts();
+    assert_eq!((sends, yields), (256, 255));
+}
+
+#[test]
+fn busy_is_final() {
     reset(Scenario::BusyAlways);
     assert_eq!(
         wasmos::fs::mkdir("/a"),
         Err(wasmos::Error::Fs(status::WASMOS_ERR_FS_BUSY))
     );
     let (sends, yields, _) = counts();
-    assert_eq!((sends, yields), (256, 255));
+    assert_eq!((sends, yields), (1, 0));
 }

@@ -172,6 +172,7 @@ menu "Libraries"
 
 rsource "src/libz/Kconfig"
 rsource "src/libzstd/Kconfig"
+rsource "src/libbz2/Kconfig"
 
 endmenu
 

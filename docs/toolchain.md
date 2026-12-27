@@ -130,13 +130,15 @@ out/<dir>/wasmos-sdk/
 │   │               TinyCBOR, nanosvg and TinyVG headers; with
 │   │               WASMOS_LIB_ZLIB, wasmos/libz.h and zlib.h, zconf.h;
 │   │               with WASMOS_LIB_ZSTD, wasmos/libzstd.h and zstd.h,
-│   │               zstd_errors.h (no zdict.h: no dictionary builder)
+│   │               zstd_errors.h (no zdict.h: no dictionary builder);
+│   │               with WASMOS_LIB_BZIP2, wasmos/libbz2.h and bzlib.h
 │   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libui.a,
 │                   libcbor.a, libvg.a, libtinycbor.a, libnanosvg.a,
 │                   libtinyvg.a, libmonocypher.a; libc.wlp,
 │                   libui.wlp, libcbor.wlp, libvg.wlp; libz.a and
 │                   libz.wlp with WASMOS_LIB_ZLIB; libzstd.a and
-│                   libzstd.wlp with WASMOS_LIB_ZSTD; and pic/
+│                   libzstd.wlp with WASMOS_LIB_ZSTD; libbz2.a and
+│                   libbz2.wlp with WASMOS_LIB_BZIP2; and pic/
 │                   (position-independent crt1.o, libm.a, libtinycbor.a,
 │                   libnanosvg.a, libtinyvg.a, libmonocypher.a)
 ├── share/
@@ -448,12 +450,13 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | `libcbor.a`, `libvg.a` | CBOR (`wasmos/libcbor.h`, on TinyCBOR, with the package and app-manifest reader of `wasmos/wap_meta.h`) and vector images (`wasmos/libvg.h`, on nanosvg and TinyVG); not linked by default |
 | `libz.a` | deflate, zlib and gzip (`wasmos/libz.h`, and zlib's own `zlib.h` API, over zlib-ng in zlib-compat mode); not linked by default, an app adds `-lz`. Staged only when the tree builds it (`WASMOS_LIB_ZLIB`), as are its headers and its Zig, Rust, Go and AssemblyScript bindings |
 | `libzstd.a` | Zstandard (`wasmos/libzstd.h`, and zstd's own `zstd.h` API); not linked by default, an app adds `-lzstd`. Staged only when the tree builds it (`WASMOS_LIB_ZSTD`), as are its headers and bindings |
+| `libbz2.a` | bzip2 (`wasmos/libbz2.h`, and libbzip2's own `bzlib.h` API, without its BZFILE functions, #1174); not linked by default, an app adds `-lbz2`. Staged only when the tree builds it (`WASMOS_LIB_BZIP2`), as are its headers and bindings |
 | `libtinycbor.a`, `libnanosvg.a`, `libtinyvg.a` | the third-party cores on their own, for a module that calls them directly; not linked by default |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
 
 ### Shared system libraries (`-pie`)
 
-`libc.wlp`, `libui.wlp`, `libcbor.wlp`, `libvg.wlp`, `libz.wlp` and `libzstd.wlp` are the same libraries built as
+`libc.wlp`, `libui.wlp`, `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp` and `libbz2.wlp` are the same libraries built as
 `dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
 they are staged on the ESP under `system/lib`. Linking statically stays the
 default. A C or C++ program opts into the shared libraries by compiling with

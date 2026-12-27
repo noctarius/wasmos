@@ -70,6 +70,7 @@ export const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
 export const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
 export const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 export const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
+export const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -647,6 +648,12 @@ export const WASMOS_ERR_ZSTD_DICTIONARY: i32 = -0x00330004; // the frame names a
 export const WASMOS_ERR_ZSTD_TOO_LARGE: i32 = -0x00330005; // the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)
 export const WASMOS_ERR_ZSTD_SIZE_UNKNOWN: i32 = -0x00330006; // the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)
 export const WASMOS_ERR_ZSTD_FAILED: i32 = -0x00330007; // zstd failed for a reason none of the other codes names
+export const WASMOS_ERR_BZIP2_DATA: i32 = -0x00340001; // the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data
+export const WASMOS_ERR_BZIP2_TRUNCATED: i32 = -0x00340002; // the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows
+export const WASMOS_ERR_BZIP2_NO_SPACE: i32 = -0x00340003; // a one-shot call's output buffer is shorter than its result
+export const WASMOS_ERR_BZIP2_TRAILING: i32 = -0x00340004; // bytes after the last stream that begin no other (a stream begins with 'B')
+export const WASMOS_ERR_BZIP2_TOO_LARGE: i32 = -0x00340005; // the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it
+export const WASMOS_ERR_BZIP2_FAILED: i32 = -0x00340006; // libbzip2 failed for a reason none of the other codes names: an inconsistent stream state
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -724,6 +731,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_TLS: return "tls";
     case WASMOS_ERR_DOMAIN_ZLIB: return "zlib";
     case WASMOS_ERR_DOMAIN_ZSTD: return "zstd";
+    case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
     default: return "unknown";
   }
 }
@@ -1305,6 +1313,12 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_ZSTD_TOO_LARGE: return "the frame needs a window larger than the decoder accepts (2^27 bytes, zstd's ZSTD_WINDOWLOG_LIMIT_DEFAULT)";
     case WASMOS_ERR_ZSTD_SIZE_UNKNOWN: return "the frame header does not record the content size (Frame_Content_Size absent, RFC 8878 3.1.1.1.4)";
     case WASMOS_ERR_ZSTD_FAILED: return "zstd failed for a reason none of the other codes names";
+    case WASMOS_ERR_BZIP2_DATA: return "the input is not a valid sequence of bzip2 streams: no BZh signature, a corrupt block, or a block or stream CRC that does not match the data";
+    case WASMOS_ERR_BZIP2_TRUNCATED: return "the input ended inside a stream: a one-shot call given all of it, or a stream step told by WASMOS_BZ2_FINISH that no more input follows";
+    case WASMOS_ERR_BZIP2_NO_SPACE: return "a one-shot call's output buffer is shorter than its result";
+    case WASMOS_ERR_BZIP2_TRAILING: return "bytes after the last stream that begin no other (a stream begins with 'B')";
+    case WASMOS_ERR_BZIP2_TOO_LARGE: return "the stream's header asks for a block size larger than the decompressing stream accepts (wasmos_bz2_set_block_max), refused before the decoder allocates for it";
+    case WASMOS_ERR_BZIP2_FAILED: return "libbzip2 failed for a reason none of the other codes names: an inconsistent stream state";
     default: return "unknown error";
   }
 }

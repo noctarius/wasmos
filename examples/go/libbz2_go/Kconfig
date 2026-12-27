@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBBZ2_GO
+    bool "libbz2_go (a Go main module that compresses with libbz2.wlp)"
+    default y
+    depends on GO_ENABLE
+    depends on WASMOS_LIB_BZIP2

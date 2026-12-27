@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBBZ2_PROBE
+    bool "libbz2_probe (compression checks of libbz2.wlp and the libbzip2 API it exports)"
+    default y
+    depends on WASMOS_LIB_BZIP2

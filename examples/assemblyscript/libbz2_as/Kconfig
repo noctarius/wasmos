@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBBZ2_AS
+    bool "libbz2_as (an AssemblyScript main module that compresses with libbz2.wlp)"
+    default y
+    depends on AS_ENABLE
+    depends on WASMOS_LIB_BZIP2

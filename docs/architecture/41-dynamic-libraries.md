@@ -8,11 +8,12 @@
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and Explorer does. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
-> WARP. Step 9 has `libcbor.wlp`, `libvg.wlp`, `libz.wlp` and `libzstd.wlp`
-> with bindings in every language, and `libtls.wlp`'s crypto API and TLS client (Native-Backed
-> Libraries). Proposals: `pkg install` of a library into `/user/lib` and the
-> app registry's `library` kind (Naming and Search), and a per-library
-> shadow-stack size and library assets (Library Packages).
+> WARP. Step 9 has `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp` and
+> `libbz2.wlp` with bindings in every language, and `libtls.wlp`'s crypto API
+> and TLS client (Native-Backed Libraries). Proposals: `pkg install` of a
+> library into `/user/lib` and the app registry's `library` kind (Naming and
+> Search), and a per-library shadow-stack size and library assets (Library
+> Packages).
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtime, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -57,9 +58,10 @@ architecture like any package, so a consumer pays no JIT cost for it.
   supported for any program. CBOR (TinyCBOR, with the package reader of
   `wasmos/wap_meta.h`) and vector images (nanosvg and the TinyVG decoder) ship
   the same way, as `libcbor.wlp` and `libvg.wlp`, and so do deflate, zlib and
-  gzip (zlib-ng in zlib-compat mode) as `libz.wlp` and Zstandard (zstd) as
-  `libzstd.wlp`, libraries a Kconfig switch can leave out (`WASMOS_LIB_ZLIB`,
-  `WASMOS_LIB_ZSTD`, menu "Libraries").
+  gzip (zlib-ng in zlib-compat mode) as `libz.wlp`, Zstandard (zstd) as
+  `libzstd.wlp` and bzip2 (libbzip2) as `libbz2.wlp`, libraries a Kconfig
+  switch can leave out (`WASMOS_LIB_ZLIB`, `WASMOS_LIB_ZSTD`,
+  `WASMOS_LIB_BZIP2`, menu "Libraries").
   `libc.wlp` needs no other
   library: everything it calls, its file layer's event loop and request
   futures included, it defines itself, so any link set that holds it loads.
@@ -346,7 +348,8 @@ and AssemblyScript files of the same name; a program in C may instead call
 zlib's own API (`zlib.h`), which `libz.wlp` exports unchanged. `libzstd.wlp`
 (`wasmos/libzstd.h`, `libzstd.zig`, `mod libzstd;`, and the Go and
 AssemblyScript files of the same name) is bound the same way and exports
-zstd's own API (`zstd.h`).
+zstd's own API (`zstd.h`), and so is `libbz2.wlp` (`wasmos/libbz2.h`,
+`libbz2.zig`, `mod libbz2;`), which exports libbzip2's (`bzlib.h`).
 A library region holds each library's data and its 64 KiB shadow stack:
 `libc.wlp`, `libcbor.wlp` and `libvg.wlp` together take about 244 KiB, and the
 `dylink_*` examples reserve 384 KiB.
@@ -917,5 +920,5 @@ None. The two questions the design started with are settled:
 8. `dlopen`: the `dl_*` host calls and the libc functions.
 9. Libraries beyond libc and libui, with consumers in each language:
    `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`
-   (#835): the crypto API, then the TLS client; `libz.wlp` (#826) and
-   `libzstd.wlp` (#825).
+   (#835): the crypto API, then the TLS client; `libz.wlp` (#826),
+   `libzstd.wlp` (#825) and `libbz2.wlp` (#1164).

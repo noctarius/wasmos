@@ -141,7 +141,7 @@ typedef struct {
     uint32_t chan_count;
     uint32_t chan_cap;
 
-    /* BACKEND_INFOs held until the bind, in arrival order. */
+    /* BACKEND_INFOs held until the bind, one per context, in arrival order. */
     fsbt_info_t* held;
     uint32_t held_count;
     uint32_t held_cap;
@@ -259,8 +259,10 @@ void fsbt_on_drop(fs_backend_trust_t* t, const wasmos_sys_chan_svc_chan_t* chan)
 /* --- what is believed --- */
 
 /* A BACKEND_INFO from `info->context`: answered now (ops->answer_info) while
- * the name is bound, else held until the bind. Returns 0, or WASMOS_NOMEM when
- * it could not be held (it is then answered at once as not from the holder). */
+ * the name is bound, else held until the bind -- one per context, the newest;
+ * the one it replaces is answered at once as not from the holder. Returns 0,
+ * or WASMOS_NOMEM when it could not be held (it is then answered at once as
+ * not from the holder). */
 int32_t fsbt_backend_info(fs_backend_trust_t* t, const fsbt_info_t* info);
 
 /* OPEN's opener_context as believed: `claimed` on a request from the holder's

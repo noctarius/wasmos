@@ -422,6 +422,22 @@ int32_t fsbt_backend_info(fs_backend_trust_t* t, const fsbt_info_t* info) {
         fsbt_answer(t, info);
         return 0;
     }
+    /* One held per context, the newest: the list is bounded by the contexts
+     * that ask, not by how often one asks. The one replaced is answered now,
+     * as any answer before the bind is (not from the holder). */
+    for (uint32_t i = 0; i < t->held_count; ++i) {
+        if (t->held[i].context == info->context) {
+            fsbt_info_t old = t->held[i];
+            memmove(&t->held[i],
+                    &t->held[i + 1u],
+                    (size_t)(t->held_count - i - 1u) * sizeof(t->held[0]));
+            t->held[t->held_count - 1u] = *info;
+            if (t->ops && t->ops->answer_info) {
+                t->ops->answer_info(t->user, &old, 0);
+            }
+            return 0;
+        }
+    }
     if (t->held_count == t->held_cap) {
         uint32_t cap = t->held_cap ? t->held_cap * 2u : 4u;
         void* grown = realloc(t->held, (size_t)cap * sizeof(t->held[0]));

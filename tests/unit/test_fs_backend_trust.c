@@ -637,6 +637,32 @@ static void test_backend_info_before_the_bind_is_held(void) {
     CHECK(r.calls == 1 && r.reply[0] == 0, "a former holder's channel BACKEND_INFO names nobody");
 }
 
+/* Before the bind a context's BACKEND_INFOs are held newest only: a sender of
+ * many keeps one held, and each one it replaces is answered at once (as not
+ * from the holder, as any answer before the bind would be). */
+static void test_only_a_contexts_newest_backend_info_is_held(void) {
+    reset();
+    party_t* fsm = party_new(0);
+    party_t* flood = party_new(0);
+    fsbt_info_t ipc;
+    memset(&ipc, 0, sizeof(ipc));
+    ipc.kind = FSBT_INFO_IPC;
+    ipc.context = fsm->kp.ctx;
+    ipc.msg.type = FSMGR_IPC_BACKEND_INFO_REQ;
+    CHECK(fsbt_backend_info(&g_trust, &ipc) == 0, "the holder-to-be's is held");
+    for (int i = 0; i < 1000; ++i) {
+        fsbt_info_t f = ipc;
+        f.context = flood->kp.ctx;
+        f.msg.request_id = 100 + i;
+        CHECK(fsbt_backend_info(&g_trust, &f) == 0, "a flooder's is taken");
+    }
+    CHECK(g_trust.held_count == 2u, "one held per context");
+    CHECK(g_answers == 999 && g_answers_from_holder == 0, "each replaced one is answered at once");
+    fsbt_bind(&g_trust, (int32_t)fsm->ep);
+    CHECK(g_answers == 1001 && g_answers_from_holder == 1, "the held two are answered at the bind");
+    CHECK(fsbt_may_unmount(&g_trust, fsm->kp.ctx), "the holder is the mount owner");
+}
+
 /* After binding: the holder up to the reserve, every other context from a
  * shared pool of 2; the opener and UNMOUNT believed only from the holder. */
 static void test_admission_reserve_and_pool(void) {
@@ -818,6 +844,7 @@ int main(void) {
     test_a_failed_watch_restarts_from_the_timer();
     test_a_lenders_fifth_deferred_offer_is_nomem();
     test_backend_info_before_the_bind_is_held();
+    test_only_a_contexts_newest_backend_info_is_held();
     test_admission_reserve_and_pool();
     test_requests_are_served_only_from_the_holder();
     test_holder_hangup_and_the_next_holder();

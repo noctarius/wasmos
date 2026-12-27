@@ -231,17 +231,39 @@ int interleave(const SetSpec& spec) {
         point_stack_fences(*g_ls, a.fence);
     };
     warp_activations::configure(ls.members[0].wasm.get(), hooks);
-    bool started = warp_activations::start(acts[0]) && warp_activations::start(acts[1]);
-    if (started) {
-        warp_activations::finish(acts[0]);
-        started = warp_activations::start(acts[2]);
+    const char* step = "start A";
+    bool ok = warp_activations::start(acts[0]);
+    if (ok) {
+        step = "start B";
+        ok = warp_activations::start(acts[1]);
     }
-    if (started) {
-        warp_activations::finish(acts[2]);
-        warp_activations::finish(acts[1]);
+    if (ok) {
+        step = "finish A";
+        ok = warp_activations::finish(acts[0]);
     }
-    warp_activations::reset();
-    if (!started) {
+    if (ok) {
+        step = "start C";
+        ok = warp_activations::start(acts[2]);
+    }
+    if (ok) {
+        step = "finish C";
+        ok = warp_activations::finish(acts[2]);
+    }
+    if (ok) {
+        step = "finish B";
+        ok = warp_activations::finish(acts[1]);
+    }
+    if (!ok) {
+        std::fprintf(stderr, "  %s: %s: %s\n", spec.label, step, warp_activations::failure());
+    }
+    const int stale = warp_activations::reset();
+    if (stale != 0) {
+        std::fprintf(stderr,
+                     "  %s: %d activation(s) never ended and keep their native stacks\n",
+                     spec.label,
+                     stale);
+    }
+    if (!ok || stale != 0) {
         return __LINE__;
     }
     set_stack_pointers(ls, outside);

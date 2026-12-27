@@ -27,8 +27,13 @@
 
 /* The allocator liblzma.c is compiled with here (LIBLZMA_MALLOC and
  * LIBLZMA_FREE, tests/unit/BUILD.py): it records the largest single
- * allocation since a case reset it. */
+ * allocation and the peak of the bytes live at once since a case reset
+ * them, and the bytes live now. Each block carries its size in a header of
+ * ALLOC_HEADER bytes, which keeps the caller's pointer 16-byte aligned. */
+#define ALLOC_HEADER 16u
 static size_t g_largest_alloc;
+static size_t g_live;
+static size_t g_peak_live;
 
 void* test_lzma_malloc(size_t size);
 void test_lzma_free(void* ptr);
@@ -36,11 +41,30 @@ void test_lzma_free(void* ptr);
 void* test_lzma_malloc(size_t size) {
     if (size > g_largest_alloc)
         g_largest_alloc = size;
-    return malloc(size);
+    unsigned char* p = (unsigned char*)malloc(size + ALLOC_HEADER);
+    if (!p)
+        return NULL;
+    memcpy(p, &size, sizeof(size));
+    g_live += size;
+    if (g_live > g_peak_live)
+        g_peak_live = g_live;
+    return p + ALLOC_HEADER;
 }
 
 void test_lzma_free(void* ptr) {
-    free(ptr);
+    if (!ptr)
+        return;
+    unsigned char* p = (unsigned char*)ptr - ALLOC_HEADER;
+    size_t size;
+    memcpy(&size, p, sizeof(size));
+    g_live -= size;
+    free(p);
+}
+
+/* Starts recording a case's allocations. */
+static void alloc_reset(void) {
+    g_largest_alloc = 0u;
+    g_peak_live = g_live;
 }
 
 /* A text-like buffer: runs and repeats that compress, with bytes of an LCG
@@ -136,7 +160,9 @@ static int32_t stream_decompress_fed(uint32_t memlimit, const uint8_t* z, uint32
         uint32_t room = cap - *made < out_step ? cap - *made : out_step;
         uint32_t used = 0u, produced = 0u;
         uint32_t mode = fed + n == zlen ? WASMOS_LZMA_FINISH : WASMOS_LZMA_RUN;
-        rc = wasmos_lzma_step(s, z + fed, n, &used, dst + *made, room, &produced, mode);
+        /* An empty input may be NULL, and NULL + 0 is undefined in C. */
+        rc = wasmos_lzma_step(
+            s, z ? z + fed : NULL, n, &used, dst ? dst + *made : NULL, room, &produced, mode);
         fed += used;
         *made += produced;
         if (rc == WASMOS_ERR_NONE && used == 0u && produced == 0u && room == 0u) {
@@ -169,7 +195,14 @@ static int32_t stream_compress(uint32_t preset, uint32_t check, const uint8_t* s
         uint32_t room = cap - *made < out_step ? cap - *made : out_step;
         uint32_t used = 0u, produced = 0u;
         uint32_t mode = fed + take == n ? WASMOS_LZMA_FINISH : WASMOS_LZMA_RUN;
-        rc = wasmos_lzma_step(s, src + fed, take, &used, dst + *made, room, &produced, mode);
+        rc = wasmos_lzma_step(s,
+                              src ? src + fed : NULL,
+                              take,
+                              &used,
+                              dst ? dst + *made : NULL,
+                              room,
+                              &produced,
+                              mode);
         fed += used;
         *made += produced;
         if (rc == WASMOS_ERR_NONE && room == 0u)
@@ -1063,6 +1096,171 @@ static int test_memory_limit(void) {
     return 0;
 }
 
+/* A FINISH passed while a FLUSH is pending locks the stream into finishing
+ * at once, as wasmos/liblzma.h states: it covers its step's input, so a
+ * later RUN or FLUSH step, or one handing other than the covered bytes not
+ * yet consumed, is refused -- also when the FINISH step's output was full. */
+static int test_finish_during_flush(void) {
+    const uint32_t wide = 2u * DATA_LEN;
+    uint8_t* both = (uint8_t*)malloc(wide + 16u);
+    uint8_t* zz = (uint8_t*)malloc(wide);
+    uint8_t* again = (uint8_t*)malloc(wide);
+    if (!both || !zz || !again)
+        return __LINE__;
+    memcpy(both, g_data, DATA_LEN);
+    memcpy(both + DATA_LEN, g_noise, DATA_LEN);
+    memset(both + wide, 0x5a, 16u);
+    for (uint32_t room = 0u; room <= 10u; room += 10u) {
+        wasmos_lzma_stream_t* s = NULL;
+        uint32_t used = 0u, made = 0u;
+        if (wasmos_lzma_compress_new(0u, WASMOS_LZMA_CHECK_CRC64, &s) != WASMOS_ERR_NONE)
+            return __LINE__;
+        /* The flush stops when the 10-byte output fills: it has more to
+         * write, and here input not yet consumed. */
+        if (wasmos_lzma_step(s, both, wide, &used, zz, 10u, &made, WASMOS_LZMA_FLUSH) !=
+                WASMOS_ERR_NONE ||
+            used == wide || made != 10u)
+            return __LINE__;
+        uint32_t taken = used, zlen = made;
+        /* FINISH over the rest, with 10 bytes of room (it writes more of
+         * the flush) or none. */
+        if (wasmos_lzma_step(
+                s, both + taken, wide - taken, &used, zz + zlen, room, &made, WASMOS_LZMA_FINISH) !=
+                WASMOS_ERR_NONE ||
+            made != room || used == wide - taken)
+            return __LINE__;
+        taken += used;
+        zlen += made;
+        const uint32_t rest = wide - taken;
+        const struct {
+            uint32_t len;
+            uint32_t mode;
+        } refused[] = {
+            {rest, WASMOS_LZMA_RUN},
+            {rest + 16u, WASMOS_LZMA_RUN},
+            {rest, WASMOS_LZMA_FLUSH},
+            {rest + 1u, WASMOS_LZMA_FINISH},
+            {rest - 1u, WASMOS_LZMA_FINISH},
+        };
+        for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
+            used = 9u;
+            made = 9u;
+            if (wasmos_lzma_step(s,
+                                 both + taken,
+                                 refused[i].len,
+                                 &used,
+                                 zz + zlen,
+                                 wide - zlen,
+                                 &made,
+                                 refused[i].mode) != WASMOS_INVAL ||
+                used != 0u || made != 0u) {
+                fprintf(stderr, "room %u refusal %zu accepted\n", room, i);
+                return __LINE__;
+            }
+        }
+        int32_t rc;
+        do {
+            rc = wasmos_lzma_step(s,
+                                  both + taken,
+                                  wide - taken,
+                                  &used,
+                                  zz + zlen,
+                                  wide - zlen,
+                                  &made,
+                                  WASMOS_LZMA_FINISH);
+            taken += used;
+            zlen += made;
+        } while (rc == WASMOS_ERR_NONE);
+        wasmos_lzma_free(s);
+        uint32_t n = 0u;
+        if (rc != WASMOS_LZMA_END || taken != wide ||
+            wasmos_lzma_decompress(zz, zlen, again, wide, WASMOS_LZMA_MEMLIMIT_DEFAULT, &n) !=
+                WASMOS_ERR_NONE ||
+            n != wide || memcmp(again, both, wide) != 0)
+            return __LINE__;
+    }
+    free(both);
+    free(zz);
+    free(again);
+    return 0;
+}
+
+/* The bytes live at once, against wasmos/liblzma.h's "Memory": a decoder
+ * holds about its stream's dictionary plus DECODER_EXTRA, within liblzma's
+ * own estimate (lzma_easy_decoder_memusage); the next stream of a sequence
+ * starts after the previous one's decoder state is reset, so two preset-6
+ * streams peak as one; an encoder stays within lzma_easy_encoder_memusage
+ * and the header's figures. Nothing stays live after. */
+#define DECODER_EXTRA (64u << 10)
+static int test_peak_memory(void) {
+    static uint8_t back[2u * DATA_LEN];
+    const size_t live = g_live;
+    const struct {
+        uint32_t preset;
+        size_t dict;
+        size_t encoder_max;
+    } presets[] = {
+        {0u, 256u << 10, (2u << 20) + (768u << 10)},
+        {6u, 8u << 20, 94u << 20},
+    };
+    for (size_t i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
+        uint32_t zlen = 0u, n = 0u;
+        alloc_reset();
+        uint8_t* z =
+            compress_all(presets[i].preset, WASMOS_LZMA_CHECK_CRC64, g_data, DATA_LEN, &zlen);
+        size_t encoder = g_peak_live - live;
+        if (!z || encoder > presets[i].encoder_max ||
+            encoder > lzma_easy_encoder_memusage(presets[i].preset) || g_live != live) {
+            fprintf(stderr, "preset %u encoder peak %zu\n", presets[i].preset, encoder);
+            return __LINE__;
+        }
+        static uint8_t two[2u * DATA_LEN];
+        if (2u * zlen > sizeof(two))
+            return __LINE__;
+        memcpy(two, z, zlen);
+        memcpy(two + zlen, z, zlen);
+        free(z);
+        for (int k = 1; k <= 2; ++k) {
+            alloc_reset();
+            if (wasmos_lzma_decompress(two,
+                                       (uint32_t)k * zlen,
+                                       back,
+                                       sizeof(back),
+                                       WASMOS_LZMA_MEMLIMIT_DEFAULT,
+                                       &n) != WASMOS_ERR_NONE ||
+                n != (uint32_t)k * DATA_LEN)
+                return __LINE__;
+            size_t decoder = g_peak_live - live;
+            if (decoder > presets[i].dict + DECODER_EXTRA ||
+                decoder > lzma_easy_decoder_memusage(presets[i].preset) || g_live != live) {
+                fprintf(stderr,
+                        "preset %u streams %d decoder peak %zu\n",
+                        presets[i].preset,
+                        k,
+                        decoder);
+                return __LINE__;
+            }
+            for (uint32_t step = 1u; step <= 4093u; step += 4092u) {
+                alloc_reset();
+                if (stream_decompress(
+                        two, (uint32_t)k * zlen, back, sizeof(back), step, 4096u, &n) !=
+                        WASMOS_LZMA_END ||
+                    n != (uint32_t)k * DATA_LEN ||
+                    g_peak_live - live > presets[i].dict + DECODER_EXTRA || g_live != live) {
+                    fprintf(stderr,
+                            "preset %u streams %d step %u decoder peak %zu\n",
+                            presets[i].preset,
+                            k,
+                            step,
+                            g_peak_live - live);
+                    return __LINE__;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     fill();
     /* Randomized order: a case that leaks state must not be able to make its
@@ -1080,6 +1278,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_streams),
         WASMOS_TEST_CASE(test_stream_refusals),
         WASMOS_TEST_CASE(test_memory_limit),
+        WASMOS_TEST_CASE(test_finish_during_flush),
+        WASMOS_TEST_CASE(test_peak_memory),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

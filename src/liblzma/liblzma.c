@@ -75,8 +75,10 @@ struct wasmos_lzma_stream {
     uint8_t compressing;       /* 1 for a compressing stream */
     uint8_t flushing;          /* 1 while liblzma is in its LZMA_SYNC_FLUSH sequence */
     uint8_t finishing;         /* 1 once a compressing step passed WASMOS_LZMA_FINISH */
+    uint8_t lz_finishing;      /* 1 once liblzma is in its LZMA_FINISH sequence */
     uint8_t stepped;           /* 1 once a step reached liblzma */
-    uint32_t covered;          /* the input a pending flush or finish still covers */
+    uint32_t covered;          /* the input liblzma's flush or finish still covers */
+    uint32_t finish_left;      /* the input the FINISH still covers, once `finishing` */
     int32_t sticky;            /* WASMOS_LZMA_END or the failure a step answered, else 0 */
 };
 
@@ -132,9 +134,8 @@ static int32_t liblzma_decoder_init(liblzma_decoder_t* d) {
 
 /* Reads what follows a stream's end: stream padding, then the byte that
  * decides. Returns LIBLZMA_NEXT_STREAM when a new stream begins (the decoder
- * started on it),
- * 0 when more input must decide, WASMOS_LZMA_END when the input ended, or a
- * failure. */
+ * started on it), 0 when more input must decide, WASMOS_LZMA_END when the
+ * input ended, or a failure. */
 static int32_t liblzma_between(liblzma_decoder_t* d, int finish) {
     while (d->lz.avail_in != 0u && d->lz.next_in[0] == 0u) {
         d->lz.next_in++;
@@ -355,20 +356,28 @@ static lzma_ret liblzma_compress_covered(wasmos_lzma_stream_t* s, lzma_action ac
     return ret;
 }
 
-/* One compressing step; `mode` is valid. LZMA_BUF_ERROR, liblzma's answer to
- * a second call in a row that moved nothing, is not a failure. */
+/* One compressing step; `mode` is valid. A step that passes
+ * WASMOS_LZMA_FINISH locks the stream into finishing at once, covering the
+ * step's input (finish_left), whether or not a flush is still pending or the
+ * output has room; liblzma starts its LZMA_FINISH sequence once the flush is
+ * written. LZMA_BUF_ERROR, liblzma's answer to a second call in a row that
+ * moved nothing, is not a failure. */
 static int32_t liblzma_compress_step(wasmos_lzma_stream_t* s, uint32_t mode) {
-    if (s->finishing && (mode != WASMOS_LZMA_FINISH || s->lz.avail_in != s->covered)) {
+    if (s->finishing && (mode != WASMOS_LZMA_FINISH || s->lz.avail_in != s->finish_left)) {
         return WASMOS_INVAL;
     }
     if (s->flushing && s->lz.avail_in < s->covered) {
         return WASMOS_INVAL;
     }
+    if (mode == WASMOS_LZMA_FINISH && !s->finishing) {
+        s->finishing = 1u;
+        s->finish_left = (uint32_t)s->lz.avail_in;
+    }
     int flushed = 0;
     for (;;) {
-        if (!s->finishing && !s->flushing) {
-            if (mode == WASMOS_LZMA_FINISH) {
-                s->finishing = 1u;
+        if (!s->lz_finishing && !s->flushing) {
+            if (s->finishing) {
+                s->lz_finishing = 1u;
                 s->covered = (uint32_t)s->lz.avail_in;
             } else if (mode == WASMOS_LZMA_FLUSH && !(flushed && s->lz.avail_in == 0u)) {
                 s->flushing = 1u;
@@ -387,7 +396,7 @@ static int32_t liblzma_compress_step(wasmos_lzma_stream_t* s, uint32_t mode) {
         if (s->lz.avail_out == 0u) {
             return WASMOS_ERR_NONE;
         }
-        lzma_ret ret = liblzma_compress_covered(s, s->finishing ? LZMA_FINISH : LZMA_SYNC_FLUSH);
+        lzma_ret ret = liblzma_compress_covered(s, s->lz_finishing ? LZMA_FINISH : LZMA_SYNC_FLUSH);
         if (ret == LZMA_OK || ret == LZMA_BUF_ERROR) {
             /* The output filled before the flush or the stream was written. */
             return WASMOS_ERR_NONE;
@@ -395,7 +404,7 @@ static int32_t liblzma_compress_step(wasmos_lzma_stream_t* s, uint32_t mode) {
         if (ret != LZMA_STREAM_END) {
             return s->sticky = liblzma_error(ret);
         }
-        if (s->finishing) {
+        if (s->lz_finishing) {
             return s->sticky = WASMOS_LZMA_END;
         }
         s->flushing = 0u;
@@ -436,6 +445,9 @@ int32_t wasmos_lzma_step(wasmos_lzma_stream_t* stream, const uint8_t* src, uint3
     }
     *consumed = len - (uint32_t)lz->avail_in;
     *produced = cap - (uint32_t)lz->avail_out;
+    if (stream->compressing && stream->finishing && rc != WASMOS_INVAL) {
+        stream->finish_left -= *consumed;
+    }
     /* The buffers are the caller's for this step only. */
     lz->next_in = NULL;
     lz->avail_in = 0u;

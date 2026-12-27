@@ -136,7 +136,11 @@ _FILTERS = [
     "RISCV",
 ]
 
+# _GNU_SOURCE is configure's AC_USE_SYSTEM_EXTENSIONS, which every xz build
+# defines: a host build against glibc under -std=c11 needs it for sigset_t
+# (common/mythread.h) and PATH_MAX (common/tuklib_cgroup.c, __linux__ only).
 DEFINES = [
+    "-D_GNU_SOURCE=1",
     "-DHAVE_STDINT_H=1",
     "-DHAVE_INTTYPES_H=1",
     "-DHAVE_STDBOOL_H=1",

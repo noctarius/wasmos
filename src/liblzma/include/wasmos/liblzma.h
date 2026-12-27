@@ -37,9 +37,10 @@
  * is WASMOS_LZMA_MEMLIMIT_DEFAULT unless the caller passes another
  * (wasmos_lzma_decompress's `memlimit`, wasmos_lzma_set_memlimit). Decoding
  * a stream made at preset N takes about its dictionary size (preset 0:
- * 256 KiB, 6: 8 MiB, 9: 64 MiB) plus 64 KiB. An encoder allocates what its
- * preset needs and no limit applies: about 1.3 MiB at preset 0, 94 MiB at 6
- * and 674 MiB at 9 (`xz --info-memory`; lzma_easy_encoder_memusage).
+ * 256 KiB, 6: 8 MiB, 9: 64 MiB) plus 64 KiB; a stream of a sequence is
+ * decoded in the memory of the one before it. An encoder allocates what its
+ * preset needs and no limit applies: about 2.7 MiB at preset 0, 93 MiB at 6
+ * and 674 MiB at 9 (lzma_easy_encoder_memusage).
  *
  * A stream belongs to one thread of control at a time; the one-shot functions
  * keep no state. */

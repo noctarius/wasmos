@@ -449,7 +449,8 @@ wasmos_sys_event_set_default(wasmos_sys_event_loop_t* loop,
  * an endpoint stays with the loop for the loop's life (destroying the endpoint
  * just leaves nothing to take from it). Returns WASMOS_ERR_NONE;
  * WASMOS_INVAL for a NULL loop, a negative endpoint or one the loop already
- * takes from; WASMOS_FULL past WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; WASMOS_NOENT
+ * takes from (its receiver, an added endpoint or a doorbell); WASMOS_FULL past
+ * WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; WASMOS_NOENT
  * when the loop has no select set (init could not create one); or the
  * select_add failure. */
 static inline int32_t wasmos_sys_event_loop_add_endpoint(wasmos_sys_event_loop_t* loop,
@@ -459,6 +460,11 @@ static inline int32_t wasmos_sys_event_loop_add_endpoint(wasmos_sys_event_loop_t
     }
     for (int32_t i = 0; i < loop->extra_count; ++i) {
         if (loop->extra_endpoints[i] == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    for (int32_t i = 0; i < loop->doorbell_count; ++i) {
+        if (loop->doorbells[i].endpoint == endpoint) {
             return WASMOS_INVAL;
         }
     }

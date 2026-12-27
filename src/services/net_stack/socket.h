@@ -216,8 +216,8 @@ int32_t net_socket_linger(net_socket_pool_t* pool, uint32_t owner_endpoint, uint
                           uint32_t now_ms, uint32_t client_tx_end);
 /* Release a NET_SOCKET_LINGER slot, zeroing it back to NET_SOCKET_FREE.  The
  * caller has closed or aborted the pcb and unmaps the two borrows afterwards --
- * read tx_borrow_id/rx_borrow_id BEFORE this call, because it zeroes them.  Returns WASMOS_ERR_NET_INVALID for an
- * out-of-range id or a slot in any other state. */
+ * read tx_borrow_id/rx_borrow_id BEFORE this call, because it zeroes them.  Returns
+ * WASMOS_ERR_NET_INVALID for an out-of-range id or a slot in any other state. */
 int32_t net_socket_linger_end(net_socket_pool_t* pool, uint32_t socket_id);
 /* Read what a lingering socket's TX ring still holds for net-stack.
  * NET_SOCKET_TX_DRAINED once net-stack's own read position (the ring

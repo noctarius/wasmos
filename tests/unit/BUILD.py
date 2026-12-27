@@ -711,9 +711,9 @@ TESTS = [
     (RUN, 'test_ringbuf', []),
     # The completion-channel library (wasmos/chan.h), both cores over a
     # simulated multi-party kernel.
-    (CC, 'test_libsys_chan', [*C11, "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('src/libsys/common/chan.c')]),
+    (CC, 'test_libsys_chan', [*C11, "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
     (RUN, 'test_libsys_chan', []),
-    (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('src/libsys/common/chan.c')]),
+    (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
     (RUN, 'test_libsys_chan_asan', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
@@ -1507,6 +1507,46 @@ def build(b):
                 f"{libc_stage}/",
             ],
         ]
+        # chan.zig imports coroutine.zig by bare name, as the SDK stages them.
+        chan_stage = "zig_chan_test_src"
+        steps += [
+            ["mkdir", "-p", chan_stage],
+            ["cp", libc / "zig/chan.zig", libc / "zig/coroutine.zig", f"{chan_stage}/"],
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "chan-zig",
+                {"chan": f"{chan_stage}/chan.zig"},
+                unit / "test_chan_zig.zig",
+                c_sources=[
+                    ROOT / "src/libsys/common/chan.c",
+                    unit / "chan_sim.c",
+                    unit / "stubs_chan_zig.c",
+                ],
+                c_flags=[
+                    f"-I{drivers / 'include'}",
+                    f"-I{ROOT / 'abi/generated/c'}",
+                    f"-I{unit}",
+                    # chan.c allocates with the host libc, which a Linux `zig
+                    # test` links only when asked (macOS always links
+                    # libSystem, see zig_test).
+                    *([] if platform.system() == "Darwin" else ["-lc"]),
+                ],
+                deps=["chan"],
+            )
+        )
+        # zig test compiles the C side itself; index it with the same flags.
+        b.index(
+            unit / "stubs_chan_zig.c",
+            [
+                clang,
+                *C11,
+                f"-I{drivers / 'include'}",
+                f"-I{ROOT / 'abi/generated/c'}",
+                f"-I{unit}",
+            ],
+        )
         # driver.zig imports the generated ABI modules by bare name, as a guest
         # build stages them beside it.
         driver_stage = "zig_driver_test_src"

@@ -1184,8 +1184,8 @@ static void test_input_targets(void) {
     wasmos_sys_chan_op_t big_op;
     wasmos_sys_chan_target_t tb = {x, (uint32_t)up, 0, 6000, WASMOS_SYS_CHAN_READ, c->kp.ctx};
     wasmos_sys_chan_target_t ts = {x, (uint32_t)up, 6000, 100, WASMOS_SYS_CHAN_READ, c->kp.ctx};
-    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, &big_op, 3, "w", 1, &tb, 0, 0, rec_cb, &big) ==
-              0,
+    CHECK(wasmos_sys_chan_submit_to_cb(
+              &g_relay.down, &big_op, 3, "w", 1, &tb, 0, 0, rec_cb, &big) == 0,
           "a large input target is submitted");
     pump();
     CHECK(big.calls == 0, "the backend took it (not answered NOT_LENT by the library)");
@@ -1257,8 +1257,17 @@ static void test_target_names_the_lenders_grant(void) {
               WASMOS_ERR_CHAN_NOT_LENT,
           "attach_lent confirms the pair too");
     CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "nothing was reborrowed or recorded");
-    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &(wasmos_sys_chan_target_t){
-              cx, (uint32_t)upc, 0, 1024, w, c->kp.ctx}, 0, 0, rec_cb, &rr) == 0,
+    CHECK(wasmos_sys_chan_submit_to_cb(
+              &g_relay.down,
+              0,
+              2,
+              "z",
+              1,
+              &(wasmos_sys_chan_target_t){cx, (uint32_t)upc, 0, 1024, w, c->kp.ctx},
+              0,
+              0,
+              rec_cb,
+              &rr) == 0,
           "the client's own buffer under its own grant is forwarded");
     pump();
     CHECK(wasmos_sys_chan_complete(&g_relay.b->svc, tsvc_of(g_relay.b)->held[0], 0, 0, 0, 0) == 0,

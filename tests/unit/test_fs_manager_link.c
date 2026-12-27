@@ -771,8 +771,7 @@ static void test_a_write_names_its_data_as_an_input_target(void) {
     fsmgr_link_t* link = link_up(b);
     b->hold = 1;
     uint32_t grant = 0;
-    uint32_t buf =
-        app_buffer(a, 16384, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE, &grant);
+    uint32_t buf = app_buffer(a, 16384, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE, &grant);
     wasmos_sys_chan_target_t t = target_of(a, buf, grant, 0, 9000);
     t.rights = WASMOS_SYS_CHAN_READ;
     wasmos_fs_write_req_t req = {3, 9000, buf, 0};

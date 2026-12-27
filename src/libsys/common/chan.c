@@ -255,8 +255,8 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
  * confirmed pair. Returns it with one more reference, or NULL with *out_rc
  * set. */
 static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
-                                                uint32_t lender, uint32_t upstream,
-                                                uint32_t rights, int lend, int32_t* out_rc) {
+                                                uint32_t lender, uint32_t upstream, uint32_t rights,
+                                                int lend, int32_t* out_rc) {
     wasmos_sys_chan_client_t* cl = chan->cl;
     wasmos_sys_chan_att_t* att = chan_att_find(cl, chan->service_ep, buffer_id, upstream);
     if (att) {
@@ -276,7 +276,8 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
         chan_att_reuse(cl, att);
         return att;
     }
-    if (lender == 0u || cl->kops->lent_borrow(cl->k, buffer_id, lender, rights) != (int32_t)upstream) {
+    if (lender == 0u ||
+        cl->kops->lent_borrow(cl->k, buffer_id, lender, rights) != (int32_t)upstream) {
         *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
         return 0;
     }
@@ -797,13 +798,8 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
     if (target->upstream_borrow != 0u) {
         /* An INLINE result is copied into the range by the library through
          * the caller's own borrow, so the service is lent nothing for it. */
-        att = chan_att_get_lent(chan,
-                                target->buffer_id,
-                                target->lender,
-                                target->upstream_borrow,
-                                rights,
-                                lend,
-                                &rc);
+        att = chan_att_get_lent(
+            chan, target->buffer_id, target->lender, target->upstream_borrow, rights, lend, &rc);
         if (!att) {
             return rc;
         }

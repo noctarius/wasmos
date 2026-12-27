@@ -412,8 +412,8 @@ static wasmos_sys_chan_target_t client_target(int32_t buffer_id, int32_t context
  * buffer nor a borrow id a client names says whose it is: every request that
  * names a buffer fs-manager reads, writes or reborrows passes this check
  * first. */
-static int client_grant_ok(const fs_client_state_t* state, int32_t buffer_id,
-                           int32_t client_borrow, int32_t rights) {
+static int client_grant_ok(const fs_client_state_t* state, int32_t buffer_id, int32_t client_borrow,
+                           int32_t rights) {
     if (!state || state->context_id <= 0 || buffer_id <= 0 || client_borrow <= 0) {
         return 0;
     }

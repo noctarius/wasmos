@@ -353,6 +353,7 @@ struct wasmos_sys_chan_op {
     uint8_t is_view;
     uint8_t holds_slice;
     uint8_t flags;
+    uint8_t in_callback; /* its callback is running: a release there defers the free */
 };
 
 /* An application buffer lent to one service, shared by every channel the
@@ -524,8 +525,10 @@ void wasmos_sys_chan_cancel(wasmos_sys_chan_op_t* op);
 /* Give back what a result holds. For a caller's record: its slice and its
  * inline copy, once per record after its result was read (a record that holds
  * nothing is left as it is). For a library op passed to a callback with
- * holds_slice set: its slice and the op itself, once; a library op without a
- * slice is freed when its callback returns and is never passed here. */
+ * holds_slice set: its slice and the op itself, once -- from inside that
+ * callback too, where the slice is given back at once and the op is freed when
+ * the callback returns; a library op without a slice is freed when its
+ * callback returns and is never passed here. */
 void wasmos_sys_chan_release_result(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op);
 
 /* Close: write the close record, end every outstanding request with
@@ -703,6 +706,7 @@ struct wasmos_sys_chan_service {
     uint8_t in_scan;
     uint8_t rescan_owed;
     uint8_t resume_owed;
+    uint8_t drop_depth; /* on_drop calls running: a finished channel is freed after them */
 };
 
 /* Set up a service core over `kops`: create its doorbell, which the caller

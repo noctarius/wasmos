@@ -471,8 +471,13 @@ static void chan_op_end(wasmos_sys_chan_op_t* op, int32_t status) {
             op->peer = 0;
         }
     }
+    /* A callback may release its SLICE result (release_result): while
+     * in_callback is set that gives the slice back and leaves the op to be
+     * freed here, after the callback returns. */
     if (op->cb) {
+        op->in_callback = 1;
         op->cb(op->user, view ? view : op);
+        op->in_callback = 0;
     }
     if (op->state != WASMOS_SYS_CHAN_OP_ADMITTED && !op->holds_slice) {
         chan_op_free(op);
@@ -537,10 +542,13 @@ static int chan_tick_passed(uint32_t now, uint32_t tick) {
 /* Put a request into the SQ when everything it needs is free: a CQ slot (one
  * is kept for the close acknowledgement), SQ room for its record, and for a
  * SLICE its slice. All or nothing: a request that is not admitted holds
- * nothing. Returns 1 when admitted, 0 when it must wait. A full SQ arms the
- * ring's wait for room (wasmos_ringbuf_arm_space), which the service answers
- * with a ring after its next drain. */
-static int chan_try_admit(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op) {
+ * nothing. `op` is the head of the queue `head`/`tail` and leaves it only when
+ * admitted, so a corrupt SQ (which closes the channel) ends it with the rest
+ * of the queue. Returns 1 when admitted, 0 when it must wait. A full SQ arms
+ * the ring's wait for room (wasmos_ringbuf_arm_space), which the service
+ * answers with a ring after its next drain. */
+static int chan_try_admit(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t** head,
+                          wasmos_sys_chan_op_t** tail, wasmos_sys_chan_op_t* op) {
     if (chan->outstanding + 1u >= chan->params.cq_entries) {
         return 0;
     }
@@ -591,6 +599,7 @@ static int chan_try_admit(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op) {
     chan->space_armed = 0;
     chan->unflushed = 1;
     chan->outstanding++;
+    chan_q_remove(head, tail, op);
     op->state = WASMOS_SYS_CHAN_OP_ADMITTED;
     chan_admitted_push(chan, op);
     return 1;
@@ -604,33 +613,13 @@ static void chan_admit(wasmos_sys_chan_t* chan) {
     while (progress && chan->state == WASMOS_SYS_CHAN_OPEN) {
         progress = 0;
         while (chan->wait_head && chan->state == WASMOS_SYS_CHAN_OPEN) {
-            wasmos_sys_chan_op_t* op = chan->wait_head;
-            chan_q_remove(&chan->wait_head, &chan->wait_tail, op);
-            if (!chan_try_admit(chan, op)) {
-                op->next = chan->wait_head;
-                op->prev = 0;
-                if (chan->wait_head) {
-                    chan->wait_head->prev = op;
-                } else {
-                    chan->wait_tail = op;
-                }
-                chan->wait_head = op;
+            if (!chan_try_admit(chan, &chan->wait_head, &chan->wait_tail, chan->wait_head)) {
                 break;
             }
             progress = 1;
         }
         while (chan->slice_head && chan->state == WASMOS_SYS_CHAN_OPEN) {
-            wasmos_sys_chan_op_t* op = chan->slice_head;
-            chan_q_remove(&chan->slice_head, &chan->slice_tail, op);
-            if (!chan_try_admit(chan, op)) {
-                op->next = chan->slice_head;
-                op->prev = 0;
-                if (chan->slice_head) {
-                    chan->slice_head->prev = op;
-                } else {
-                    chan->slice_tail = op;
-                }
-                chan->slice_head = op;
+            if (!chan_try_admit(chan, &chan->slice_head, &chan->slice_tail, chan->slice_head)) {
                 break;
             }
             progress = 1;
@@ -931,7 +920,7 @@ void wasmos_sys_chan_release_result(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_
             chan->holes = 0;
         }
     }
-    if (op->ended && op->state != WASMOS_SYS_CHAN_OP_ADMITTED) {
+    if (op->ended && op->state != WASMOS_SYS_CHAN_OP_ADMITTED && !op->in_callback) {
         chan_op_free(op);
     }
 }
@@ -1011,6 +1000,11 @@ static void chan_release_buffers(wasmos_sys_chan_t* chan) {
  * release the buffers. Runs the close callback last; the caller may reuse the
  * channel's memory from it, so nothing touches the channel afterwards. */
 static void chan_finish(wasmos_sys_chan_t* chan, int32_t op_status, int32_t close_status) {
+    /* Past OPEN before the first callback: a submission from one of them is
+     * refused (WASMOS_ERR_CHAN_CLOSED), so the queues below only shrink. */
+    if (chan->state == WASMOS_SYS_CHAN_OPEN) {
+        chan->state = WASMOS_SYS_CHAN_CLOSING;
+    }
     while (chan->admitted) {
         wasmos_sys_chan_op_t* op = chan->admitted;
         chan_op_unadmit(chan, op, 0);
@@ -1907,7 +1901,7 @@ static void svc_try_finish(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_c
         }
     }
     svc_unmap(svc, sc);
-    if (svc->in_scan) {
+    if (svc->in_scan || svc->drop_depth) {
         return;
     }
     for (uint32_t i = 0; i < svc->chan_count; ++i) {
@@ -1919,6 +1913,8 @@ static void svc_try_finish(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_c
     free(sc->record);
     free(sc);
 }
+
+static void svc_sweep(wasmos_sys_chan_service_t* svc);
 
 /* Drop a channel: bump its generation (a later complete writes nothing),
  * report it once through on_drop, stop touching its mappings -- except the
@@ -1937,10 +1933,21 @@ static void svc_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t*
     if (!svc_context_has_chan(svc, sc->context, sc)) {
         (void)svc->kops->revoke(svc->k, svc->doorbell, sc->context);
     }
+    /* on_drop may complete the channel's requests (a relay's cancels); the
+     * last one leaves it without handles, and it is freed only after on_drop
+     * returns: by svc_try_finish here, or by the sweep after a scan. */
     if (svc->ops && svc->ops->on_drop) {
+        svc->drop_depth++;
         svc->ops->on_drop(svc, sc, sc->context, svc->user);
+        svc->drop_depth--;
+    }
+    if (svc->drop_depth) {
+        return;
     }
     svc_try_finish(svc, sc);
+    if (!svc->in_scan) {
+        svc_sweep(svc);
+    }
 }
 
 /* Free every dropped channel whose handles are done (after a scan). */
@@ -2111,7 +2118,7 @@ static int svc_open(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_offer_
      * service frees what on_open set up. */
     status = WASMOS_NOMEM;
     void* base = 0;
-    sc->record = malloc(4u + WASMOS_CHAN_REQUEST_BYTES + (size_t)sc->max_request);
+    sc->record = calloc(1, 4u + WASMOS_CHAN_REQUEST_BYTES + (size_t)sc->max_request);
     if (!sc->record) {
         goto refuse;
     }
@@ -2248,6 +2255,24 @@ static int svc_answer_bad(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_ch
  * none, deferred it, or was dropped. The record is copied out once and only
  * the copy is checked; its space is given back only once the record is taken,
  * so a deferred record stays in the SQ for the next scan to copy afresh. */
+/* Consume the record at the front (4 + len bytes) and publish the read. The
+ * client owns `write` and may move it between the service's loads: a consume
+ * the ring refuses means the record is no longer what was published, and the
+ * channel is dropped so the record is never taken a second time. Returns 1
+ * when consumed. */
+static int svc_consume(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* sc,
+                       uint32_t len) {
+    if (wasmos_ringbuf_consume(&sc->sq, 4u + len) != 0) {
+        svc_drop(svc, sc, 0);
+        return 0;
+    }
+    wasmos_ringbuf_publish_read(&sc->sq);
+    return 1;
+}
+
+/* Take the record at the front of `sc`'s SQ. The record is checked against
+ * one load of the client's `write` (avail) and copied out once; a copy short
+ * of it, like a refused consume, drops the channel. */
 static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* sc) {
     int32_t avail = wasmos_ringbuf_avail(&sc->sq, 1u);
     if (avail == 0) {
@@ -2267,13 +2292,17 @@ static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
     if (copy > WASMOS_CHAN_REQUEST_BYTES + sc->max_request) {
         copy = WASMOS_CHAN_REQUEST_BYTES + sc->max_request;
     }
-    (void)wasmos_ringbuf_peek(&sc->sq, sc->record, 4u + copy);
+    if (wasmos_ringbuf_peek(&sc->sq, sc->record, 4u + copy) != 4u + copy) {
+        svc_drop(svc, sc, 0);
+        return 0;
+    }
     wasmos_chan_request_t hdr;
     CHAN_MEMCPY(&hdr, sc->record + 4u, sizeof(hdr));
 
     if (hdr.opcode == WASMOS_CHAN_CLOSE && hdr.token == 0u) {
-        (void)wasmos_ringbuf_consume(&sc->sq, 4u + len);
-        wasmos_ringbuf_publish_read(&sc->sq);
+        if (!svc_consume(svc, sc, len)) {
+            return 0;
+        }
         svc_drop(svc, sc, 1);
         return 1;
     }
@@ -2321,8 +2350,9 @@ static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
         }
     }
     if (status != 0) {
-        (void)wasmos_ringbuf_consume(&sc->sq, 4u + len);
-        wasmos_ringbuf_publish_read(&sc->sq);
+        if (!svc_consume(svc, sc, len)) {
+            return 0;
+        }
         if (wasmos_ringbuf_space_waiter(&sc->sq)) {
             sc->ring_owed = 1;
         }
@@ -2385,8 +2415,9 @@ static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
          * mappings are not touched again. */
         return 0;
     }
-    (void)wasmos_ringbuf_consume(&sc->sq, 4u + len);
-    wasmos_ringbuf_publish_read(&sc->sq);
+    if (!svc_consume(svc, sc, len)) {
+        return 1;
+    }
     if (wasmos_ringbuf_space_waiter(&sc->sq)) {
         sc->ring_owed = 1;
     }

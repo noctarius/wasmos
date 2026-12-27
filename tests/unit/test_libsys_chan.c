@@ -78,6 +78,7 @@ typedef struct {
     int nheld;
     int norder;
     int opens, drops;
+    int drop_completes; /* on_drop completes every held request (a relay's cancels) */
     uint32_t held_token[64];
     uint32_t held_opcode[64];
     wasmos_sys_chan_req_ref_t held[64];
@@ -141,6 +142,12 @@ static void t_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
         t->dropped[t->drops] = chan;
     }
     t->drops++;
+    if (t->drop_completes) {
+        for (int i = 0; i < t->nheld; ++i) {
+            (void)wasmos_sys_chan_complete(svc, t->held[i], WASMOS_ERR_CHAN_CANCELLED, 0, 0, 0);
+        }
+        t->nheld = 0;
+    }
 }
 
 static const wasmos_sys_chan_service_ops_t g_tops = {t_on_open, t_on_request, t_on_drop};
@@ -481,6 +488,199 @@ static void test_slice_results_and_backlog(void) {
     CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 4, big, 2000, 8, 0, 0, rec_cb, &d) ==
               WASMOS_ERR_CHAN_NO_CAPACITY,
           "a payload over max_request can never be admitted");
+}
+
+/* A callback that reads its SLICE result and releases it at once, as the
+ * header allows: the release gives the slice back and the op is freed once,
+ * after the callback returns -- never under it (the library reads the op when
+ * the callback returns). The same through a caller's record (the futures
+ * form's view). ASan (test_libsys_chan_asan) catches a use after free. */
+typedef struct {
+    wasmos_sys_chan_t* chan;
+    int calls;
+    uint8_t first;
+} rel_t;
+
+static void release_in_cb(void* user, wasmos_sys_chan_op_t* op) {
+    rel_t* r = user;
+    r->calls++;
+    r->first = op->result && op->result_length ? op->result[0] : 0;
+    wasmos_sys_chan_release_result(r->chan, op);
+}
+
+static void test_release_result_inside_the_callback(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.inline_bytes = 16;
+    p.result_bytes = 256;
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, &p, &st) == 0, "open with a result buffer");
+    char big[200];
+    memset(big, 'q', sizeof(big));
+    rel_t r = {&chan, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(wasmos_sys_chan_submit_cb(
+                  &chan, 0, 1, big, sizeof(big), 200, 0, 0, release_in_cb, &r) == 0,
+              "slice submit (library op)");
+        pump();
+    }
+    CHECK(r.calls == 3 && r.first == 'q', "each result read in its callback");
+    CHECK(chan.done_slices == 0 && chan.hole_count == 1 && chan.holes[0].length == 256,
+          "every slice given back");
+    rel_t v = {&chan, 0, 0};
+    wasmos_sys_chan_op_t view;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(wasmos_sys_chan_submit_cb(
+                  &chan, &view, 1, big, sizeof(big), 200, 0, 0, release_in_cb, &v) == 0,
+              "slice submit (caller's record)");
+        pump();
+    }
+    CHECK(v.calls == 3 && v.first == 'q', "each viewed result read in its callback");
+    CHECK(chan.done_slices == 0 && chan.hole_count == 1 && chan.holes[0].length == 256,
+          "every viewed slice given back");
+}
+
+/* A callback that submits again on the channel whose end it reports: during
+ * the channel's end (the service died) the submission is refused with
+ * WASMOS_ERR_CHAN_CLOSED, so the end runs each callback once and finishes. */
+typedef struct {
+    wasmos_sys_chan_t* chan;
+    int calls;
+    int32_t last_rc;
+} resub_t;
+
+static void resubmit_cb(void* user, wasmos_sys_chan_op_t* op) {
+    resub_t* r = user;
+    (void)op;
+    if (++r->calls < 1000) {
+        r->last_rc = wasmos_sys_chan_submit_cb(r->chan, 0, 1, "x", 1, 8, 0, 0, resubmit_cb, r);
+    }
+}
+
+static void test_resubmit_while_the_channel_ends(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    resub_t r = {&chan, 0, 0};
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 1, "x", 1, 8, 0, 0, resubmit_cb, &r) == 0, "submit");
+    pump();
+    CHECK(tsvc_of(s)->nheld == 1, "the service holds it");
+    kill_party(s);
+    party_turn(c);
+    CHECK(r.calls == 1, "one end, one callback");
+    CHECK(r.last_rc == WASMOS_ERR_CHAN_CLOSED, "its resubmission is refused");
+    CHECK(chan.state == WASMOS_SYS_CHAN_CLOSED && !chan.admitted && !chan.wait_head,
+          "the channel ended holding nothing");
+}
+
+/* A service that moves the SQ read index it owns out of range: the channel
+ * closes with WASMOS_ERR_CHAN_PROTOCOL, and the request it was admitting ends
+ * with that status through its callback, held by no queue. */
+static void test_a_corrupt_sq_read_ends_the_waiting_request(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    chan.sq.hdr->read = chan.sq.my_write + 3u * chan.sq.capacity;
+    rec_t a;
+    memset(&a, 0, sizeof(a));
+    int32_t rc = wasmos_sys_chan_submit_cb(&chan, 0, 1, "x", 1, 8, 0, 0, rec_cb, &a);
+    CHECK(rc == 0 || rc == WASMOS_ERR_CHAN_PROTOCOL, "submit taken or refused as protocol");
+    CHECK(chan.state != WASMOS_SYS_CHAN_OPEN, "the channel closes");
+    CHECK(!chan.wait_head && !chan.slice_head, "no request is left queued");
+    CHECK(rc != 0 || (a.calls == 1 && a.status == WASMOS_ERR_CHAN_PROTOCOL),
+          "a taken request ends with PROTOCOL");
+    pump();
+    CHECK(rc != 0 || a.calls == 1, "and ends once");
+}
+
+/* A client's hangup reaches the service outside a scan, and on_drop completes
+ * the channel's held requests (a relay cancelling its forwarded work): the
+ * last completion leaves the channel without handles while svc_drop still
+ * runs, and the channel is freed once, after on_drop returns. ASan
+ * (test_libsys_chan_asan) catches a use after free. */
+static void test_on_drop_completes_outside_a_scan(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    tsvc_of(s)->drop_completes = 1;
+    rec_t a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 1, "x", 1, 8, 0, 0, rec_cb, &a) == 0, "submit a");
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 2, "y", 1, 8, 0, 0, rec_cb, &b) == 0, "submit b");
+    pump();
+    CHECK(tsvc_of(s)->nheld == 2, "the service holds both");
+    kill_party(c);
+    party_turn(s);
+    CHECK(tsvc_of(s)->drops == 1 && tsvc_of(s)->nheld == 0, "dropped once, both completed");
+    CHECK(s->svc.chan_count == 0u, "the channel is gone");
+}
+
+/* A client that moves its SQ write index back while the service handles a
+ * record, and forward again before that channel's next turn (here: while the
+ * service handles another channel's record in the same pass), makes the
+ * record's consume fail: the service drops the channel rather than take the
+ * same record again. */
+static uint32_t g_saved_write;
+static wasmos_sys_chan_svc_chan_t* g_moved_chan;
+static int g_restored;
+static void move_write_back(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req) {
+    (void)svc;
+    char tag = (char)(uintptr_t)req->chan->user;
+    if (tag == 'A' && !g_moved_chan) {
+        g_moved_chan = req->chan;
+        g_saved_write = req->chan->sq.hdr->write;
+        req->chan->sq.hdr->write = req->chan->sq.my_read + 2u;
+    } else if (tag == 'B' && g_moved_chan && !g_restored) {
+        g_restored = 1;
+        g_moved_chan->sq.hdr->write = g_saved_write;
+    }
+}
+
+static void test_a_record_whose_consume_fails_is_not_taken_again(void) {
+    sim_reset();
+    g_moved_chan = 0;
+    g_restored = 0;
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    tsvc_of(s)->next_tag = 'A';
+    wasmos_sys_chan_t ca, cb;
+    st_t sa = {0, 1}, sb = {0, 1};
+    CHECK(open_chan(c, &ca, s, PROTO, 0, &sa) == 0, "open A");
+    CHECK(open_chan(c, &cb, s, PROTO, 0, &sb) == 0, "open B");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    tsvc_of(s)->hook = move_write_back;
+    rec_t a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK(wasmos_sys_chan_submit_cb(&ca, 0, 1, "x", 1, 8, 0, 0, rec_cb, &a) == 0, "submit A");
+    CHECK(wasmos_sys_chan_submit_cb(&cb, 0, 2, "y", 1, 8, 0, 0, rec_cb, &b) == 0, "submit B");
+    wasmos_sys_chan_flush(&ca);
+    wasmos_sys_chan_flush(&cb);
+    party_turn(s);
+    CHECK(g_moved_chan && g_restored, "A's index moved back and forward around B's record");
+    int a_taken = 0;
+    for (int i = 0; i < tsvc_of(s)->nheld; ++i) {
+        a_taken += tsvc_of(s)->held_opcode[i] == 1u;
+    }
+    CHECK(a_taken == 1, "A's record is taken once");
+    CHECK(tsvc_of(s)->drops == 1 && tsvc_of(s)->dropped[0] == g_moved_chan,
+          "A's channel is dropped");
 }
 
 /* Fixed chunks: each SLICE takes one chunk whatever its size. */
@@ -2384,6 +2584,11 @@ int main(void) {
     test_open_foreign_doorbell();
     test_open_grant_full();
     test_slice_results_and_backlog();
+    test_release_result_inside_the_callback();
+    test_resubmit_while_the_channel_ends();
+    test_a_corrupt_sq_read_ends_the_waiting_request();
+    test_on_drop_completes_outside_a_scan();
+    test_a_record_whose_consume_fails_is_not_taken_again();
     test_fixed_chunks();
     test_cq_backlog();
     test_sq_full_arms_space();

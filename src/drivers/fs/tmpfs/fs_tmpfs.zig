@@ -1126,6 +1126,25 @@ fn onRequest(svc: *chan.Service, req: *const chan.Req, user: ?*anyopaque) callco
         _ = driver.trust.backendInfo(t, &info);
         return 0;
     }
+    // Anything but the backend protocol is a bad request, from anyone; a
+    // protocol request is served only from the `fs.vfs` holder's context
+    // (driver.trust.mayServe), and waits in its SQ while the name is unbound
+    // (doc 33, "What a backend believes, and from whom").
+    if (opcode != op.WASMOS_IPC_SHUTDOWN_REQ and
+        (opcode < op.FS_IPC_OPEN_REQ or opcode >= op.FSMGR_IPC_BACKEND_INFO_REQ))
+    {
+        _ = svc.complete(req.ref, status.WASMOS_ERR_CHAN_BAD_REQUEST, null, null);
+        return 0;
+    }
+    const serve = if (g_trust) |t|
+        driver.trust.mayServe(t, req.client_context)
+    else
+        status.WASMOS_ERR_FS_NOT_AUTHORIZED;
+    if (serve == chan.DEFER) return chan.DEFER;
+    if (serve != 0) {
+        _ = svc.complete(req.ref, serve, null, null);
+        return 0;
+    }
     if (opcode == op.WASMOS_IPC_SHUTDOWN_REQ) {
         // The quiesce's payload: {u32 reason}.
         const b = req.bytes();
@@ -1137,10 +1156,6 @@ fn onRequest(svc: *chan.Service, req: *const chan.Req, user: ?*anyopaque) callco
         } else {
             _ = svc.complete(req.ref, status.WASMOS_ERR_FS_NOT_AUTHORIZED, null, null);
         }
-        return 0;
-    }
-    if (opcode < op.FS_IPC_OPEN_REQ or opcode >= op.FSMGR_IPC_BACKEND_INFO_REQ) {
-        _ = svc.complete(req.ref, status.WASMOS_ERR_CHAN_BAD_REQUEST, null, null);
         return 0;
     }
     dispatch(&rq);

@@ -693,16 +693,36 @@ static void initfs_chan_readdir(wasmos_sys_chan_service_t* svc, const wasmos_sys
 }
 
 /* The service's on_request. Every request completes inside it: the image is
- * in memory and nothing waits. FS_IPC_* requests this read-only backend does
- * not serve complete WASMOS_ERR_FS_UNSUPPORTED, as on IPC; an opcode outside
- * the backend protocol (an FSMGR_IPC_* administration opcode, anything else)
- * completes WASMOS_ERR_CHAN_BAD_REQUEST (doc 33, "Request payloads"). */
+ * in memory and nothing waits. An opcode outside the backend protocol (an
+ * FSMGR_IPC_* administration opcode, anything else) completes
+ * WASMOS_ERR_CHAN_BAD_REQUEST, from anyone (doc 33, "Request payloads"). Every
+ * protocol request but BACKEND_INFO is served only from the `fs.vfs` holder's
+ * context (fsbt_may_serve): it waits in its SQ while the name is unbound and
+ * completes WASMOS_ERR_FS_NOT_AUTHORIZED from any other context. FS_IPC_*
+ * requests this read-only backend does not serve complete
+ * WASMOS_ERR_FS_UNSUPPORTED, as on IPC. */
 static int32_t initfs_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req,
                                  void* user) {
     (void)user;
     uint32_t reply[4] = {0, 0, 0, 0};
     int32_t status = WASMOS_ERR_FS_UNSUPPORTED;
     char path[INITFS_PATH_MAX];
+
+    if (req->opcode != FSMGR_IPC_BACKEND_INFO_REQ) {
+        if (req->opcode != WASMOS_IPC_SHUTDOWN_REQ &&
+            (req->opcode < FS_IPC_OPEN_REQ || req->opcode >= FSMGR_IPC_BACKEND_INFO_REQ)) {
+            (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_CHAN_BAD_REQUEST, 0, 0, 0);
+            return 0;
+        }
+        int32_t serve = fsbt_may_serve(&g_trust, req->client_context);
+        if (serve == WASMOS_SYS_CHAN_DEFER) {
+            return serve;
+        }
+        if (serve != 0) {
+            (void)wasmos_sys_chan_complete(svc, req->ref, serve, 0, 0, 0);
+            return 0;
+        }
+    }
 
     switch (req->opcode) {
     case FSMGR_IPC_BACKEND_INFO_REQ: {
@@ -757,9 +777,6 @@ static int32_t initfs_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sy
                                                                  : WASMOS_ERR_FS_NOT_AUTHORIZED;
         break;
     default:
-        if (req->opcode < FS_IPC_OPEN_REQ || req->opcode >= FSMGR_IPC_BACKEND_INFO_REQ) {
-            status = WASMOS_ERR_CHAN_BAD_REQUEST;
-        }
         break;
     }
     (void)wasmos_sys_chan_complete(svc, req->ref, status, reply, 0, 0);

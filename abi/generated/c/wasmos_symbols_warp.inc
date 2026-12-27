@@ -153,4 +153,8 @@
     LINK("wasmos", "ipc_select_wait_recv", warp_ipc_select_wait_recv) , \
     LINK("wasmos", "dl_load", warp_dl_load) , \
     LINK("wasmos", "dl_sym", warp_dl_sym) , \
-    LINK("wasmos", "proc_exit_reason", warp_proc_exit_reason)
+    LINK("wasmos", "proc_exit_reason", warp_proc_exit_reason) , \
+    LINK("wasmos", "ipc_notification_create", warp_ipc_notification_create) , \
+    LINK("wasmos", "ipc_notify_grant", warp_ipc_notify_grant) , \
+    LINK("wasmos", "ipc_notify_revoke", warp_ipc_notify_revoke) , \
+    LINK("wasmos", "ipc_notification_take", warp_ipc_notification_take)

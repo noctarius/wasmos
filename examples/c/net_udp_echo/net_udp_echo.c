@@ -14,13 +14,14 @@
  *   4. fill a net_socket_open_descriptor_v1_t with the address family, socket
  *      type and the (buffer id, grant, region size) triple for each ring, and
  *      send it with NET_IPC_SOCKET_OPEN.
- * The reply's arg0 is the socket id. Ownership stays with this process: the
- * rings are its buffers, net-stack only holds a borrow.
+ * The reply's arg0 is the socket id and its arg1 net-stack's TX doorbell, a
+ * notification endpoint this process is granted a ring of. Ownership stays
+ * with this process: the rings are its buffers, net-stack only holds a borrow.
  *
  * Sending is: append a length-prefixed net_udp_datagram_record_v1_t (carrying
  * the destination address and port, since the socket is unconnected) after the
  * TX ring header, publish the new write offset into the header, then ring the
- * doorbell with NET_IPC_TX_NOTIFY. Receiving is the mirror, woken by an
+ * TX doorbell (wasmos_ipc_notify). Receiving is the mirror, woken by an
  * unsolicited NET_IPC_RX_NOTIFY naming the socket id.
  *
  * The control plane runs on a libsys event loop: net.stack's name is awaited
@@ -80,8 +81,9 @@ static int32_t g_stack_ep = -1;
 static int32_t g_rx_socket = -1;
 static int g_rx_ready;
 static int g_stack_gone;
-/* The code of net.stack's NET_IPC_ERROR answer to a TX doorbell, 0 while there
- * is none. */
+/* The code a ring of net.stack's TX doorbell was refused with, or of a
+ * NET_IPC_ERROR from net.stack that answers no outstanding request; 0 while
+ * there is none. */
 static int32_t g_tx_error;
 
 /* net.stack's end (WASMOS_IPC_HANGUP naming its endpoint, owed to the reply
@@ -94,8 +96,7 @@ static void udp_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-/* A NET_IPC_ERROR from net.stack that answers no outstanding request: its
- * refusal of a TX doorbell, which carries the doorbell's request id 0. It ends
+/* A NET_IPC_ERROR from net.stack that answers no outstanding request ends
  * every wait with the code it carries. */
 static void udp_on_net_error(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
@@ -237,6 +238,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     int32_t socket_id = message.arg0;
+    int32_t tx_doorbell = message.arg1;
     if (udp_request(reply_ep, NET_IPC_BIND, socket_id, 0, 0, 0, &message) != 0) {
         puts("[net-udp-echo] bind failed");
         return 1;
@@ -259,16 +261,15 @@ int main(int argc, char** argv) {
         record[16u + i] = payload[i];
     }
     uint32_t write = sizeof(record);
-    /* The doorbell is not a request: net-stack answers it only on error, with a
-     * NET_IPC_ERROR that matches no outstanding request and reaches
-     * udp_on_net_error, which ends the wait below. */
+    /* The doorbell is a notification, not a request: no full queue refuses it
+     * and nothing answers it. */
     g_rx_socket = socket_id;
     if (wasmos_xfer_buffer_write(tx_bid, record, sizeof(record), RING_HEADER_BYTES) != 0 ||
-        wasmos_xfer_buffer_write(tx_bid, &write, sizeof(write), 16) != 0 ||
-        wasmos_ipc_send(stack_ep, reply_ep, NET_IPC_TX_NOTIFY, 0, socket_id, 0, 0, 0) != 0) {
+        wasmos_xfer_buffer_write(tx_bid, &write, sizeof(write), 16) != 0) {
         puts("[net-udp-echo] send failed");
         return 1;
     }
+    g_tx_error = wasmos_ipc_notify(tx_doorbell);
     /* The echo arrives as NET_IPC_RX_NOTIFY naming the socket. */
     while (!g_rx_ready && !g_stack_gone && g_tx_error == 0) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 1);

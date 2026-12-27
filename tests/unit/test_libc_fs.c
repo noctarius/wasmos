@@ -340,6 +340,16 @@ int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_me
     return endpoint == REPLY_EP && queue_take(&g_reply, out) ? 1 : 0;
 }
 
+/* The loop here takes no doorbell and arms no timer: a notification endpoint
+ * is never raised and the clock never has to move. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
+
 int32_t wasmos_sched_yield(void) {
     g_yields++;
     return 0;

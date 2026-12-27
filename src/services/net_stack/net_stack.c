@@ -106,6 +106,14 @@ static net_socket_pool_t g_socket_pool;
 static uint32_t g_endpoint = 0u;
 static uint32_t g_control_endpoint = 0u;
 static uint32_t g_netdrv_reply_endpoint = 0u;
+/* The TX doorbell: a notification endpoint this service owns, in its select
+ * set. Every client is granted a ring of it on NET_IPC_SOCKET_OPEN and
+ * NET_IPC_ACCEPT (the reply's arg1) and rings it after each write to a TX
+ * ring; a ring is never refused for room (docs/architecture/09, "Notify
+ * Grants: Peer Doorbells"). The main loop takes it on every turn and drains
+ * every socket whose TX ring holds bytes. Grants are never revoked: the
+ * kernel drops a client's grant when its process ends. */
+static uint32_t g_tx_doorbell = 0u;
 static uint32_t g_proc_endpoint = 0u;
 static uint32_t g_select_id = 0u;
 static uint8_t g_select_ready = 0u;
@@ -544,10 +552,12 @@ static void net_stack_drain_udp_tx(net_socket_t* socket) {
     }
 }
 
-/* Answer a request whose reply was deferred (TCP connect completing in a
- * callback). The client's reply endpoint is its owner_endpoint; the original
- * request id was stashed at connect time. */
-static void net_stack_reply_deferred(net_socket_t* socket, uint32_t type, int32_t status) {
+/* Answer a request whose reply was deferred (a TCP connect or an accept
+ * completing in a callback). The client's reply endpoint is its
+ * owner_endpoint; the original request id was stashed when the request
+ * arrived. arg1 is 0, or the TX doorbell for an accept. */
+static void net_stack_reply_deferred(net_socket_t* socket, uint32_t type, int32_t status,
+                                     uint32_t arg1) {
     nd_ipc_message_t reply;
     if (g_api == NULL || socket == NULL || socket->owner_endpoint == 0u ||
         g_api->ipc_send == NULL || g_api->sched_current_pid == NULL) {
@@ -558,7 +568,7 @@ static void net_stack_reply_deferred(net_socket_t* socket, uint32_t type, int32_
     reply.destination = socket->owner_endpoint;
     reply.request_id = socket->connect_request_id;
     reply.arg0 = (uint32_t)status;
-    reply.arg1 = 0u;
+    reply.arg1 = arg1;
     reply.arg2 = 0u;
     reply.arg3 = 0u;
     (void)g_api->ipc_send(g_api->sched_current_pid(), socket->owner_endpoint, &reply);
@@ -644,7 +654,7 @@ static err_t net_stack_tcp_connected(void* arg, struct altcp_pcb* pcb, err_t err
     socket->state = NET_SOCKET_CONNECTED;
     if (socket->connect_pending) {
         socket->connect_pending = 0u;
-        net_stack_reply_deferred(socket, NET_IPC_RESP, WASMOS_ERR_NONE);
+        net_stack_reply_deferred(socket, NET_IPC_RESP, WASMOS_ERR_NONE, 0u);
     }
     net_stack_drain_tcp_tx(socket);
     return ERR_OK;
@@ -727,7 +737,7 @@ static void net_stack_tcp_err(void* arg, err_t err) {
                              WASMOS_RINGBUF_FLAG_RESET | WASMOS_RINGBUF_FLAG_PEER_CLOSED);
     if (socket->connect_pending) {
         socket->connect_pending = 0u;
-        net_stack_reply_deferred(socket, NET_IPC_ERROR, WASMOS_ERR_NET_IO_ERROR);
+        net_stack_reply_deferred(socket, NET_IPC_ERROR, WASMOS_ERR_NET_IO_ERROR, 0u);
     }
     socket->state = NET_SOCKET_CLOSING;
     net_stack_notify_rx(socket);
@@ -798,7 +808,8 @@ static err_t net_stack_tcp_accept(void* arg, struct altcp_pcb* newpcb, err_t err
     /* altcp consumes the underlying listen backlog slot internally; with
      * TCP_LISTEN_BACKLOG off there is nothing further to acknowledge. */
     slot->connect_pending = 0u;
-    net_stack_reply_deferred(slot, NET_IPC_RESP, (int32_t)(slot - g_socket_pool.sockets));
+    net_stack_reply_deferred(
+        slot, NET_IPC_RESP, (int32_t)(slot - g_socket_pool.sockets), g_tx_doorbell);
     /* A fast peer may already have data queued in the pcb. */
     net_stack_drain_tcp_tx(slot);
     return ERR_OK;
@@ -2071,6 +2082,42 @@ static int32_t net_stack_pcb_listen(net_socket_t* socket) {
     return WASMOS_ERR_NONE;
 }
 
+/* Lets the process owning `client_endpoint` ring the TX doorbell. Idempotent:
+ * a process with several sockets holds one grant. Returns 0, or the kernel's
+ * code (WASMOS_NOENT once the client's endpoint is gone, WASMOS_FULL at the
+ * per-endpoint grant quota). */
+static int32_t net_stack_grant_tx_doorbell(uint32_t client_endpoint) {
+    return g_api->ipc_notify_grant(g_api->sched_current_pid(), g_tx_doorbell, client_endpoint);
+}
+
+/* Moves what a socket's TX ring holds into its transport; the ring type selects
+ * the drain, and each drain ignores a socket in a state it cannot send from. */
+static void net_stack_drain_socket_tx(net_socket_t* socket) {
+    if (socket->family == NET_SOCKET_AF_PACKET) {
+        net_stack_drain_packet_tx(socket);
+    } else if (socket->type == NET_SOCKET_DGRAM) {
+        net_stack_drain_udp_tx(socket);
+    } else if (socket->type == NET_SOCKET_STREAM) {
+        net_stack_drain_tcp_tx(socket);
+    }
+}
+
+/* Takes the TX doorbell and, when it was rung, drains every socket whose TX
+ * ring holds bytes. The take comes first: a ring that lands during the drain
+ * raises the doorbell again, so the next turn drains what it announced. One
+ * doorbell serves every client, so a ring names no socket. */
+static void net_stack_take_tx_doorbell(void) {
+    if (g_api->ipc_notification_take(g_api->sched_current_pid(), g_tx_doorbell) <= 0) {
+        return;
+    }
+    for (uint32_t i = 0u; i < NET_SOCKET_MAX; ++i) {
+        net_socket_t* socket = &g_socket_pool.sockets[i];
+        if (socket->state != NET_SOCKET_FREE && !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
+            net_stack_drain_socket_tx(socket);
+        }
+    }
+}
+
 static void net_stack_handle_open(const nd_ipc_message_t* request) {
     net_socket_open_descriptor_v1_t* descriptor;
     void* tx_base;
@@ -2084,6 +2131,14 @@ static void net_stack_handle_open(const nd_ipc_message_t* request) {
     if (g_api == NULL || g_api->xfer_buffer_map_borrowed == NULL ||
         g_api->xfer_buffer_unmap_borrowed == NULL || request->arg2 != sizeof(*descriptor)) {
         net_stack_reply_error(request, WASMOS_ERR_NET_INVALID);
+        return;
+    }
+    /* Granted before the socket exists: a grant left by an open that fails
+     * below is the same one the client's next open needs, and goes with its
+     * process. */
+    status = net_stack_grant_tx_doorbell(request->source);
+    if (status != 0) {
+        net_stack_reply_error(request, status);
         return;
     }
     descriptor = (net_socket_open_descriptor_v1_t*)g_api->xfer_buffer_map_borrowed(
@@ -2138,7 +2193,7 @@ static void net_stack_handle_open(const nd_ipc_message_t* request) {
         net_stack_reply_error(request, status);
         return;
     }
-    net_stack_send_reply(request, NET_IPC_RESP, (int32_t)socket_id, 0u, 0u, 0u);
+    net_stack_send_reply(request, NET_IPC_RESP, (int32_t)socket_id, g_tx_doorbell, 0u, 0u);
 }
 
 /* Post an accept slot on a listening socket. Mirrors handle_open (client-owned
@@ -2170,6 +2225,11 @@ static void net_stack_handle_accept(const nd_ipc_message_t* request) {
     if (listener->owner_endpoint != request->source || listener->type != NET_SOCKET_STREAM ||
         listener->state != NET_SOCKET_LISTENING) {
         net_stack_reply_error(request, WASMOS_ERR_NET_INVALID);
+        return;
+    }
+    status = net_stack_grant_tx_doorbell(request->source);
+    if (status != 0) {
+        net_stack_reply_error(request, status);
         return;
     }
     descriptor = (net_socket_open_descriptor_v1_t*)g_api->xfer_buffer_map_borrowed(
@@ -2770,25 +2830,6 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
         net_stack_send_reply(request, NET_IPC_RESP, (int32_t)lo, hi, 0u, 0u);
         break;
     }
-    case NET_IPC_TX_NOTIFY: {
-        net_socket_t* socket;
-        if (request->arg0 >= NET_SOCKET_MAX ||
-            g_socket_pool.sockets[request->arg0].owner_endpoint != request->source) {
-            net_stack_reply_error(request, WASMOS_ERR_NET_DENIED);
-            break;
-        }
-        socket = &g_socket_pool.sockets[request->arg0];
-        /* A TX doorbell just advances the data plane; there is no reply. The ring
-         * type selects the transport drain. */
-        if (socket->family == NET_SOCKET_AF_PACKET) {
-            net_stack_drain_packet_tx(socket);
-        } else if (socket->type == NET_SOCKET_DGRAM) {
-            net_stack_drain_udp_tx(socket);
-        } else if (socket->type == NET_SOCKET_STREAM) {
-            net_stack_drain_tcp_tx(socket);
-        }
-        break;
-    }
     case NET_IPC_RX_NOTIFY:
         net_stack_reply_error(request, WASMOS_ERR_NET_NOT_READY);
         break;
@@ -2886,6 +2927,9 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
     if (g_netdrv_reply_endpoint == 0xFFFFFFFFu) {
         return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     }
+    if (driver_api->ipc_notification_create(&g_tx_doorbell) != 0) {
+        return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
+    }
     g_proc_endpoint = spawn_info.proc_endpoint;
     /* Device-manager starts bootstrap services synchronously. Release that spawn
      * before asking the process manager to service this registration: the PM
@@ -2908,13 +2952,15 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
     }
     g_control_runtime = runtime;
 
-    /* Watch all three endpoints net-stack listens on so the idle path can block
-     * on the set rather than yield-spinning. A failure here is non-fatal: the
-     * loop falls back to cooperative yielding. */
+    /* Watch the three endpoints net-stack listens on and the TX doorbell so the
+     * idle path can block on the set rather than yield-spinning; the set
+     * reports the doorbell ready until the main loop takes it. A failure here
+     * is non-fatal: the loop falls back to cooperative yielding. */
     if (driver_api->ipc_select_listen != NULL) {
-        const uint32_t endpoints[3] = {g_endpoint, g_control_endpoint, g_netdrv_reply_endpoint};
+        const uint32_t endpoints[4] = {
+            g_endpoint, g_control_endpoint, g_netdrv_reply_endpoint, g_tx_doorbell};
         if (driver_api->ipc_select_listen(
-                driver_api->sched_current_pid(), endpoints, 3u, &g_select_id) == ND_IPC_OK) {
+                driver_api->sched_current_pid(), endpoints, 4u, &g_select_id) == ND_IPC_OK) {
             g_select_ready = 1u;
         }
     }
@@ -2943,6 +2989,7 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
         if (wasmos_sys_native_event_loop_poll(&g_netdrv_loop, 8u) < 0) {
             return WASMOS_ERR_DRIVER_EVENT_LOOP;
         }
+        net_stack_take_tx_doorbell();
         net_stack_begin_registration();
         net_stack_try_seed_random();
         net_stack_try_discover_interfaces();

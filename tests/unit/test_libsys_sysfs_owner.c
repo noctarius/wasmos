@@ -148,6 +148,15 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
 }
 
 /* No select set, so poll() never parks: it drains what the case queued. */
+/* The loop here takes no doorbell and arms no timer: a notification endpoint
+ * is never raised and the clock never has to move. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
 int32_t wasmos_ipc_select_create(void) {
     return -1;
 }

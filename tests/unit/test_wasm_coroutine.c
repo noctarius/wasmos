@@ -176,6 +176,16 @@ int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_me
     return waited < 0 ? waited : stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
+/* The loop here takes no doorbell and arms no timer: a notification endpoint
+ * is never raised and the clock never has to move. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
+
 /* Select-set creation always fails, so an event loop built on these stubs keeps
  * select_id < 0 and never blocks in wasmos_ipc_select_wait: the cases below
  * drive the queued-message path only, with replies scripted through

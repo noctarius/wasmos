@@ -133,9 +133,27 @@ uint32_t warp_ipc_recv_rest(uint32_t endpoint, uint8_t* out, int32_t len);
  * layout. Returns 0, IPC_ERR_NOENT before the caller's first receive, or
  * WASMOS_ERR_KERNEL_BAD_POINTER for a NULL `out`. */
 uint32_t warp_ipc_last_message_into(uint8_t* out);
-/* Send a contentless notification to `endpoint`. Returns 0 (IPC_OK) on success,
- * IPC_ERR_INVALID for a negative handle, IPC_ERR_NOENT with no current process. */
+/* Raise notification endpoint `endpoint`, which the calling context owns or holds a
+ * grant on (ipc_notify_from). Returns 0 (IPC_OK) on success, IPC_ERR_INVALID for a
+ * negative handle, IPC_ERR_NOENT with no current process, otherwise the transport's
+ * code (IPC_ERR_PERM without ownership or a grant). */
 uint32_t warp_ipc_notify(uint32_t endpoint, void* ctx_);
+/* The body of ipc_notification_create, on a kernel pointer to the guest's u32: create
+ * a notification endpoint owned by the calling context and write its id to `out`.
+ * Returns 0; WASMOS_ERR_KERNEL_BAD_POINTER for a NULL `out`; IPC_ERR_NOENT with no
+ * current process; otherwise the transport's code (IPC_ERR_FULL at the quota). Writes
+ * `out` only on success. */
+uint32_t warp_ipc_notification_create_into(uint8_t* out);
+/* ipc_notify_grant / ipc_notify_revoke / ipc_notification_take for the calling
+ * context (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer Doorbells").
+ * IPC_ERR_INVALID for a negative handle, IPC_ERR_NOENT with no current process,
+ * otherwise the transport's code. The take returns the counter it cleared, saturated
+ * at INT32_MAX so it never reads as a negative code. `grantee_context` is a context
+ * id, not a handle, and passes through unchecked: revoking a grant no context holds
+ * changes nothing. */
+uint32_t warp_ipc_notify_grant(uint32_t endpoint, uint32_t grantee_endpoint, void* ctx_);
+uint32_t warp_ipc_notify_revoke(uint32_t endpoint, uint32_t grantee_context, void* ctx_);
+uint32_t warp_ipc_notification_take(uint32_t endpoint, void* ctx_);
 /* Read one field of the caller's last received message: 0=type, 1=request_id, 2=arg0,
  * 3=arg1, 4=source, 5=destination, 6=arg2, 7=arg3. Returns the raw field value, which
  * may itself be any 32-bit pattern including -1 — which is why "nothing received yet"

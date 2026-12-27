@@ -864,6 +864,106 @@ static void test_select_slots_are_conserved_under_churn(void) {
     ipc_endpoints_release_owner(ctx);
 }
 
+/* ------------------------------------------ doorbell rings against take */
+
+/* Granted contexts ring one doorbell while its owner takes it in a loop
+ * (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer Doorbells").
+ * The take reads and clears the counter under the lock every ring takes, so
+ * every ring is counted by exactly one take: none lost between a take's read
+ * and its clear, none counted twice. */
+static uint32_t g_bell_rings_done;
+
+static void* bell_ringer_thread(void* p) {
+    worker_arg_t* a = (worker_arg_t*)p;
+    g_current_tid = a->tid;
+    BARRIER_WAIT();
+    for (uint32_t i = 0; i < a->rounds; ++i) {
+        int rc = ipc_notify_from(a->ctx, a->endpoint);
+        if (rc != IPC_OK) {
+            a->result = rc;
+            break;
+        }
+    }
+    __atomic_fetch_add(&g_bell_rings_done, 1u, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static void* bell_taker_thread(void* p) {
+    worker_arg_t* a = (worker_arg_t*)p;
+    uint64_t* total = (uint64_t*)a->aux;
+    const uint32_t ringers = (uint32_t)(uintptr_t)a->aux2;
+    g_current_tid = a->tid;
+    BARRIER_WAIT();
+    for (;;) {
+        const int done = __atomic_load_n(&g_bell_rings_done, __ATOMIC_ACQUIRE) == ringers;
+        uint32_t n = 0;
+        int rc = ipc_notification_take(a->ctx, a->endpoint, &n);
+        if (rc != IPC_OK) {
+            a->result = rc;
+            return 0;
+        }
+        *total += n;
+        if (done) {
+            /* Every ring happened before `done` was read, so this take, which
+             * followed it, has collected the last of them. */
+            return 0;
+        }
+    }
+}
+
+static void test_rings_against_take_lose_no_bit(void) {
+    const int ringers = NTHREADS - 1;
+    uint32_t owner = fresh_ctx();
+    uint32_t bell = 0;
+    uint64_t total = 0;
+    worker_arg_t args[POOL_MAX];
+    pthread_t th[POOL_MAX];
+
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    memset(args, 0, sizeof(args));
+    for (int i = 0; i < ringers; ++i) {
+        uint32_t ep = 0;
+        args[i + 1].ctx = fresh_ctx();
+        CHECK(ipc_endpoint_create(args[i + 1].ctx, &ep) == IPC_OK, "a ringer has an endpoint");
+        CHECK(ipc_notify_grant(owner, bell, ep) == IPC_OK, "and is granted the doorbell");
+        args[i + 1].endpoint = bell;
+        args[i + 1].rounds = WASMOS_TEST_ROUNDS;
+    }
+    args[0].ctx = owner;
+    args[0].endpoint = bell;
+    args[0].aux = &total;
+    args[0].aux2 = (void*)(uintptr_t)ringers;
+    __atomic_store_n(&g_bell_rings_done, 0u, __ATOMIC_RELEASE);
+
+    BARRIER_INIT(ringers + 1);
+    for (int i = 0; i <= ringers; ++i) {
+        args[i].index = (uint32_t)i;
+        args[i].tid = (uint32_t)i + 1u;
+        pthread_create(&th[i], 0, i == 0 ? bell_taker_thread : bell_ringer_thread, &args[i]);
+    }
+    for (int i = 0; i <= ringers; ++i) {
+        pthread_join(th[i], 0);
+    }
+
+    int bad = 0;
+    for (int i = 0; i <= ringers; ++i) {
+        if (args[i].result != 0) {
+            bad = args[i].result;
+        }
+    }
+    CHECK(bad == 0, "no ring or take was refused");
+    CHECK(total == (uint64_t)ringers * WASMOS_TEST_ROUNDS,
+          "the takes counted every ring exactly once");
+    uint32_t rest = 0xFFFFFFFFu;
+    CHECK(ipc_notification_take(owner, bell, &rest) == IPC_OK && rest == 0u,
+          "and nothing is left behind");
+
+    ipc_endpoints_release_owner(owner);
+    for (int i = 0; i < ringers; ++i) {
+        ipc_endpoints_release_owner(args[i + 1].ctx);
+    }
+}
+
 /* -------------------------------------------------------------------- main */
 
 /* Lay out the thread pool and initialise the IPC layer once, then run every case
@@ -884,6 +984,7 @@ int main(void) {
         {"C5 select delivers under concurrent signals",
          test_select_delivers_under_concurrent_signals},
         {"C6 select slots are conserved under churn", test_select_slots_are_conserved_under_churn},
+        {"C7 doorbell rings against take lose no bit", test_rings_against_take_lose_no_bit},
     };
 
     pool_init();

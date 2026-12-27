@@ -24,15 +24,13 @@
  * this socket alone. They wait without a deadline: a peer that stops sending
  * keeps a read waiting.
  *
- * Doorbells: net-stack drains a TX ring only when it is told of new bytes
- * (NET_IPC_TX_NOTIFY) or when bytes it sent are acknowledged; it has no
- * timer. A doorbell net-stack's full queue refuses (WASMOS_FULL) is
- * therefore owed (wasmos_net_tcp_t.tx_doorbell_owed): the next pump rings it
- * again, and no helper waits while it is owed. A caller that parks on the
- * socket's endpoint itself parks only after a pump that left no doorbell
- * owed; otherwise it pumps again on a later turn. Any other refusal of a
- * doorbell is kept on the socket (wasmos_net_tcp_t.tx_error) and returned by
- * that call and every later one.
+ * Doorbells: net-stack drains a TX ring only when it is told of new bytes or
+ * when bytes it sent are acknowledged; it has no timer. Every send that
+ * writes to the TX ring rings net-stack's TX doorbell (wasmos_net__tx_doorbell,
+ * a notification endpoint no full queue refuses), so a caller that parks on
+ * the socket's endpoint after a pump never leaves bytes net-stack was not told
+ * of. A refused ring (net-stack is gone) is kept on the socket
+ * (wasmos_net_tcp_t.tx_error) and returned by that call and every later one.
  *
  * Room: a send that finds the TX ring full with ciphertext left arms a wait
  * for room in the ring (wasmos_ringbuf_arm_space) before it gives up, and
@@ -46,9 +44,9 @@
  * WASMOS_ERR_NET_RESET once net-stack has reset the connection (it marks
  * both rings WASMOS_RINGBUF_FLAG_RESET, or the TX ring alone when lwIP
  * refused a write, and never drains a reset TX ring again, so nothing queued
- * leaves any more), the code of a TX doorbell net-stack's
- * endpoint refused other than WASMOS_FULL (WASMOS_PEER_GONE when net-stack is
- * gone), and the code of a wait on the reply endpoint that failed. A reset
+ * leaves any more), the code a ring of the TX doorbell was refused with
+ * (WASMOS_NOENT when net-stack is gone), and the code of a wait on the reply
+ * endpoint that failed. A reset
  * is reported only once the bytes that arrived before it have been fed to
  * the session, so the peer's last data, close_notify or alert decides the
  * session's result first.
@@ -73,7 +71,7 @@ static inline int wasmos_tls_net__reset(const wasmos_net_tcp_t* s) {
 }
 
 /* Moves the session's outgoing ciphertext into the TX ring, as far as the ring
- * has room, ringing net-stack's TX doorbell when it wrote any or one is owed.
+ * has room, ringing net-stack's TX doorbell when it wrote any.
  * It stops only at a full ring or an empty session, so ciphertext left in the
  * session means a full ring -- and a wait for room armed in it, which
  * net-stack answers with NET_IPC_TX_SPACE_NOTIFY. The room is this side's own
@@ -129,7 +127,7 @@ static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
         }
         moved += n;
     }
-    if (moved > 0 || s->tx_doorbell_owed) {
+    if (moved > 0) {
         int32_t rc = wasmos_net__tx_doorbell(s);
         if (rc < 0) {
             return rc;
@@ -208,24 +206,11 @@ static inline int32_t wasmos_tls_net_pump(int32_t tls, wasmos_net_tcp_t* s) {
 }
 
 /* Waits for one message on the socket's reply endpoint -- a doorbell of
- * net-stack's -- after ringing an owed TX doorbell: with bytes in the TX
- * ring net-stack was not told of and nothing else in flight, no message
- * would come. While net-stack's queue stays full it is given turns until it
- * takes the doorbell. Returns 0, a refused doorbell's code, or the wait's. */
+ * net-stack's. Every byte in the TX ring was announced by the send that wrote
+ * it, so a wait never strands bytes net-stack was not told of. Returns 0 or
+ * the wait's code. */
 static inline int32_t wasmos_tls_net__wait(wasmos_net_tcp_t* s) {
     wasmos_ipc_message_t doorbell;
-    while (s->tx_doorbell_owed) {
-        int32_t rc = wasmos_net__tx_doorbell(s);
-        if (rc < 0) {
-            return rc;
-        }
-        if (s->tx_doorbell_owed) {
-            /* TODO(#1062): no event says net-stack's queue has room again,
-             * so this yields until a send is taken, a busy-wait on SMP or
-             * while net-stack is stalled. */
-            (void)wasmos_sched_yield();
-        }
-    }
     return wasmos_net__recv_on(s->reply_ep, &doorbell);
 }
 

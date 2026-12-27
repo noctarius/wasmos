@@ -238,10 +238,10 @@ static int nd_console_write(const char* ptr, int len) {
  *
  * TODO(#583): the table entries nd_console_read, nd_framebuffer_info,
  * nd_xfer_buffer_acquire, nd_xfer_buffer_map_borrowed,
- * nd_xfer_buffer_unmap_borrowed, nd_xfer_buffer_borrow, nd_xfer_buffer_unborrow,
+ * nd_xfer_buffer_unmap_borrowed, nd_xfer_buffer_unborrow,
  * nd_xfer_buffer_release, nd_mutex_try_lock, nd_mutex_unlock,
  * nd_console_register_fb and nd_spawn_info answer native modules with a bare -1
- * or NULL, the contract of native ABI 19, in place of the core's code: a
+ * or NULL, the contract of native ABI 20, in place of the core's code: a
  * caller cannot tell one failure from another. Passing the code through needs a
  * WASMOS_NATIVE_ABI_VERSION bump and every native caller updated. */
 static int nd_console_read(char* ptr, int len) {
@@ -943,14 +943,19 @@ int32_t native_xfer_buffer_borrow(uint32_t driver_ctx, uint32_t grantee_endpoint
     return 0;
 }
 
-/* wasmos_driver_api_t.xfer_buffer_borrow: the borrow id (> 0) or -1
- * (TODO(#583)). */
+/* wasmos_driver_api_t.xfer_buffer_borrow: the borrow id (> 0), or the packed
+ * code native_xfer_buffer_borrow answers, as the ring-3 system call returns it
+ * (sys_native_xfer_buffer_borrow). */
 static int nd_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
     process_t* proc = process_get(process_current_pid());
     uint32_t borrow_id = 0u;
-    if (!proc || native_xfer_buffer_borrow(
-                     proc->context_id, grantee_endpoint, buffer_id, flags, &borrow_id) != 0) {
-        return -1;
+    if (!proc) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    int32_t rc =
+        native_xfer_buffer_borrow(proc->context_id, grantee_endpoint, buffer_id, flags, &borrow_id);
+    if (rc != 0) {
+        return rc;
     }
     return (int)borrow_id;
 }
@@ -1283,6 +1288,41 @@ static int nd_ipc_select_wait(uint32_t select_id, uint32_t owner_context_id, uin
 
 static void nd_ipc_select_destroy(uint32_t select_id, uint32_t owner_context_id) {
     ipc_select_destroy(select_id, owner_context_id);
+}
+
+/* The notify-grant entries (wasmos_native_driver.h, v20). The context ids a
+ * ring-0 driver passes are its own, as for nd_ipc_send. */
+static int nd_ipc_notify(uint32_t sender_context_id, uint32_t endpoint) {
+    return ipc_notify_from(sender_context_id, endpoint);
+}
+
+static int nd_ipc_notification_create(uint32_t* out_endpoint) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return WASMOS_ERR_KERNEL_NO_CALLER;
+    }
+    return ipc_notification_create(proc->context_id, out_endpoint);
+}
+
+static int nd_ipc_notify_grant(uint32_t owner_context_id, uint32_t endpoint,
+                               uint32_t grantee_endpoint) {
+    return ipc_notify_grant(owner_context_id, endpoint, grantee_endpoint);
+}
+
+static int nd_ipc_notify_revoke(uint32_t owner_context_id, uint32_t endpoint,
+                                uint32_t grantee_context) {
+    return ipc_notify_revoke(owner_context_id, endpoint, grantee_context);
+}
+
+/* The cleared count, saturated at INT32_MAX so it never reads as a code, as
+ * sys_native_ipc_notification_take answers it. */
+static int nd_ipc_notification_take(uint32_t owner_context_id, uint32_t endpoint) {
+    uint32_t count = 0;
+    int rc = ipc_notification_take(owner_context_id, endpoint, &count);
+    if (rc != IPC_OK) {
+        return rc;
+    }
+    return count > (uint32_t)INT32_MAX ? INT32_MAX : (int)count;
 }
 
 static void nd_sched_yield(void) {
@@ -1912,6 +1952,11 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     api.xfer_buffer_borrowed_size = nd_xfer_buffer_borrowed_size;
     api.ipc_endpoint_has_cap = nd_ipc_endpoint_has_cap;
     api.xfer_buffer_lent_borrow = nd_xfer_buffer_lent_borrow;
+    api.ipc_notify = nd_ipc_notify;
+    api.ipc_notification_create = nd_ipc_notification_create;
+    api.ipc_notify_grant = nd_ipc_notify_grant;
+    api.ipc_notify_revoke = nd_ipc_notify_revoke;
+    api.ipc_notification_take = nd_ipc_notification_take;
 
     klog_write("[native-driver] calling initialize\n");
     /* The ELF is mapped only in the driver's address space (low VA, e.g.

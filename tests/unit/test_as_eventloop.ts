@@ -68,10 +68,14 @@ import {
     coroutineMain,
     defaultLoop,
     EventLoop,
+    HangupHook,
     IpcFuture,
     IpcMessage,
+    OnLoopEvent,
     OnMessage,
+    ParkHook,
     ReplyStatus,
+    Timer,
 } from "./eventloop";
 import {Box, Coroutine, FutureState, Runtime, Task, TASK_COMPLETE, TASK_YIELDED} from "./coroutine";
 import {
@@ -81,6 +85,7 @@ import {
     WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
     WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
     WASMOS_FULL,
+    WASMOS_INVAL,
     WASMOS_NOENT,
     WASMOS_PEER_GONE,
 } from "./wasmos_status";
@@ -148,6 +153,18 @@ declare function peek(endpoint: i32, index: i32, field: i32): i32;
 
 
 @external("harness", "peerAwaitRc") declare function peerAwaitRc(rc: i32): i32;
+
+
+@external("harness", "ring") declare function ring(endpoint: i32): i32;
+
+
+@external("harness", "ringOnWait") declare function ringOnWait(endpoint: i32): i32;
+
+
+@external("harness", "bellTakes") declare function bellTakes(): i32;
+
+
+@external("harness", "setTicks") declare function setTicks(value: u32): i32;
 
 /* The loop's own receiver endpoint and the peer it talks to. Endpoint ids are
  * queue keys in the fabric and nothing validates them, so these only have to
@@ -1245,6 +1262,164 @@ function testASendAwaitsItsDestination(): i32 {
     return 0;
 }
 
+// ----------------------------------------- doorbells, timers, hooks (doc 33)
+
+/** A notification endpoint of this process, added to the loop as a doorbell. */
+const BELL: i32 = 40;
+
+/* The order callbacks ran in, one character each. */
+let order: string = "";
+
+/** Records each run under its mark. */
+class Mark extends OnLoopEvent {
+    calls: i32 = 0;
+    constructor(public mark: string) {
+        super();
+    }
+    call(): void {
+        this.calls++;
+        order += this.mark;
+    }
+}
+
+class MarkHangup extends HangupHook {
+    constructor(public mark: string) {
+        super();
+    }
+    call(msg: IpcMessage): void {
+        if (msg.type == HANGUP) order += this.mark;
+    }
+}
+
+class MarkHandler extends OnMessage {
+    call(msg: IpcMessage): void {
+        if (msg.type == HANGUP) order += "H";
+    }
+}
+
+/** Records each run and the waits made before it. */
+class MarkPark extends ParkHook {
+    calls: i32 = 0;
+    sawWaits: i32 = -1;
+    constructor(public mark: string) {
+        super();
+    }
+    call(): void {
+        this.calls++;
+        this.sawWaits = waitCount();
+        order += this.mark;
+    }
+}
+
+/**
+ * Every poll takes every doorbell, also when a message is delivered: a sender
+ * that keeps the queue non-empty cannot hide a raised doorbell. A doorbell wake
+ * delivers nothing and is not a timeout.
+ */
+function testDoorbellsAreTakenOnEveryPoll(): i32 {
+    const loop = freshLoop();
+    order = "";
+    const bell = new Mark("b");
+    const handler = new Recorder();
+    loop.setDefault(handler);
+    if (loop.addDoorbell(BELL, bell) != 0) return 2801;
+    if (loop.addDoorbell(BELL, bell) != WASMOS_INVAL) return 2802;
+    if (loop.addEndpoint(BELL) != WASMOS_INVAL) return 2803;
+    for (let round = 1; round <= 3; ++round) {
+        plant(SELF, TYPE_NOTIFY, 0, PEER, round, 0, 0, 0);
+        plant(SELF, TYPE_NOTIFY, 0, PEER, round, 0, 0, 0);
+        ring(BELL);
+        if (loop.poll(1) != 1) return 2804;
+        if (bell.calls != round) return 2805;
+    }
+    if (pending(SELF) != 3) return 2806;
+    ringOnWait(BELL);
+    loop.poll(8);
+    loop.poll(1); /* empties SELF, then a doorbell wake */
+    if (handler.calls != 6) return 2807;
+    if (bell.calls != 4) return 2808;
+    if (loop.addDoorbell(BELL + 1, bell) != 0) return 2809;
+    if (loop.addDoorbell(BELL + 2, bell) != WASMOS_FULL) return 2810;
+    return 0;
+}
+
+/**
+ * Timers fire in deadline order across the tick counter's wrap; a park is
+ * bounded by the earliest one; a cancelled timer never fires; a due timer is
+ * not waited for.
+ */
+function testTimersFireInDeadlineOrder(): i32 {
+    const loop = freshLoop();
+    order = "";
+    setTicks(0xfffffff0);
+    const late = new Timer();
+    const early = new Timer();
+    const middle = new Timer();
+    const cancelled = new Timer();
+    if (loop.addTimer(late, 100, new Mark("l")) != 0) return 2901;
+    if (loop.addTimer(early, 20, new Mark("e")) != 0) return 2902;
+    if (loop.addTimer(cancelled, 40, new Mark("x")) != 0) return 2903;
+    if (loop.addTimer(middle, 60, new Mark("m")) != 0) return 2904;
+    if (loop.addTimer(late, -1, new Mark("l")) != WASMOS_INVAL) return 2905;
+    loop.cancelTimer(cancelled);
+    loop.poll(1);
+    if (lastTimeoutMs() != 20) return 2906;
+    loop.poll(1);
+    if (lastTimeoutMs() != 40) return 2907;
+    loop.poll(1);
+    if (order != "eml") return 2908;
+    if (cancelled.armed || late.armed) return 2909;
+    const waits = waitCount();
+    if (loop.addTimer(early, 0, new Mark("z")) != 0) return 2910;
+    loop.poll(1);
+    if (order != "emlz" || waitCount() != waits) return 2911;
+    return 0;
+}
+
+/** Two hangup hooks and the app's handler all see one hangup, hooks first. */
+function testHangupHooksAndTheHandlerSeeOneHangup(): i32 {
+    const loop = freshLoop();
+    order = "";
+    const one = new MarkHangup("1");
+    const two = new MarkHangup("2");
+    loop.register(HANGUP, new MarkHandler());
+    loop.addHangupHook(one);
+    loop.addHangupHook(two);
+    loop.addHangupHook(one);
+    plant(SELF, HANGUP, 0, ENDPOINT_NONE, PEER, 0x77, 0, 0);
+    if (loop.poll(1) != 1) return 3001;
+    if (order != "12H") return 3002;
+    loop.removeHangupHook(one);
+    plant(SELF, HANGUP, 0, ENDPOINT_NONE, PEER, 0x77, 0, 0);
+    loop.poll(1);
+    if (order != "12H2H") return 3003;
+    return 0;
+}
+
+/** Pre-park hooks run immediately before every park, and not when the poll
+ * does not park. */
+function testParkHooksRunBeforeEveryPark(): i32 {
+    const loop = freshLoop();
+    order = "";
+    const first = new MarkPark("p");
+    const second = new MarkPark("q");
+    loop.addParkHook(first);
+    loop.addParkHook(second);
+    for (let round = 1; round <= 3; ++round) {
+        loop.poll(1);
+        if (first.calls != round || second.calls != round) return 3101;
+        if (first.sawWaits != round - 1) return 3102;
+    }
+    if (order != "pqpqpq") return 3103;
+    loop.addTimer(new Timer(), 0, new Mark("t"));
+    loop.poll(1);
+    if (first.calls != 3 || order != "pqpqpqt") return 3104;
+    loop.removeParkHook(second);
+    loop.poll(1);
+    if (first.calls != 4 || second.calls != 3) return 3105;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1277,6 +1452,10 @@ export function runTests(): i32 {
         testRequestIdsStayPositive,
         testAServersHangupRejectsItsFuture,
         testASendAwaitsItsDestination,
+        testDoorbellsAreTakenOnEveryPoll,
+        testTimersFireInDeadlineOrder,
+        testHangupHooksAndTheHandlerSeeOneHangup,
+        testParkHooksRunBeforeEveryPark,
     ];
     return runShuffled(cases);
 }

@@ -408,6 +408,18 @@ int32_t wasmos_sched_yield(void) {
     return 0;
 }
 
+/* The loops here take no doorbell: a notification endpoint is never
+ * raised. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+
+/* The loops here arm no timer, so the clock never has to move. */
+int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
+
 int32_t wasmos_xfer_buffer_size(void) {
     return BUFFER_SIZE;
 }

@@ -6,17 +6,20 @@
  * which wasmos_tls_drain hands out, counts what is fed, and its calls answer
  * what a case sets. net-stack is a fake too, with net-stack's one property
  * that matters here: it drains the TX ring only when a TX doorbell reached it
- * (there is no timer). A receive on the reply endpoint is where it runs: a
- * doorbell queued since the last receive makes it take the whole TX ring
- * (counted in g_stack_took), write `g_stack_answer` bytes into the RX ring,
- * and deliver a message -- NET_IPC_TX_SPACE_NOTIFY when a wait for room is
- * armed in the TX ring (wasmos_ringbuf_space_waiter), else
- * NET_IPC_RX_NOTIFY; with no doorbell queued nothing ever arrives. With
- * `g_stack_acks` set it instead models a drain net-stack started on an
- * acknowledgement, before the ring filled: a doorbell starts no drain of its
- * own, and a receive frees up to `g_stack_acks` bytes of the TX ring and
- * delivers NET_IPC_TX_SPACE_NOTIFY only for an armed wait. The first
- * `g_send_full` sends are refused with WASMOS_FULL. wasmos_sched_yield
+ * (there is no timer); a doorbell is a ring of its TX doorbell endpoint
+ * (wasmos_ipc_notify on TX_BELL), answered `g_notify_rc`. A receive on the
+ * reply endpoint is where it runs: a doorbell queued since the last receive
+ * makes it take the whole TX ring (counted in g_stack_took), write
+ * `g_stack_answer` bytes into the RX ring, and deliver a message --
+ * NET_IPC_TX_SPACE_NOTIFY when a wait for room is armed in the TX ring
+ * (wasmos_ringbuf_space_waiter), else NET_IPC_RX_NOTIFY; with no doorbell
+ * queued nothing ever arrives. With `g_stack_acks` set it instead models a
+ * drain net-stack started on an acknowledgement, before the ring filled: a
+ * doorbell starts no drain of its own, and a receive frees up to
+ * `g_stack_acks` bytes of the TX ring and delivers NET_IPC_TX_SPACE_NOTIFY
+ * only for an armed wait. The first
+ * `g_send_full` sends are refused with WASMOS_FULL: net-stack's queue is full,
+ * which no doorbell depends on. wasmos_sched_yield
  * counts: a helper that yields more than YIELD_BUDGET times is taken to wait
  * forever, and the case fails at the helper call rather than hanging the
  * suite.
@@ -53,6 +56,11 @@
  * shared write word net-stack can store: a rewound word made room appear, the
  * session handed out that much ciphertext, the ring write took less, and the
  * rest was lost from the TLS stream; a corrupt ring read as full forever.
+ * Regression: #1062 -- the TX doorbell was a message, which net-stack's full
+ * queue refuses: a write then left net-stack uninformed of its bytes, and a
+ * wait yielded until the queue took the doorbell, a busy-wait for as long as
+ * net-stack stayed busy. The TX doorbell is net-stack's notification endpoint
+ * (wasmos_ipc_notify on TX_BELL here), which no full queue refuses.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <setjmp.h>
@@ -68,6 +76,9 @@
 #define RING_CAP 64u
 #define YIELD_BUDGET 10000
 #define SESSION 0x10001
+/* net-stack's TX doorbell: a notification endpoint it owns and grants its
+ * clients a ring of (docs/architecture/22, "Doorbells and wakeups"). */
+#define TX_BELL 60
 
 static int32_t g_out_pending;
 static int32_t g_send_rc;
@@ -81,6 +92,7 @@ static uint32_t g_stack_took;
 static uint32_t g_stack_answer;
 static uint32_t g_stack_acks;
 static int32_t g_send_full;
+static int32_t g_notify_rc;
 static wasmos_ringbuf_t* g_stack_tx;
 static wasmos_ringbuf_t* g_stack_rx;
 static jmp_buf g_spin;
@@ -98,6 +110,7 @@ static void stubs_reset(void) {
     g_stack_answer = 0;
     g_stack_acks = 0;
     g_send_full = 0;
+    g_notify_rc = 0;
     g_stack_tx = 0;
     g_stack_rx = 0;
 }
@@ -176,9 +189,6 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
         --g_send_full;
         return WASMOS_FULL;
     }
-    if (g_send_rc == 0 && type == NET_IPC_TX_NOTIFY && g_stack_acks == 0u) {
-        ++g_stack_doorbells;
-    }
     return g_send_rc;
 }
 
@@ -219,6 +229,21 @@ int32_t wasmos_ipc_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, in
     return 1;
 }
 
+/* A ring of net-stack's TX doorbell reaches it whatever its queue holds: it is
+ * a doorbell queued for the fake net-stack's next turn. */
+int32_t wasmos_ipc_notify(int32_t endpoint) {
+    if (endpoint != TX_BELL) {
+        return WASMOS_NOENT;
+    }
+    if (g_notify_rc != 0) {
+        return g_notify_rc;
+    }
+    if (g_stack_acks == 0u) {
+        ++g_stack_doorbells;
+    }
+    return 0;
+}
+
 int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
     (void)endpoint;
     (void)out;
@@ -248,6 +273,7 @@ static int open_socket_init(open_socket_t* o) {
         return -1;
     }
     o->sock.socket_id = 3;
+    o->sock.tx_doorbell = TX_BELL;
     g_stack_tx = &o->sock.tx;
     g_stack_rx = &o->sock.rx;
     return 0;
@@ -322,11 +348,11 @@ static int test_b_reset_ends_the_close_wait(void) {
     return 0;
 }
 
-/* A doorbell refused because net-stack's queue is full does not fail the
- * pump: the ciphertext is in the ring. The doorbell is owed, and rung again
- * before the next wait, so the bytes leave and the answer arrives although
- * nothing else would have made net-stack drain the ring. */
-static int test_c_a_refused_doorbell_is_rung_again(void) {
+/* A full net-stack queue neither fails the pump nor holds back its doorbell:
+ * the ciphertext is in the ring and net-stack is told of it, so the bytes
+ * leave and the answer arrives although nothing else would have made
+ * net-stack drain the ring. */
+static int test_c_a_full_stack_queue_holds_back_no_doorbell(void) {
     open_socket_t o;
     stubs_reset();
     if (open_socket_init(&o) != 0) {
@@ -337,7 +363,7 @@ static int test_c_a_refused_doorbell_is_rung_again(void) {
     if (setjmp(g_spin) != 0) {
         return __LINE__; /* waited for an answer that never comes */
     }
-    if (wasmos_tls_net_pump(SESSION, &o.sock) != 10 || g_sends != 1 ||
+    if (wasmos_tls_net_pump(SESSION, &o.sock) != 10 || g_stack_doorbells != 1 ||
         wasmos_ringbuf_used(&o.sock.tx) != 10u) {
         return __LINE__;
     }
@@ -354,8 +380,8 @@ static int test_c_a_refused_doorbell_is_rung_again(void) {
     return 0;
 }
 
-/* A doorbell refused for any other reason -- net-stack is gone -- ends the
- * call with that code. */
+/* A ring refused because net-stack is gone (its doorbell endpoint with it)
+ * ends the call with that code. */
 static int test_e_a_gone_stack_fails_the_pump(void) {
     open_socket_t o;
     stubs_reset();
@@ -363,11 +389,11 @@ static int test_e_a_gone_stack_fails_the_pump(void) {
         return __LINE__;
     }
     g_out_pending = 5;
-    g_send_rc = WASMOS_PEER_GONE;
+    g_notify_rc = WASMOS_NOENT;
     if (setjmp(g_spin) != 0) {
         return __LINE__;
     }
-    if (wasmos_tls_net_pump(SESSION, &o.sock) != WASMOS_PEER_GONE) {
+    if (wasmos_tls_net_pump(SESSION, &o.sock) != WASMOS_NOENT) {
         return __LINE__;
     }
     return 0;
@@ -507,8 +533,8 @@ static int test_g_a_full_ring_waits_for_its_armed_wakeup(void) {
 }
 
 /* The close waits on net-stack's wakeups, not by yielding, until its
- * close_notify has left the TX ring -- after ringing the doorbell that
- * net-stack's full queue refused when the close_notify went in. */
+ * close_notify has left the TX ring, with net-stack's queue full when the
+ * close_notify went in. */
 static int test_h_the_close_rings_an_owed_doorbell(void) {
     open_socket_t o;
     stubs_reset();
@@ -550,9 +576,9 @@ static int test_i_a_tx_only_reset_ends_a_read(void) {
     return 0;
 }
 
-/* A read returns its plaintext although the doorbell for what the read queued
- * was refused (net-stack is gone); the next call reports that code instead
- * of waiting for an answer that cannot come. */
+/* A read returns its plaintext although the ring for what the read queued was
+ * refused (net-stack is gone); the next call reports that code instead of
+ * waiting for an answer that cannot come. */
 static int test_j_a_refused_doorbell_after_a_read_is_reported_next(void) {
     uint8_t buf[16];
     open_socket_t o;
@@ -563,7 +589,7 @@ static int test_j_a_refused_doorbell_after_a_read_is_reported_next(void) {
     g_fed = 5;
     g_read_after_feed = 1;
     g_out_pending = 3;
-    g_send_rc = WASMOS_PEER_GONE;
+    g_notify_rc = WASMOS_NOENT;
     if (setjmp(g_spin) != 0) {
         return __LINE__;
     }
@@ -571,11 +597,56 @@ static int test_j_a_refused_doorbell_after_a_read_is_reported_next(void) {
         return __LINE__;
     }
     g_call_rc = WASMOS_ERR_TLS_WANT_READ;
-    if (wasmos_tls_net_read(SESSION, &o.sock, buf, sizeof(buf)) != WASMOS_PEER_GONE) {
+    if (wasmos_tls_net_read(SESSION, &o.sock, buf, sizeof(buf)) != WASMOS_NOENT) {
         return __LINE__;
     }
-    if (wasmos_tls_net_pump(SESSION, &o.sock) != WASMOS_PEER_GONE) {
+    if (wasmos_tls_net_pump(SESSION, &o.sock) != WASMOS_NOENT) {
         return __LINE__;
+    }
+    return 0;
+}
+
+/* A write while net-stack's queue is full -- longer than the write lasts --
+ * leaves net-stack informed of its bytes, without a yield. */
+static int test_m_a_write_at_a_full_stack_queue_informs_it(void) {
+    static uint8_t data[10];
+    open_socket_t o;
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    g_send_full = 50;
+    if (setjmp(g_spin) != 0) {
+        return __LINE__;
+    }
+    if (wasmos_tls_net_write(SESSION, &o.sock, data, sizeof(data)) != (int32_t)sizeof(data) ||
+        wasmos_ringbuf_used(&o.sock.tx) != sizeof(data)) {
+        return __LINE__;
+    }
+    if (g_stack_doorbells != 1 || g_yields != 0) {
+        return __LINE__; /* net-stack was not told of the bytes, or the write yielded */
+    }
+    return 0;
+}
+
+/* A close while net-stack's queue stays full waits on net-stack's wakeups,
+ * not by yielding, until its close_notify has left the TX ring. */
+static int test_n_a_close_at_a_full_stack_queue_never_yields(void) {
+    open_socket_t o;
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    g_send_full = 50;
+    if (setjmp(g_spin) != 0) {
+        return __LINE__;
+    }
+    if (wasmos_tls_net_close(SESSION, &o.sock) != 0 || g_stack_took != 31u ||
+        !wasmos_ringbuf_is_empty(&o.sock.tx)) {
+        return __LINE__;
+    }
+    if (g_yields != 0) {
+        return __LINE__; /* yielded while net-stack's queue was full */
     }
     return 0;
 }
@@ -584,7 +655,7 @@ int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_reset_connection_ends_every_helper),
         WASMOS_TEST_CASE(test_b_reset_ends_the_close_wait),
-        WASMOS_TEST_CASE(test_c_a_refused_doorbell_is_rung_again),
+        WASMOS_TEST_CASE(test_c_a_full_stack_queue_holds_back_no_doorbell),
         WASMOS_TEST_CASE(test_d_pump_moves_what_fits),
         WASMOS_TEST_CASE(test_e_a_gone_stack_fails_the_pump),
         WASMOS_TEST_CASE(test_f_a_reset_keeps_what_arrived),
@@ -594,6 +665,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_j_a_refused_doorbell_after_a_read_is_reported_next),
         WASMOS_TEST_CASE(test_k_tx_room_is_the_clients_to_measure),
         WASMOS_TEST_CASE(test_l_a_corrupt_tx_ring_fails_the_pump),
+        WASMOS_TEST_CASE(test_m_a_write_at_a_full_stack_queue_informs_it),
+        WASMOS_TEST_CASE(test_n_a_close_at_a_full_stack_queue_never_yields),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

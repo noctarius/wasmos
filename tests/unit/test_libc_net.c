@@ -23,6 +23,13 @@
  * Regression: #1083 -- wasmos_net_packet_send answered every refused record
  * with the retryable WASMOS_ERR_NET_QUEUE_FULL, a TX ring whose peer index is
  * corrupt included, which no amount of waiting repairs.
+ * Regression: #1062 -- the TX doorbell was a message, which net-stack's full
+ * queue refuses: a stream send then yielded until the queue took it, a
+ * busy-wait for as long as net-stack stayed busy, and a packet send left
+ * net-stack uninformed of its frame. The first `g_send_full` sends are refused
+ * with WASMOS_FULL; `g_stack_informed` counts the rings of net-stack's TX
+ * doorbell endpoint (wasmos_ipc_notify on TX_BELL), which no full queue
+ * refuses.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <setjmp.h>
@@ -38,6 +45,9 @@
 #define SCRIPT_MAX 80
 #define RING_CAP 64u
 #define YIELD_BUDGET 10000
+/* net-stack's TX doorbell: a notification endpoint it owns and grants its
+ * clients a ring of (docs/architecture/22, "Doorbells and wakeups"). */
+#define TX_BELL 60
 
 static wasmos_ipc_message_t g_script[SCRIPT_MAX];
 static uint32_t g_script_len;
@@ -46,6 +56,8 @@ static uint32_t g_script_next;
 static int32_t g_recv_empty_rc;
 /* What the next calls answer: 0 / a positive id, or the refusal under test. */
 static int32_t g_send_rc;
+static int32_t g_send_full;
+static int32_t g_stack_informed;
 static int32_t g_acquire_rc;
 static int32_t g_borrow_rc;
 static int32_t g_write_rc;
@@ -63,6 +75,8 @@ static void stubs_reset(void) {
     g_script_next = 0;
     g_recv_empty_rc = WASMOS_PEER_GONE;
     g_send_rc = 0;
+    g_send_full = 0;
+    g_stack_informed = 0;
     g_acquire_rc = 0;
     g_borrow_rc = 0;
     g_write_rc = 0;
@@ -94,7 +108,20 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     (void)a1;
     (void)a2;
     (void)a3;
+    if (g_send_full > 0) {
+        --g_send_full;
+        return WASMOS_FULL;
+    }
     return g_send_rc;
+}
+
+/* A ring of net-stack's TX doorbell reaches it whatever its queue holds. */
+int32_t wasmos_ipc_notify(int32_t endpoint) {
+    if (endpoint != TX_BELL) {
+        return WASMOS_NOENT;
+    }
+    ++g_stack_informed;
+    return 0;
 }
 
 static int32_t script_take(int32_t endpoint, wasmos_ipc_message_t* out, int32_t empty_rc) {
@@ -185,6 +212,7 @@ static int open_socket_init(open_socket_t* o) {
         return -1;
     }
     o->sock.socket_id = 3;
+    o->sock.tx_doorbell = TX_BELL;
     return 0;
 }
 
@@ -603,6 +631,55 @@ static int test_tcp_send_waits_for_room(void) {
     return 0;
 }
 
+/* A stream send with more than the TX ring holds, while net-stack's queue is
+ * full for longer than the send lasts: net-stack hears of every write, and
+ * the send parks for its doorbells without a yield. */
+static int test_tcp_send_at_a_full_stack_queue_never_yields(void) {
+    static uint8_t data[4u * RING_CAP];
+    open_socket_t o;
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    g_stack_tx = &o.sock.tx;
+    for (int i = 0; i < 4; ++i) {
+        script_push(NET_IPC_TX_SPACE_NOTIFY, 0, 3, 0);
+    }
+    g_send_full = 50;
+    if (setjmp(g_spin) != 0) {
+        return __LINE__;
+    }
+    g_spin_armed = 1;
+    if (wasmos_net_tcp_send(&o.sock, data, (int32_t)sizeof(data)) != (int32_t)sizeof(data) ||
+        g_stack_took + wasmos_ringbuf_used(&o.sock.tx) != sizeof(data)) {
+        return __LINE__;
+    }
+    if (g_yields != 0 || g_stack_informed < 4) {
+        return __LINE__; /* yielded, or net-stack missed a write */
+    }
+    return 0;
+}
+
+/* A packet send while net-stack's queue is full leaves net-stack informed of
+ * the frame. */
+static int test_packet_send_at_a_full_stack_queue_informs_it(void) {
+    uint8_t frame[20];
+    open_socket_t o;
+    stubs_reset();
+    memset(frame, 0xA5, sizeof(frame));
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    g_send_full = 50;
+    if (wasmos_net_packet_send(&o.sock, frame, (int32_t)sizeof(frame)) != (int32_t)sizeof(frame)) {
+        return __LINE__;
+    }
+    if (g_stack_informed != 1 || g_yields != 0) {
+        return __LINE__; /* net-stack was not told of the frame */
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_tcp_recv_relays_the_failed_receive),
@@ -610,6 +687,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_tcp_data_results_are_unchanged),
         WASMOS_TEST_CASE(test_tcp_send_ends_at_a_reset),
         WASMOS_TEST_CASE(test_tcp_send_waits_for_room),
+        WASMOS_TEST_CASE(test_tcp_send_at_a_full_stack_queue_never_yields),
+        WASMOS_TEST_CASE(test_packet_send_at_a_full_stack_queue_informs_it),
         WASMOS_TEST_CASE(test_packet_recv_names_each_failure),
         WASMOS_TEST_CASE(test_packet_send_names_each_failure),
         WASMOS_TEST_CASE(test_packet_send_names_a_corrupt_ring),

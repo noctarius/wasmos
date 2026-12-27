@@ -107,8 +107,9 @@ _Static_assert((int)IPC_ERR_PEER_GONE == (int)WASMOS_PEER_GONE,
 /* An endpoint's type is fixed at creation and selects which half of the API
  * applies to it. MESSAGE endpoints carry ipc_message_t payloads through
  * send/recv and may be sent to by any context. NOTIFICATION endpoints carry
- * only a counter through notify/wait, and only their owner (or the kernel) may
- * raise one. Applying the wrong half returns IPC_ERR_UNSUPPORTED. */
+ * only a counter through notify/take/wait, and only their owner, the kernel,
+ * or a context the owner granted (ipc_notify_grant) may raise one. Applying the
+ * wrong half returns IPC_ERR_UNSUPPORTED. */
 typedef enum {
     IPC_ENDPOINT_TYPE_MESSAGE = 0,
     IPC_ENDPOINT_TYPE_NOTIFICATION = 1
@@ -271,14 +272,51 @@ int ipc_recv_for(uint32_t receiver_context_id, uint32_t endpoint, ipc_message_t*
 int ipc_recv_blocking_for(uint32_t receiver_context_id, uint32_t endpoint,
                           ipc_message_t* out_message);
 /* Raise a NOTIFICATION endpoint's counter by one and signal any select set
- * watching it. Unlike a message send this is owner-only (IPC_ERR_PERM
- * otherwise). The counter SATURATES at UINT32_MAX rather than wrapping, so
- * notifications past that point are silently coalesced instead of being read as
- * zero. Never blocks. */
+ * watching it. Unlike a message send it is permitted only to the endpoint's
+ * owner, IPC_CONTEXT_KERNEL, or a context the owner granted with
+ * ipc_notify_grant (IPC_ERR_PERM otherwise). The counter SATURATES at
+ * UINT32_MAX rather than wrapping, so notifications past that point are
+ * silently coalesced instead of being read as zero: a raise allocates nothing
+ * and is never refused for room. Never blocks. IPC_ERR_NOENT for an unknown
+ * endpoint, IPC_ERR_UNSUPPORTED for a message endpoint. */
 int ipc_notify_from(uint32_t sender_context_id, uint32_t endpoint);
-/* Consume one pending notification. Despite the name it does NOT block:
- * IPC_OK when a notification was consumed, IPC_EMPTY when the counter is zero.
- * Owner-only; IPC_ERR_UNSUPPORTED on a message endpoint. */
+/* Grants a notification endpoint keeps besides its owner's: a quota against a
+ * runaway owner, like IPC_ENDPOINT_PER_CONTEXT_MAX, not a table size -- the
+ * grants live in a growable list_t. */
+#define IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX 1024u
+/* Notify grants (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer
+ * Doorbells"). The owner of notification endpoint `endpoint` lets the context
+ * that owns `grantee_endpoint` raise it with ipc_notify_from, until the owner
+ * revokes it, `endpoint` is released, or that context is released. One grant
+ * covers every object the two share; granting again changes nothing, and so
+ * does granting the owner itself or the kernel, which may raise it already. A
+ * grant records no contact and owes no hangup.
+ *
+ * Returns IPC_OK; IPC_ERR_PERM when the caller does not own `endpoint`;
+ * IPC_ERR_UNSUPPORTED for a message endpoint; IPC_ERR_NOENT for an unknown
+ * endpoint, or a grantee endpoint that is gone, also when it went during the
+ * grant; IPC_ERR_FULL at IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX or when the list
+ * cannot grow. Takes no two endpoint locks at once. */
+int ipc_notify_grant(uint32_t owner_context_id, uint32_t endpoint, uint32_t grantee_endpoint);
+/* Owner-only; idempotent. Ends the grant `grantee_context` holds on `endpoint`;
+ * its later raises are refused with IPC_ERR_PERM. The grantee is named by
+ * context (a hangup's arg1), because its endpoints may already be gone.
+ * Returns IPC_OK, also when there was no grant; IPC_ERR_PERM, IPC_ERR_NOENT or
+ * IPC_ERR_UNSUPPORTED for the endpoint. */
+int ipc_notify_revoke(uint32_t owner_context_id, uint32_t endpoint, uint32_t grantee_context);
+/* Owner-only (or the kernel), non-blocking: *out_count receives the counter,
+ * which is zeroed, both under the endpoint's lock. A select set reports the
+ * endpoint ready while the counter is non-zero, so a doorbell consumer waits,
+ * takes, then scans what the doorbell covers; a raise after the take raises it
+ * again. Returns IPC_OK (also for a count of 0); IPC_ERR_INVALID for a NULL
+ * out pointer; IPC_ERR_NOENT, IPC_ERR_UNSUPPORTED or IPC_ERR_PERM for the
+ * endpoint. */
+int ipc_notification_take(uint32_t owner_context_id, uint32_t endpoint, uint32_t* out_count);
+/* Consume one pending notification: the counter goes down by one. Despite the
+ * name it does NOT block: IPC_OK when a notification was consumed, IPC_EMPTY
+ * when the counter is zero. Owner-only; IPC_ERR_UNSUPPORTED on a message
+ * endpoint. Kernel callers keep this meaning; a doorbell consumer takes the
+ * whole counter with ipc_notification_take. */
 int ipc_wait_for(uint32_t receiver_context_id, uint32_t endpoint);
 /*
  * ipc_endpoint_wait_for — block until a MESSAGE endpoint is non-empty or
@@ -504,6 +542,12 @@ uint32_t ipc_test_contact_count(uint32_t endpoint);
  * in which a concurrent release and send can run. NULL (the default) calls
  * nothing. */
 extern void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination);
+/* Called by ipc_notify_grant after it has inserted the grant and dropped the
+ * endpoint's lock, before it looks the grantee endpoint up again: the window in
+ * which the grantee's release can run. NULL (the default) calls nothing. */
+extern void (*g_ipc_test_after_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint);
+/* Grants `endpoint` holds; 0 for an unknown endpoint. */
+uint32_t ipc_test_grant_count(uint32_t endpoint);
 #endif
 
 #endif

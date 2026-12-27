@@ -110,6 +110,13 @@ let xferRc = [...XFER_DEFAULTS];
    mutexFinalRc. */
 let mutexBusyLeft = 0;
 let mutexFinalRc = 0;
+/* Notification counters by endpoint (ipc_notification_take reads and clears
+ * one), the takes made, and the scheduler clock sched_ticks reports, which a
+ * timed wait that times out advances by its timeout at WASMOS_SCHED_TICK_HZ. */
+const bells = new Map();
+let bellTakes = 0;
+let ticks = 0;
+const SCHED_TICK_HZ = 250;
 
 function fsAnswer(src, requestId) {
   fsSends++;
@@ -294,7 +301,8 @@ const wasmos = {
   ipc_select_wait_recv: (selectId, endpoint, out, len, timeoutMs) => {
     const set = selects.get(selectId);
     if (!set) return WASMOS_INVAL;
-    const ready = () => set.some((ep) => (queues.get(ep) || []).length > 0);
+    const ready = () =>
+      set.some((ep) => (queues.get(ep) || []).length > 0 || (bells.get(ep) || 0) > 0);
     if (!ready()) {
       waitCount++;
       if (timeoutMs > 0) timeoutWaits.push(timeoutMs);
@@ -304,7 +312,11 @@ const wasmos = {
         onWait = null;
         deliver();
       }
-      if (!ready()) return timeoutMs > 0 ? WASMOS_TIMEOUT : 0;
+      if (!ready()) {
+        if (timeoutMs <= 0) return 0;
+        ticks = (ticks + Math.ceil((timeoutMs * SCHED_TICK_HZ) / 1000)) >>> 0;
+        return WASMOS_TIMEOUT;
+      }
     }
     return take(endpoint, out, len);
   },
@@ -312,6 +324,15 @@ const wasmos = {
     selects.delete(selectId);
     return 0;
   },
+  /* Read and clear the endpoint's counter; any endpoint reads as unraised
+     until the test rings it. */
+  ipc_notification_take: (endpoint) => {
+    bellTakes++;
+    const count = bells.get(endpoint) || 0;
+    bells.set(endpoint, 0);
+    return count;
+  },
+  sched_ticks: () => ticks | 0,
 };
 
 const harness = {
@@ -411,6 +432,24 @@ const harness = {
   },
   /* Sends attempted since the last reset, counting the ones made to fail. */
   sendCount: () => sendCount,
+  /* Raise notification endpoint `endpoint` once, as a granted peer's
+     ipc_notify would. */
+  ring: (endpoint) => {
+    bells.set(endpoint, (bells.get(endpoint) || 0) + 1);
+    return 0;
+  },
+  /* Raise `endpoint` the next time the guest blocks, not before. */
+  ringOnWait: (endpoint) => {
+    onWait = () => bells.set(endpoint, (bells.get(endpoint) || 0) + 1);
+    return 0;
+  },
+  /* ipc_notification_take calls since the last reset. */
+  bellTakes: () => bellTakes,
+  /* Set the scheduler clock (sched_ticks). */
+  setTicks: (value) => {
+    ticks = value >>> 0;
+    return 0;
+  },
   /* Return the fabric to its start state between cases: queues, every scripted
      behaviour and every counter.
      NOT reset, deliberately: the seed and the recorded failure order, which
@@ -440,6 +479,9 @@ const harness = {
     xferRc = [...XFER_DEFAULTS];
     mutexBusyLeft = 0;
     mutexFinalRc = 0;
+    bells.clear();
+    bellTakes = 0;
+    ticks = 0;
     return 0;
   },
 };

@@ -115,8 +115,12 @@ hostcalls:
   - name: ipc_notify
     returns: status
     doc: |
-      Send a contentless notification to `endpoint`; returns 0 (IPC_OK) on success,
-      negative on failure.
+      Raise a notification endpoint the caller owns or holds a grant on
+      (ipc_notify_grant): a doorbell that coalesces and is never refused for
+      room. Returns 0; WASMOS_DENIED when the caller neither owns `endpoint`
+      nor holds a grant on it; WASMOS_NOENT for an unknown endpoint;
+      WASMOS_UNSUPPORTED for a message endpoint; WASMOS_INVAL for a negative
+      handle.
     params:
       - { name: endpoint, kind: handle }
   - name: ipc_last_field
@@ -1898,3 +1902,49 @@ hostcalls:
     params:
       - { name: code, kind: scalar }
       - { name: reason, kind: scalar }
+  - name: ipc_notification_create
+    returns: status
+    doc: |
+      Create a notification endpoint owned by the caller and write its id to
+      `out`: a doorbell that the caller's own ipc_notify calls and those of the
+      processes it grants (ipc_notify_grant) raise, that ipc_notification_take
+      reads and clears, and that a select set reports ready while raised.
+      Shares the caller's endpoint quota. Returns 0, WASMOS_FULL at the quota,
+      or WASMOS_ERR_KERNEL_BAD_POINTER.
+    params:
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
+  - name: ipc_notify_grant
+    returns: status
+    doc: |
+      Let the process that owns `grantee_endpoint` ring the caller's
+      notification endpoint `endpoint` with ipc_notify, until the caller
+      revokes it, `endpoint` is released, or that process ends. Repeating it
+      changes nothing. Returns 0; WASMOS_DENIED when the caller does not own
+      `endpoint`; WASMOS_UNSUPPORTED for a message endpoint; WASMOS_NOENT for
+      an unknown endpoint or a grantee endpoint that is gone; WASMOS_FULL at
+      the quota (1024 grants per endpoint); WASMOS_INVAL for a negative
+      handle.
+    params:
+      - { name: endpoint, kind: handle }
+      - { name: grantee_endpoint, kind: handle }
+  - name: ipc_notify_revoke
+    returns: status
+    doc: |
+      End the grant the process with context `grantee_context` (a hangup's
+      arg1) holds on the caller's notification endpoint `endpoint`. Its later
+      rings are refused with WASMOS_DENIED. Returns 0, also when there was no
+      grant; WASMOS_DENIED, WASMOS_UNSUPPORTED or WASMOS_NOENT for the
+      endpoint; WASMOS_INVAL for a negative handle.
+    params:
+      - { name: endpoint, kind: handle }
+      - { name: grantee_context, kind: scalar }
+  - name: ipc_notification_take
+    returns: value
+    doc: |
+      Read and clear the caller's notification endpoint `endpoint` without
+      blocking: returns how often it was raised since the last take, saturated
+      at 0x7FFFFFFF, 0 when it was not. A doorbell consumer reads only zero
+      versus non-zero. Returns WASMOS_DENIED, WASMOS_NOENT, WASMOS_UNSUPPORTED
+      or WASMOS_INVAL for the endpoint.
+    params:
+      - { name: endpoint, kind: handle }

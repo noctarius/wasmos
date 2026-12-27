@@ -1,7 +1,7 @@
 # Completion Channels
 
-> **Documentation status: designed, not implemented** (verified against main
-> @083883d1a6). The file keeps the path `docs/architecture/33-completion-ports.md`,
+> **Documentation status: partly implemented** (changes 1 and 2 below); the
+> channel itself is designed, not implemented. The file keeps the path `docs/architecture/33-completion-ports.md`,
 > so links and issue #203 still resolve. Its subject is **completion channels**:
 > a client↔service channel in libsys over shared-memory rings. There is no
 > kernel completion object.
@@ -13,19 +13,22 @@
 > - owed kernel messages and context watches (doc 09);
 > - the libsys event loops and the IPC-future bridge
 >   ([Coroutines, Futures, and Promises](32-coroutines-futures-promises.md)
->   §50–§51).
+>   §50–§51);
+> - notify grants ([Process Model and IPC](09-process-and-ipc.md), "Notify
+>   Grants: Peer Doorbells"), the event loops' doorbells, timers, hangup
+>   hooks and pre-park hooks (§"Event-Loop Support"), and the net-stack TX
+>   doorbell (§"Socket TX Doorbells and #1062").
 >
-> **Designed, not implemented, and delivered in four changes, each stacked on
-> the one before:**
-> 1. ring hardening (#1083) and reserved revoked WASM windows (#1084);
-> 2. notify grants ([Process Model and IPC](09-process-and-ipc.md), "Notify
->    Grants: Peer Doorbells"), event-loop doorbells, timers and hangup hooks
->    (§"Event-loop support"), and the net-stack TX doorbell (#1062);
+> **Delivered in four changes, each stacked on the one before:**
+> 1. ring hardening (#1083) and reserved revoked WASM windows (#1084):
+>    implemented;
+> 2. notify grants, the event-loop extensions and the net-stack TX doorbell
+>    (#1062): implemented;
 > 3. `BUFFER_BORROW_OFFER` (§"Opening a channel"), the channel library,
 >    fs-manager serving channels, and the libsys, libc and language-port file
->    layers moving to channels;
+>    layers moving to channels: designed, not implemented;
 > 4. the services and utilities that send fs-manager requests directly moving
->    to channels.
+>    to channels: designed, not implemented.
 >
 > **Prerequisites, merged:** #137 (the in-kernel process manager reserves each
 > reply as an owed message, so a full client queue cannot drop it) and WASM
@@ -976,7 +979,8 @@ this fix and stays tracked there.
 
 ## Event-Loop Support
 
-Main @083883d1a6 lacks four things the channel needs.
+The channel needs four things of the event loops. Both loops have them, as
+does every language mirror (doc 32 §50/§51).
 
 **Doorbell slots.** A doorbell must be taken (read and cleared), then answered
 by a callback; it must never be received.
@@ -987,38 +991,35 @@ by a callback; it must never be received.
   - EVERY `poll()` takes every registered doorbell and calls the callback of
     each non-zero one, whether or not the turn also received a message.
     `ipc_select_wait_recv` returns a queued message whenever there is one
-    (`abi/hostcalls.yaml:1799-1814`). A loop that took doorbells only on a wake
-    without a message would therefore never take them under steady message
-    traffic. The cost is one `ipc_notification_take` per doorbell (at most two)
-    per turn.
-  - `on_timeout` runs only when the wait itself returned `WASMOS_TIMEOUT`.
-    Today a wake for any endpoint outside the rotation also runs it
-    (libsys.h:1118-1135).
-  - The loop struct changes, so the Go, Rust, Zig and AssemblyScript mirrors
-    and `tests/unit/test_go_abi_sizes.c` change with it.
-- **Native loop.** It owns no select set and never parks
-  (`libsys_native.h:98`). Services park in their own idle hook through
-  `api->ipc_select_listen`, which builds a set from an array and has no add.
-  - The native loop gains the same `doorbells[]`, taken on every `poll()`.
-  - It gains `wasmos_sys_native_event_loop_park(loop, timeout_ms)`, for idle
-    hooks to call. It keeps a select set over the receiver, the extra
-    endpoints and the doorbells, rebuilt with `ipc_select_destroy` +
-    `ipc_select_listen` when the loop's `endpoint_generation` changes. That
-    counter is new: `add_endpoint` and `add_doorbell` bump it. The park waits
-    on that set with the earliest timer as its timeout.
+    (`abi/hostcalls.yaml`, `ipc_select_wait_recv`). A loop that took doorbells
+    only on a wake without a message would therefore never take them under
+    steady message traffic. The cost is one `ipc_notification_take` per
+    doorbell (at most two) per turn.
+  - `on_timeout` runs only when the wait itself returned `WASMOS_TIMEOUT` on
+    `poll_timeout_ms`; a doorbell or timer wake never runs it.
+- **Native loop.** Its poll never parks. Services park in their own idle hook.
+  - The native loop has the same `doorbells[]`, taken on every `poll()`.
+  - `wasmos_sys_native_event_loop_park(loop, timeout_ms)` is for idle hooks to
+    call. It keeps a select set over the receiver, the extra endpoints and the
+    doorbells, rebuilt with `ipc_select_destroy` + `ipc_select_listen` when the
+    loop's `endpoint_generation` changes; `add_endpoint` and `add_doorbell`
+    bump it. The park waits on that set with the earliest timer as its
+    timeout.
   - net-stack's hand-written select set adds its TX doorbell directly.
 
 **Hangup hooks.** `wasmos_sys_event_register` keeps one handler per type, and a
-second registration of the type replaces the first (libsys.h:442-447).
+second registration of the type replaces the first (`libsys.h`).
 `wasmos_sys_event_loop_add_hangup_hook(loop, hook)` takes a caller-owned record
-(callback, user, `next`) on an intrusive list with no size limit. Dispatch runs
-every hook on a `WASMOS_IPC_HANGUP`, after the intents and before the app's
-handler. The channel library hooks there, and the app's handler is untouched.
+(callback, user, `next`) on an intrusive list with no size limit;
+`wasmos_sys_event_loop_remove_hangup_hook` takes it off. Dispatch runs every
+hook on a `WASMOS_IPC_HANGUP`, after the intents and before the app's handler.
+The channel library hooks there, and the app's handler is untouched.
 
 **Timer list.** One `poll_timeout_ms`/`on_timeout` per loop cannot serve
 request deadlines, the open's deadline and the app at once.
 `wasmos_sys_event_loop_add_timer(loop, timer, deadline_ms, cb, user)` takes a
-caller-owned record on a deadline-sorted intrusive list.
+caller-owned record on a deadline-sorted intrusive list, `deadline_ms`
+milliseconds from now; `wasmos_sys_event_loop_cancel_timer` unlinks it.
 - **Clock.** `sched_ticks`, compared with a wrap-safe signed difference.
 - **Park timeout.** The earliest timer, or `poll_timeout_ms` if that is
   sooner.
@@ -1026,7 +1027,8 @@ caller-owned record on a deadline-sorted intrusive list.
 - **Compatibility.** `poll_timeout_ms` and `on_timeout` keep their meaning.
 
 **Pre-park hooks.** `wasmos_sys_event_loop_add_park_hook(loop, hook)` takes a
-caller-owned record on an intrusive list. The loop runs every hook
+caller-owned record on an intrusive list;
+`wasmos_sys_event_loop_remove_park_hook` takes it off. The loop runs every hook
 immediately before it parks, and before a native `park`. The channel library
 registers one per channel, to flush unflushed submissions on the client side
 and unpublished completions on the service side (§"Batched submission").
@@ -1170,20 +1172,22 @@ endpoint gets it.
 
 ## Socket TX Doorbells and #1062
 
-The client's TX doorbell to net-stack (`NET_IPC_TX_NOTIFY`, a message a full
-queue refuses) becomes a ring of net-stack's TX doorbell (doc 09, "Use:
-net-stack TX doorbells").
-- `wasmos_net_tcp_t.tx_doorbell_owed` and `NET_IPC_TX_NOTIFY` go.
+The client's TX doorbell to net-stack is a ring of net-stack's TX doorbell
+endpoint (doc 09, "Use: net-stack TX doorbells"), not a message a full queue
+refuses.
+- `wasmos_net_tcp_t.tx_doorbell` holds the endpoint the open or accept reply
+  names; `NET_IPC_TX_NOTIFY` is retired and the client keeps no owed
+  doorbell.
 - The TX-space wait (doc 22; `space_wanted`/`space_answered`) is unchanged.
   Its precondition, that net-stack hears of every byte, now always holds.
 - net-stack's wakeups to the client stay messages. Dropping one at a full
   client queue is safe, because a full queue already wakes its owner.
 
-| `#1062` site | Resolved by |
+| `#1062` site | Resolved |
 |---|---|
-| `wasmos_tls_net__wait` (`tls_net.h`) | notify grant |
-| `wasmos_net_tcp_send` (`net.h`) | notify grant |
-| `park()` (`examples/c/libtls_client`) | notify grant |
+| `wasmos_tls_net__wait` (`tls_net.h`) | by the notify grant |
+| `wasmos_net_tcp_send` (`net.h`) | by the notify grant |
+| `park()` (`examples/c/libtls_client`) | by the notify grant |
 | `load_trust()`: the PM lookup, then `KEYRING_IPC_CA_ROOTS_REQ` | not by this change. The keyring request moves when the keyring serves a channel (a later migration); the PM lookup stays plain IPC. `TODO(#1062)` stays at this site until then. |
 
 ## First User: fs-manager

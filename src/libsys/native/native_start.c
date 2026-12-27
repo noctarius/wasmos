@@ -305,6 +305,37 @@ static int ns_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoi
     return (int)wasmos_sys_xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags);
 }
 
+static int ns_ipc_notify(uint32_t sender_context_id, uint32_t endpoint) {
+    (void)sender_context_id;
+    return (int)wasmos_sys_ipc_notify(endpoint);
+}
+
+static int ns_ipc_notification_create(uint32_t* out_endpoint) {
+    if (!out_endpoint) {
+        return WASMOS_INVAL;
+    }
+    int64_t r = wasmos_sys_ipc_notification_create();
+    if (r < 0) {
+        return (int)r;
+    }
+    *out_endpoint = (uint32_t)r;
+    return 0;
+}
+
+static int ns_ipc_notify_grant(uint32_t owner_context_id, uint32_t endpoint,
+                               uint32_t grantee_endpoint) {
+    return (int)wasmos_sys_ipc_notify_grant(owner_context_id, endpoint, grantee_endpoint);
+}
+
+static int ns_ipc_notify_revoke(uint32_t owner_context_id, uint32_t endpoint,
+                                uint32_t grantee_context) {
+    return (int)wasmos_sys_ipc_notify_revoke(owner_context_id, endpoint, grantee_context);
+}
+
+static int ns_ipc_notification_take(uint32_t owner_context_id, uint32_t endpoint) {
+    return (int)wasmos_sys_ipc_notification_take(owner_context_id, endpoint);
+}
+
 /* The table handed to the entry. It lives in the image's writable data, so
  * nothing about it is shared with another process or with the kernel. */
 static wasmos_driver_api_t g_native_api = {
@@ -354,6 +385,11 @@ static wasmos_driver_api_t g_native_api = {
     .xfer_buffer_borrowed_size = ns_xfer_buffer_borrowed_size,
     .ipc_endpoint_has_cap = ns_ipc_endpoint_has_cap,
     .xfer_buffer_lent_borrow = ns_xfer_buffer_lent_borrow,
+    .ipc_notify = ns_ipc_notify,
+    .ipc_notification_create = ns_ipc_notification_create,
+    .ipc_notify_grant = ns_ipc_notify_grant,
+    .ipc_notify_revoke = ns_ipc_notify_revoke,
+    .ipc_notification_take = ns_ipc_notification_take,
 };
 
 /* Runs the entry and ends the process with its result, as the ring-0 loader

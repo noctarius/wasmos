@@ -57,6 +57,13 @@ int32_t wasmos_sched_ticks(void) {
     return (int32_t)g_test_ticks;
 }
 
+/* The loops here take no doorbell: a notification endpoint is never
+ * raised. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
     return 0;

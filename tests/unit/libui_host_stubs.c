@@ -92,6 +92,10 @@ __attribute__((weak)) int32_t wasmos_proc_notify_ready(void) {
 __attribute__((weak)) int32_t wasmos_sched_ticks(void) {
     LIBUI_HOST_STUB("wasmos_sched_ticks");
 }
+__attribute__((weak)) int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    LIBUI_HOST_STUB("wasmos_ipc_notification_take");
+}
 __attribute__((weak)) int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
                                                             wasmos_sys_event_loop_t* loop,
                                                             int32_t proc_endpoint) {

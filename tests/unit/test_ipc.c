@@ -2544,6 +2544,73 @@ static int c_notify_foreign(void) {
 static int c_notify_ok(void) {
     return ipc_notify_from(g_env.ctx, g_env.note_ep);
 }
+/* A context granted g_env.note_ep (owned by ctx) rings it. */
+static int c_notify_granted(void) {
+    (void)ipc_notify_grant(g_env.ctx, g_env.note_ep, g_env.foreign_ep);
+    return ipc_notify_from(g_env.other, g_env.note_ep);
+}
+
+/* --- notify grants / take ----------------------------------------------- */
+static int c_grant_unknown(void) {
+    return ipc_notify_grant(g_env.ctx, BAD_EP, g_env.foreign_ep);
+}
+static int c_grant_message_ep(void) {
+    return ipc_notify_grant(g_env.ctx, g_env.msg_ep, g_env.foreign_ep);
+}
+static int c_grant_foreign(void) {
+    return ipc_notify_grant(g_env.ctx, g_env.foreign_note, g_env.foreign_ep);
+}
+static int c_grant_grantee_unknown(void) {
+    return ipc_notify_grant(g_env.ctx, g_env.note_ep, BAD_EP);
+}
+static int c_grant_full(void) {
+    uint32_t first = g_next_ctx;
+    uint32_t ep = 0;
+    int rc = IPC_OK;
+    g_next_ctx += IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX + 1u;
+    for (uint32_t i = 0; i <= IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX && rc == IPC_OK; ++i) {
+        (void)ipc_endpoint_create(first + i, &ep);
+        rc = ipc_notify_grant(g_env.ctx, g_env.note_ep, ep);
+    }
+    for (uint32_t i = 0; i <= IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX; ++i) {
+        ipc_endpoints_release_owner(first + i);
+    }
+    return rc;
+}
+static int c_grant_ok(void) {
+    return ipc_notify_grant(g_env.ctx, g_env.note_ep, g_env.foreign_ep);
+}
+static int c_revoke_unknown(void) {
+    return ipc_notify_revoke(g_env.ctx, BAD_EP, g_env.other);
+}
+static int c_revoke_message_ep(void) {
+    return ipc_notify_revoke(g_env.ctx, g_env.msg_ep, g_env.other);
+}
+static int c_revoke_foreign(void) {
+    return ipc_notify_revoke(g_env.ctx, g_env.foreign_note, g_env.other);
+}
+static int c_revoke_ungranted(void) {
+    return ipc_notify_revoke(g_env.ctx, g_env.note_ep, g_env.other);
+}
+static int c_take_null_out(void) {
+    return ipc_notification_take(g_env.ctx, g_env.note_ep, 0);
+}
+static int c_take_unknown(void) {
+    uint32_t n = 0;
+    return ipc_notification_take(g_env.ctx, BAD_EP, &n);
+}
+static int c_take_message_ep(void) {
+    uint32_t n = 0;
+    return ipc_notification_take(g_env.ctx, g_env.msg_ep, &n);
+}
+static int c_take_foreign(void) {
+    uint32_t n = 0;
+    return ipc_notification_take(g_env.ctx, g_env.foreign_note, &n);
+}
+static int c_take_unsignalled(void) {
+    uint32_t n = 0;
+    return ipc_notification_take(g_env.ctx, g_env.note_ep, &n);
+}
 static int c_wait_unknown(void) {
     return ipc_wait_for(g_env.ctx, BAD_EP);
 }
@@ -3003,6 +3070,264 @@ static void test_a_recycled_record_address_keeps_the_live_peers_contact(void) {
     ipc_endpoints_release_owner(source_ctx);
     CHECK(drain_hangups(live_ep, 0, 0) == 1u, "the live peer is told the source ended");
     ipc_endpoints_release_owner(live_ctx);
+}
+
+/* ---- Notify grants: peer doorbells ---------------------------------------- *
+ * A notification endpoint's owner admits another context to raise it
+ * (docs/architecture/09-process-and-ipc.md, "Notify Grants: Peer Doorbells").
+ * The ring is ipc_notify_from; the consumer takes the whole counter with
+ * ipc_notification_take. */
+
+/* The counter ipc_notification_take hands back, or 0xFFFFFFFF when the take
+ * itself is refused: a sentinel, not a count. */
+static uint32_t take_of(uint32_t ctx, uint32_t ep) {
+    uint32_t n = 0xFFFFFFFFu;
+    if (ipc_notification_take(ctx, ep, &n) != IPC_OK) {
+        return 0xFFFFFFFFu;
+    }
+    return n;
+}
+
+static void test_a_granted_context_rings_until_revoked(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx();
+    uint32_t bell = 0, peer_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+
+    CHECK(ipc_notify_from(peer, bell) == IPC_ERR_PERM, "a ring without a grant is refused");
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_OK, "the owner grants the peer");
+    CHECK(ipc_notify_from(peer, bell) == IPC_OK, "the granted peer rings");
+    CHECK(ipc_notify_from(peer, bell) == IPC_OK, "and rings again");
+    CHECK(take_of(owner, bell) == 2u, "the take returns both rings");
+    CHECK(take_of(owner, bell) == 0u, "and cleared the counter");
+
+    CHECK(ipc_notify_revoke(owner, bell, peer) == IPC_OK, "the owner revokes the grant");
+    CHECK(ipc_notify_from(peer, bell) == IPC_ERR_PERM, "a revoked peer is refused");
+    CHECK(take_of(owner, bell) == 0u, "and its refused ring raised nothing");
+    CHECK(ipc_notify_revoke(owner, bell, peer) == IPC_OK, "revoking again changes nothing");
+    CHECK(ipc_test_grant_count(bell) == 0u, "no grant is left");
+
+    ipc_endpoints_release_owner(owner);
+    ipc_endpoints_release_owner(peer);
+}
+
+/* Granting is idempotent, and the owner and the kernel need no grant. */
+static void test_a_repeat_grant_holds_one_entry(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx();
+    uint32_t bell = 0, peer_ep = 0, peer_ep2 = 0, owner_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(owner, &owner_ep) == IPC_OK, "the owner has a message endpoint");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+    CHECK(ipc_endpoint_create(peer, &peer_ep2) == IPC_OK, "and a second one");
+
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_OK, "the first grant");
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_OK, "the same grant again");
+    CHECK(ipc_notify_grant(owner, bell, peer_ep2) == IPC_OK, "a grant through another endpoint");
+    CHECK(ipc_test_grant_count(bell) == 1u, "one context holds one grant");
+    CHECK(ipc_notify_grant(owner, bell, owner_ep) == IPC_OK, "granting the owner is accepted");
+    CHECK(ipc_test_grant_count(bell) == 1u, "and adds nothing");
+    CHECK(ipc_notify_revoke(owner, bell, peer) == IPC_OK, "one revoke");
+    CHECK(ipc_notify_from(peer, bell) == IPC_ERR_PERM, "ends the context's grant");
+
+    ipc_endpoints_release_owner(owner);
+    ipc_endpoints_release_owner(peer);
+}
+
+static void test_grant_refuses_by_precondition(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx(), gone = fresh_ctx();
+    uint32_t bell = 0, msg_ep = 0, peer_ep = 0, gone_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(owner, &msg_ep) == IPC_OK, "a message endpoint exists");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+    CHECK(ipc_endpoint_create(gone, &gone_ep) == IPC_OK, "a peer that will end");
+    ipc_endpoints_release_owner(gone);
+
+    CHECK(ipc_notify_grant(peer, bell, peer_ep) == IPC_ERR_PERM, "only the owner grants");
+    CHECK(ipc_notify_grant(owner, msg_ep, peer_ep) == IPC_ERR_UNSUPPORTED,
+          "a message endpoint takes no grant");
+    CHECK(ipc_notify_grant(owner, 0x7FFFFFFFu, peer_ep) == IPC_ERR_NOENT,
+          "an unknown endpoint is NOENT");
+    CHECK(ipc_notify_grant(owner, bell, gone_ep) == IPC_ERR_NOENT,
+          "a grantee endpoint that is gone is NOENT");
+    CHECK(ipc_notify_grant(owner, bell, IPC_ENDPOINT_NONE) == IPC_ERR_NOENT,
+          "so is the reserved NONE id");
+    CHECK(ipc_test_grant_count(bell) == 0u, "no refusal left a grant");
+
+    CHECK(ipc_notify_revoke(peer, bell, peer) == IPC_ERR_PERM, "only the owner revokes");
+    CHECK(ipc_notify_revoke(owner, msg_ep, peer) == IPC_ERR_UNSUPPORTED,
+          "a message endpoint has no grants to revoke");
+    CHECK(ipc_notify_revoke(owner, 0x7FFFFFFFu, peer) == IPC_ERR_NOENT, "nor an unknown one");
+
+    uint32_t n = 0;
+    CHECK(ipc_notification_take(peer, bell, &n) == IPC_ERR_PERM, "a grantee cannot take");
+    CHECK(ipc_notification_take(owner, msg_ep, &n) == IPC_ERR_UNSUPPORTED,
+          "a message endpoint cannot be taken");
+    CHECK(ipc_notification_take(owner, 0x7FFFFFFFu, &n) == IPC_ERR_NOENT, "nor an unknown one");
+    CHECK(ipc_notification_take(owner, bell, 0) == IPC_ERR_INVALID, "a NULL out is INVALID");
+
+    ipc_endpoints_release_owner(owner);
+    ipc_endpoints_release_owner(peer);
+}
+
+/* IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX grantee contexts fit; the next is refused,
+ * a repeat of a held grant is not, and a revoke makes room again. */
+static void test_the_grant_quota_is_1024(void) {
+    uint32_t owner = fresh_ctx();
+    uint32_t bell = 0;
+    const uint32_t first = g_next_ctx;
+    uint32_t eps[IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX + 1u];
+    int all_ok = 1;
+
+    CHECK(IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX == 1024u, "the quota is 1024");
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    g_next_ctx += IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX + 1u;
+    for (uint32_t i = 0; i <= IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX; ++i) {
+        if (ipc_endpoint_create(first + i, &eps[i]) != IPC_OK) {
+            all_ok = 0;
+        }
+    }
+    CHECK(all_ok, "every grantee has an endpoint");
+    all_ok = 1;
+    for (uint32_t i = 0; i < IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX; ++i) {
+        if (ipc_notify_grant(owner, bell, eps[i]) != IPC_OK) {
+            all_ok = 0;
+        }
+    }
+    CHECK(all_ok, "1024 grants are accepted");
+    CHECK(ipc_test_grant_count(bell) == IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX, "and held");
+    CHECK(ipc_notify_grant(owner, bell, eps[IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX]) == IPC_ERR_FULL,
+          "the 1025th grantee is refused");
+    CHECK(ipc_notify_grant(owner, bell, eps[0]) == IPC_OK, "a held grant repeats at the quota");
+    CHECK(ipc_notify_from(first + IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX - 1u, bell) == IPC_OK,
+          "the last admitted grantee rings");
+    CHECK(ipc_notify_revoke(owner, bell, first) == IPC_OK, "one grant is revoked");
+    CHECK(ipc_notify_grant(owner, bell, eps[IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX]) == IPC_OK,
+          "which makes room for the next grantee");
+
+    ipc_endpoints_release_owner(owner);
+    for (uint32_t i = 0; i <= IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX; ++i) {
+        ipc_endpoints_release_owner(first + i);
+    }
+}
+
+/* A grant ends when its grantee context is released, with no revoke. */
+static void test_a_grantees_release_drops_its_grants(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx(), other = fresh_ctx();
+    uint32_t bell = 0, bell2 = 0, peer_ep = 0, other_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "a doorbell exists");
+    CHECK(ipc_notification_create(owner, &bell2) == IPC_OK, "and a second one");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+    CHECK(ipc_endpoint_create(other, &other_ep) == IPC_OK, "another peer has one");
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_OK, "the peer is granted the first");
+    CHECK(ipc_notify_grant(owner, bell2, peer_ep) == IPC_OK, "and the second");
+    CHECK(ipc_notify_grant(owner, bell, other_ep) == IPC_OK, "the other peer the first");
+
+    ipc_endpoints_release_owner(peer);
+    CHECK(ipc_test_grant_count(bell) == 1u, "the released peer's grant is gone from the first");
+    CHECK(ipc_test_grant_count(bell2) == 0u, "and from the second");
+    CHECK(ipc_notify_from(peer, bell) == IPC_ERR_PERM, "its context can no longer ring");
+    CHECK(ipc_notify_from(other, bell) == IPC_OK, "the other peer still rings");
+
+    ipc_endpoints_release_owner(owner);
+    CHECK(ipc_notify_from(other, bell) == IPC_ERR_NOENT, "a grant ends with its endpoint");
+    ipc_endpoints_release_owner(other);
+}
+
+/* The grantee's release runs between the grant's insertion and its re-check:
+ * the grant must not outlive the grantee, or a recycled context id would
+ * inherit it. */
+static uint32_t g_grant_race_ctx;
+static void grant_race_release_hook(uint32_t endpoint, uint32_t grantee_endpoint) {
+    (void)endpoint;
+    (void)grantee_endpoint;
+    g_ipc_test_after_grant_insert = 0;
+    ipc_endpoints_release_owner(g_grant_race_ctx);
+}
+
+static int g_grant_window_seen;
+static void grant_race_observe_hook(uint32_t endpoint, uint32_t grantee_endpoint) {
+    (void)grantee_endpoint;
+    g_ipc_test_after_grant_insert = 0;
+    g_grant_window_seen = (int)ipc_test_grant_count(endpoint);
+}
+
+static void test_a_grant_racing_the_grantees_release_leaves_nothing(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx(), live = fresh_ctx();
+    uint32_t bell = 0, peer_ep = 0, live_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+    CHECK(ipc_endpoint_create(live, &live_ep) == IPC_OK, "a live peer has one");
+
+    g_grant_race_ctx = peer;
+    g_ipc_test_after_grant_insert = grant_race_release_hook;
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_ERR_NOENT,
+          "a grantee released during the grant is NOENT");
+    g_ipc_test_after_grant_insert = 0;
+    CHECK(ipc_test_grant_count(bell) == 0u, "and leaves no grant behind");
+    CHECK(ipc_notify_from(peer, bell) == IPC_ERR_PERM, "its context cannot ring");
+
+    g_grant_window_seen = -1;
+    g_ipc_test_after_grant_insert = grant_race_observe_hook;
+    CHECK(ipc_notify_grant(owner, bell, live_ep) == IPC_OK, "a grantee that lives through it");
+    g_ipc_test_after_grant_insert = 0;
+    CHECK(g_grant_window_seen == 1, "the seam ran with the grant inserted");
+    CHECK(ipc_test_grant_count(bell) == 1u, "and the grant stays");
+
+    ipc_endpoints_release_owner(owner);
+    ipc_endpoints_release_owner(live);
+}
+
+/* Take is read-and-clear; a select set reports the doorbell ready until it is
+ * taken, however often it waits, and a granted ring wakes it as the owner's
+ * does. */
+static void test_a_select_stays_ready_until_the_take(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx();
+    uint32_t bell = 0, peer_ep = 0, sel = 0, ready = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_OK, "the peer is granted");
+    CHECK(ipc_select_listen(owner, &bell, 1u, &sel) == IPC_OK, "a set watches the doorbell");
+
+    CHECK(ipc_select_wait(sel, owner, &ready, 0) == IPC_EMPTY, "an unrung doorbell is not ready");
+    reset_threads();
+    CHECK(ipc_notify_from(peer, bell) == IPC_OK, "the peer rings");
+    ready = 0;
+    CHECK(ipc_select_wait(sel, owner, &ready, 0) == IPC_OK && ready == bell,
+          "the granted ring makes the set ready");
+    ready = 0;
+    CHECK(ipc_select_wait(sel, owner, &ready, 0) == IPC_OK && ready == bell,
+          "and it stays ready while the bit is untaken");
+    CHECK(take_of(owner, bell) == 1u, "the take reads the ring");
+    CHECK(ipc_select_wait(sel, owner, &ready, 0) == IPC_EMPTY, "and clears the readiness");
+    CHECK(ipc_notify_from(peer, bell) == IPC_OK, "a ring after the take");
+    CHECK(ipc_select_wait(sel, owner, &ready, 0) == IPC_OK && ready == bell, "raises it again");
+
+    ipc_select_destroy(sel, owner);
+    ipc_endpoints_release_owner(owner);
+    ipc_endpoints_release_owner(peer);
+}
+
+/* A ring never allocates: it cannot be refused for room. */
+static void test_a_ring_allocates_nothing(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx();
+    uint32_t bell = 0, peer_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_OK, "the peer is granted");
+    int before = g_slab_requests;
+    int ok = 1;
+    for (int i = 0; i < 100; ++i) {
+        if (ipc_notify_from(peer, bell) != IPC_OK) {
+            ok = 0;
+        }
+    }
+    CHECK(ok, "100 rings are accepted");
+    CHECK(g_slab_requests == before, "and allocate nothing");
+    CHECK(ipc_test_set_notify_count(bell, UINT32_MAX) == IPC_OK, "seed a saturated counter");
+    CHECK(ipc_notify_from(peer, bell) == IPC_OK, "a ring at saturation is still accepted");
+    CHECK(take_of(owner, bell) == UINT32_MAX, "the take reads the saturated counter");
+    ipc_endpoints_release_owner(owner);
+    ipc_endpoints_release_owner(peer);
 }
 
 /* ---- Endpoint introspection (lsipc) ------------------------------------- *
@@ -4016,6 +4341,22 @@ static void test_error_code_contract(void) {
         {"notify_from(message endpoint)", IPC_ERR_UNSUPPORTED, c_notify_message_ep},
         {"notify_from(foreign endpoint)", IPC_ERR_PERM, c_notify_foreign},
         {"notify_from(valid)", IPC_OK, c_notify_ok},
+        {"notify_from(granted context)", IPC_OK, c_notify_granted},
+        {"notify_grant(unknown)", IPC_ERR_NOENT, c_grant_unknown},
+        {"notify_grant(message endpoint)", IPC_ERR_UNSUPPORTED, c_grant_message_ep},
+        {"notify_grant(foreign endpoint)", IPC_ERR_PERM, c_grant_foreign},
+        {"notify_grant(grantee endpoint unknown)", IPC_ERR_NOENT, c_grant_grantee_unknown},
+        {"notify_grant(quota reached)", IPC_ERR_FULL, c_grant_full},
+        {"notify_grant(valid)", IPC_OK, c_grant_ok},
+        {"notify_revoke(unknown)", IPC_ERR_NOENT, c_revoke_unknown},
+        {"notify_revoke(message endpoint)", IPC_ERR_UNSUPPORTED, c_revoke_message_ep},
+        {"notify_revoke(foreign endpoint)", IPC_ERR_PERM, c_revoke_foreign},
+        {"notify_revoke(no grant held)", IPC_OK, c_revoke_ungranted},
+        {"notification_take(NULL out)", IPC_ERR_INVALID, c_take_null_out},
+        {"notification_take(unknown)", IPC_ERR_NOENT, c_take_unknown},
+        {"notification_take(message endpoint)", IPC_ERR_UNSUPPORTED, c_take_message_ep},
+        {"notification_take(foreign endpoint)", IPC_ERR_PERM, c_take_foreign},
+        {"notification_take(unsignalled)", IPC_OK, c_take_unsignalled},
         {"wait_for(unknown)", IPC_ERR_NOENT, c_wait_unknown},
         {"wait_for(message endpoint)", IPC_ERR_UNSUPPORTED, c_wait_message_ep},
         {"wait_for(foreign endpoint)", IPC_ERR_PERM, c_wait_foreign},
@@ -4279,6 +4620,15 @@ int main(void) {
         {"RR6 reply reserve validates and reports exhaustion",
          test_reply_reserve_validates_and_reports_exhaustion},
         {"RR7 the bound refuses only requests", test_the_bound_refuses_only_requests},
+        {"G1 a granted context rings until revoked", test_a_granted_context_rings_until_revoked},
+        {"G2 a repeat grant holds one entry", test_a_repeat_grant_holds_one_entry},
+        {"G3 grant refuses by precondition", test_grant_refuses_by_precondition},
+        {"G4 the grant quota is 1024", test_the_grant_quota_is_1024},
+        {"G5 a grantee's release drops its grants", test_a_grantees_release_drops_its_grants},
+        {"G6 a grant racing the grantee's release leaves nothing",
+         test_a_grant_racing_the_grantees_release_leaves_nothing},
+        {"G7 a select stays ready until the take", test_a_select_stays_ready_until_the_take},
+        {"G8 a ring allocates nothing", test_a_ring_allocates_nothing},
     };
 
     ipc_init();

@@ -261,6 +261,52 @@ uint32_t warp_ipc_notify(uint32_t endpoint, void* ctx_) {
     return (uint32_t)ipc_notify_from(context_id, endpoint);
 }
 
+uint32_t warp_ipc_notification_create_into(uint8_t* out) {
+    uint32_t context_id = 0, endpoint = IPC_ENDPOINT_NONE;
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)IPC_ERR_NOENT;
+    int rc = ipc_notification_create(context_id, &endpoint);
+    if (rc != IPC_OK)
+        return (uint32_t)rc;
+    __builtin_memcpy(out, &endpoint, sizeof(endpoint));
+    return 0;
+}
+
+uint32_t warp_ipc_notify_grant(uint32_t endpoint, uint32_t grantee_endpoint, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if ((int32_t)endpoint < 0 || (int32_t)grantee_endpoint < 0)
+        return (uint32_t)IPC_ERR_INVALID;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)IPC_ERR_NOENT;
+    return (uint32_t)ipc_notify_grant(context_id, endpoint, grantee_endpoint);
+}
+
+uint32_t warp_ipc_notify_revoke(uint32_t endpoint, uint32_t grantee_context, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if ((int32_t)endpoint < 0)
+        return (uint32_t)IPC_ERR_INVALID;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)IPC_ERR_NOENT;
+    return (uint32_t)ipc_notify_revoke(context_id, endpoint, grantee_context);
+}
+
+uint32_t warp_ipc_notification_take(uint32_t endpoint, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0, count = 0;
+    if ((int32_t)endpoint < 0)
+        return (uint32_t)IPC_ERR_INVALID;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)IPC_ERR_NOENT;
+    int rc = ipc_notification_take(context_id, endpoint, &count);
+    if (rc != IPC_OK)
+        return (uint32_t)rc;
+    return count > (uint32_t)INT32_MAX ? (uint32_t)INT32_MAX : count;
+}
+
 uint32_t warp_ipc_last_field(uint32_t field, void* ctx_) {
     (void)ctx_;
     uint32_t pid = process_current_pid();

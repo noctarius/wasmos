@@ -166,11 +166,15 @@ its answer (#554).
 #### Polling
 
 `wasmos_sys_event_loop_poll(loop, budget)`:
-- **Parks** on the loop's select set for the first message
-  (`wasmos_ipc_select_wait_recv`), returning at once when one of the loop's
-  endpoints already has one. A positive `poll_timeout_ms` bounds the park.
-- When the park delivers nothing (the window elapsed, or the wake was for an
-  endpoint the caller added to the set itself), runs `on_timeout` and returns 0.
+- Runs the pre-park hooks, then **parks** on the loop's select set for the
+  first message (`wasmos_ipc_select_wait_recv`), returning at once when one of
+  the loop's endpoints already has one or a doorbell is raised. The park is
+  bounded by the earliest timer or a positive `poll_timeout_ms`, whichever is
+  sooner; with a timer already due it does not park.
+- After the wait and before any dispatch, runs every expired timer and takes
+  every doorbell, running the callback of each raised one (doc 32 §51).
+- When the park delivers nothing, returns 0; `on_timeout` runs only when the
+  wait timed out on `poll_timeout_ms`.
 - Takes the rest of the budget only from what is already queued, without parking.
 - For each received message:
   1. A `WASMOS_IPC_HEALTH_REQ` liveness probe is answered with
@@ -181,8 +185,8 @@ its answer (#554).
      (`PROC_READY_FLAG_LIVENESS`).
   2. A `WASMOS_IPC_HANGUP` releases every pending intent whose request went to
      the endpoint named in `msg.arg0`, running each one's reject callback with
-     `WASMOS_PEER_GONE`, and then continues to step 3: the loop never discards
-     a hangup.
+     `WASMOS_PEER_GONE`, runs every hangup hook, and then continues to step 3:
+     the loop never discards a hangup.
   3. Checks the intent table: if `msg.request_id` matches a pending intent and
      `msg.source` is the endpoint that intent's request was sent to, fires the
      one-shot callback and removes the entry.
@@ -193,8 +197,9 @@ its answer (#554).
 `budget = 0` is treated as `budget = 1`. Without a select set the whole poll is a
 non-blocking drain, and a bare `while (1) poll()` spins.
 
-`wasmos_sys_event_loop_drain(loop, budget)` delivers the same way but only what
-is already queued, and never parks. It is for a caller that owns its own outer
+`wasmos_sys_event_loop_drain(loop, budget)` runs the expired timers, takes the
+doorbells, and delivers the same way but only what is already queued, and never
+parks. It is for a caller that owns its own outer
 wait (a select set over several endpoints, a periodic tick) and only needs the
 loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 (`EventLoop::drain`) and Go (`EventLoop.Drain`) bind it like `poll`.
@@ -370,13 +375,15 @@ services (compositor, font service, network stack). It works on the native drive
 API (`wasmos_driver_api_t`) rather than WASM imports.
 `src/libsys/native/zig/libsys.zig` binds it for Zig.
 
-The native loop differs in one respect: `wasmos_sys_native_event_loop_t` has no
-select set and no timeout, and its poll never parks. A native service sleeps in the
-driver API's `ipc_wait` instead.
+The native loop differs in one respect: its poll never parks. A native service
+sleeps in its idle hook, in `wasmos_sys_native_event_loop_park`, which waits on a
+select set over the loop's endpoints and doorbells, bounded by the earliest
+timer (doc 32 §50).
 
 The Zig binding's event-loop functions are `eventLoopInit`, `eventRegister`,
-`eventSetDefault`, `intentSend`, `intentSendWithRequestId`, `intentCancel`, and
-`eventLoopPoll`; `svcLookupRetry` and `svcLookupEndpointRetry` look a service up
+`eventSetDefault`, `intentSend`, `intentSendWithRequestId`, `intentCancel`,
+`eventLoopPoll`, `eventLoopPark`, `eventLoopAddDoorbell`, `eventLoopAddTimer`,
+`eventLoopCancelTimer` and the hook add/remove pairs; `svcLookupRetry` and `svcLookupEndpointRetry` look a service up
 with retry.
 
 ---

@@ -561,9 +561,72 @@ pub fn intentOnReject(loop: *NativeEventLoop, request_id: u32, on_reject: *const
 
 /// Dispatch at most `budget` queued messages (0 means 1) and return how many
 /// ran, WASMOS_ERR_LIBSYS_BAD_ARGS for an unusable api table, or the status of
-/// a receive that failed. NEVER blocks: the
-/// native loop owns no select-set, so a service that must sleep at idle does so
-/// in its service idle hook. Pass-through.
+/// a receive that failed. Runs the expired timers and takes every doorbell
+/// first. NEVER blocks: a service that must sleep at idle parks in its service
+/// idle hook (`eventLoopPark`). Pass-through.
 pub fn eventLoopPoll(loop: *NativeEventLoop, budget: u32) i32 {
     return c.wasmos_sys_native_event_loop_poll(loop, budget);
+}
+
+/// Caller-owned one-shot timer (`wasmos_sys_native_timer_t`).
+pub const NativeTimer = c.wasmos_sys_native_timer_t;
+/// Caller-owned hangup hook (`wasmos_sys_native_hangup_hook_t`); the caller
+/// sets `on_hangup` and `user`.
+pub const NativeHangupHook = c.wasmos_sys_native_hangup_hook_t;
+/// Caller-owned pre-park hook (`wasmos_sys_native_park_hook_t`); the caller
+/// sets `on_park` and `user`.
+pub const NativeParkHook = c.wasmos_sys_native_park_hook_t;
+/// Callback of a doorbell, a timer or a pre-park hook.
+pub const NativeLoopFn = *const fn (?*anyopaque) callconv(.c) void;
+
+/// Take the doorbell `endpoint`, a notification endpoint this service owns:
+/// every poll takes it and runs `on_ring(user)` when it was raised, and
+/// `eventLoopPark` wakes on it. Returns 0, WASMOS_INVAL or WASMOS_FULL.
+/// Pass-through.
+pub fn eventLoopAddDoorbell(loop: *NativeEventLoop, endpoint: u32, on_ring: NativeLoopFn, user: ?*anyopaque) i32 {
+    return c.wasmos_sys_native_event_loop_add_doorbell(loop, endpoint, on_ring, user);
+}
+
+/// Arm `timer` to run `on_expire(user)` once, `deadline_ms` from now. Returns
+/// 0, or WASMOS_ERR_LIBSYS_BAD_ARGS (also for an api without sched_ticks).
+/// Pass-through.
+pub fn eventLoopAddTimer(loop: *NativeEventLoop, timer: *NativeTimer, deadline_ms: u32, on_expire: NativeLoopFn, user: ?*anyopaque) i32 {
+    return c.wasmos_sys_native_event_loop_add_timer(loop, timer, deadline_ms, on_expire, user);
+}
+
+/// Unlink `timer` if it is armed. Pass-through.
+pub fn eventLoopCancelTimer(loop: *NativeEventLoop, timer: *NativeTimer) void {
+    c.wasmos_sys_native_event_loop_cancel_timer(loop, timer);
+}
+
+/// Add `hook`, which then runs for every hangup the loop delivers, before the
+/// type or default handler. Returns 0 or WASMOS_ERR_LIBSYS_BAD_ARGS.
+/// Pass-through.
+pub fn eventLoopAddHangupHook(loop: *NativeEventLoop, hook: *NativeHangupHook) i32 {
+    return c.wasmos_sys_native_event_loop_add_hangup_hook(loop, hook);
+}
+
+/// Remove `hook` from the hangup hooks. Pass-through.
+pub fn eventLoopRemoveHangupHook(loop: *NativeEventLoop, hook: *NativeHangupHook) void {
+    c.wasmos_sys_native_event_loop_remove_hangup_hook(loop, hook);
+}
+
+/// Add `hook`, which then runs immediately before every wait of
+/// `eventLoopPark`. Returns 0 or WASMOS_ERR_LIBSYS_BAD_ARGS. Pass-through.
+pub fn eventLoopAddParkHook(loop: *NativeEventLoop, hook: *NativeParkHook) i32 {
+    return c.wasmos_sys_native_event_loop_add_park_hook(loop, hook);
+}
+
+/// Remove `hook` from the pre-park hooks. Pass-through.
+pub fn eventLoopRemoveParkHook(loop: *NativeEventLoop, hook: *NativeParkHook) void {
+    c.wasmos_sys_native_event_loop_remove_park_hook(loop, hook);
+}
+
+/// Park until one of the loop's endpoints has a message, a doorbell is raised,
+/// the earliest timer is due, or `timeout_ms` elapses (0 = no bound but the
+/// timers), on a select set rebuilt when the loop's endpoints change. For a
+/// service idle hook; dequeues nothing. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS,
+/// or the select set's failure. Pass-through.
+pub fn eventLoopPark(loop: *NativeEventLoop, timeout_ms: u32) i32 {
+    return c.wasmos_sys_native_event_loop_park(loop, timeout_ms);
 }

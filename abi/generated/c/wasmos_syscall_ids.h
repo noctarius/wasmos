@@ -9,7 +9,7 @@
  * number, name, return kind and parameter kinds in number order. A native
  * image built against this table and a kernel serving it agree on what
  * every register of every call means exactly when their tags are equal. */
-#define WASMOS_NATIVE_SYSCALL_ABI_TAG 0xCE8ADF07u
+#define WASMOS_NATIVE_SYSCALL_ABI_TAG 0x094C7D61u
 
 /* System-call numbers (RAX on x86_64, x8 on aarch64). Append-only: a number
  * is never reused or changed. A number outside this set answers
@@ -70,7 +70,11 @@ typedef enum {
     WASMOS_SYSCALL_FRAMEBUFFER_SET_GEOMETRY = 52,
     WASMOS_SYSCALL_XFER_BUFFER_BORROWED_SIZE = 53,
     WASMOS_SYSCALL_IPC_ENDPOINT_HAS_CAP = 54,
-    WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW = 55
+    WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW = 55,
+    WASMOS_SYSCALL_IPC_NOTIFICATION_CREATE = 56,
+    WASMOS_SYSCALL_IPC_NOTIFY_GRANT = 57,
+    WASMOS_SYSCALL_IPC_NOTIFY_REVOKE = 58,
+    WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE = 59
 } wasmos_syscall_id_t;
 
 #endif /* WASMOS_GENERATED_SYSCALL_IDS_H */

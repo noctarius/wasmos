@@ -760,11 +760,11 @@ the bytes that arrived before the reset were fed to the session, so the
 peer's last data, close_notify or alert decides the result. A full TX ring
 -- and, in `_close`, one not yet empty -- is waited on through net-stack's
 `NET_IPC_TX_SPACE_NOTIFY`, which answers a wait for room the helper arms in
-the ring header before it reads the ring again; a TX doorbell refused with
-`WASMOS_FULL` is owed and rung again before any wait
+the ring header before it reads the ring again. Each write to the TX ring
+rings net-stack's TX doorbell, a notification no full queue refuses
 ([Networking](22-networking-virtio-net-and-stack.md), "Doorbells and
-wakeups"). Any other refusal is kept on the socket and returned by every
-later call. The bindings of
+wakeups"); a refused ring (net-stack is gone) is kept on the socket and
+returned by every later call. The bindings of
 the other languages cover `wasmos/tls.h`. `examples/c/libtls_client` fetches
 a page and runs an echo through both forms, and
 `tests/test_libtls_client_e2e.py` runs it against host servers pinned to TLS

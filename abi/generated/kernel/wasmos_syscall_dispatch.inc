@@ -654,6 +654,64 @@ static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,
         *out_result = (uint64_t)sys_native_xfer_buffer_lent_borrow(caller, buffer_id, lender_endpoint, flags);
         return 1;
     }
+    case WASMOS_SYSCALL_IPC_NOTIFICATION_CREATE: {
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_notification_create(caller);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_NOTIFY_GRANT: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        uint32_t grantee_endpoint = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0 || syscall_arg_u32(raw2, &grantee_endpoint) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_notify_grant(caller, endpoint, grantee_endpoint);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_NOTIFY_REVOKE: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        const uint64_t raw2 = arch_syscall_arg(frame, 2u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        uint32_t grantee_context = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0 || syscall_arg_u32(raw2, &grantee_context) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_notify_revoke(caller, endpoint, grantee_context);
+        return 1;
+    }
+    case WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE: {
+        const uint64_t raw1 = arch_syscall_arg(frame, 1u);
+        process_t* caller = process_get(process_current_pid());
+        if (!caller) {
+            *out_result = (uint64_t)(int64_t)WASMOS_ERR_KERNEL_NO_CALLER;
+            return 1;
+        }
+        uint32_t endpoint = 0;
+        if (syscall_arg_u32(raw1, &endpoint) != 0) {
+            *out_result = (uint64_t)(int64_t)WASMOS_INVAL;
+            return 1;
+        }
+        *out_result = (uint64_t)sys_native_ipc_notification_take(caller, endpoint);
+        return 1;
+    }
     default:
         (void)frame;
         (void)out_result;

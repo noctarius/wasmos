@@ -2209,7 +2209,7 @@ Inject:
 |---|---|
 | 1. Cooperative single-worker runtime | Implemented with caller-owned records and stacks; no stack allocator, guard pages, or detached reaping |
 | 2. Futures and promises | Implemented for one worker; no locks, broken-promise state, or cancelled state |
-| 3. Timers | Not implemented; the WASM event loop has a bounded poll with an `on_timeout` hook |
+| 3. Timers | Event-loop timers implemented: caller-owned one-shot records on a deadline-sorted list in both loops (§50, §51); per-future deadlines are not |
 | 4. SMP scheduling | Not implemented |
 | 5. Asynchronous IPC | IPC futures implemented over event-loop intents; the syscalls listed below are not needed |
 | 6. Safe-point preemption | Not implemented |
@@ -2647,6 +2647,20 @@ The C and Zig wrappers expose the same caller-storage contract.
 The native net-stack uses this path for `NETDRV_IPC_LINK_GET`: a coroutine per
 interface awaits the driver's reply before the interface comes up.
 
+The native loop (`wasmos_sys_native_event_loop_t`) keeps the same doorbells,
+timers and hooks as the WASM loop of §51, each a caller-owned record
+(docs/architecture/33-completion-ports.md, "Event-Loop Support"):
+
+| Function | Contract |
+|---|---|
+| `wasmos_sys_native_event_loop_add_doorbell(loop, endpoint, on_ring, user)` | up to `WASMOS_SYS_NATIVE_LOOP_DOORBELLS` (2) notification endpoints the service owns; every poll takes each (`api->ipc_notification_take`) and runs `on_ring` for a raised one |
+| `wasmos_sys_native_event_loop_add_timer(loop, timer, deadline_ms, on_expire, user)` / `_cancel_timer` | one-shot `wasmos_sys_native_timer_t` on a deadline-sorted list in `api->sched_ticks`, compared wrap-safe; every poll runs the expired ones before it takes a message |
+| `wasmos_sys_native_event_loop_add_hangup_hook(loop, hook)` / `_remove_hangup_hook` | `wasmos_sys_native_hangup_hook_t`, run for every `WASMOS_IPC_HANGUP` after the intents are released and before the type or default handler |
+| `wasmos_sys_native_event_loop_add_park_hook(loop, hook)` / `_remove_park_hook` | `wasmos_sys_native_park_hook_t`, run immediately before every wait of `park` |
+| `wasmos_sys_native_event_loop_park(loop, timeout_ms)` | for an idle hook: waits on a select set over the receiver, the added endpoints and the doorbells, bounded by the earliest timer; the set is rebuilt (`ipc_select_destroy` + `ipc_select_listen`) whenever `endpoint_generation`, bumped by `add_endpoint` and `add_doorbell`, has changed; a due timer returns at once |
+
+The poll itself never blocks.
+
 Native services may use libsys's `async_initialize` ELF entry: it starts the
 service runtime over the global `wasmos_async_service` configuration and invokes
 its `main` callback as the root coroutine with the loader-provided
@@ -2781,6 +2795,36 @@ dispatch. Rust, Zig, and Go expose the same event-loop and IPC-future storage
 records over that C implementation. An intent matches a reply by `request_id` and by
 the endpoint the request was sent to. A loop holds up to 16 outstanding intents and
 takes messages from its receiver and up to 7 more endpoints.
+
+Besides its message endpoints the loop keeps four caller-owned extensions
+(docs/architecture/33-completion-ports.md, "Event-Loop Support"), mirrored in
+Rust, Go, Zig (`add_doorbell`/`AddDoorbell`/`addDoorbell` and their siblings)
+and AssemblyScript (`EventLoop.addDoorbell`, `Timer`, `HangupHook`,
+`ParkHook`):
+
+- **Doorbells.** `wasmos_sys_event_loop_add_doorbell(loop, endpoint, on_ring,
+  user)` adds a notification endpoint the process owns to the select set and to
+  `doorbells[]` (`WASMOS_SYS_LOOP_DOORBELLS`, 2), outside the message rotation.
+  Every `poll` and `drain` takes each doorbell (`ipc_notification_take`) and
+  runs `on_ring` for a raised one, whether or not a message was delivered too:
+  `ipc_select_wait_recv` returns a queued message whenever there is one, so a
+  loop that took doorbells only on a wake without a message would never take
+  them under steady traffic.
+- **Timers.** `wasmos_sys_event_loop_add_timer(loop, timer, deadline_ms,
+  on_expire, user)` arms a one-shot `wasmos_sys_timer_t` on a deadline-sorted
+  list in `sched_ticks`, compared with a wrap-safe signed difference;
+  `wasmos_sys_event_loop_cancel_timer` unlinks it. A park is bounded by the
+  earliest timer or `poll_timeout_ms`, whichever is sooner, and a poll with a
+  timer already due does not park. Expired timers run after the wait, before
+  dispatch. `on_timeout` runs only when the wait itself timed out on
+  `poll_timeout_ms`; a doorbell or timer wake never runs it.
+- **Hangup hooks.** `wasmos_sys_event_loop_add_hangup_hook(loop, hook)` adds a
+  `wasmos_sys_hangup_hook_t` to an intrusive list with no size limit. Every
+  `WASMOS_IPC_HANGUP` runs every hook after the intents are released and
+  before the type or default handler, so a library hears of a peer's end
+  without taking the app's one `WASMOS_IPC_HANGUP` handler.
+- **Pre-park hooks.** `wasmos_sys_event_loop_add_park_hook(loop, hook)` adds a
+  `wasmos_sys_park_hook_t` that runs immediately before every park.
 
 The bridge follows the server it sends to, with no code in the caller:
 

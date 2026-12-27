@@ -446,6 +446,13 @@ int32_t wasmos_ipc_select_wait_recv(int32_t sel, int32_t endpoint, wasmos_ipc_me
     return waited < 0 ? waited : stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 
+/* The loops here take no doorbell: a notification endpoint is never
+ * raised. */
+int32_t wasmos_ipc_notification_take(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+
 /* ---- the clock and the park ---------------------------------------------- */
 
 /* Milliseconds since the fixture was built. Time passes only while the loop

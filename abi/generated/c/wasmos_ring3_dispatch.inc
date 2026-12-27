@@ -455,6 +455,17 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_dl_sym((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_PROC_EXIT_REASON:
         return warp_proc_exit_reason((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
+    case HC_IPC_NOTIFICATION_CREATE:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(1)), (uint32_t)arg(0), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        return warp_ipc_notification_create((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_IPC_NOTIFY_GRANT:
+        return warp_ipc_notify_grant((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
+    case HC_IPC_NOTIFY_REVOKE:
+        return warp_ipc_notify_revoke((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
+    case HC_IPC_NOTIFICATION_TAKE:
+        return warp_ipc_notification_take((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

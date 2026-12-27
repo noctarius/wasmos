@@ -11,7 +11,7 @@ static int32_t ipc_future_status(int32_t status) {
 
 /* libsys exposes the event loop as header inlines for C.  Language bindings
  * link against symbols, so these shims give them callable exports.
- * Both forward verbatim to the inline of the same name minus the `_wasm_`
+ * Each forwards verbatim to the inline of the same name minus the `_wasm_`
  * infix, and inherit its contract exactly - including poll()'s parking
  * behaviour when the loop owns a select-set. */
 void wasmos_sys_wasm_event_loop_init(wasmos_sys_event_loop_t* loop, int32_t endpoint,
@@ -26,6 +26,35 @@ int32_t wasmos_sys_wasm_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t 
 }
 int32_t wasmos_sys_wasm_event_loop_add_endpoint(wasmos_sys_event_loop_t* loop, int32_t endpoint) {
     return wasmos_sys_event_loop_add_endpoint(loop, endpoint);
+}
+int32_t wasmos_sys_wasm_event_loop_add_doorbell(wasmos_sys_event_loop_t* loop, int32_t endpoint,
+                                                wasmos_sys_loop_fn on_ring, void* user) {
+    return wasmos_sys_event_loop_add_doorbell(loop, endpoint, on_ring, user);
+}
+int32_t wasmos_sys_wasm_event_loop_add_timer(wasmos_sys_event_loop_t* loop,
+                                             wasmos_sys_timer_t* timer, int32_t deadline_ms,
+                                             wasmos_sys_loop_fn on_expire, void* user) {
+    return wasmos_sys_event_loop_add_timer(loop, timer, deadline_ms, on_expire, user);
+}
+void wasmos_sys_wasm_event_loop_cancel_timer(wasmos_sys_event_loop_t* loop,
+                                             wasmos_sys_timer_t* timer) {
+    wasmos_sys_event_loop_cancel_timer(loop, timer);
+}
+int32_t wasmos_sys_wasm_event_loop_add_hangup_hook(wasmos_sys_event_loop_t* loop,
+                                                   wasmos_sys_hangup_hook_t* hook) {
+    return wasmos_sys_event_loop_add_hangup_hook(loop, hook);
+}
+void wasmos_sys_wasm_event_loop_remove_hangup_hook(wasmos_sys_event_loop_t* loop,
+                                                   wasmos_sys_hangup_hook_t* hook) {
+    wasmos_sys_event_loop_remove_hangup_hook(loop, hook);
+}
+int32_t wasmos_sys_wasm_event_loop_add_park_hook(wasmos_sys_event_loop_t* loop,
+                                                 wasmos_sys_park_hook_t* hook) {
+    return wasmos_sys_event_loop_add_park_hook(loop, hook);
+}
+void wasmos_sys_wasm_event_loop_remove_park_hook(wasmos_sys_event_loop_t* loop,
+                                                 wasmos_sys_park_hook_t* hook) {
+    wasmos_sys_event_loop_remove_park_hook(loop, hook);
 }
 int32_t wasmos_sys_wasm_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
                                        void (*on_message)(void* user,

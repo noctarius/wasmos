@@ -36,9 +36,11 @@ static inline int64_t wasmos_sys_yield(void) {
     return wasmos_syscall0(WASMOS_SYSCALL_YIELD);
 }
 
-/* Sends a contentless notification to `endpoint`. Returns 0 (IPC_OK) or a
- * negative IPC_ERR_* (no such endpoint, permission denied, queue full).
- * Does not block.
+/* Raises notification endpoint `endpoint`, which the calling process owns
+ * or holds a grant on (ipc_notify_grant). A raise coalesces and is never
+ * refused for room. Returns 0 (IPC_OK), IPC_ERR_PERM without ownership or
+ * a grant, IPC_ERR_NOENT, IPC_ERR_UNSUPPORTED for a message endpoint, or
+ * IPC_ERR_INVALID. Does not block.
  */
 static inline int64_t wasmos_sys_ipc_notify(uint32_t endpoint) {
     return wasmos_syscall1(WASMOS_SYSCALL_IPC_NOTIFY, (uint64_t)endpoint);
@@ -481,6 +483,46 @@ static inline int64_t wasmos_sys_ipc_endpoint_has_cap(uint32_t endpoint, uint32_
  */
 static inline int64_t wasmos_sys_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoint, uint32_t flags) {
     return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW, (uint64_t)buffer_id, (uint64_t)lender_endpoint, (uint64_t)flags, 0, 0, 0).r0;
+}
+
+/* Creates a notification endpoint owned by the calling process: a doorbell
+ * its own ipc_notify and that of the processes it grants raise,
+ * ipc_notification_take reads and clears, and a select set reports ready
+ * while raised. Returns its id, or IPC_ERR_FULL at the per-context
+ * endpoint quota or when the table cannot grow.
+ */
+static inline int64_t wasmos_sys_ipc_notification_create(void) {
+    return wasmos_syscall0(WASMOS_SYSCALL_IPC_NOTIFICATION_CREATE);
+}
+
+/* Lets the process that owns `grantee_endpoint` raise the calling
+ * process's notification endpoint `endpoint`, until the caller revokes
+ * it, `endpoint` is released, or that process ends (ipc_notify_grant,
+ * src/kernel/include/ipc.h). Repeating it changes nothing. Returns 0,
+ * IPC_ERR_PERM (the caller does not own `endpoint`), IPC_ERR_UNSUPPORTED
+ * (a message endpoint), IPC_ERR_NOENT (an unknown endpoint, or a grantee
+ * endpoint that is gone) or IPC_ERR_FULL (1024 grants).
+ */
+static inline int64_t wasmos_sys_ipc_notify_grant(uint32_t ctx, uint32_t endpoint, uint32_t grantee_endpoint) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_NOTIFY_GRANT, (uint64_t)ctx, (uint64_t)endpoint, (uint64_t)grantee_endpoint, 0, 0, 0).r0;
+}
+
+/* Ends the grant the process with context `grantee_context` holds on the
+ * calling process's notification endpoint `endpoint`. Returns 0, also when
+ * there was none, or IPC_ERR_PERM, IPC_ERR_NOENT or IPC_ERR_UNSUPPORTED
+ * for the endpoint.
+ */
+static inline int64_t wasmos_sys_ipc_notify_revoke(uint32_t ctx, uint32_t endpoint, uint32_t grantee_context) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_NOTIFY_REVOKE, (uint64_t)ctx, (uint64_t)endpoint, (uint64_t)grantee_context, 0, 0, 0).r0;
+}
+
+/* Reads and clears the counter of notification endpoint `endpoint`, which
+ * the calling process owns, without blocking. Returns how often it was
+ * raised since the last take, saturated at INT32_MAX (0 when it was not),
+ * or IPC_ERR_PERM, IPC_ERR_NOENT or IPC_ERR_UNSUPPORTED.
+ */
+static inline int64_t wasmos_sys_ipc_notification_take(uint32_t ctx, uint32_t endpoint) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE, (uint64_t)ctx, (uint64_t)endpoint, 0, 0, 0, 0).r0;
 }
 
 #endif /* WASMOS_GENERATED_SYSCALL_WRAPPERS_H */

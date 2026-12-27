@@ -1407,14 +1407,15 @@ static inline void wasmos_sys_event_loop_run_park_hooks(wasmos_sys_event_loop_t*
 
 /* Park on the loop's select set for at most timeout_ms (0 = unbounded) and
  * receive from the endpoint whose turn it is (ipc_select_wait_recv): one host
- * call whether the message was already queued or arrives during the park. Returns 1 with `*out` filled. A timeout returns 0
- * and sets *timed_out. Any other outcome -- a wake for a doorbell or another
- * endpoint of the set, a failed wait, or a failed receive from the endpoint
- * whose turn it is (one destroyed after it joined the loop) -- takes from the
- * loop's endpoints in turn, which passes over an endpoint that cannot be
- * received from as take() always has. Returns 0 when that finds nothing of the
- * loop's, as for a doorbell wake or a wake for an endpoint the caller added to
- * the set itself, whose message stays queued for the caller. */
+ * call whether the message was already queued or arrives during the park.
+ * Returns 1 with `*out` filled. A timeout returns 0 and sets *timed_out. Any
+ * other outcome -- a wake for a doorbell or another endpoint of the set, a
+ * failed wait, or a failed receive from the endpoint whose turn it is (one
+ * destroyed after it joined the loop) -- takes from the loop's endpoints in
+ * turn, which passes over an endpoint that cannot be received from as take()
+ * always has. Returns 0 when that finds nothing of the loop's, as for a
+ * doorbell wake or a wake for an endpoint the caller added to the set itself,
+ * whose message stays queued for the caller. */
 static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
                                                  wasmos_ipc_message_t* out, int32_t timeout_ms,
                                                  int32_t* timed_out) {

@@ -3015,7 +3015,18 @@ coroutine switcher (`src/kernel/warp/activation.h`,
 - **every member's `__stack_pointer`**: each module keeps its shadow stack
   pointer in a mutable global of its own (doc 41 rule 3), and each activation
   has a **shadow-stack region of its own in every member**, so interleaved
-  activations' frames never share a region;
+  activations' frames never share a region. The pointer is the
+  `env.__stack_pointer` a position-independent module imports, or the global
+  a fixed-layout main module defines and exports as `__stack_pointer`
+  ([Dynamic Libraries](41-dynamic-libraries.md), "Memory Layout"). A main
+  module whose pointer is neither imported nor exported cannot take part: the
+  switcher finds no cell to switch, so at most one activation may have frames
+  on its one shadow stack. Outside every activation each member's pointer
+  holds the value it had before the first activation entered, on the
+  module's own shadow stack: `warp_activation_init` records it and
+  `warp_activation_leave` puts it back, so an export call made outside the
+  switcher while activations are suspended never builds frames in a
+  suspended activation's region;
 - **both native stack fences of every instance**: `stackFence` and
   `nativeStackFence` (`Basedata::FromEnd`), which point at the running
   activation's native stack. WARP sets `nativeStackFence` only in an
@@ -3033,8 +3044,9 @@ Each activation's region in a member is aligned to 64 KiB
 (`WARP_ACTIVATION_PAGE`) above a **guard gap** of the same size that no live
 region overlaps. A frame below its region traps in its own activation's call
 instead of writing into another activation's region (#1131). WARP compiles
-every `global.set` of a link-set member's imported `env.__stack_pointer` with
-a check against the instance's `shadowStackLow`, and traps with
+every `global.set` of a link-set member's `__stack_pointer`, imported or
+defined and exported, with a check against the instance's `shadowStackLow`,
+and traps with
 `SHADOW_STACK_OVERFLOW` when the new value is below a non-zero bound (a
 sanctioned patch, `libs/SANCTIONED_PATCHES.md`). A frame that moves the
 pointer is checked as it sets it; a leaf frame, which uses the memory below
@@ -3105,9 +3117,11 @@ stack-switching proposal only if a tracked upstream engine ships it.
 Single-invocation suspend/resume already works on WARP (`process_yield`
 / blocking host calls). The coroutine switcher of §52.3
 (`src/kernel/warp/activation.{h,cpp}`) is part of the kernel's WARP glue and
-carries every member's `__stack_pointer`, both native stack fences and the
-trap target of every instance, and bounds every member's shadow-stack pointer
-by the running activation's region (#1131).
+carries every member's `__stack_pointer`, imported or defined and exported,
+both native stack fences and the trap target of every instance, puts back
+every member's `__stack_pointer` from outside every activation when one
+leaves, and bounds every member's shadow-stack pointer by the running
+activation's region (#1131).
 `tests/unit/test_warp_activation.cpp` runs it on host WARP, and
 `tests/unit/test_warp_interleave.cpp` pins WARP's bound check on its own; no
 kernel code calls the switcher yet.

@@ -13,6 +13,7 @@
 
 #include "src/core/common/BinaryModule.hpp"
 #include "src/core/common/ILogger.hpp"
+#include "src/core/common/SignatureType.hpp"
 #include "src/core/common/Span.hpp"
 #include "src/core/common/basedataoffsets.hpp"
 #include "src/core/common/util.hpp"
@@ -262,6 +263,74 @@ uint32_t binding_slot(const vb::BinaryModule& binary, const char* module, const 
     return UINT32_MAX;
 }
 
+/* The link-data offset of the mutable i32 global a link-set member's compiled
+ * binary exports as `name` (the exported-globals section, OPBVEG0-2, which
+ * Runtime::findExportedGlobalByName and ModuleGlobal read), or UINT32_MAX when
+ * it exports none. */
+uint32_t exported_global_slot(const vb::BinaryModule& binary, const char* name) {
+    uint8_t const* cursor = binary.getExportedGlobalsSectionEnd();
+    uint32_t const entries = vb::readNextValue<uint32_t>(&cursor);
+    for (uint32_t i = 0; i < entries; ++i) {
+        uint32_t const name_len = vb::readNextValue<uint32_t>(&cursor);
+        cursor -= vb::roundUpToPow2(name_len, 2u);
+        char const* const entry_name = reinterpret_cast<char const*>(cursor);
+        cursor -= 2u; /* padding */
+        vb::SignatureType const type = vb::readNextValue<vb::SignatureType>(&cursor);
+        bool const in_link_data = vb::readNextValue<uint8_t>(&cursor) != 0u;
+        if (!in_link_data) {
+            cursor -= (type == vb::SignatureType::I32 || type == vb::SignatureType::F32) ? 4u : 8u;
+            continue;
+        }
+        uint32_t const slot = vb::readNextValue<uint32_t>(&cursor);
+        if (type == vb::SignatureType::I32 && name_len == std::strlen(name) &&
+            std::memcmp(entry_name, name, name_len) == 0) {
+            return slot;
+        }
+    }
+    return UINT32_MAX;
+}
+
+/* The constant initial value of the global module `m` exports as `name`. */
+bool export_const(const dylink_module_t& m, const char* name, int32_t& value) {
+    dylink_str_t want = {reinterpret_cast<const uint8_t*>(name),
+                         static_cast<uint32_t>(std::strlen(name))};
+    dylink_export_t exp;
+    uint8_t valtype = 0;
+    int has_const = 0;
+    return dylink_find_export(&m, want, DYLINK_KIND_GLOBAL, &exp) &&
+           dylink_global_info(&m, exp.index, &valtype, &has_const, &value) && has_const;
+}
+
+/* The layout input and the heap of fixed-layout main module `mod`, as the
+ * kernel's loader (warp_link_set_load) derives them (doc 41, "Memory
+ * Layout"): the libraries go in its library region, from 1024 or the top of a
+ * stack-first shadow stack (its exported __stack_pointer) up to its exported
+ * __global_base; its table is the link set's, so library elements follow its
+ * own; the heap starts at its exported __heap_base, or at the end of its
+ * initial memory. Returns false when it exports no __global_base above
+ * 1024. */
+bool fixed_main_layout(const dylink_module_t& mod, dylink_layout_in_t& in, uint32_t& heap_base) {
+    int32_t global_base = 0;
+    if (!export_const(mod, "__global_base", global_base) || global_base <= 1024) {
+        return false;
+    }
+    in.memory_limit = static_cast<uint32_t>(global_base);
+    in.table_start = mod.table_min;
+    int32_t stack_high = 0;
+    if (export_const(mod, "__stack_pointer", stack_high) && stack_high > 1024 &&
+        stack_high <= global_base) {
+        in.memory_start = static_cast<uint32_t>(stack_high);
+    }
+    const uint32_t memory_end = mod.memory_min_pages * 65536u;
+    int32_t main_heap = 0;
+    heap_base = memory_end;
+    if (export_const(mod, "__heap_base", main_heap) && main_heap >= global_base &&
+        static_cast<uint32_t>(main_heap) <= memory_end) {
+        heap_base = static_cast<uint32_t>(main_heap);
+    }
+    return true;
+}
+
 void table_put(SharedTable& t, uint32_t slot, const Member& m, uint32_t body_offset, uint32_t sig) {
     uint8_t* e = t.entry(slot);
     uint8_t* lin = m.wasm->getLinearMemoryRegion(0u, 0u);
@@ -484,11 +553,6 @@ int load(LinkSet& ls, const std::string& dir, const std::vector<File>& files, ui
     std::vector<dylink_member_t>& members = ls.plan;
     g_closures_used = 0;
     g_got.clear();
-    ls.pages = pages;
-    /* Room for the memory to grow (test_memory_grown_by_one_instance_is_seen_by_all). */
-    if (!shared_memory_create(ls.shm, static_cast<size_t>(2u * pages * 65536u))) {
-        return __LINE__;
-    }
     set.resize(count);
     members.assign(count, dylink_member_t{});
     for (uint32_t i = 0; i < count; ++i) {
@@ -509,8 +573,23 @@ int load(LinkSet& ls, const std::string& dir, const std::vector<File>& files, ui
     }
     dylink_layout_in_t in = {
         1024u, pages * 65536u, 1u, dylink_count_got_func(members.data(), count)};
+    const bool fixed = dylink_main_is_fixed(members.data()) != 0;
+    if (fixed) {
+        if (!fixed_main_layout(set[0].module, in, ls.heap_base)) {
+            return __LINE__;
+        }
+        pages = set[0].module.memory_min_pages > pages ? set[0].module.memory_min_pages : pages;
+    }
+    ls.pages = pages;
+    /* Room for the memory to grow (test_memory_grown_by_one_instance_is_seen_by_all). */
+    if (!shared_memory_create(ls.shm, static_cast<size_t>(2u * pages * 65536u))) {
+        return __LINE__;
+    }
     if (dylink_plan_layout(members.data(), count, &in, &ls.layout) != 0) {
         return __LINE__;
+    }
+    if (!fixed) {
+        ls.heap_base = ls.layout.memory_end;
     }
     std::vector<uint32_t> order(count);
     if (dylink_plan_init_order(members.data(), count, order.data()) != 0) {
@@ -542,6 +621,9 @@ int load(LinkSet& ls, const std::string& dir, const std::vector<File>& files, ui
             Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
         m.basedata = basedata;
         m.stack_pointer_slot = binding_slot(binary, "env", "__stack_pointer");
+        if (m.stack_pointer_slot == UINT32_MAX) {
+            m.stack_pointer_slot = exported_global_slot(binary, "__stack_pointer");
+        }
         g_windows.emplace_back();
         if (!window_map(ls.shm, basedata, g_windows.back())) {
             return __LINE__;

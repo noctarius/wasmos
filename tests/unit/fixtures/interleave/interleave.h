@@ -1,7 +1,9 @@
 /* interleave.h - shared by the fixture modules of test_warp_interleave: frames
- * on a module's own clang shadow stack (__stack_pointer, an imported global of
- * a position-independent module, bound by value per module;
- * docs/architecture/41-dynamic-libraries.md, "The Link-Set Profile", rule 3).
+ * on a module's own clang shadow stack (__stack_pointer: an imported global of
+ * a position-independent module, bound by value per module, or the global a
+ * fixed-layout main module defines and exports;
+ * docs/architecture/41-dynamic-libraries.md, "The Link-Set Profile", rule 3,
+ * and "Memory Layout").
  *
  * Every activation (a coroutine; docs/architecture/32, §52) has an id below
  * INTERLEAVE_ACTIVATIONS. A level keeps INTERLEAVE_WORDS words on the shadow

@@ -70,8 +70,11 @@ struct Member {
     std::vector<vb::GlobalSymbol> globals;
     std::vector<vb::NativeSymbol> functions;
     uint32_t basedata = 0; /* job memory starts this far below linear memory */
-    /* The link-data offset of the member's env.__stack_pointer import
-     * (LinkSetBinding::IMPORTED_GLOBAL), or UINT32_MAX when it imports none. */
+    /* The link-data offset of the member's __stack_pointer: its
+     * env.__stack_pointer import (LinkSetBinding::IMPORTED_GLOBAL) or, for a
+     * fixed-layout main module, the mutable i32 global it defines and exports
+     * as __stack_pointer (the exported-globals section); UINT32_MAX when it
+     * has neither. */
     uint32_t stack_pointer_slot = UINT32_MAX;
 };
 
@@ -124,10 +127,16 @@ struct LinkSet {
     std::vector<dylink_member_t> plan;
     dylink_layout_out_t layout = {};
     uint32_t pages = 0;
+    /* Where the link set's heap starts, as the kernel's loader places it
+     * (doc 41, "Memory Layout"): layout.memory_end for a position-independent
+     * main module; a fixed-layout main module's exported __heap_base, or the
+     * end of its initial memory when it exports none. */
+    uint32_t heap_base = 0;
 };
 
-/* Loads `files` from `dir` as one link set over `pages` wasm pages (the
- * shared object has room for twice as many), with `stack_size` bytes of shadow
+/* Loads `files` from `dir` as one link set over `pages` wasm pages, or a
+ * fixed-layout main module's initial memory when that is larger (the shared
+ * object has room for twice as many), with `stack_size` bytes of shadow
  * stack per module that imports __stack_pointer, binds every import,
  * instantiates every module over its window and initialises them dependencies
  * first (doc 41, "Initialisation"). Returns 0 or __LINE__. */
@@ -148,7 +157,7 @@ void memory_bind(std::vector<Member>& set, uint32_t max_pages);
 
 /* The cell member `m` keeps its __stack_pointer in (in its link data, read and
  * written by its code: a link-set member keeps no global in a register), or
- * nullptr when it imports none. */
+ * nullptr when it neither imports one nor exports one it defines. */
 uint32_t* stack_pointer_cell(const Member& m);
 
 /* Instance `m`'s basedata field `from_end` bytes below its linear memory

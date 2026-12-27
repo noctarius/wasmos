@@ -1,5 +1,7 @@
 /* solo.wasm: a position-independent main module with no library, a link set
- * of one. Its activations suspend inside its own frames. */
+ * of one; fixed.wasm: the same source as a fixed-layout main module, which
+ * defines and exports its __stack_pointer (build.sh). Its activations suspend
+ * inside its own frames. */
 #include "interleave.h"
 
 INTERLEAVE_LEVEL(s)

@@ -1917,6 +1917,23 @@ linked feature documents for rationale and rollout plans.
   `WASMOS_FUTURE_CHAIN_NEXT` adopts the next future; from an error callback it
   rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` (#1123).
   `libc.wlp`'s exports are unchanged.
+- The WARP coroutine switcher, `src/kernel/warp/activation.{h,cpp}` (#204,
+  doc 32 §52.3; #1129 #1130 #1131), makes one green-thread activation of a link
+  set the running one: per activation it carries every member's
+  `__stack_pointer` (the imported `env.__stack_pointer`, or the global a
+  fixed-layout main module defines and exports), both native stack fences and
+  the trap target of every instance, and each member's shadow-stack bound;
+  leaving puts back the pointers from outside every activation. No kernel code
+  calls it yet; `test_warp_activation` and `test_warp_interleave` run it on
+  host WARP, including fixed-layout and library members.
+- The bound is a sanctioned WARP patch (`libs/SANCTIONED_PATCHES.md`,
+  "Shadow-stack bound of a link-set member"): the basedata field
+  `Basedata::FromEnd::shadowStackLow` (0 = no bound), checked after every
+  `global.set` of a link-set member's `__stack_pointer`, imported or defined
+  and exported. A value below it traps with code 16, "Shadow stack overflow"
+  (`TrapCode::SHADOW_STACK_OVERFLOW`), which ends the call as
+  `app_entry.TRAPPED`. The basedata layout makes the binary-module revision 6:
+  older AOT binaries are refused and compiled at load.
 - Service-name watches and awaits are one source for both runtimes,
   `src/shared/libsys/svc_watch.c` (#1116 step 2, doc 14 "Shared Sources"),
   selected by the coroutine runtime's define and written against a transport

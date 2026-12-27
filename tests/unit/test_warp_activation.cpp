@@ -180,6 +180,7 @@ struct SetSpec {
 };
 
 const SetSpec k_solo = {"solo", {{"solo.wasm", ""}}, {{"s", 0u}}};
+const SetSpec k_fixed = {"fixed", {{"fixed.wasm", ""}}, {{"s", 0u}}};
 const SetSpec k_pair = {"main2 -> libb -> main",
                         {{"main2.wasm", ""}, {"libb.wlp", "libb.wlp"}},
                         {{"m", 0u}, {"b", 1u}, {"cb", 0u}}};
@@ -219,10 +220,10 @@ void host_suspend(uint8_t const* params, uint8_t* results, void* ctx) {
 
 const warp_link_set::HostImport k_host_imports[] = {{"env", "suspend", "(i)", &host_suspend}};
 
-/* The first byte at or above the layout's last module aligned to kPage:
- * where the activations' regions and gaps start. */
+/* The first byte at or above the start of the link set's heap aligned to
+ * kPage: where the activations' regions and gaps start. */
 uint32_t regions_base(const LinkSet& ls) {
-    return (ls.layout.memory_end + kPage - 1u) & ~(kPage - 1u);
+    return (ls.heap_base + kPage - 1u) & ~(kPage - 1u);
 }
 
 /* stack_low of slot `slot`'s region in member `member`: the regions follow
@@ -274,11 +275,11 @@ int load_set(LinkSet& ls, const SetSpec& spec) {
     }
     if (ls.members.size() > kMembers ||
         static_cast<uint64_t>(region_low(ls, kSlots - 1u, kMembers - 1u)) + kRegion >
-            static_cast<uint64_t>(kPages) * kPage) {
+            static_cast<uint64_t>(ls.pages) * kPage) {
         fail("%s: %u slots of regions do not fit in %u pages above %#x",
              spec.label,
              kSlots,
-             kPages,
+             ls.pages,
              regions_base(ls));
         return __LINE__;
     }
@@ -466,6 +467,12 @@ int test_interleaved_activations_of_one_module_keep_their_frames(void) {
     return interleave(__func__, k_solo);
 }
 
+/* A fixed-layout main module's __stack_pointer is the global it defines and
+ * exports. */
+int test_interleaved_activations_of_a_fixed_layout_main_module_keep_their_frames(void) {
+    return interleave(__func__, k_fixed);
+}
+
 int test_interleaved_activations_across_a_library_keep_their_frames(void) {
     return interleave(__func__, k_pair);
 }
@@ -549,85 +556,163 @@ int test_a_trap_after_the_first_activation_returned_is_reported_to_its_own_call(
     });
 }
 
-/* The shadow-stack bytes one level of solo's `deep` takes: how much deeper
- * the deepest frame of a 3-level call lies than that of a 2-level one, both
- * made outside any activation on the module's own shadow stack. */
-uint32_t deep_level_bytes(LinkSet& ls) {
-    Member& m = ls.members[0];
-    m.wasm->callExportedFunctionWithName<1>(stack_fence(), "deep", 6, 0, 2);
-    m.wasm->callExportedFunctionWithName<1>(stack_fence(), "deep", 7, 0, 3);
-    const uint32_t two = call_u32(m, "s_frame_lo", 6);
-    const uint32_t three = call_u32(m, "s_frame_lo", 7);
-    return two > three ? two - three : 0u;
-}
-
-/* Activation B, whose region lies one guard gap above A's, recurses while A
- * is suspended, deep enough that its frames, unbounded, run down through its
- * whole region and the gap and kReach bytes into A's region, where A's
- * frames lie. B's call ends in a trap and A resumes with its frames intact
- * (#1131); whether the gap is protected or the switcher bounds B's frames
- * otherwise is the switcher's choice. The trap is not one of the native
- * stack: B suspends nowhere, so no import call checks a fence, and its native
- * stack has room for every level. B enters at the top of its region (#1129)
- * or the case ends there, and runs on a native stack below A's. */
-int test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour(void) {
+/* An export call outside every activation, made while activation A is
+ * suspended, builds its frames on the module's own shadow stack and not in
+ * A's region: warp_activation_leave puts back the __stack_pointer the module
+ * had outside every activation. A resumes with its frames intact (#1129). */
+int test_a_call_outside_every_activation_keeps_off_a_suspended_ones_region(void) {
     return isolated(__func__, [] {
         LinkSet ls;
         if (load_set(ls, k_solo) != 0) {
             return __LINE__;
         }
-        phase("measure a level of deep");
-        const uint32_t level = deep_level_bytes(ls);
-        if (level == 0u) {
-            fail("a level of deep takes no shadow stack");
-            return __LINE__;
-        }
-        constexpr uint32_t kReach = 4096u;
-        const uint32_t a_high = region_low(ls, 0u, 0u) + kRegion;
-        const uint32_t b_high = region_low(ls, 1u, 0u) + kRegion;
-        const int32_t depth = static_cast<int32_t>((b_high - a_high + kReach) / level + 1u);
+        Member& m = ls.members[0];
+        uint32_t* cell = warp_link_set::stack_pointer_cell(m);
+        const uint32_t outside = *cell;
         Coroutine a;
-        Coroutine b;
-        setup(a, 0, 2, "task", {0, 1000, 2}, 0u);
-        setup(b, 1, 1, "deep", {1, 2000, depth}, 1u);
-        b.require_fresh_entry = true;
-        if (!start(a, "start A") || !start(b, "start B, which overflows its region")) {
+        setup(a, 0, 0, "task", {0, 1000, 2}, 0u);
+        if (!start(a, "start A")) {
             return __LINE__;
         }
-        const Activation& r = b.run;
-        char outcome[128];
-        if (!r.done) {
-            std::snprintf(outcome, sizeof outcome, "did not end");
-        } else if (!r.trapped) {
-            std::snprintf(outcome,
-                          sizeof outcome,
-                          "ended without a trap (result %#x)",
-                          static_cast<unsigned>(r.result));
-        } else if (r.trap_code == static_cast<uint32_t>(vb::TrapCode::STACKFENCEBREACHED)) {
-            std::snprintf(
-                outcome, sizeof outcome, "trapped on its native stack: %s", r.error.c_str());
-        } else {
-            outcome[0] = '\0';
+        phase("call deep outside every activation while A is suspended");
+        if (*cell != outside) {
+            fail("A suspended and left __stack_pointer at %#x, in its region [%#x, %#x), not "
+                 "at %#x, its value outside every activation",
+                 *cell,
+                 a.members[0].stack_low,
+                 a.members[0].stack_high,
+                 outside);
+        }
+        m.wasm->callExportedFunctionWithName<1>(stack_fence(), "deep", 5, 9000, 3);
+        const uint32_t lo = call_u32(m, "s_frame_lo", 5);
+        const uint32_t hi = call_u32(m, "s_frame_hi", 5);
+        if (lo < a.members[0].stack_high && hi > a.members[0].stack_low) {
+            fail("frames [%#x, %#x) of a call outside every activation lie in suspended A's "
+                 "region [%#x, %#x)",
+                 lo,
+                 hi,
+                 a.members[0].stack_low,
+                 a.members[0].stack_high);
         }
         if (!finish(a, "finish A")) {
             return __LINE__;
         }
-        if (outcome[0] != '\0') {
-            fail("B, %d levels of %u bytes down from %#x, %s; A, whose region ends %u bytes "
-                 "below B's, %s with %d corrupted words of its frames%s%s",
-                 static_cast<int>(depth),
-                 level,
-                 b_high,
-                 outcome,
-                 b_high - a_high,
-                 a.run.done ? "ended" : "did not end",
-                 static_cast<int>(a.run.result),
-                 a.run.error.empty() ? "" : ", threw: ",
-                 a.run.error.c_str());
+        return ended_clean(a, "A") && frames_within(k_solo, a, "A") && g_report->failure[0] == '\0'
+                   ? 0
+                   : __LINE__;
+    });
+}
+
+/* Once an activation suspended with frames in every module of a link set,
+ * every member's __stack_pointer is back at its value outside every
+ * activation (#1129). */
+int test_a_suspended_activation_puts_back_every_members_stack_pointer(void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_chain) != 0) {
             return __LINE__;
         }
-        return ended_clean(a, "A") ? 0 : __LINE__;
+        std::vector<uint32_t> outside;
+        for (const Member& m : ls.members) {
+            outside.push_back(*warp_link_set::stack_pointer_cell(m));
+        }
+        Coroutine a;
+        setup(a, 0, 0, "task", {0, 1000, 2}, 0u);
+        if (!start(a, "start A")) {
+            return __LINE__;
+        }
+        phase("check every member's __stack_pointer while A is suspended");
+        for (size_t k = 0; k < ls.members.size(); ++k) {
+            const uint32_t now = *warp_link_set::stack_pointer_cell(ls.members[k]);
+            if (now != outside[k]) {
+                fail("member %zu's __stack_pointer is %#x while A is suspended, not %#x, its "
+                     "value outside every activation",
+                     k,
+                     now,
+                     outside[k]);
+                break;
+            }
+        }
+        if (!finish(a, "finish A")) {
+            return __LINE__;
+        }
+        return ended_clean(a, "A") && g_report->failure[0] == '\0' ? 0 : __LINE__;
     });
+}
+
+/* The shadow-stack bytes one level of `deep` (exported by member `member`,
+ * whose frame record is `prefix`) takes: how much deeper the deepest frame of
+ * a 3-level call lies than that of a 2-level one, both made outside any
+ * activation on the module's own shadow stack. */
+uint32_t deep_level_bytes(LinkSet& ls, uint32_t member, const char* deep, const char* prefix) {
+    Member& m = ls.members[member];
+    m.wasm->callExportedFunctionWithName<1>(stack_fence(), deep, 6, 0, 2);
+    m.wasm->callExportedFunctionWithName<1>(stack_fence(), deep, 7, 0, 3);
+    const std::string frame_lo = std::string(prefix) + "_frame_lo";
+    const uint32_t two = call_u32(m, frame_lo.c_str(), 6);
+    const uint32_t three = call_u32(m, frame_lo.c_str(), 7);
+    return two > three ? two - three : 0u;
+}
+
+/* Activation B, whose region in member `member` of `spec` lies above A's
+ * there, recurses in that member's `deep` while A is suspended with frames in
+ * every member, deep enough that its frames, unbounded, would run down through
+ * its whole region, the gaps and regions between and kReach bytes into A's
+ * region of that member. WARP's bound on the member's __stack_pointer, which
+ * warp_activation_enter installs as B's stack_low there, ends B's call with
+ * TrapCode::SHADOW_STACK_OVERFLOW, and A resumes with its frames intact
+ * (#1131). B enters at the top of its region (#1129) or the case ends there,
+ * and runs on a native stack below A's. */
+int overflow(const char* label, const SetSpec& spec, uint32_t member, const char* deep,
+             const char* prefix) {
+    return isolated(label, [&spec, member, deep, prefix] {
+        LinkSet ls;
+        if (load_set(ls, spec) != 0) {
+            return __LINE__;
+        }
+        phase("measure a level of deep");
+        const uint32_t level = deep_level_bytes(ls, member, deep, prefix);
+        if (level == 0u) {
+            fail("a level of %s takes no shadow stack", deep);
+            return __LINE__;
+        }
+        constexpr uint32_t kReach = 4096u;
+        const uint32_t a_high = region_low(ls, 0u, member) + kRegion;
+        const uint32_t b_high = region_low(ls, 1u, member) + kRegion;
+        const int32_t depth = static_cast<int32_t>((b_high - a_high + kReach) / level + 1u);
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 2, "task", {0, 1000, 2}, 0u);
+        setup(b, 1, 1, deep, {1, 2000, depth}, 1u);
+        b.run.module = ls.members[member].wasm.get();
+        b.require_fresh_entry = true;
+        if (!start(a, "start A") || !start(b, "start B, which overflows its region")) {
+            return __LINE__;
+        }
+        if (!ended_trapped(b, "B", vb::TrapCode::SHADOW_STACK_OVERFLOW)) {
+            return __LINE__;
+        }
+        if (!finish(a, "finish A")) {
+            return __LINE__;
+        }
+        return ended_clean(a, "A") && frames_within(spec, a, "A") ? 0 : __LINE__;
+    });
+}
+
+int test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour(void) {
+    return overflow(__func__, k_solo, 0u, "deep", "s");
+}
+
+/* The same in a fixed-layout main module, whose __stack_pointer is the global
+ * it defines and exports. */
+int test_a_shadow_stack_overflow_in_a_fixed_layout_main_module_traps(void) {
+    return overflow(__func__, k_fixed, 0u, "deep", "s");
+}
+
+/* The same in a library: A is suspended in main's callback below libb, with
+ * frames in libb, and B recurses in libb itself. */
+int test_a_shadow_stack_overflow_in_a_library_traps(void) {
+    return overflow(__func__, k_pair, 1u, "b_deep", "b");
 }
 
 } // namespace
@@ -671,6 +756,12 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(
             test_a_trap_after_the_first_activation_returned_is_reported_to_its_own_call),
         WASMOS_TEST_CASE(test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour),
+        WASMOS_TEST_CASE(test_a_shadow_stack_overflow_in_a_fixed_layout_main_module_traps),
+        WASMOS_TEST_CASE(test_a_shadow_stack_overflow_in_a_library_traps),
+        WASMOS_TEST_CASE(
+            test_interleaved_activations_of_a_fixed_layout_main_module_keep_their_frames),
+        WASMOS_TEST_CASE(test_a_call_outside_every_activation_keeps_off_a_suspended_ones_region),
+        WASMOS_TEST_CASE(test_a_suspended_activation_puts_back_every_members_stack_pointer),
     };
     /* Every case runs, each in its own child, and every failure is named. */
     const int count = static_cast<int>(sizeof(cases) / sizeof(cases[0]));

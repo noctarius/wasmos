@@ -3,6 +3,12 @@
 # wasm32 code-generation flags plus -fPIC/-fvisibility=default
 # (docs/architecture/41-dynamic-libraries.md):
 #   solo.wasm   a position-independent main module alone (a link set of one)
+#   fixed.wasm  solo.c as a fixed-layout main module alone (no -fPIC, no -pie),
+#               linked as the SDK links one (scripts/sdk/wasmos-zig,
+#               wasmos-clang): stack-first with a 16 KiB shadow stack, a 64 KiB
+#               library region above it, and exports of the __stack_pointer it
+#               defines, __global_base, __heap_base and its table; 32 pages of
+#               initial memory hold test_warp_activation's regions
 #   main2.wasm  NEEDS libb.wlp
 #   main3.wasm  NEEDS liba.wlp, which NEEDS libb.wlp
 # -mno-bulk-memory keeps wasm-ld from clearing bss with memory.fill in a start
@@ -14,11 +20,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 CC="${LLVM_BIN:-/opt/homebrew/opt/llvm@20/bin}/clang"
 LD="${LLD_BIN:-/opt/homebrew/opt/lld@20/bin}/wasm-ld"
-CFLAGS=(--target=wasm32-unknown-unknown -O2 -matomics -mno-nontrapping-fptoint -nostdlib
-        -fno-builtin -mno-bulk-memory -fPIC -fvisibility=default)
+CFLAGS_FIXED=(--target=wasm32-unknown-unknown -O2 -matomics -mno-nontrapping-fptoint -nostdlib
+              -fno-builtin -mno-bulk-memory -fvisibility=default)
+CFLAGS=("${CFLAGS_FIXED[@]}" -fPIC)
 LIB=(-shared --strip-debug --experimental-pic --unresolved-symbols=import-dynamic)
 MAIN=(-pie --strip-debug --experimental-pic --import-memory --no-entry --export-dynamic
       --unresolved-symbols=import-dynamic)
+FIXED=(--strip-debug --no-entry --export-dynamic --stack-first -z stack-size=16384
+       --global-base=$((16384 + 65536)) --initial-memory=$((32 * 65536))
+       --export=__stack_pointer --export=__global_base --export=__heap_base --export-table)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$CC" "${CFLAGS[@]}" -c libb.c -o "$tmp/libb.o"
@@ -31,3 +41,5 @@ trap 'rm -rf "$tmp"' EXIT
 "$LD" "${MAIN[@]}" "$tmp/main3.o" liba.wlp -o main3.wasm
 "$CC" "${CFLAGS[@]}" -c solo.c -o "$tmp/solo.o"
 "$LD" "${MAIN[@]}" "$tmp/solo.o" -o solo.wasm
+"$CC" "${CFLAGS_FIXED[@]}" -c solo.c -o "$tmp/fixed.o"
+"$LD" "${FIXED[@]}" "$tmp/fixed.o" -o fixed.wasm

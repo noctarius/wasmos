@@ -51,6 +51,8 @@ void warp_activation_init(warp_activation_t* act, warp_activation_member_t* memb
     act->count = count;
     act->native_stack_fence = native_stack_fence;
     for (uint32_t i = 0; i < count; ++i) {
+        members[i].outside_stack_pointer =
+            members[i].stack_pointer != nullptr ? *members[i].stack_pointer : 0u;
         members[i].saved_stack_pointer = members[i].stack_high;
         members[i].saved_trap_reentry = 0;
         members[i].saved_trap_handler = 0;
@@ -81,6 +83,7 @@ void warp_activation_leave(warp_activation_t* act) {
         warp_activation_member_t& m = act->members[i];
         if (m.stack_pointer != nullptr) {
             m.saved_stack_pointer = *m.stack_pointer;
+            *m.stack_pointer = m.outside_stack_pointer;
         }
         m.saved_trap_reentry = load_field(m.linmem, Basedata::FromEnd::trapStackReentry);
         m.saved_trap_handler = load_field(m.linmem, Basedata::FromEnd::trapHandlerPtr);

@@ -12,7 +12,14 @@
  * switcher owns while more than one activation is live:
  *   - __stack_pointer of every member (doc 41 rule 3), a mutable global in
  *     the member's link data: it lies in the running activation's region of
- *     that member;
+ *     that member. A member's __stack_pointer is its imported
+ *     env.__stack_pointer (a position-independent module) or the defined
+ *     mutable i32 global it exports as __stack_pointer (a fixed-layout main
+ *     module, doc 41 "Memory Layout"). A main module whose __stack_pointer is
+ *     neither imported nor exported has no cell the switcher can find
+ *     (stack_pointer NULL): its frames stay on its one shadow stack, so at
+ *     most one live activation of its link set may have frames in it, and
+ *     WARP bounds none of them;
  *   - Basedata::FromEnd::stackFence and ::nativeStackFence of every instance:
  *     the running activation's native stack (stackFence = fence + 64,
  *     nativeStackFence = stackFence + STACKSIZE_LEFT_BEFORE_NATIVE_CALL,
@@ -25,20 +32,24 @@
  *     trapStackReentry is set runs as a nested call and keeps it;
  *   - Basedata::FromEnd::shadowStackLow of every instance: the lower bound
  *     of its __stack_pointer. WARP traps a global.set of a link-set member's
- *     imported env.__stack_pointer to a value below a non-zero bound
- *     (TrapCode::SHADOW_STACK_OVERFLOW) in the call that set it
+ *     __stack_pointer, imported or exported, to a value below a non-zero
+ *     bound (TrapCode::SHADOW_STACK_OVERFLOW) in the call that set it
  *     (libs/SANCTIONED_PATCHES.md, "Shadow-stack bound of a link-set
  *     member").
  *
- * Contract: warp_activation_enter makes `act` the running activation: it
- * installs act's saved __stack_pointers (the top of each region for a fresh
+ * Contract: warp_activation_init records every member's __stack_pointer as
+ * it is outside every activation, on the module's own shadow stack.
+ * warp_activation_enter makes `act` the running activation: it installs
+ * act's saved __stack_pointers (the top of each region for a fresh
  * activation), points both fences of every instance at act's native stack,
  * installs act's trap target (none for a fresh activation, so its first
  * export call installs its own) and bounds every member's __stack_pointer by
  * act's stack_low there. warp_activation_leave saves the pointers and the
- * trap target back into `act` and clears the trap target and the bound, so
- * the next activation's first export call is an outermost one and an
- * instance outside every activation is unbounded.
+ * trap target back into `act`, puts back the __stack_pointers recorded at
+ * init and clears the trap target and the bound, so the next activation's
+ * first export call is an outermost one, and an export call outside every
+ * activation builds its frames on each module's own shadow stack, unbounded,
+ * never in a suspended activation's region.
  *
  * A frame of act below stack_low of a member therefore traps in act's own
  * call instead of writing into another activation's region: a frame that
@@ -66,8 +77,10 @@ extern "C" {
 typedef struct warp_activation_member {
     /* The instance's linear memory base; its basedata lies below it. */
     uint8_t* linmem;
-    /* The cell of the member's __stack_pointer in its link data, or NULL for
-     * a module without one. */
+    /* The cell of the member's __stack_pointer in its link data: the
+     * link-data slot of its imported env.__stack_pointer, or of the defined
+     * mutable i32 global it exports as __stack_pointer (its WARP
+     * exported-globals entry); NULL for a module with neither (see above). */
     uint32_t* stack_pointer;
     /* The activation's shadow-stack region in this member, linear-memory
      * offsets [stack_low, stack_high). Caller-owned: stack_low is aligned to
@@ -78,8 +91,10 @@ typedef struct warp_activation_member {
      * not overlap. */
     uint32_t stack_low;
     uint32_t stack_high;
-    /* Switcher-owned: the member's state while the activation is not
-     * running. */
+    /* Switcher-owned: the member's __stack_pointer outside every activation
+     * (recorded by warp_activation_init, put back by warp_activation_leave),
+     * and its state while the activation is not running. */
+    uint32_t outside_stack_pointer;
     uint32_t saved_stack_pointer;
     uint64_t saved_trap_reentry;
     uint64_t saved_trap_handler;
@@ -95,9 +110,10 @@ typedef struct warp_activation {
 } warp_activation_t;
 
 /* Sets up `act` over `members` (count entries, every one's linmem,
- * stack_pointer and region filled in) and its native stack fence. Touches no
- * instance. The regions and the fence are the caller's precondition; none is
- * checked. */
+ * stack_pointer and region filled in) and its native stack fence, and records
+ * every member's __stack_pointer. Called outside every activation: no
+ * activation entered and not left since. Writes to no instance. The regions
+ * and the fence are the caller's precondition; none is checked. */
 void warp_activation_init(warp_activation_t* act, warp_activation_member_t* members, uint32_t count,
                           uint8_t* native_stack_fence);
 

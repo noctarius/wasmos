@@ -732,13 +732,23 @@ def _host_sdk_compiler(driver="clang"):
     return None
 
 
+def _beside(b, sources):
+    """The headers in each source's own directory: what a quoted #include
+    resolves to before any -I path (src/shared/coroutines/coroutines_wasm.c
+    includes coroutines_core.h that way, and no suite names that directory)."""
+    files = []
+    for d in sorted({Path(s).parent for s in sources}):
+        files += b.glob("*.h", root=d)
+    return files
+
+
 def _inputs(b, args):
-    """Files a test command reads: every listed source, plus the headers AND
-    sources under every include directory it names (multi-source commands get
-    no depfile). Sources count because a suite may #include a .c to reach its
-    static functions (test_device_manager_block_rules includes
-    device_manager.c); without them an edit to that file leaves the suite
-    running the old code."""
+    """Files a test command reads: every listed source and the headers beside
+    it, plus the headers AND sources under every include directory it names
+    (multi-source commands get no depfile). Sources count because a suite may
+    #include a .c to reach its static functions (test_device_manager_block_rules
+    includes device_manager.c); without them an edit to that file leaves the
+    suite running the old code."""
     files, dirs = [], []
     for a in args:
         p = Path(a[2:] if a.startswith("-I") else a)
@@ -748,10 +758,11 @@ def _inputs(b, args):
             files.append(p)
         elif p.is_dir():
             dirs.append(p)
+    files += _beside(b, [f for f in files if f.suffix in SOURCE_SUFFIXES])
     for d in dirs:
         files += b.glob("**/*.h", root=d)
         files += b.glob("**/*.c", root=d)
-    return files
+    return list(dict.fromkeys(files))
 
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".S")
@@ -1488,6 +1499,7 @@ def build(b):
                 fixture,
             ],
             inputs=fixture_srcs,
+            implicit=_beside(b, fixture_srcs),
             description=f"CC[wasm32] {fixture}",
         )
         objs = b.toolchain("host").compile(

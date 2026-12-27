@@ -609,9 +609,8 @@ extern fn wasmos_future_then(*Runtime, *Future, *Continuation, ?SuccessCallback,
 extern fn wasmos_future_race(*Runtime, *FutureGroup, [*]const *Future, usize, [*]Continuation) ?*Future;
 extern fn wasmos_future_all(*Runtime, *FutureGroup, [*]const *Future, usize, [*]usize, [*]Continuation) ?*Future;
 extern fn wasmos_sys_wasm_event_loop_init(*EventLoop, i32, i32) void;
-// The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the libsys
-// header's own wasmos_sys_event_loop_poll/drain are static inline and not
-// linkable.
+// The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c), which
+// forward to the libc event loop (src/shared/libsys/event_loop.c).
 extern fn wasmos_sys_wasm_event_loop_poll(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_drain(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_add_endpoint(*EventLoop, i32) i32;

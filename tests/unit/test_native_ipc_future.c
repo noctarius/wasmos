@@ -678,8 +678,8 @@ static int test_native_intent_ids_are_never_zero(void) {
 /* Regression: #1168. Every send awaits its destination first (doc 32 §51), so
  * an api table without ipc_peer_await or sched_current_pid cannot carry a
  * future: the future rejects with WASMOS_ERR_LIBSYS_BAD_ARGS and nothing is
- * sent, where the bridge used to send without the await and leave a future no
- * server end could reject. */
+ * sent. A send without the await leaves a future that no server end can
+ * reject. */
 static int test_a_send_without_a_peer_await_is_refused(void) {
     wasmos_driver_api_t api = {0};
     wasmos_sys_native_event_loop_t loop;

@@ -7,8 +7,9 @@
  * docs/architecture/09-process-and-ipc.md and otherwise only in the control
  * flow of wasmos_sys_event_loop_poll.
  *
- * The dispatch core is static inline over the WASM hostcall imports, and off
- * wasm WASMOS_WASM_IMPORT expands to nothing, so this file supplies its own
+ * The dispatch core is src/shared/libsys/event_loop.c, built under
+ * WASMOS_COROUTINES_RUNTIME_WASM over the WASM hostcall imports, and off wasm
+ * WASMOS_WASM_IMPORT expands to nothing, so this file supplies its own
  * definitions of those imports: the kernel side becomes a scripted queue and
  * the dispatch logic runs unmodified. Nothing runs under WARP here;
  * the imports below are the only thing standing in for a kernel.
@@ -1262,10 +1263,6 @@ static void test_single_message_polls_take_in_turn(void) {
           "alternating between the receiver and the added endpoint");
 }
 
-/* An added endpoint destroyed while it holds the loop's turn is passed over,
- * as an empty one is: a park whose receive from it fails takes from the loop's
- * other endpoints instead of reporting nothing, so the receiver's queue is
- * still served. */
 /* A receive that fails on the receiver endpoint itself passes the turn on as
  * a failure on an added endpoint does: the drain goes on with the other
  * endpoints and returns how many it dispatched, as the native loop's does. */
@@ -1285,6 +1282,10 @@ static void test_a_failing_receiver_does_not_end_the_drain(void) {
           "a failing receiver with nothing elsewhere is an empty drain");
 }
 
+/* An added endpoint destroyed while it holds the loop's turn is passed over,
+ * as an empty one is: a park whose receive from it fails takes from the loop's
+ * other endpoints instead of reporting nothing, so the receiver's queue is
+ * still served. */
 static void test_a_dead_endpoint_does_not_hold_the_turn(void) {
     reset();
     wasmos_sys_event_loop_t loop;
@@ -1561,8 +1562,6 @@ static void on_park_hook(void* user) {
     on_bell(user);
 }
 
-/* Pre-park hooks run immediately before every park, in the order they were
- * added, and not on a poll that does not park or on a drain. */
 /* The timer and hook refusals name the libsys domain, as the native loop's do
  * (test_libsys_event_loop_native.c, test_timer_and_hook_refusals_are_bad_args). */
 static void test_timer_and_hook_refusals_are_bad_args(void) {
@@ -1590,6 +1589,8 @@ static void test_timer_and_hook_refusals_are_bad_args(void) {
           "a park hook refusal is BAD_ARGS");
 }
 
+/* Pre-park hooks run immediately before every park, in the order they were
+ * added, and not on a poll that does not park or on a drain. */
 static void test_park_hooks_run_before_every_park(void) {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_park_hook_t first = {0, on_park_hook, (void*)"park1"};

@@ -392,9 +392,8 @@ unsafe extern "C" {
         values: *mut usize,
         continuations: *mut Continuation,
     ) -> *mut Future;
-    // The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the
-    // libsys header's own wasmos_sys_event_loop_init/poll/drain are static
-    // inline.
+    // The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c), which
+    // forward to the libc event loop (src/shared/libsys/event_loop.c).
     #[link_name = "wasmos_sys_wasm_event_loop_init"]
     fn wasmos_sys_event_loop_init(
         loop_: *mut EventLoop,

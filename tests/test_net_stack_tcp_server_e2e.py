@@ -112,7 +112,9 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
             client.settimeout(60)
             client.connect(("127.0.0.1", HOST_PORT))
             self.assertTrue(
-                self.session.expect_from(start, b"[net-tcp-srv] accepted", timeout_s=60),
+                self.session.expect_from(
+                    start, b"[net-tcp-srv] accepted", timeout_s=60
+                ),
                 "net-stack did not pair the connection with the accept slot",
             )
             client.sendall(PAYLOAD)
@@ -152,7 +154,9 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
             client.settimeout(60)
             client.connect(("127.0.0.1", CLOSE_HOST_PORT))
             self.assertTrue(
-                self.session.expect_from(start, b"[net-tcp-srv] accepted", timeout_s=60),
+                self.session.expect_from(
+                    start, b"[net-tcp-srv] accepted", timeout_s=60
+                ),
                 "net-stack did not pair the connection with the accept slot",
             )
             client.sendall(PAYLOAD)

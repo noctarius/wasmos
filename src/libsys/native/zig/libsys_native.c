@@ -854,6 +854,20 @@ int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
         return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     const uint32_t ctx_id = loop->api->sched_current_pid();
+    uint32_t timeout = 0;
+    if (!native_park_bound(loop, timeout_ms, &timeout)) {
+        return WASMOS_ERR_NONE;
+    }
+    /* The hooks run before the set is built and the wait is bounded, so an
+     * endpoint or doorbell a hook adds is in the set this park waits on, and
+     * a timer a hook arms bounds the wait. A hook may remove itself, never
+     * another hook: the next one is read before it runs. */
+    const int hooks_ran = loop->park_hooks != 0;
+    for (wasmos_sys_native_park_hook_t* hook = loop->park_hooks; hook;) {
+        wasmos_sys_native_park_hook_t* next = hook->next;
+        hook->on_park(hook->user);
+        hook = next;
+    }
     if (loop->select_id == WASMOS_SYS_NATIVE_ENDPOINT_NONE ||
         loop->select_generation != loop->endpoint_generation) {
         uint32_t endpoints[1u + WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS +
@@ -878,21 +892,8 @@ int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
         loop->select_id = select_id;
         loop->select_generation = loop->endpoint_generation;
     }
-    uint32_t timeout = 0;
-    if (!native_park_bound(loop, timeout_ms, &timeout)) {
+    if (hooks_ran && !native_park_bound(loop, timeout_ms, &timeout)) {
         return WASMOS_ERR_NONE;
-    }
-    if (loop->park_hooks) {
-        /* Each hook may remove itself: the next one is read first. */
-        for (wasmos_sys_native_park_hook_t* hook = loop->park_hooks; hook;) {
-            wasmos_sys_native_park_hook_t* next = hook->next;
-            hook->on_park(hook->user);
-            hook = next;
-        }
-        /* Bounded again: a timer a hook armed bounds this wait. */
-        if (!native_park_bound(loop, timeout_ms, &timeout)) {
-            return WASMOS_ERR_NONE;
-        }
     }
     uint32_t ready = 0;
     const int rc = loop->api->ipc_select_wait(loop->select_id, ctx_id, &ready, timeout);

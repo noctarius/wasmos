@@ -22,18 +22,30 @@
  *   - Basedata::FromEnd::trapStackReentry, ::trapHandlerPtr and
  *     ::lastFrameRefPtr of every instance: where a trap of the running
  *     activation unwinds to, on its own native stack. An export entered while
- *     trapStackReentry is set runs as a nested call and keeps it.
+ *     trapStackReentry is set runs as a nested call and keeps it;
+ *   - Basedata::FromEnd::shadowStackLow of every instance: the lower bound
+ *     of its __stack_pointer. WARP traps a global.set of a link-set member's
+ *     imported env.__stack_pointer to a value below a non-zero bound
+ *     (TrapCode::SHADOW_STACK_OVERFLOW) in the call that set it
+ *     (libs/SANCTIONED_PATCHES.md, "Shadow-stack bound of a link-set
+ *     member").
  *
  * Contract: warp_activation_enter makes `act` the running activation: it
  * installs act's saved __stack_pointers (the top of each region for a fresh
- * activation), points both fences of every instance at act's native stack and
+ * activation), points both fences of every instance at act's native stack,
  * installs act's trap target (none for a fresh activation, so its first
- * export call installs its own). warp_activation_leave saves all of it back
- * into `act` and clears the trap target, so the next activation's first
- * export call is an outermost one. A frame of act below stack_low of a member
- * traps, in act's own call, instead of writing into another activation's
- * region: through the guard gap below the region, which the switcher may
- * protect, or through a bound the switcher installs.
+ * export call installs its own) and bounds every member's __stack_pointer by
+ * act's stack_low there. warp_activation_leave saves the pointers and the
+ * trap target back into `act` and clears the trap target and the bound, so
+ * the next activation's first export call is an outermost one and an
+ * instance outside every activation is unbounded.
+ *
+ * A frame of act below stack_low of a member therefore traps in act's own
+ * call instead of writing into another activation's region: a frame that
+ * moves __stack_pointer is checked as it sets it, and a leaf frame that uses
+ * the memory below __stack_pointer without setting it lies within its own
+ * size below a checked value, inside the guard gap for a frame of up to
+ * WARP_ACTIVATION_PAGE bytes.
  *
  * Acceptance tests: tests/unit/test_warp_activation.cpp (#1129, #1130,
  * #1131). */
@@ -60,9 +72,10 @@ typedef struct warp_activation_member {
     /* The activation's shadow-stack region in this member, linear-memory
      * offsets [stack_low, stack_high). Caller-owned: stack_low is aligned to
      * WARP_ACTIVATION_PAGE, stack_high to 16 bytes, and the
-     * WARP_ACTIVATION_PAGE bytes below stack_low are a guard gap that no
-     * region of a live activation overlaps, which the switcher may protect.
-     * Regions of live activations do not overlap. */
+     * WARP_ACTIVATION_PAGE bytes below stack_low are a guard gap in linear
+     * memory (so stack_low is never 0, which WARP reads as no bound) that no
+     * region of a live activation overlaps. Regions of live activations do
+     * not overlap. */
     uint32_t stack_low;
     uint32_t stack_high;
     /* Switcher-owned: the member's state while the activation is not

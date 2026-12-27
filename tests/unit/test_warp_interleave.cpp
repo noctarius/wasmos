@@ -14,7 +14,12 @@
  * member's __stack_pointer to a region of the activation's own and both
  * stack fences of every instance to the activation's native stack at each
  * suspension themselves, which pins the state a coroutine switch has to carry;
- * the trap targets are not part of it (no case here traps).
+ * the trap targets are not part of it (no interleaving case traps).
+ *
+ * WARP bounds each member's __stack_pointer from below by the instance's
+ * Basedata::FromEnd::shadowStackLow, the low end of the running activation's
+ * region that the coroutine switcher installs (src/kernel/warp/activation.h):
+ * the stack-pointer bound cases pin that check on its own.
  *
  * The fixtures (tests/unit/fixtures/interleave) record where each
  * activation's frames lay in each module and count the words of its frames
@@ -31,6 +36,8 @@
 
 #include "src/WasmModule/WasmModule.hpp"
 #include "src/core/common/basedataoffsets.hpp"
+#include "src/core/common/TrapCode.hpp"
+#include "src/core/runtime/TrapException.hpp"
 
 #include "warp_activations.hpp"
 #include "warp_link_set.hpp"
@@ -447,6 +454,114 @@ int test_interleaved_activations_across_two_libraries_keep_their_frames(void) {
     return interleave(k_chain);
 }
 
+/* --- The stack-pointer bound ------------------------------------------------ */
+
+/* Installs `bound` as member 0's Basedata::FromEnd::shadowStackLow. */
+void set_shadow_stack_low(const LinkSet& ls, uint32_t bound) {
+    std::memcpy(warp_link_set::basedata_field(ls.members[0], Basedata::FromEnd::shadowStackLow),
+                &bound,
+                sizeof bound);
+}
+
+/* Calls solo's s_set_sp(value), one global.set of its __stack_pointer.
+ * Returns the trap code it ended with, or 0 when it returned. */
+uint32_t set_sp_trap(const LinkSet& ls, uint32_t value) {
+    try {
+        ls.members[0].wasm->callExportedFunctionWithName<0>(
+            stack_fence(), "s_set_sp", static_cast<int32_t>(value));
+    } catch (const vb::TrapException& trap) {
+        return static_cast<uint32_t>(trap.getTrapCode());
+    }
+    return 0u;
+}
+
+/* Regression: #1131 -- an activation's frames ran below its shadow-stack
+ * region into a neighbour's, because nothing bounded __stack_pointer. A
+ * global.set of a link-set member's __stack_pointer to a value below the
+ * instance's non-zero bound traps with TrapCode::SHADOW_STACK_OVERFLOW. */
+int test_a_stack_pointer_set_below_the_bound_traps(void) {
+    LinkSet ls;
+    int rc = load_set(ls, k_solo);
+    if (rc != 0) {
+        return rc;
+    }
+    const uint32_t bound = ls.plan[0].stack_low;
+    set_shadow_stack_low(ls, bound);
+    const uint32_t expected = static_cast<uint32_t>(vb::TrapCode::SHADOW_STACK_OVERFLOW);
+    for (uint32_t below : {bound - 16u, bound - 1u, 0u}) {
+        const uint32_t code = set_sp_trap(ls, below);
+        if (code != expected) {
+            std::fprintf(stderr,
+                         "  __stack_pointer set to %#x below the bound %#x: trap code %u, not %u\n",
+                         below,
+                         bound,
+                         code,
+                         expected);
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
+/* A global.set of __stack_pointer to the bound or above it does not trap, and
+ * stores the value. */
+int test_a_stack_pointer_set_at_or_above_the_bound_does_not_trap(void) {
+    LinkSet ls;
+    int rc = load_set(ls, k_solo);
+    if (rc != 0) {
+        return rc;
+    }
+    const uint32_t bound = ls.plan[0].stack_low;
+    set_shadow_stack_low(ls, bound);
+    uint32_t* cell = warp_link_set::stack_pointer_cell(ls.members[0]);
+    for (uint32_t value : {bound, bound + 16u, ls.plan[0].stack_high}) {
+        const uint32_t code = set_sp_trap(ls, value);
+        if (code != 0u || *cell != value) {
+            std::fprintf(stderr,
+                         "  __stack_pointer set to %#x, bound %#x: trap code %u, cell %#x\n",
+                         value,
+                         bound,
+                         code,
+                         *cell);
+            return __LINE__;
+        }
+    }
+    /* Frames of a whole call stay above the bound, and their epilogues write
+     * __stack_pointer back to where it started. */
+    *cell = ls.plan[0].stack_high;
+    const int32_t bad =
+        ls.members[0]
+            .wasm->callExportedFunctionWithName<1>(stack_fence(), "deep", 0, 1000, 4)[0]
+            .i32;
+    if (bad != 0 || *cell != ls.plan[0].stack_high) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* With no bound (0), no value of __stack_pointer traps. */
+int test_a_stack_pointer_set_with_no_bound_never_traps(void) {
+    LinkSet ls;
+    int rc = load_set(ls, k_solo);
+    if (rc != 0) {
+        return rc;
+    }
+    set_shadow_stack_low(ls, 0u);
+    uint32_t* cell = warp_link_set::stack_pointer_cell(ls.members[0]);
+    for (uint32_t value : {0u, 16u, ls.plan[0].stack_low - 16u, ls.plan[0].stack_high}) {
+        const uint32_t code = set_sp_trap(ls, value);
+        if (code != 0u || *cell != value) {
+            std::fprintf(stderr,
+                         "  __stack_pointer set to %#x with no bound: trap code %u, cell %#x\n",
+                         value,
+                         code,
+                         *cell);
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -464,6 +579,9 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_interleaved_activations_of_one_module_keep_their_frames),
         WASMOS_TEST_CASE(test_interleaved_activations_across_a_library_keep_their_frames),
         WASMOS_TEST_CASE(test_interleaved_activations_across_two_libraries_keep_their_frames),
+        WASMOS_TEST_CASE(test_a_stack_pointer_set_below_the_bound_traps),
+        WASMOS_TEST_CASE(test_a_stack_pointer_set_at_or_above_the_bound_does_not_trap),
+        WASMOS_TEST_CASE(test_a_stack_pointer_set_with_no_bound_never_traps),
     };
     warp_link_set::init_environment();
     warp_link_set::set_host_imports(k_host_imports,

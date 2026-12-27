@@ -1596,7 +1596,6 @@ def build(b):
                 "-fvisibility=default",
             ],
         )
-    last_steps = []
     link_set_runs = warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64")
     link_set_flags = (
         warp_host["flags"]
@@ -1638,8 +1637,7 @@ def build(b):
                 description=f"LINK[host] {test}",
             )
             built.append(test)
-            step = [f"./{test}", str(unit / fixtures)]
-            (last_steps if test == "test_warp_activation" else steps).append(step)
+            steps.append([f"./{test}", str(unit / fixtures)])
 
     # The threads-proposal atomics through host WARP: every 0xFE opcode against
     # a reference model, and two threads contending in instances over one
@@ -1713,12 +1711,6 @@ def build(b):
         )
         built.append(test)
         steps.append([f"./{test}"])
-
-    # The coroutine switcher's acceptance tests run last: the shadow-stack
-    # overflow case fails until a frame below its region traps (#1131), and
-    # the first failing step ends the gate, so every other suite runs before
-    # them.
-    steps += last_steps
 
     # Every step runs under STEP_TIMEOUT_S (scripts/run_bounded_steps.py): the
     # backstop for a hang outside the C suites' per-case watchdog

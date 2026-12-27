@@ -47,3 +47,9 @@ int32_t boom(int32_t id, int32_t after) {
 uint32_t s_sp(void) {
     return interleave_sp();
 }
+
+/* Writes `value` to the module's __stack_pointer with one global.set and
+ * returns; the function keeps no frame of its own. */
+void s_set_sp(uint32_t value) {
+    __asm__ volatile("local.get %0\n\tglobal.set __stack_pointer" : : "r"(value));
+}

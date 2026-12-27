@@ -2988,7 +2988,7 @@ the guest mutex) are **not** the coroutine API, and the public verb stays
 substrate suspends at the host-call boundary (§52.3) and does not need
 guest-visible thread verbs.
 
-### 52.3 Suspension mechanism (engine untouched)
+### 52.3 Suspension mechanism
 
 WARP treats a host call as an ordinary C call returning a value and cannot
 distinguish a suspended host call from a slow one. Suspension is therefore a
@@ -2999,7 +2999,7 @@ context switch performed in **our** glue at that boundary.
   frame into `thread_t::ctx` for resumption. Suspend/resume is the kernel thread
   context switch at that boundary, which works for one invocation (`warp_thread_yield` is
   a `process_yield()` in a host call; blocking IPC resumes the guest identically).
-  Zero lines in `libs/warp`. Concurrent coroutines of one instance need
+  Suspension changes no line of `libs/warp`. Concurrent coroutines of one instance need
   per-coroutine ring-3 stacks (there is one fixed 256 KiB stack, `WARP_R3_STACK_SIZE`, per address space),
   glue in `ring3_trampolines.c` / `warp_driver.cpp`.
 
@@ -3024,12 +3024,25 @@ coroutine switcher (`src/kernel/warp/activation.h`,
   `trapHandlerPtr` and `lastFrameRefPtr`, so a trap unwinds to the call of
   the activation that trapped, on its own native stack. A suspending
   activation's target is saved and cleared, so the next activation's first
-  export call is an outermost one.
+  export call is an outermost one;
+- **the shadow-stack bound of every instance**: `shadowStackLow`
+  (`Basedata::FromEnd`), the running activation's `stack_low` in that member,
+  cleared when it leaves.
 
 Each activation's region in a member is aligned to 64 KiB
 (`WARP_ACTIVATION_PAGE`) above a **guard gap** of the same size that no live
 region overlaps. A frame below its region traps in its own activation's call
-instead of writing into another activation's region (#1131).
+instead of writing into another activation's region (#1131). WARP compiles
+every `global.set` of a link-set member's imported `env.__stack_pointer` with
+a check against the instance's `shadowStackLow`, and traps with
+`SHADOW_STACK_OVERFLOW` when the new value is below a non-zero bound (a
+sanctioned patch, `libs/SANCTIONED_PATCHES.md`). A frame that moves the
+pointer is checked as it sets it; a leaf frame, which uses the memory below
+the pointer without setting it, lies within its own size below a checked
+value, so the guard gap holds a leaf frame of up to 64 KiB. A bound of 0
+never traps, so an instance outside every activation runs as before. The
+check is deterministic on the host and in the kernel and costs no page-table
+work per switch.
 
 Linear memory and every other global stay shared — the same semantics as
 threads sharing memory, which is safe here because execution is cooperative
@@ -3093,20 +3106,20 @@ Single-invocation suspend/resume already works on WARP (`process_yield`
 / blocking host calls). The coroutine switcher of §52.3
 (`src/kernel/warp/activation.{h,cpp}`) is part of the kernel's WARP glue and
 carries every member's `__stack_pointer`, both native stack fences and the
-trap target of every instance. `tests/unit/test_warp_activation.cpp` runs it on
-host WARP; no kernel code calls it yet.
+trap target of every instance, and bounds every member's shadow-stack pointer
+by the running activation's region (#1131).
+`tests/unit/test_warp_activation.cpp` runs it on host WARP, and
+`tests/unit/test_warp_interleave.cpp` pins WARP's bound check on its own; no
+kernel code calls the switcher yet.
 
-The guard gap below each shadow-stack region is not enforced (#1131). A
-protected page does not become a WARP trap. WASMOS builds WARP with active
-bounds and stack checks (`WARP_CODEGEN_DEFINES`), so WARP installs no fault
-handler. On the host the access ends the process with `SIGBUS`/`SIGSEGV`. In
-the kernel an unresolved ring-3 fault ends the process with -11 (§6.3 of
-[WARP Ring 3](31-warp-ring3-implementation.md)), and the ring-3 view of linear
-memory is republished up to the committed size on every host-call lookup
-(§15 there), which would remap an unmapped gap. An overflowing activation
-therefore still writes into the region below its own.
+The guard is WARP's bound check, not a protected page. WASMOS builds WARP
+with active bounds and stack checks (`WARP_CODEGEN_DEFINES`), so WARP installs
+no fault handler and a protected page does not become a WARP trap: on the
+host the access ends the process with `SIGBUS`/`SIGSEGV`, and in the kernel an
+unresolved ring-3 fault ends the process with -11 (§6.3 of
+[WARP Ring 3](31-warp-ring3-implementation.md)).
 
-To realise multi-coroutine-per-instance: the guard of #1131, per-coroutine
+To realise multi-coroutine-per-instance: per-coroutine
 ring-3 stacks and regions in the kernel driven through the switcher (§52.3),
 the coroutine host-call family (§52.5), and rebasing the native (§50) and WASM
 (§51) baselines onto this one mechanism. The

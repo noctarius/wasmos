@@ -37,6 +37,12 @@ void store_field(uint8_t* linmem, int32_t from_end, uint64_t value) {
     std::memcpy(linmem - from_end, &value, sizeof value);
 }
 
+/* Basedata::FromEnd::shadowStackLow, a u32: WARP traps a global.set of the
+ * instance's __stack_pointer to a value below it, and never for 0. */
+void store_bound(uint8_t* linmem, uint32_t value) {
+    std::memcpy(linmem - Basedata::FromEnd::shadowStackLow, &value, sizeof value);
+}
+
 } // namespace
 
 void warp_activation_init(warp_activation_t* act, warp_activation_member_t* members, uint32_t count,
@@ -66,10 +72,8 @@ void warp_activation_enter(warp_activation_t* act) {
         store_field(m.linmem, Basedata::FromEnd::trapStackReentry, m.saved_trap_reentry);
         store_field(m.linmem, Basedata::FromEnd::trapHandlerPtr, m.saved_trap_handler);
         store_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr, m.saved_frame_ref);
+        store_bound(m.linmem, m.stack_pointer != nullptr ? m.stack_low : 0u);
     }
-    /* TODO(#1131): bound act's frames to its regions. Without it a frame
-     * below stack_low silently overwrites a neighbouring activation's
-     * suspended frames. */
 }
 
 void warp_activation_leave(warp_activation_t* act) {
@@ -84,5 +88,6 @@ void warp_activation_leave(warp_activation_t* act) {
         store_field(m.linmem, Basedata::FromEnd::trapStackReentry, 0);
         store_field(m.linmem, Basedata::FromEnd::trapHandlerPtr, 0);
         store_field(m.linmem, Basedata::FromEnd::lastFrameRefPtr, 0);
+        store_bound(m.linmem, 0u);
     }
 }

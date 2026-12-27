@@ -44,7 +44,6 @@ SOURCES = [
 RUNTIME_SOURCES = [
     "src/libsys/wasm/ipc_future_wasm.c",
     "src/libsys/wasm/service_runtime_wasm.c",
-    "src/libsys/wasm/sysfs_owner_wasm.c",
 ]
 
 
@@ -55,6 +54,7 @@ def build(b):
     sources += coroutines_sources.wasm(b.root)
     sources += [b.root / s for s in RUNTIME_SOURCES]
     sources += libsys_sources.svc_watch(b.root)
+    sources += libsys_sources.sysfs_owner(b.root)
     # The define selects the runtime coroutines_core.c and the shared libsys
     # sources are built for; no other source reads it.
     runtime = [coroutines_sources.WASM_DEFINE]

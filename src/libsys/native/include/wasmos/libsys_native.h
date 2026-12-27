@@ -641,14 +641,15 @@ wasmos_future_t* wasmos_sys_native_svc_await_start(wasmos_sys_native_svc_watch_s
  * mapping, and unmaps it before answering, on every path. A buffer that is
  * not the requesting sysfs's own READ|WRITE lend is refused
  * WASMOS_ERR_SYSFS_BAD_REQUEST without being mapped, as the WASM helper
- * refuses a request it cannot read.
+ * refuses it. Implemented by src/shared/libsys/sysfs_owner.c, the source the
+ * WASM helper is built from, compiled with WASMOS_COROUTINES_RUNTIME_NATIVE.
  *
  * Differences from the WASM helper: the native helper serves LEAF renders
  * only -- it installs no STREAM handlers, so an owner using it registers no
  * STREAM and no LISTED_DIR (SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ are answered
- * WASMOS_ERR_SYSFS_BAD_REQUEST); its queue and each descriptor are bounded by
- * WASMOS_SYS_NATIVE_SYSFS_BUFFER_MAX, since the driver API reports no
- * transfer-buffer capacity; and every refusal is a packed code.
+ * WASMOS_ERR_SYSFS_BAD_REQUEST); and its queue and each descriptor are bounded
+ * by WASMOS_SYS_NATIVE_SYSFS_BUFFER_MAX, since the driver API reports no
+ * transfer-buffer capacity.
  *
  * The owner's loop. The loop the owner is bound to serves nothing but the
  * owner: its handlers take every SVC_IPC_CLASS_EVENT, SYSFS_RENDER_REQ,

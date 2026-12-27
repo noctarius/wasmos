@@ -1,15 +1,17 @@
 /* test_libsys_sysfs_owner.c - host tests for the WASM libsys sysfs owner
- * helper (src/libsys/wasm/sysfs_owner_wasm.c, contract in wasmos/libsys.h,
- * "sysfs owners"; protocol in docs/architecture/40-sysfs.md).
+ * helper (the WASM build of src/shared/libsys/sysfs_owner.c, contract in
+ * wasmos/libsys.h, "sysfs owners"; protocol in docs/architecture/40-sysfs.md).
  *
  * The helper runs over the real event loop (static inline in libsys.h). Off
  * wasm the host-call import attribute expands to nothing, so this file defines
  * the imports: the process manager and sysfs become a scripted inbox the case
  * fills with the answers, events and render requests it wants delivered, every
  * outgoing send is recorded, and transfer buffers are byte arrays with their
- * READ grants recorded. Stream requests (40-sysfs.md, "Owner Streams") reach
- * the owner's callback as a value it may answer later, and the answer reports
- * whether it was sent.
+ * READ grants recorded. A buffer "sysfs" lends the owner records the context
+ * that lent it and the rights, which wasmos_xfer_buffer_lent_by answers from;
+ * an endpoint's owning context is its id plus CONTEXT_OF_EP. Stream requests
+ * (40-sysfs.md, "Owner Streams") reach the owner's callback as a value it may
+ * answer later, and the answer reports whether it was sent.
  */
 
 /* The libsys headers first: the in-tree string.h must be parsed before any host
@@ -60,8 +62,15 @@ static uint8_t g_buf[BUF_MAX][BUF_BYTES];
 static int32_t g_buf_size[BUF_MAX];
 static int g_buf_live[BUF_MAX];
 static int32_t g_buf_lent_to[BUF_MAX];
+/* The context that lent each buffer to the owner (0: none) and the rights it
+ * lent; the owner's own buffers have none. */
+static int32_t g_buf_lender[BUF_MAX];
+static int32_t g_buf_lender_rights[BUF_MAX];
 /* What wasmos_xfer_buffer_size reports: the largest transfer buffer. */
 static int32_t g_xfer_limit;
+
+/* The context owning endpoint `ep`. */
+#define CONTEXT_OF_EP 1000
 
 static void push(int32_t source, int32_t type, int32_t request_id, int32_t a0, int32_t a1,
                  int32_t a2, int32_t a3) {
@@ -196,6 +205,8 @@ int32_t wasmos_xfer_buffer_acquire(int32_t size) {
             g_buf_live[i] = 1;
             g_buf_size[i] = size;
             g_buf_lent_to[i] = -1;
+            g_buf_lender[i] = 0;
+            g_buf_lender_rights[i] = 0;
             memset(g_buf[i], 0, sizeof(g_buf[i]));
             return i + 10;
         }
@@ -225,6 +236,31 @@ int32_t wasmos_xfer_buffer_borrow(int32_t endpoint, int32_t id, int32_t rights) 
     }
     g_buf_lent_to[i] = endpoint;
     return 0;
+}
+int32_t wasmos_ipc_endpoint_owner(int32_t endpoint) {
+    return endpoint >= 0 ? endpoint + CONTEXT_OF_EP : -1;
+}
+/* As the kernel answers it: owning a buffer is not holding a borrow on it. */
+int32_t wasmos_xfer_buffer_lent_by(int32_t id, int32_t lender_context, int32_t flags) {
+    int i = slot_of(id);
+    if (i < 0) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    }
+    if (g_buf_lender[i] == 0) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    if (g_buf_lender[i] != lender_context) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_LENDER;
+    }
+    return (flags & ~g_buf_lender_rights[i]) != 0 ? WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS : 0;
+}
+/* Record buffer `id` as lent to the owner by the process owning `ep`. */
+static void lend_to_owner(int32_t id, int32_t ep, int32_t rights) {
+    int i = slot_of(id);
+    if (i >= 0) {
+        g_buf_lender[i] = ep + CONTEXT_OF_EP;
+        g_buf_lender_rights[i] = rights;
+    }
 }
 int32_t wasmos_xfer_buffer_release(int32_t id) {
     int i = slot_of(id);
@@ -575,6 +611,7 @@ static int test_render_writes_the_value_and_answers_its_length(void) {
     req.out_offset = 64;
     req.out_cap = 128;
     memcpy(g_buf[i], &req, sizeof(req));
+    lend_to_owner(bid, SYSFS_EP, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     int before = g_sent_count;
     push(SYSFS_EP, SYSFS_RENDER_REQ, 77, bid, 0, 0, 0);
     poll_all();
@@ -740,13 +777,20 @@ static int test_sysfs_ending_fails_the_request_in_flight(void) {
 static int test_malformed_adds_are_refused(void) {
     fresh();
     start(SYSFS_EP);
-    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 0, SYSFS_NODE_LEAF, "a", 0) == -1, "token 0");
-    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 5, SYSFS_NODE_LEAF, "", 0) == -1, "empty name");
-    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 5, SYSFS_NODE_LINK, "l", 0) == -1,
+    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 0, SYSFS_NODE_LEAF, "a", 0) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "token 0");
+    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 5, SYSFS_NODE_LEAF, "", 0) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "empty name");
+    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 5, SYSFS_NODE_LINK, "l", 0) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "a link without a target");
-    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 5, SYSFS_NODE_LEAF, "x", "/t") == -1,
+    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 1, 5, SYSFS_NODE_LEAF, "x", "/t") ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "a target on a leaf");
-    CHECK(wasmos_sys_sysfs_owner_unregister(&g_owner, 0) == -1, "unregister of token 0");
+    CHECK(wasmos_sys_sysfs_owner_unregister(&g_owner, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "unregister of token 0");
     return 0;
 }
 
@@ -759,10 +803,11 @@ static void on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
     g_stream = *req;
 }
 
-/* Lend the owner a stream request for `token`, as sysfs does: the record at
- * offset 0 of a buffer, arg0 = the buffer, arg2 = its size. */
-static void push_stream(int32_t source, int32_t type, int32_t request_id, uint32_t version,
-                        uint64_t token) {
+/* Send the owner a stream request for `token` from `source` in a buffer
+ * `lender` lent it READ: the record at offset 0, arg0 = the buffer, arg2 = its
+ * size. */
+static void push_stream_lent_by(int32_t source, int32_t lender, int32_t type, int32_t request_id,
+                                uint32_t version, uint64_t token) {
     wasmos_sysfs_stream_request_t req;
     int32_t bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(req));
     memset(&req, 0, sizeof(req));
@@ -774,7 +819,14 @@ static void push_stream(int32_t source, int32_t type, int32_t request_id, uint32
     req.data_buffer = 70;
     req.len = 64u;
     (void)wasmos_xfer_buffer_write(bid, &req, (int32_t)sizeof(req), 0);
+    lend_to_owner(bid, lender, WASMOS_BUFFER_GRANT_READ);
     push(source, type, request_id, bid, 0, (int32_t)sizeof(req), 0);
+}
+
+/* Lend the owner a stream request for `token`, as sysfs does. */
+static void push_stream(int32_t source, int32_t type, int32_t request_id, uint32_t version,
+                        uint64_t token) {
+    push_stream_lent_by(source, source, type, request_id, version, token);
 }
 
 static int test_a_stream_request_reaches_the_owner_and_is_answered_later(void) {
@@ -835,6 +887,69 @@ static int test_stream_requests_are_checked_before_the_owner_sees_them(void) {
     return 0;
 }
 
+/* Regression: #1140 -- the helper read the request record from, and wrote the
+ * value into, whatever buffer a render named, so a render naming one of the
+ * owner's own buffers or a buffer another process lent the owner had the owner
+ * write into it. Only the requesting sysfs's own READ|WRITE lend is a render
+ * buffer; anything else is refused WASMOS_ERR_SYSFS_BAD_REQUEST, untouched, as
+ * the native helper refuses it. */
+static int test_a_render_reaches_only_the_buffer_sysfs_lent(void) {
+    fresh();
+    start(SYSFS_EP);
+    int32_t bid = wasmos_xfer_buffer_acquire(256);
+    int i = slot_of(bid);
+    CHECK(i >= 0, "a request buffer");
+    if (i < 0) {
+        return 0;
+    }
+    wasmos_sysfs_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.version = WASMOS_SYSFS_REQUEST_VERSION;
+    req.token = 0x1234000000000002ull;
+    req.out_offset = 64;
+    req.out_cap = 128;
+    memcpy(g_buf[i], &req, sizeof(req));
+
+    /* A buffer of the owner's own, which nobody lent it. */
+    push(SYSFS_EP, SYSFS_RENDER_REQ, 90, bid, 0, 0, 0);
+    poll_all();
+    int e = sent_of(SYSFS_IPC_ERROR, 0);
+    CHECK(e >= 0 && g_sent[e].request_id == 90 && g_sent[e].arg0 == WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a buffer sysfs did not lend is refused as a bad request");
+    CHECK(g_buf[i][64] == 0u, "and nothing is written into it");
+
+    /* A buffer another process lent the owner. */
+    lend_to_owner(bid, OTHER_EP, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    push(SYSFS_EP, SYSFS_RENDER_REQ, 91, bid, 0, 0, 0);
+    poll_all();
+    e = sent_of(SYSFS_IPC_ERROR, 1);
+    CHECK(e >= 0 && g_sent[e].request_id == 91 && g_sent[e].arg0 == WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a buffer another process lent is refused");
+    CHECK(g_buf[i][64] == 0u, "and nothing is written into it");
+
+    /* sysfs's own lend, without WRITE. */
+    lend_to_owner(bid, SYSFS_EP, WASMOS_BUFFER_GRANT_READ);
+    push(SYSFS_EP, SYSFS_RENDER_REQ, 92, bid, 0, 0, 0);
+    poll_all();
+    e = sent_of(SYSFS_IPC_ERROR, 2);
+    CHECK(e >= 0 && g_sent[e].request_id == 92 && g_sent[e].arg0 == WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a buffer sysfs lent without WRITE is refused");
+    CHECK(count_of(SYSFS_IPC_RESP) == 0, "and none of the three is rendered");
+    CHECK(g_buf[i][64] == 0u, "and nothing is written into it");
+
+    /* A stream request in a buffer sysfs did not lend never reaches the owner. */
+    g_streams = 0;
+    CHECK(wasmos_sys_sysfs_owner_serve_streams(&g_owner, on_stream) == 0, "serve streams");
+    push_stream_lent_by(
+        SYSFS_EP, OTHER_EP, SYSFS_STREAM_OPEN_REQ, 93, WASMOS_SYSFS_STREAM_REQUEST_VERSION, 5u);
+    poll_all();
+    e = sent_of(SYSFS_IPC_ERROR, 3);
+    CHECK(g_streams == 0 && e >= 0 && g_sent[e].request_id == 93 &&
+              g_sent[e].arg0 == WASMOS_ERR_SYSFS_BAD_REQUEST,
+          "a stream request in a buffer sysfs did not lend is refused");
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_found_sysfs_gets_the_whole_tree_as_one_register),
@@ -845,6 +960,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_entitlement_timeout_replays),
         WASMOS_TEST_CASE(test_the_queue_moves_while_partly_sent),
         WASMOS_TEST_CASE(test_render_writes_the_value_and_answers_its_length),
+        WASMOS_TEST_CASE(test_a_render_reaches_only_the_buffer_sysfs_lent),
         WASMOS_TEST_CASE(test_a_new_sysfs_drops_the_queue_and_replays),
         WASMOS_TEST_CASE(test_a_removed_sysfs_releases_and_adds_are_dropped),
         WASMOS_TEST_CASE(test_no_provider_waits_for_the_add),

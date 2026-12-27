@@ -5,7 +5,11 @@
  * Internal to src/shared/libsys. It maps the transport surface listed in
  * transport_wasm.h onto the native event loop (wasmos/libsys_native.h) and the
  * driver API table the loop borrows (loop->api): its transfer-buffer and
- * sched_ticks entries. Native ring 3 is freestanding and links no libc of its
+ * sched_ticks entries, and for the serving side (transport_serve_ready) its
+ * borrow, lent-buffer mapping and ipc_send entries. An owned buffer's bytes are
+ * reached through the mapping xfer_buffer_acquire returns, a lent buffer's
+ * through xfer_buffer_map_borrowed (docs/architecture/12-dma-transfers.md,
+ * "CPU windows"). Native ring 3 is freestanding and links no libc of its
  * own: a native module that compiles a shared libsys source also compiles the
  * libc sources defining the string and memory functions it calls
  * (src/libc/src/string.c and mem.c; libsys_sources.py). */
@@ -28,11 +32,38 @@ typedef wasmos_sys_native_intent_reject_fn transport_reject_fn;
 typedef void (*transport_resolve_fn)(void* user, const transport_msg_t* msg);
 typedef void (*transport_message_fn)(void* user, const transport_msg_t* msg);
 
+/* An owned buffer: its id and the mapping xfer_buffer_acquire returned, valid
+ * until the release. */
+typedef struct {
+    transport_buffer_t id;
+    uint8_t* map;
+} transport_xfer_t;
+
+/* A lent buffer opened for access: the borrow it is mapped under, the mapping,
+ * and the mapping's size (xfer_buffer_borrowed_size). */
+typedef struct {
+    uint32_t borrow;
+    uint8_t* map;
+    uint32_t size;
+} transport_lent_t;
+
+#define TRANSPORT_ENDPOINT_NONE ((transport_endpoint_t)WASMOS_SYS_NATIVE_ENDPOINT_NONE)
+
 /* Whether `loop` can carry the transport's requests: it borrows a driver API
  * table with the transfer-buffer entries. sched_ticks is optional (see
  * transport_ticks). */
 static inline bool transport_ready(const transport_loop_t* loop) {
     return loop && loop->api && loop->api->xfer_buffer_acquire && loop->api->xfer_buffer_release;
+}
+
+/* Whether `loop` can also lend its buffers, open buffers lent to it and send
+ * replies (transport_xfer_lend_read, transport_lent_*, transport_reply): its
+ * api table has every entry those call. */
+static inline bool transport_serve_ready(const transport_loop_t* loop) {
+    const wasmos_driver_api_t* api = loop ? loop->api : NULL;
+    return api && api->xfer_buffer_borrow && api->ipc_send && api->sched_current_pid &&
+           api->xfer_buffer_lent_borrow && api->xfer_buffer_map_borrowed &&
+           api->xfer_buffer_unmap_borrowed && api->xfer_buffer_borrowed_size;
 }
 
 /* Whether `endpoint` names an endpoint: every id but
@@ -93,6 +124,145 @@ static inline int32_t transport_xfer_stage(transport_loop_t* loop, const void* b
 
 static inline void transport_xfer_release(transport_loop_t* loop, transport_buffer_t buffer) {
     (void)loop->api->xfer_buffer_release(buffer);
+}
+
+/* Acquires an ND_BUFFER_KIND_XFER buffer of `size` bytes and its mapping into
+ * *out. Its contents are unspecified. Returns 0, or WASMOS_NOMEM. */
+static inline int32_t transport_xfer_acquire(transport_loop_t* loop, uint32_t size,
+                                             transport_xfer_t* out) {
+    transport_buffer_t id = 0;
+    void* map = loop->api->xfer_buffer_acquire(ND_BUFFER_KIND_XFER, size, &id);
+    if (!map) {
+        return WASMOS_NOMEM;
+    }
+    out->id = id;
+    out->map = (uint8_t*)map;
+    return 0;
+}
+
+/* Copies `len` bytes at `offset` of an owned buffer to `dst` through its
+ * mapping. The range is the caller's to keep within the size the buffer was
+ * acquired with. Returns 0. */
+static inline int32_t transport_xfer_read(const transport_xfer_t* xfer, uint32_t offset, void* dst,
+                                          uint32_t len) {
+    memcpy(dst, xfer->map + offset, len);
+    return 0;
+}
+
+/* Copies `len` bytes from `src` to `offset` of an owned buffer, as
+ * transport_xfer_read. Returns 0. */
+static inline int32_t transport_xfer_write(const transport_xfer_t* xfer, uint32_t offset,
+                                           const void* src, uint32_t len) {
+    memcpy(xfer->map + offset, src, len);
+    return 0;
+}
+
+/* Copies `len` bytes between two distinct owned buffers through their
+ * mappings. Returns 0. */
+static inline int32_t transport_xfer_copy(const transport_xfer_t* src, uint32_t src_offset,
+                                          const transport_xfer_t* dst, uint32_t dst_offset,
+                                          uint32_t len) {
+    memcpy(dst->map + dst_offset, src->map + src_offset, len);
+    return 0;
+}
+
+/* Lends the owned buffer `buffer` READ to the process owning `grantee`
+ * (api->xfer_buffer_borrow). Returns 0, or the call's negative code;
+ * WASMOS_ERR_XFER_BUFFER_INTERNAL for a borrow id of 0, which the call never
+ * issues. */
+static inline int32_t transport_xfer_lend_read(transport_loop_t* loop, transport_endpoint_t grantee,
+                                               transport_buffer_t buffer) {
+    const int32_t rc = loop->api->xfer_buffer_borrow(grantee, buffer, ND_BUFFER_BORROW_READ);
+    if (rc > 0) {
+        return 0;
+    }
+    return rc < 0 ? rc : WASMOS_ERR_XFER_BUFFER_INTERNAL;
+}
+
+/* Opens the buffer `buffer` for access when the process owning `lender` lent
+ * it to this one with READ, and WRITE too when `writable`: the borrow
+ * api->xfer_buffer_lent_borrow answers for exactly that lend, mapped with
+ * api->xfer_buffer_map_borrowed. A buffer this process owns, or one another
+ * process lent it, is not mapped. Requires transport_serve_ready(loop).
+ * Returns 0, with the mapping held until transport_lent_close; or
+ * lent_borrow's negative code, WASMOS_ERR_XFER_BUFFER_INTERNAL for a borrow id
+ * of 0, or WASMOS_ERR_XFER_BUFFER_NOT_MAPPED when the map failed, with nothing
+ * held. */
+static inline int32_t transport_lent_open(transport_loop_t* loop, transport_buffer_t buffer,
+                                          transport_endpoint_t lender, bool writable,
+                                          transport_lent_t* out) {
+    wasmos_driver_api_t* api = loop->api;
+    const uint32_t rights = ND_BUFFER_BORROW_READ | (writable ? ND_BUFFER_BORROW_WRITE : 0u);
+    const int32_t borrow = api->xfer_buffer_lent_borrow(buffer, lender, rights);
+    void* map;
+    if (borrow <= 0) {
+        return borrow < 0 ? borrow : WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    }
+    map = api->xfer_buffer_map_borrowed(ND_BUFFER_KIND_XFER, buffer, (uint32_t)borrow);
+    if (!map) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_MAPPED;
+    }
+    out->borrow = (uint32_t)borrow;
+    out->map = (uint8_t*)map;
+    out->size = api->xfer_buffer_borrowed_size((uint32_t)borrow);
+    return 0;
+}
+
+/* The size of an opened buffer's mapping. A buffer a peer lent may be smaller
+ * than the peer claims, and an access past the mapping faults. */
+static inline uint32_t transport_lent_size(const transport_lent_t* lent) {
+    return lent->size;
+}
+
+/* Copies `len` bytes at `offset` of an opened buffer to `dst`. Returns 0, or
+ * WASMOS_ERR_XFER_BUFFER_RANGE for a range past the mapping, which is not
+ * read. */
+static inline int32_t transport_lent_read(const transport_lent_t* lent, uint32_t offset, void* dst,
+                                          uint32_t len) {
+    if (offset > lent->size || len > lent->size - offset) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    memcpy(dst, lent->map + offset, len);
+    return 0;
+}
+
+/* Copies `len` bytes from `src` to `offset` of a buffer opened `writable`.
+ * Returns as transport_lent_read. */
+static inline int32_t transport_lent_write(const transport_lent_t* lent, uint32_t offset,
+                                           const void* src, uint32_t len) {
+    if (offset > lent->size || len > lent->size - offset) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    memcpy(lent->map + offset, src, len);
+    return 0;
+}
+
+/* Unmaps an opened buffer (api->xfer_buffer_unmap_borrowed). The borrow
+ * stays, its lender's to end. */
+static inline void transport_lent_close(transport_loop_t* loop, transport_lent_t* lent) {
+    (void)loop->api->xfer_buffer_unmap_borrowed(lent->borrow);
+    lent->map = NULL;
+    lent->size = 0;
+}
+
+/* Sends `type` with `request_id`, `arg0` and `arg1` (arg2 and arg3 zero) to
+ * `destination` from the loop's receiver endpoint, as the reply to a request
+ * the loop delivered (api->ipc_send as this process). Returns 0, or the send's
+ * status. */
+static inline int32_t transport_reply(transport_loop_t* loop, transport_endpoint_t destination,
+                                      transport_word_t type, transport_request_t request_id,
+                                      transport_word_t arg0, transport_word_t arg1) {
+    wasmos_driver_api_t* api = loop->api;
+    nd_ipc_message_t reply;
+    reply.type = type;
+    reply.source = loop->receiver_endpoint;
+    reply.destination = destination;
+    reply.request_id = request_id;
+    reply.arg0 = arg0;
+    reply.arg1 = arg1;
+    reply.arg2 = 0;
+    reply.arg3 = 0;
+    return api->ipc_send(api->sched_current_pid(), destination, &reply);
 }
 
 #endif /* WASMOS_SHARED_LIBSYS_TRANSPORT_NATIVE_H */

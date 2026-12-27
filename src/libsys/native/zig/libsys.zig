@@ -262,8 +262,9 @@ pub fn svcAwaitStart(set: *NativeSvcWatchSet, await_rec: *NativeSvcAwait, name: 
 
 /// One sysfs owner (`wasmos_sys_native_sysfs_owner_t`). Contract: "sysfs
 /// owners" in wasmos/libsys_native.h -- LEAF renders only, bound to a loop that
-/// serves nothing but the owner; implemented by sysfs_owner_native.c, which a
-/// service using these must compile in.
+/// serves nothing but the owner; implemented by src/shared/libsys/sysfs_owner.c
+/// built for the native runtime (libsys_sources.py), which a service using
+/// these must compile in.
 pub const NativeSysfsOwner = c.wasmos_sys_native_sysfs_owner_t;
 /// Writes the value of the node a token names into `out` and returns its
 /// length, or a negative packed code (WASMOS_ERR_SYSFS_NODE_GONE).

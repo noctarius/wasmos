@@ -14,7 +14,6 @@ from wasmos_rules import NATIVE_RING3_CFLAGS
 ARCHIVED = [
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
-    "sysfs_owner_wasm.c",
     "wap_meta.c",
 ]
 
@@ -47,7 +46,11 @@ def build(b):
         b.index(src, [native.tc.cc, *native.tc.cflags, *native_flags])
     # The native builds of the shared coroutine and libsys sources, with the
     # define that selects the runtime; their WASM builds are libc's.
-    shared = [*coroutines_sources.native(b.root), *libsys_sources.svc_watch(b.root)]
+    shared = [
+        *coroutines_sources.native(b.root),
+        *libsys_sources.svc_watch(b.root),
+        *libsys_sources.sysfs_owner(b.root),
+    ]
     for src in shared:
         b.index(
             src,

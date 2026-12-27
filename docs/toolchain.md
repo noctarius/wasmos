@@ -503,7 +503,7 @@ then link no `libc.a`. A module whose link set loads `libc.wlp` must not
 compile the runtime sources of `src/libsys/wasm`, `src/shared/coroutines` and
 `src/shared/libsys` (`coroutines_wasm.c`, `coroutines_core.c`,
 `ipc_future_wasm.c`, `service_runtime_wasm.c`, `svc_watch.c`,
-`sysfs_owner_wasm.c`) itself: `libc.wlp` calls its own copy, and a second one
+`sysfs_owner.c`) itself: `libc.wlp` calls its own copy, and a second one
 keeps state `libc.wlp` never sees. `wasmos-clang`, `wasmos-zig` and
 `wasmos-rustc` refuse such a source when it is handed to them.
 

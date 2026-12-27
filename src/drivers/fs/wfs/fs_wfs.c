@@ -22,10 +22,11 @@
  * The loop keeps receiving while a request is in service (the block client's
  * polls of g_loop are the loop's): an offer or a hangup goes to the channel
  * service at once, and a request message -- FS IPC, a SHUTDOWN -- is held and
- * served from the serving loop, between polls, in arrival order. The next
- * channel record is taken only there and only when nothing is held, so a
- * client's SQ is its queue and a SHUTDOWN received mid-request runs before the
- * next record.
+ * served from the serving loop, between polls, in arrival order. Channel
+ * records are taken only there: freely while nothing is held, and otherwise
+ * one per pass after the batch of messages held when the pass began, so a
+ * client's SQ is its queue, neither kind starves the other, and a SHUTDOWN
+ * received mid-request runs after at most one more record.
  *
  * ---- the files ------------------------------------------------------------
  *
@@ -102,6 +103,11 @@ static fs_backend_trust_t g_trust;
 /* The service's doorbell rang, or a record was deferred behind held
  * messages: the serving loop polls the service on its next turn. */
 static uint8_t g_scan_owed;
+/* Set while the serving loop polls the service after serving a batch of held
+ * messages: the first record found is served even if messages arrived since
+ * (wfs_on_request), so a steady sender of request messages cannot keep every
+ * channel waiting. Cleared by that record. */
+static uint8_t g_record_turn;
 
 /* A request message received on g_fs_endpoint, waiting in arrival order for
  * the serving loop (wfs_serve_owed). */
@@ -1708,9 +1714,11 @@ static void wfs_chan_serve(const wasmos_sys_chan_req_t* req) {
  * outside the backend protocol completes CHAN_BAD_REQUEST, from anyone. Every
  * other request is served only from the `fs.vfs` holder's context
  * (fsbt_may_serve): it waits in its SQ while the name is unbound and completes
- * FS_NOT_AUTHORIZED from any other context. A record found while messages are
- * held, or after the mount ended, waits in its SQ too, so the held ones are
- * served first; otherwise it is served to its end here, one at a time. */
+ * FS_NOT_AUTHORIZED from any other context. A record found after the mount
+ * ended waits in its SQ, and so does one found while messages are held,
+ * except the first of a record turn (g_record_turn): held messages and
+ * records alternate, a batch of the one, then at least one of the other.
+ * Otherwise it is served to its end here, one at a time. */
 static int32_t wfs_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req,
                               void* user) {
     int32_t serve;
@@ -1739,10 +1747,11 @@ static int32_t wfs_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
         (void)wasmos_sys_chan_complete(svc, req->ref, serve, 0, 0, 0);
         return 0;
     }
-    if (g_held_head || g_unmounted) {
+    if (g_unmounted || (g_held_head && !g_record_turn)) {
         g_scan_owed = 1;
         return WASMOS_SYS_CHAN_DEFER;
     }
+    g_record_turn = 0;
     wfs_chan_serve(req);
     return 0;
 }
@@ -1803,10 +1812,13 @@ static void wfs_trust_ready(void* user) {
 
 static const fsbt_ops_t k_trust_ops = {wfs_trust_answer, wfs_trust_ready};
 
-/* Serve what is owed, one request at a time: the held messages in arrival
- * order, then the service's records (a poll: deferred offers re-run, then a
- * scan), until neither is owed or the mount has ended; then publish
- * completions made outside a scan (a BACKEND_INFO answered at the bind).
+/* Serve what is owed, one request at a time, until neither is owed or the
+ * mount has ended: the messages held when a pass starts, in arrival order (one
+ * held meanwhile -- a nested poll inside a request -- waits for the next pass),
+ * then the service's records (a poll: deferred offers re-run, then a scan)
+ * with a record turn, so each pass serves at least one record when one waits;
+ * then publish completions made outside a scan (a BACKEND_INFO answered at
+ * the bind).
  *
  * Runs from the serving loop between its polls rather than from a pre-park
  * hook: every nested poll is inside a request (the block client's), and the
@@ -1814,24 +1826,38 @@ static const fsbt_ops_t k_trust_ops = {wfs_trust_answer, wfs_trust_ready};
  * park returns at once for anything that arrived after this returned. It also
  * lets an UNMOUNT end the loop without a timer to wake the park. */
 static void wfs_serve_owed(void) {
-    while (!g_unmounted) {
-        if (g_held_head) {
-            wfs_held_t* h = g_held_head;
+    while (!g_unmounted && (g_held_head || g_scan_owed)) {
+        wfs_held_t* batch = g_held_head;
 
-            g_held_head = h->next;
-            if (!g_held_head) {
-                g_held_tail = 0;
-            }
+        g_held_head = 0;
+        g_held_tail = 0;
+        while (batch && !g_unmounted) {
+            wfs_held_t* h = batch;
+
+            batch = h->next;
             wfs_serve_message(&h->msg);
             free(h);
-            continue;
         }
-        if (g_scan_owed) {
+        if (batch) {
+            /* The mount ended mid-batch: the rest stay held, ahead of any
+             * message held meanwhile, as before the pass. */
+            wfs_held_t* last = batch;
+
+            while (last->next) {
+                last = last->next;
+            }
+            last->next = g_held_head;
+            if (!g_held_head) {
+                g_held_tail = last;
+            }
+            g_held_head = batch;
+        }
+        if (g_scan_owed && !g_unmounted) {
             g_scan_owed = 0;
+            g_record_turn = 1;
             wasmos_sys_chan_service_poll(&g_svc);
-            continue;
+            g_record_turn = 0;
         }
-        break;
     }
     wasmos_sys_chan_service_flush(&g_svc);
 }

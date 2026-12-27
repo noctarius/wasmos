@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBZ_AS
+    bool "libz_as (an AssemblyScript main module that compresses with libz.wlp)"
+    default y
+    depends on AS_ENABLE
+    depends on WASMOS_LIB_ZLIB

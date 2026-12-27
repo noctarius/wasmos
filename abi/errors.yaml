@@ -889,3 +889,14 @@ domains:
       - { name: TRUST_SOURCE,   description: "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted" }
       - { name: PENDING,        description: "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled" }
       - { name: CANCELLED,      description: "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code" }
+
+  zlib:
+    id: 50
+    description: "libz.wlp (src/libz, wasmos/libz.h; docs/architecture/41-dynamic-libraries.md): deflate (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) compression and decompression over zlib-ng in zlib-compat mode, named without zlib's own Z_* codes. A NULL argument, an unknown format, level or flush is WASMOS_INVAL and an allocation failure WASMOS_NOMEM"
+    codes:
+      - { name: DATA,       description: "the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data" }
+      - { name: TRUNCATED,  description: "the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows" }
+      - { name: NO_SPACE,   description: "a one-shot call's output buffer is shorter than its result" }
+      - { name: TRAILING,   description: "bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed" }
+      - { name: DICTIONARY, description: "the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply" }
+      - { name: FAILED,     description: "zlib-ng failed for a reason none of the other codes names: an inconsistent stream state" }

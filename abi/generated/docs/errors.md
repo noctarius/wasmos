@@ -831,3 +831,14 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_TLS_TRUST_SOURCE` | -0x0031000D | the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted |
 | `WASMOS_ERR_TLS_PENDING` | -0x0031000E | a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled |
 | `WASMOS_ERR_TLS_CANCELLED` | -0x0031000F | a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code |
+
+### `zlib` (domain 50) — libz.wlp (src/libz, wasmos/libz.h; docs/architecture/41-dynamic-libraries.md): deflate (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) compression and decompression over zlib-ng in zlib-compat mode, named without zlib's own Z_* codes. A NULL argument, an unknown format, level or flush is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_ZLIB_DATA` | -0x00320001 | the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data |
+| `WASMOS_ERR_ZLIB_TRUNCATED` | -0x00320002 | the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows |
+| `WASMOS_ERR_ZLIB_NO_SPACE` | -0x00320003 | a one-shot call's output buffer is shorter than its result |
+| `WASMOS_ERR_ZLIB_TRAILING` | -0x00320004 | bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed |
+| `WASMOS_ERR_ZLIB_DICTIONARY` | -0x00320005 | the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply |
+| `WASMOS_ERR_ZLIB_FAILED` | -0x00320006 | zlib-ng failed for a reason none of the other codes names: an inconsistent stream state |

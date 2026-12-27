@@ -68,6 +68,7 @@ export const WASMOS_ERR_DOMAIN_NLIB: u16 = 46;
 export const WASMOS_ERR_DOMAIN_SCRIPT: u16 = 47;
 export const WASMOS_ERR_DOMAIN_CRYPTO: u16 = 48;
 export const WASMOS_ERR_DOMAIN_TLS: u16 = 49;
+export const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -632,6 +633,12 @@ export const WASMOS_ERR_TLS_EOF: i32 = -0x0031000C; // the transport ended (an e
 export const WASMOS_ERR_TLS_TRUST_SOURCE: i32 = -0x0031000D; // the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted
 export const WASMOS_ERR_TLS_PENDING: i32 = -0x0031000E; // a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled
 export const WASMOS_ERR_TLS_CANCELLED: i32 = -0x0031000F; // a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code
+export const WASMOS_ERR_ZLIB_DATA: i32 = -0x00320001; // the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data
+export const WASMOS_ERR_ZLIB_TRUNCATED: i32 = -0x00320002; // the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows
+export const WASMOS_ERR_ZLIB_NO_SPACE: i32 = -0x00320003; // a one-shot call's output buffer is shorter than its result
+export const WASMOS_ERR_ZLIB_TRAILING: i32 = -0x00320004; // bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed
+export const WASMOS_ERR_ZLIB_DICTIONARY: i32 = -0x00320005; // the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply
+export const WASMOS_ERR_ZLIB_FAILED: i32 = -0x00320006; // zlib-ng failed for a reason none of the other codes names: an inconsistent stream state
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -707,6 +714,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_SCRIPT: return "script";
     case WASMOS_ERR_DOMAIN_CRYPTO: return "crypto";
     case WASMOS_ERR_DOMAIN_TLS: return "tls";
+    case WASMOS_ERR_DOMAIN_ZLIB: return "zlib";
     default: return "unknown";
   }
 }
@@ -1275,6 +1283,12 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_TLS_TRUST_SOURCE: return "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted";
     case WASMOS_ERR_TLS_PENDING: return "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled";
     case WASMOS_ERR_TLS_CANCELLED: return "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code";
+    case WASMOS_ERR_ZLIB_DATA: return "the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data";
+    case WASMOS_ERR_ZLIB_TRUNCATED: return "the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows";
+    case WASMOS_ERR_ZLIB_NO_SPACE: return "a one-shot call's output buffer is shorter than its result";
+    case WASMOS_ERR_ZLIB_TRAILING: return "bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed";
+    case WASMOS_ERR_ZLIB_DICTIONARY: return "the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply";
+    case WASMOS_ERR_ZLIB_FAILED: return "zlib-ng failed for a reason none of the other codes names: an inconsistent stream state";
     default: return "unknown error";
   }
 }

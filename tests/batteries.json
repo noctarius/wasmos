@@ -436,6 +436,7 @@
         "test_warp_aot.py",
         "test_unknown_hostcall.py",
         "test_libtls_crypto.py",
+        "test_libz.py",
         "test_dylink_probe.py",
         "test_wasm_atomics.py",
         "test_wasm_atomic_rmw.py",

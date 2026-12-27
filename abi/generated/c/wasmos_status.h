@@ -80,6 +80,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_SCRIPT = 47, /* the .rc script engine of libc (src/libc/src/script.c, wasmos/script.h; docs/SCRIPT_ENGINE.md): why wasmos_script_run, wasmos_script_runner_start, wasmos_script_runner_feed or wasmos_script_echo_expand failed, and the reason a runner records for a script that failed (wasmos_script_runner_t.error). A host's own code, such as a read failure it feeds, is recorded unchanged */
     WASMOS_ERR_DOMAIN_CRYPTO = 48, /* the crypto API of libtls.wlp (wasmos/crypto.h; docs/architecture/41-dynamic-libraries.md): why a hash, MAC, key derivation, AEAD, key agreement, signature or random-bytes call failed. A failure of the bridge itself is an nlib code */
     WASMOS_ERR_DOMAIN_TLS = 49, /* the TLS client of libtls.wlp (wasmos/tls.h; docs/architecture/41-dynamic-libraries.md): why a trust-store load or a session call did not complete. WANT_READ and WANT_WRITE are not failures: the session waits for the caller to move ciphertext. A bad argument, an exhausted library heap, missing entropy and an internal failure are the crypto domain's BAD_ARGS, NO_MEMORY, NO_ENTROPY and FAILED, and a failure of the bridge is an nlib code */
+    WASMOS_ERR_DOMAIN_ZLIB = 50, /* libz.wlp (src/libz, wasmos/libz.h; docs/architecture/41-dynamic-libraries.md): deflate (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) compression and decompression over zlib-ng in zlib-compat mode, named without zlib's own Z_* codes. A NULL argument, an unknown format, level or flush is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -653,6 +654,12 @@ enum {
     WASMOS_ERR_TLS_TRUST_SOURCE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 13), /* the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted */
     WASMOS_ERR_TLS_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 14), /* a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled */
     WASMOS_ERR_TLS_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_TLS, 15), /* a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code */
+    WASMOS_ERR_ZLIB_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZLIB, 1), /* the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data */
+    WASMOS_ERR_ZLIB_TRUNCATED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZLIB, 2), /* the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows */
+    WASMOS_ERR_ZLIB_NO_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZLIB, 3), /* a one-shot call's output buffer is shorter than its result */
+    WASMOS_ERR_ZLIB_TRAILING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZLIB, 4), /* bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed */
+    WASMOS_ERR_ZLIB_DICTIONARY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZLIB, 5), /* the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply */
+    WASMOS_ERR_ZLIB_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ZLIB, 6), /* zlib-ng failed for a reason none of the other codes names: an inconsistent stream state */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -743,6 +750,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_SCRIPT: return "script";
     case WASMOS_ERR_DOMAIN_CRYPTO: return "crypto";
     case WASMOS_ERR_DOMAIN_TLS: return "tls";
+    case WASMOS_ERR_DOMAIN_ZLIB: return "zlib";
     default: return "unknown";
     }
 }
@@ -1312,6 +1320,12 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_TLS_TRUST_SOURCE: return "tls.TRUST_SOURCE";
     case WASMOS_ERR_TLS_PENDING: return "tls.PENDING";
     case WASMOS_ERR_TLS_CANCELLED: return "tls.CANCELLED";
+    case WASMOS_ERR_ZLIB_DATA: return "zlib.DATA";
+    case WASMOS_ERR_ZLIB_TRUNCATED: return "zlib.TRUNCATED";
+    case WASMOS_ERR_ZLIB_NO_SPACE: return "zlib.NO_SPACE";
+    case WASMOS_ERR_ZLIB_TRAILING: return "zlib.TRAILING";
+    case WASMOS_ERR_ZLIB_DICTIONARY: return "zlib.DICTIONARY";
+    case WASMOS_ERR_ZLIB_FAILED: return "zlib.FAILED";
     default: return "unknown";
     }
 }
@@ -1881,6 +1895,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_TLS_TRUST_SOURCE: return "the service registered as the keyring does not hold keyring.register, so the CA roots it would answer are not trusted";
     case WASMOS_ERR_TLS_PENDING: return "a system trust-store load not answered yet: wasmos_tls_trust_system_finish before its future settled";
     case WASMOS_ERR_TLS_CANCELLED: return "a system trust-store load abandoned by wasmos_tls_trust_system_cancel before it was answered; its future rejects with this code";
+    case WASMOS_ERR_ZLIB_DATA: return "the input is not a valid stream of its format: a bad header, block type, Huffman code, length or distance, or a check value (Adler-32, CRC-32, the gzip length) that does not match the data";
+    case WASMOS_ERR_ZLIB_TRUNCATED: return "the input ended before the end of the stream: a one-shot decompression of all of it, or a stream step told by WASMOS_Z_FINISH that no more input follows";
+    case WASMOS_ERR_ZLIB_NO_SPACE: return "a one-shot call's output buffer is shorter than its result";
+    case WASMOS_ERR_ZLIB_TRAILING: return "bytes follow the end of the stream in a one-shot decompression; a stream step instead ends with them unconsumed";
+    case WASMOS_ERR_ZLIB_DICTIONARY: return "the zlib stream names a preset dictionary (FDICT, RFC 1950 2.2), which the library offers no way to supply";
+    case WASMOS_ERR_ZLIB_FAILED: return "zlib-ng failed for a reason none of the other codes names: an inconsistent stream state";
     default: return "unknown error";
     }
 }

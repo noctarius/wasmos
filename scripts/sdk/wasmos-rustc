@@ -199,6 +199,11 @@ cp "$rustdir/wasmos.rs" "$stage/"
 mkdir -p "$stage/wasmos"
 cp "$rustdir/coroutine.rs" "$rustdir/libcbor.rs" "$rustdir/libvg.rs" "$rustdir/libtls.rs" \
     "$stage/wasmos/"
+# The bindings of the switched-on libraries the SDK carries (libz.rs) are
+# sibling modules of the app, which declares the ones it uses (`mod libz;`).
+for f in "$rustdir"/libraries/*.rs; do
+    [ -f "$f" ] && cp "$f" "$stage/"
+done
 # Extra .rs files are staged beside the app; extra .c files are compiled to objects
 # with the SDK's own clang and handed to the linker through -C link-arg, which is
 # the only way to get an object onto rustc's link line.

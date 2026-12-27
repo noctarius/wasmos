@@ -410,6 +410,12 @@ def build(b):
         # Known-answer tests of libtls.wlp's crypto API, a -pie module that
         # takes the library from the sysroot (-ltls).
         _simple(c, "libtls_probe", pie=True, libs=["-ltls"])
+    with b.component(switch("libz_probe")) as c:
+        # Checks of libz.wlp and the zlib API it exports, a -pie module that
+        # takes the library from the sysroot (-lz). Its zlib.h is generated
+        # (src/libz/BUILD.py), so the compile database names its directory.
+        zlib = b.exports.get("zlib", {})
+        _simple(c, "libz_probe", flags=zlib.get("include", []), pie=True, libs=["-lz"])
     with b.component(switch("libtls_client")) as c:
         # An HTTPS GET through libtls.wlp's TLS client over a net-stack TCP
         # socket (tests/test_libtls_client_e2e.py).

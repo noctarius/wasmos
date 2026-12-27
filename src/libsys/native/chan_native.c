@@ -33,7 +33,7 @@ static int32_t cn_borrow(void* k, uint32_t grantee_ep, uint32_t buffer_id, uint3
     return CN_API(k)->xfer_buffer_borrow(grantee_ep, buffer_id, flags);
 }
 
-/* TODO: the native driver API has no reborrow hook, so a native client cannot
+/* TODO(#1104): the native driver API has no reborrow hook, so a native client cannot
  * forward a buffer it holds as a borrower (wasmos_sys_chan_attach_lent, or a
  * target with upstream_borrow); such a submission fails WASMOS_UNSUPPORTED. */
 static int32_t cn_reborrow(void* k, uint32_t upstream, uint32_t grantee_ep, uint32_t flags) {
@@ -72,7 +72,7 @@ static void cn_unmap_borrowed(void* k, uint32_t borrow_id) {
 /* A copy through a borrow the library does not keep mapped (the open
  * descriptor, a result slice, an attached range): map it for the copy,
  * bounded by the mapping's size, and unmap it.
- * TODO: the native driver API has no copy into an object the caller OWNS by
+ * TODO(#1104): the native driver API has no copy into an object the caller OWNS by
  * id, so an INLINE result bound for an owned attached range (submit_to with a
  * capacity at most inline_bytes) fails WASMOS_UNSUPPORTED on native. */
 static int32_t cn_copy(void* k, uint32_t buffer_id, uint32_t borrow_id, uint32_t off, void* mem,

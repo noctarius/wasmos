@@ -146,11 +146,13 @@ static int g_block_enumerations;
 static int g_volume_enumerations;
 
 /* The disk: sector 0, and with g_file_on_disk one file, BIG.BIN, of
- * FILE_SECTORS contiguous clusters from cluster 2 (build_file_on_disk); every
- * other sector reads as zeros. */
+ * FILE_SECTORS sectors in clusters of g_spc sectors, its i-th cluster
+ * g_file_cluster[i] (build_file_on_disk); every other sector reads as zeros. */
 static uint8_t g_boot_sector[FAT_SECTOR_SIZE];
 static int g_file_on_disk;
 #define FILE_SECTORS 8u
+static uint32_t g_spc = 1u;
+static uint32_t g_file_cluster[FILE_SECTORS];
 #define FAT1_LBA 1u
 #define ROOT_LBA 161u /* 1 reserved + 2 FATs of 80 sectors */
 #define DATA_LBA 193u /* + 512 root entries, 32 sectors; cluster 2 */
@@ -172,9 +174,14 @@ static void disk_sector(uint32_t lba, uint8_t* out) {
         memcpy(out, g_fat_sector, FAT_SECTOR_SIZE);
     } else if (g_file_on_disk && lba == ROOT_LBA) {
         memcpy(out, g_root_sector, FAT_SECTOR_SIZE);
-    } else if (g_file_on_disk && lba >= DATA_LBA && lba < DATA_LBA + FILE_SECTORS) {
-        for (uint32_t i = 0; i < FAT_SECTOR_SIZE; ++i) {
-            out[i] = file_byte((lba - DATA_LBA) * FAT_SECTOR_SIZE + i);
+    } else if (g_file_on_disk) {
+        for (uint32_t f = 0; f < FILE_SECTORS; ++f) {
+            if (lba != DATA_LBA + (g_file_cluster[f / g_spc] - 2u) * g_spc + f % g_spc) {
+                continue;
+            }
+            for (uint32_t i = 0; i < FAT_SECTOR_SIZE; ++i) {
+                out[i] = file_byte(f * FAT_SECTOR_SIZE + i);
+            }
         }
     }
 }
@@ -1101,11 +1108,11 @@ static void build_boot_sector(void) {
     g_boot_sector[0] = 0xEB;
     g_boot_sector[11] = 0x00; /* bytes per sector = 512 */
     g_boot_sector[12] = 0x02;
-    g_boot_sector[13] = 1;    /* sectors per cluster */
-    g_boot_sector[14] = 1;    /* reserved sectors */
-    g_boot_sector[16] = 2;    /* FATs */
-    g_boot_sector[18] = 0x02; /* root entries = 512 */
-    g_boot_sector[19] = 0x20; /* total sectors = 20000 */
+    g_boot_sector[13] = (uint8_t)g_spc; /* sectors per cluster */
+    g_boot_sector[14] = 1;              /* reserved sectors */
+    g_boot_sector[16] = 2;              /* FATs */
+    g_boot_sector[18] = 0x02;           /* root entries = 512 */
+    g_boot_sector[19] = 0x20;           /* total sectors = 20000 */
     g_boot_sector[20] = 0x4E;
     g_boot_sector[21] = 0xF8; /* media */
     g_boot_sector[22] = 80;   /* sectors per FAT */
@@ -1113,9 +1120,13 @@ static void build_boot_sector(void) {
     g_boot_sector[511] = 0xAA;
 }
 
-/* BIG.BIN in the root directory: FILE_SECTORS one-sector clusters from 2,
- * chained in order (FAT16 entries in the first FAT sector). */
-static void build_file_on_disk(void) {
+/* BIG.BIN in the root directory: FILE_SECTORS sectors in clusters of g_spc
+ * sectors, from cluster 2 and chained in order -- or, with `gap_after`
+ * non-zero, the clusters after the first `gap_after` one cluster further on,
+ * so the chain skips a cluster there (FAT16 entries in the first FAT
+ * sector). */
+static void build_file_on_disk_gap(uint32_t gap_after) {
+    const uint32_t clusters = FILE_SECTORS / g_spc;
     static const char name[11] = {'B', 'I', 'G', ' ', ' ', ' ', ' ', ' ', 'B', 'I', 'N'};
     const uint32_t size = FILE_SECTORS * FAT_SECTOR_SIZE;
     memset(g_fat_sector, 0, sizeof(g_fat_sector));
@@ -1123,8 +1134,12 @@ static void build_file_on_disk(void) {
     g_fat_sector[1] = 0xFF;
     g_fat_sector[2] = 0xFF;
     g_fat_sector[3] = 0xFF;
-    for (uint32_t c = 2; c < 2u + FILE_SECTORS; ++c) {
-        uint32_t next = c + 1u < 2u + FILE_SECTORS ? c + 1u : 0xFFFFu;
+    for (uint32_t f = 0; f < clusters; ++f) {
+        g_file_cluster[f] = 2u + f + (gap_after != 0u && f >= gap_after ? 1u : 0u);
+    }
+    for (uint32_t f = 0; f < clusters; ++f) {
+        uint32_t c = g_file_cluster[f];
+        uint32_t next = f + 1u < clusters ? g_file_cluster[f + 1u] : 0xFFFFu;
         g_fat_sector[c * 2u] = (uint8_t)(next & 0xFFu);
         g_fat_sector[c * 2u + 1u] = (uint8_t)(next >> 8);
     }
@@ -1135,6 +1150,10 @@ static void build_file_on_disk(void) {
     g_root_sector[28] = (uint8_t)(size & 0xFFu);
     g_root_sector[29] = (uint8_t)((size >> 8) & 0xFFu);
     g_file_on_disk = 1;
+}
+
+static void build_file_on_disk(void) {
+    build_file_on_disk_gap(0u);
 }
 
 static void fixture(void) {
@@ -1860,6 +1879,32 @@ static void test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma(void
            "the server's grant has ended when the completion reaches the client");
 }
 
+/* A channel READ of a file whose chain skips a cluster lands every sector at
+ * its file offset: the direct run stops where the next cluster is not the next
+ * one on disk, and the read goes on from the cluster the chain names. */
+static void test_a_channel_read_follows_a_chain_that_skips_a_cluster(void) {
+    g_spc = 4u;
+    fixture();
+    build_file_on_disk_gap(1u);
+    expect(run_driver(script_dma_read) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_dma_calls == 1 && g_dma_status == 0, "the READ completes");
+    expect(g_dma_length == FILE_SECTORS * FAT_SECTOR_SIZE, "...with the whole file");
+    uint32_t first_bad = FILE_SECTORS * FAT_SECTOR_SIZE;
+    for (uint32_t i = 0; i < FILE_SECTORS * FAT_SECTOR_SIZE; ++i) {
+        if (g_dma_base[DMA_TARGET_OFFSET + i] != file_byte(i)) {
+            first_bad = i;
+            break;
+        }
+    }
+    expect(first_bad == FILE_SECTORS * FAT_SECTOR_SIZE,
+           "every byte is the file's, past the skipped cluster too");
+    if (first_bad != FILE_SECTORS * FAT_SECTOR_SIZE) {
+        fprintf(stderr, "    first wrong byte at %u\n", first_bad);
+    }
+    g_spc = 1u;
+}
+
 #define RUN_CASE(fn) failed += run_case(#fn, fn), cases++
 
 int main(void) {
@@ -1884,6 +1929,7 @@ int main(void) {
     RUN_CASE(test_fs_vfs_is_resolved_before_the_registration);
     RUN_CASE(test_a_stranger_is_served_only_backend_info);
     RUN_CASE(test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma);
+    RUN_CASE(test_a_channel_read_follows_a_chain_that_skips_a_cluster);
     printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);
     return failed == 0 ? 0 : 1;
 }

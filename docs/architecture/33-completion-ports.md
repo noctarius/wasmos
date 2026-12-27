@@ -1024,7 +1024,11 @@ milliseconds from now; `wasmos_sys_event_loop_cancel_timer` unlinks it.
 - **Park timeout.** The earliest timer, or `poll_timeout_ms` if that is
   sooner.
 - **Expiry.** Expired timers run after the wait, before dispatch.
-- **Compatibility.** `poll_timeout_ms` and `on_timeout` keep their meaning.
+- **`poll_timeout_ms` and `on_timeout`.** `poll_timeout_ms` bounds a park as
+  any timer does. `on_timeout` runs only when the park timed out on
+  `poll_timeout_ms` itself and the poll delivered no message. A park that ends
+  on an earlier timer, a doorbell wake, or any other wake that delivers
+  nothing never runs it.
 
 **Pre-park hooks.** `wasmos_sys_event_loop_add_park_hook(loop, hook)` takes a
 caller-owned record on an intrusive list;
@@ -1039,8 +1043,12 @@ All four exist in both loops and in every language mirror.
 
 **#1085 (growable limits) is not needed by this change.** A process has one
 client doorbell for all its channels, and one service doorbell if it serves
-any. A loop needs at most two doorbell slots and two select-set entries,
-which fit the fixed limits (8 per set, 7 extra endpoints per loop).
+any. A loop needs at most two doorbell slots and two select-set entries. The
+doorbells share the select set's 8 entries (`IPC_SELECT_EPS_MAX`) with the
+receiver and the extra endpoints, so both fit only while a loop has at most
+five extra endpoints. With six, a second doorbell is refused; with seven, any
+doorbell is. The WASM loop's `ipc_select_add` refuses at the set's limit, and
+the native park's `ipc_select_listen` refuses a set larger than it.
 `doorbells[]` is a fixed array of 2 until #1085 makes the loop's arrays
 growable. Channel requests use the channel's own token table, which is growable
 per channel, not the loop's 16 intents.

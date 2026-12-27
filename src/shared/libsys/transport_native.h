@@ -5,8 +5,10 @@
  * Internal to src/shared/libsys. It maps the transport surface listed in
  * transport_wasm.h onto the native event loop (wasmos/libsys_native.h) and the
  * driver API table the loop borrows (loop->api): its transfer-buffer and
- * sched_ticks entries. Native ring 3 is freestanding: the string and memory
- * functions are libc's string.c and mem.c, which a native module links. */
+ * sched_ticks entries. Native ring 3 is freestanding and links no libc of its
+ * own: a native module that compiles a shared libsys source also compiles the
+ * libc sources defining the string and memory functions it calls
+ * (src/libc/src/string.c and mem.c; libsys_sources.py). */
 #ifndef WASMOS_SHARED_LIBSYS_TRANSPORT_NATIVE_H
 #define WASMOS_SHARED_LIBSYS_TRANSPORT_NATIVE_H
 
@@ -40,7 +42,7 @@ static inline bool transport_endpoint_valid(transport_endpoint_t endpoint) {
 }
 
 /* The scheduler tick counter (api->sched_ticks), WASMOS_SCHED_TICK_HZ per
- * second, wrapping at 2^32; 0 for a table without sched_ticks. */
+ * second, wrapping at 2^32; 0 for a table without sched_ticks (#1137). */
 static inline uint32_t transport_ticks(const transport_loop_t* loop) {
     return loop->api->sched_ticks ? loop->api->sched_ticks() : 0u;
 }

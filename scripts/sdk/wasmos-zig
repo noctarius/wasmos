@@ -158,15 +158,18 @@ fi
 # as libc.wlp's own calls do: a runtime source compiled into the module as well
 # gives the link set two runtimes, each with its own state
 # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other Languages").
-# Refused for the sources handed to this driver.
+# Refused for the sources handed to this driver, named by their place in the
+# tree: a module's own file that only shares a basename with one is its own.
 loads_libc=
 case " $needed " in
 *" libc.wlp "*) [ -n "$fixed_main" ] && loads_libc=1 ;;
 esac
 if [ "$loads_libc" = 1 ]; then
     for a in $extra; do
-        case ${a##*/} in
-        coroutines_wasm.c | coroutines_core.c | ipc_future_wasm.c | service_runtime_wasm.c | svc_watch.c | sysfs_owner_wasm.c)
+        case $a in
+        */shared/coroutines/coroutines_wasm.c | */shared/coroutines/coroutines_core.c | \
+            */shared/libsys/svc_watch.c | */libsys/wasm/ipc_future_wasm.c | \
+            */libsys/wasm/service_runtime_wasm.c | */libsys/wasm/sysfs_owner_wasm.c)
             echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
                  "runtime; the module must not compile it as well" >&2
             exit 1
@@ -219,11 +222,12 @@ fi
 # zig build-exe hands wasm-ld its link inputs -- the -l<name> archives -- ahead
 # of the objects of the C files it compiles, so an archive member that defines
 # a symbol one of those C files also defines (libc.a carries the service
-# runtime, which a Zig app may compile from src/libsys/wasm with its compat
-# headers) is fetched by the first reference and then collides with the C
-# file's definition. With archives, the C files are compiled to objects first
-# and passed ahead of them: the archives supply only what the module's own
-# sources leave undefined, as on wasmos-clang's link line.
+# runtime, which a Zig app may compile from src/libsys/wasm, src/shared/libsys
+# and src/shared/coroutines with its compat headers) is fetched by the first
+# reference and then collides with the C file's definition. With archives,
+# the C files are compiled to objects first and passed ahead of them: the
+# archives supply only what the module's own sources leave undefined, as on
+# wasmos-clang's link line.
 if [ -n "$libs" ] && [ -n "$extra_c" ]; then
     objs=
     n=0

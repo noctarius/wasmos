@@ -441,8 +441,8 @@ one set of accessors in a record section of its own, and defines each
 runtime's public functions as wrappers over its shared ones. Native ring 3 is
 freestanding, and a Zig guest compiles the WASM build against its compat
 `<string.h>` without libc: a shared source uses only `strlen`, `memcpy` and
-`memset`, which native modules link from `src/libc/src/string.c` and `mem.c`
-and a Zig guest from its C shim.
+`memset`. A Zig guest has them from its C shim; a native module that compiles a
+shared source compiles `src/libc/src/string.c` and `mem.c` as well.
 
 ---
 

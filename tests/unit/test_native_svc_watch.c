@@ -2,9 +2,8 @@
  * (src/shared/libsys/svc_watch.c built for the native runtime). The contract is
  * the WASM one, which tests/unit/test_libsys_svc_watch.c covers in full; this
  * file pins that the native build keeps it: the order of requests, binding by
- * lookup and by
- * event, dedupe and rebind, the PM's failure code, stop with a request in
- * flight, and an await's resolve and wrap-safe timeout.
+ * lookup and by event, dedupe and rebind, the PM's failure code, stop with a
+ * request in flight, and an await's resolve and wrap-safe timeout.
  *
  * Only the wasmos_driver_api_t table is stubbed; the event loop, the watch and
  * the future core are the real sources. api->ipc_recv drains a scripted inbox

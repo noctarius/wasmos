@@ -314,6 +314,10 @@ static int32_t svc_watch_start(svc_watch_set_t* set, svc_watch_t* watch, const c
         set->next_cookie = 1;
     }
     watch->cookie = set->next_cookie++;
+    /* TODO(#1137): a timed watch is not refused on a native api table without
+     * sched_ticks; its clock then reads 0, the deadline never passes, and the
+     * watch or await waits forever instead of failing with
+     * WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT. */
     if (timeout_ms > 0) {
         watch->deadline_tick = transport_ticks(loop) + svc_watch_ms_to_ticks(timeout_ms);
         watch->has_deadline = 1;

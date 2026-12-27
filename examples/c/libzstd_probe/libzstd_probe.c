@@ -120,6 +120,27 @@ static void streams(void) {
           WASMOS_ZSTD_END,
           out == DATA_LEN && memcmp(g_back, g_data, DATA_LEN) == 0,
           out);
+
+    /* The CLI's frame asks for a 2 MiB window: refused by a stream capped
+     * at 1 MiB before it allocates for it. */
+    s = NULL;
+    rc = wasmos_zstd_decompress_new(&s);
+    if (rc == WASMOS_ERR_NONE) {
+        rc = wasmos_zstd_set_window_max(s, 20u);
+    }
+    if (rc == WASMOS_ERR_NONE) {
+        uint32_t used = 0u, made = 0u;
+        rc = wasmos_zstd_step(s,
+                              k_ref_streamed,
+                              sizeof(k_ref_streamed),
+                              &used,
+                              g_back,
+                              64u,
+                              &made,
+                              WASMOS_ZSTD_FINISH);
+    }
+    wasmos_zstd_free(s);
+    check("window-max", rc, WASMOS_ERR_ZSTD_TOO_LARGE, 1, 0u);
 }
 
 int main(void) {

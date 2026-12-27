@@ -1,11 +1,13 @@
 /* libzstd.c - wasmos/libzstd.h over zstd (libs/zstd, vendored unmodified).
- * One-shot decompression runs zstd's streaming decoder over the whole input,
- * which tells a frame cut short (input consumed, the frame not ended) from a
- * corrupt one; zstd's one-shot decoder reports both as srcSize_wrong when the
- * cut falls in a header. Every zstd error code is mapped to a packed code
- * here; none crosses the library boundary. */
+ * One-shot decompression runs zstd's streaming decoder over the whole input
+ * with a stable output buffer, which tells a frame cut short (input
+ * consumed, the frame not ended) from a corrupt one -- zstd's one-shot
+ * decoder reports both as srcSize_wrong when the cut falls in a header --
+ * and decodes into `dst` without a window buffer of its own. Every zstd
+ * error code is mapped to a packed code here; none crosses the library
+ * boundary. */
 
-#define ZSTD_STATIC_LINKING_ONLY /* ZSTD_TARGETLENGTH_MAX, ZSTD_WINDOWLOG_LIMIT_DEFAULT */
+#define ZSTD_STATIC_LINKING_ONLY /* ZSTD_TARGETLENGTH_MAX, ZSTD_d_stableOutBuffer, ... */
 /* libzstd.wlp compiles with hidden visibility (src/libzstd/BUILD.py); the
  * API of wasmos/libzstd.h is exported, as zstd.h's is (ZSTDLIB_VISIBLE). */
 #pragma GCC visibility push(default)
@@ -22,10 +24,35 @@ _Static_assert(WASMOS_ZSTD_LEVEL_MIN == -ZSTD_TARGETLENGTH_MAX,
                "WASMOS_ZSTD_LEVEL_MIN is ZSTD_minCLevel()");
 _Static_assert(ZSTD_WINDOWLOG_LIMIT_DEFAULT == 27, "the window limit libzstd.h documents");
 
+/* The allocator of every zstd context the library makes, and so of all of
+ * zstd's memory (ZSTD_customMem): libc's malloc and free, unless
+ * LIBZSTD_MALLOC and LIBZSTD_FREE name others -- tests/unit/test_libzstd.c
+ * compiles this file with a pair that records allocation sizes. */
+#ifdef LIBZSTD_MALLOC
+void* LIBZSTD_MALLOC(size_t size);
+void LIBZSTD_FREE(void* ptr);
+#else
+#define LIBZSTD_MALLOC malloc
+#define LIBZSTD_FREE free
+#endif
+
+static void* libzstd_alloc(void* opaque, size_t size) {
+    (void)opaque;
+    return LIBZSTD_MALLOC(size);
+}
+
+static void libzstd_dealloc(void* opaque, void* ptr) {
+    (void)opaque;
+    LIBZSTD_FREE(ptr);
+}
+
+static const ZSTD_customMem k_libzstd_mem = {libzstd_alloc, libzstd_dealloc, NULL};
+
 struct wasmos_zstd_stream {
     ZSTD_CCtx* cctx;   /* a compressing stream's context, else NULL */
     ZSTD_DCtx* dctx;   /* a decompressing stream's context, else NULL */
     uint8_t finishing; /* 1 once a compressing step passed WASMOS_ZSTD_FINISH */
+    uint8_t stepped;   /* 1 once a step reached zstd */
     int32_t sticky;    /* WASMOS_ZSTD_END or the failure a step answered, else 0 */
 };
 
@@ -70,7 +97,7 @@ static int32_t libzstd_encode_error(size_t ret) {
 
 /* A compression context at `level` whose frames carry a content checksum. */
 static ZSTD_CCtx* libzstd_cctx(int32_t level) {
-    ZSTD_CCtx* cctx = ZSTD_createCCtx();
+    ZSTD_CCtx* cctx = ZSTD_createCCtx_advanced(k_libzstd_mem);
     if (cctx == NULL) {
         return NULL;
     }
@@ -92,11 +119,13 @@ uint32_t wasmos_zstd_bound(uint32_t len) {
 
 int32_t wasmos_zstd_compress(int32_t level, const uint8_t* src, uint32_t len, uint8_t* dst,
                              uint32_t cap, uint32_t* out_len) {
-    if (out_len == NULL || !libzstd_level_ok(level) || !libzstd_buffer_ok(src, len) ||
-        !libzstd_buffer_ok(dst, cap)) {
+    if (out_len == NULL) {
         return WASMOS_INVAL;
     }
     *out_len = 0u;
+    if (!libzstd_level_ok(level) || !libzstd_buffer_ok(src, len) || !libzstd_buffer_ok(dst, cap)) {
+        return WASMOS_INVAL;
+    }
     ZSTD_CCtx* cctx = libzstd_cctx(level);
     if (cctx == NULL) {
         return WASMOS_NOMEM;
@@ -116,43 +145,40 @@ int32_t wasmos_zstd_decompress(const uint8_t* src, uint32_t len, uint8_t* dst, u
         return WASMOS_INVAL;
     }
     *out_len = 0u;
-    ZSTD_DCtx* dctx = ZSTD_createDCtx();
+    ZSTD_DCtx* dctx = ZSTD_createDCtx_advanced(k_libzstd_mem);
     if (dctx == NULL) {
         return WASMOS_NOMEM;
     }
-    /* Once `dst` is full, the decoder writes to `spare`: a byte there means
-     * the result does not fit. */
-    uint8_t spare = 0u;
+    /* A stable output buffer (ZSTD_d_stableOutBuffer): the decoder writes
+     * straight into `dst` and keeps its window there, so it allocates no
+     * buffer of the window's size, only one block of input; a block that
+     * does not fit in what is left of `dst` is dstSize_tooSmall. */
+    size_t set = ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1);
+    if (ZSTD_isError(set)) {
+        ZSTD_freeDCtx(dctx);
+        return WASMOS_ERR_ZSTD_FAILED;
+    }
     ZSTD_inBuffer in = {src, len, 0u};
     ZSTD_outBuffer out = {dst, cap, 0u};
-    ZSTD_outBuffer probe = {&spare, 1u, 0u};
     int32_t rc;
     for (;;) {
-        ZSTD_outBuffer* o = out.pos < out.size ? &out : &probe;
         size_t in_before = in.pos;
-        size_t out_before = o->pos;
-        size_t ret = ZSTD_decompressStream(dctx, o, &in);
+        size_t out_before = out.pos;
+        size_t ret = ZSTD_decompressStream(dctx, &out, &in);
         if (ZSTD_isError(ret)) {
-            rc = libzstd_decode_error(ret);
+            rc = ZSTD_getErrorCode(ret) == ZSTD_error_dstSize_tooSmall ? WASMOS_ERR_ZSTD_NO_SPACE
+                                                                       : libzstd_decode_error(ret);
             break;
         }
-        if (probe.pos != 0u) {
-            rc = WASMOS_ERR_ZSTD_NO_SPACE;
+        if (in.pos == in.size) {
+            /* Everything read: the last frame ended, its content all in
+             * `dst`, or it did not end (the decoder holds no output back). */
+            rc = ret == 0u ? WASMOS_ERR_NONE : WASMOS_ERR_ZSTD_TRUNCATED;
             break;
         }
-        if (ret == 0u && in.pos == in.size) {
-            /* The last frame ended, its content all written. */
-            rc = WASMOS_ERR_NONE;
-            break;
-        }
-        if (in.pos == in.size && o->pos < o->size) {
-            /* Everything read, room left, and the frame did not end: the
-             * decoder holds no output back while it has room for it. */
-            rc = WASMOS_ERR_ZSTD_TRUNCATED;
-            break;
-        }
-        if (in.pos == in_before && o->pos == out_before) {
-            /* zstd moves input or output on every call that has both. */
+        if (in.pos == in_before && out.pos == out_before) {
+            /* zstd moves input or output, or fails, on every call with input
+             * left. */
             rc = WASMOS_ERR_ZSTD_FAILED;
             break;
         }
@@ -231,13 +257,22 @@ int32_t wasmos_zstd_decompress_new(wasmos_zstd_stream_t** out) {
     if (stream == NULL) {
         return WASMOS_NOMEM;
     }
-    stream->dctx = ZSTD_createDCtx();
+    stream->dctx = ZSTD_createDCtx_advanced(k_libzstd_mem);
     if (stream->dctx == NULL) {
         free(stream);
         return WASMOS_NOMEM;
     }
     *out = stream;
     return WASMOS_ERR_NONE;
+}
+
+int32_t wasmos_zstd_set_window_max(wasmos_zstd_stream_t* stream, uint32_t window_log) {
+    if (stream == NULL || stream->dctx == NULL || stream->stepped ||
+        window_log < WASMOS_ZSTD_WINDOW_LOG_MIN || window_log > WASMOS_ZSTD_WINDOW_LOG_MAX) {
+        return WASMOS_INVAL;
+    }
+    size_t ret = ZSTD_DCtx_setParameter(stream->dctx, ZSTD_d_windowLogMax, (int)window_log);
+    return ZSTD_isError(ret) ? WASMOS_INVAL : WASMOS_ERR_NONE;
 }
 
 void wasmos_zstd_free(wasmos_zstd_stream_t* stream) {
@@ -309,6 +344,7 @@ int32_t wasmos_zstd_step(wasmos_zstd_stream_t* stream, const uint8_t* src, uint3
     if (stream->sticky != 0) {
         return stream->sticky;
     }
+    stream->stepped = 1u;
     ZSTD_inBuffer in = {src, len, 0u};
     ZSTD_outBuffer out = {dst, cap, 0u};
     int32_t rc = stream->cctx != NULL ? libzstd_compress_step(stream, &in, &out, mode)

@@ -245,7 +245,9 @@ LIBZ = ['-iquote', R('src/libz/include'), '-iquote', R('src/libc/include'), *ZLI
 # zstd in libzstd.wlp's configuration (scripts/buildgen/zstd_sources.py),
 # compiled once by build() outside -Werror.
 ZSTD_LIB = 'unit_zstd.a'
-LIBZSTD = ['-iquote', R('src/libzstd/include'), '-iquote', R('src/libc/include'), "-I" + R(zstd_sources.DIR)]
+# libzstd.c allocates through test_libzstd.c's recording pair.
+LIBZSTD = ['-iquote', R('src/libzstd/include'), '-iquote', R('src/libc/include'), "-I" + R(zstd_sources.DIR),
+           '-DLIBZSTD_MALLOC=test_zstd_malloc', '-DLIBZSTD_FREE=test_zstd_free']
 KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]

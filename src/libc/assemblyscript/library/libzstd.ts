@@ -24,6 +24,12 @@ export const ZSTD_FINISH: u32 = 2;
 // zstdStep's answer once the frame has ended (WASMOS_ZSTD_END).
 export const ZSTD_END: i32 = 1;
 
+// The base-2 logarithms of the window sizes a decompressing stream accepts
+// (zstdSetWindowMax): 1 KiB to 1 GiB, 128 MiB by default.
+export const ZSTD_WINDOW_LOG_MIN: u32 = 10;
+export const ZSTD_WINDOW_LOG_DEFAULT: u32 = 27;
+export const ZSTD_WINDOW_LOG_MAX: u32 = 30;
+
 
 @external("env", "wasmos_zstd_bound")
 export declare function zstdBound(len: u32): u32;
@@ -64,6 +70,10 @@ export declare function zstdCompressNew(level: i32, out: usize): i32;
 
 @external("env", "wasmos_zstd_decompress_new")
 export declare function zstdDecompressNew(out: usize): i32;
+
+
+@external("env", "wasmos_zstd_set_window_max")
+export declare function zstdSetWindowMax(stream: usize, windowLog: u32): i32;
 
 
 @external("env", "wasmos_zstd_free")

@@ -10,7 +10,8 @@
 // compressed at level 19 and decompressed (both 0, the length, and 1 when the
 // bytes came back), the CLI frame with its checksum's last byte flipped
 // (DATA) and without its last byte (TRUNCATED), and CPython's frame
-// decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29).
+// decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29),
+// its window capped at 1 KiB, which that frame fits.
 package main
 
 import "unsafe"
@@ -79,6 +80,9 @@ func Main(args []string) int32 {
 	truncatedRC := zstdDecompress(unsafe.Pointer(&refStreamed[0]), 24, unsafe.Pointer(&out[0]), 64, &ignored)
 
 	stepRC := zstdDecompressNew(&stream)
+	if stepRC == 0 {
+		stepRC = zstdSetWindowMax(stream, ZstdWindowLogMin)
+	}
 	fed, made := uint32(0), uint32(0)
 	for stepRC == 0 && fed < 21 {
 		mode := ZstdRun

@@ -11,7 +11,8 @@
 //! "wasmos " compressed at level 19 and decompressed (both 0, the length, and 1
 //! when the bytes came back), the CLI frame with its checksum's last byte
 //! flipped (DATA) and without its last byte (TRUNCATED), and CPython's frame
-//! decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29).
+//! decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29),
+//! its window capped at 1 KiB, which that frame fits.
 #![no_std]
 #![no_main]
 
@@ -89,6 +90,9 @@ fn main(_args: &[&str]) -> i32 {
 
     let mut stream: *mut libzstd::Stream = core::ptr::null_mut();
     let mut step_rc = unsafe { libzstd::wasmos_zstd_decompress_new(&mut stream) };
+    if step_rc == 0 {
+        step_rc = unsafe { libzstd::wasmos_zstd_set_window_max(stream, libzstd::WINDOW_LOG_MIN) };
+    }
     let (mut fed, mut made) = (0usize, 0usize);
     let mut streamed = [0u8; 64];
     while step_rc == 0 && fed < REF_SIZED.len() {

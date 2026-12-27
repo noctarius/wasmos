@@ -11,17 +11,20 @@
 // compressed at level 19 and decompressed (both 0, the length, and 1 when the
 // bytes came back), the CLI frame with its checksum's last byte flipped
 // (DATA) and without its last byte (TRUNCATED), and CPython's frame
-// decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29).
+// decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29),
+// its window capped at 1 KiB, which that frame fits.
 
 import {std} from "./wasmos";
 import {
     ZSTD_FINISH,
     ZSTD_RUN,
+    ZSTD_WINDOW_LOG_MIN,
     zstdCompress,
     zstdContentSize,
     zstdDecompress,
     zstdDecompressNew,
     zstdFree,
+    zstdSetWindowMax,
     zstdStep,
 } from "./libzstd";
 
@@ -68,6 +71,9 @@ export function main(args: Array<string>): i32 {
     const truncatedRc = zstdDecompress(refStreamed, 24, out, 64, ignored);
 
     let stepRc = zstdDecompressNew(stream);
+    if (stepRc == 0) {
+        stepRc = zstdSetWindowMax(load<usize>(stream), ZSTD_WINDOW_LOG_MIN);
+    }
     let fed: u32 = 0;
     let made: u32 = 0;
     while (stepRc == 0 && fed < 21) {

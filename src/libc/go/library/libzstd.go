@@ -30,6 +30,14 @@ const (
 // ZstdEnd is zstdStep's answer once the frame has ended (WASMOS_ZSTD_END).
 const ZstdEnd int32 = 1
 
+// The base-2 logarithms of the window sizes a decompressing stream accepts
+// (zstdSetWindowMax): 1 KiB to 1 GiB, 128 MiB by default.
+const (
+	ZstdWindowLogMin     uint32 = 10
+	ZstdWindowLogDefault uint32 = 27
+	ZstdWindowLogMax     uint32 = 30
+)
+
 //export wasmos_zstd_bound
 func zstdBound(len uint32) uint32
 
@@ -50,6 +58,9 @@ func zstdCompressNew(level int32, out *unsafe.Pointer) int32
 
 //export wasmos_zstd_decompress_new
 func zstdDecompressNew(out *unsafe.Pointer) int32
+
+//export wasmos_zstd_set_window_max
+func zstdSetWindowMax(stream unsafe.Pointer, windowLog uint32) int32
 
 //export wasmos_zstd_free
 func zstdFree(stream unsafe.Pointer)

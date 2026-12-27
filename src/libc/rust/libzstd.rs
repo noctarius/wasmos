@@ -22,6 +22,12 @@ pub const FINISH: u32 = 2;
 /// wasmos_zstd_step's answer once the frame has ended (WASMOS_ZSTD_END).
 pub const END: i32 = 1;
 
+/// The base-2 logarithms of the window sizes a decompressing stream accepts
+/// (wasmos_zstd_set_window_max): 1 KiB to 1 GiB, 128 MiB by default.
+pub const WINDOW_LOG_MIN: u32 = 10;
+pub const WINDOW_LOG_DEFAULT: u32 = 27;
+pub const WINDOW_LOG_MAX: u32 = 30;
+
 /// A compressing or decompressing stream.
 #[repr(C)]
 pub struct Stream {
@@ -49,6 +55,7 @@ unsafe extern "C" {
     pub fn wasmos_zstd_frame_length(src: *const u8, len: u32, out: *mut u32) -> i32;
     pub fn wasmos_zstd_compress_new(level: i32, out: *mut *mut Stream) -> i32;
     pub fn wasmos_zstd_decompress_new(out: *mut *mut Stream) -> i32;
+    pub fn wasmos_zstd_set_window_max(stream: *mut Stream, window_log: u32) -> i32;
     pub fn wasmos_zstd_free(stream: *mut Stream);
     pub fn wasmos_zstd_step(
         stream: *mut Stream,

@@ -27,7 +27,9 @@
  * A decoder accepts a frame whose window is at most 2^27 bytes (zstd's
  * ZSTD_WINDOWLOG_LIMIT_DEFAULT; WASMOS_ERR_ZSTD_TOO_LARGE beyond it), which
  * covers every frame zstd writes at level 19 or below without long-distance
- * matching.
+ * matching; wasmos_zstd_set_window_max lowers or raises a decompressing
+ * stream's limit. One-shot decompression writes straight into `dst` and
+ * allocates no window; a decompressing stream holds the frame's window.
  *
  * A stream belongs to one thread of control at a time; the one-shot and
  * query functions keep no state. */
@@ -40,6 +42,12 @@
 #define WASMOS_ZSTD_LEVEL_DEFAULT 0
 #define WASMOS_ZSTD_LEVEL_MIN (-131072)
 #define WASMOS_ZSTD_LEVEL_MAX 22
+
+/* The base-2 logarithms of the window sizes a decompressing stream accepts
+ * (wasmos_zstd_set_window_max): 1 KiB to 1 GiB, 128 MiB by default. */
+#define WASMOS_ZSTD_WINDOW_LOG_MIN 10u
+#define WASMOS_ZSTD_WINDOW_LOG_DEFAULT 27u
+#define WASMOS_ZSTD_WINDOW_LOG_MAX 30u
 
 /* What a stream step does with its input (a `mode` argument). */
 #define WASMOS_ZSTD_RUN 0u    /* move what fits; output may stay buffered */
@@ -79,15 +87,17 @@ int32_t wasmos_zstd_decompress(const uint8_t* src, uint32_t len, uint8_t* dst, u
 /* The content size of the first frame at `src` as its header records it,
  * to *out (0 for a skippable frame). WASMOS_ERR_ZSTD_SIZE_UNKNOWN when the
  * header does not record it, _TRUNCATED when `len` ends inside the header,
- * _DATA when the bytes are no frame header. Nothing beyond the header is
- * read or checked. */
+ * _DATA when the bytes are no frame header, _TOO_LARGE when the header asks
+ * for a window larger than zstd decodes at all (2^30 bytes on wasm32,
+ * ZSTD_WINDOWLOG_MAX). Nothing beyond the header is read or checked. */
 int32_t wasmos_zstd_content_size(const uint8_t* src, uint32_t len, uint64_t* out);
 
 /* The length in bytes of the first frame at `src`, header, blocks and
  * checksum included, to *out: where the next frame starts.
  * WASMOS_ERR_ZSTD_TRUNCATED when `len` ends inside the frame, _DATA when the
- * bytes are no frame. The blocks' headers are walked, their contents not
- * decoded. */
+ * bytes are no frame, _TOO_LARGE when its header asks for a window larger
+ * than zstd decodes at all (as wasmos_zstd_content_size). The blocks'
+ * headers are walked, their contents not decoded. */
 int32_t wasmos_zstd_frame_length(const uint8_t* src, uint32_t len, uint32_t* out);
 
 /* ---- streams ----------------------------------------------------------------
@@ -102,6 +112,14 @@ int32_t wasmos_zstd_compress_new(int32_t level, wasmos_zstd_stream_t** out);
 
 /* Makes a decompressing stream. */
 int32_t wasmos_zstd_decompress_new(wasmos_zstd_stream_t** out);
+
+/* Sets the largest window a decompressing stream accepts to 2^window_log
+ * bytes (WASMOS_ZSTD_WINDOW_LOG_MIN..WASMOS_ZSTD_WINDOW_LOG_MAX, default
+ * WASMOS_ZSTD_WINDOW_LOG_DEFAULT); a frame that asks for more is
+ * WASMOS_ERR_ZSTD_TOO_LARGE before the stream allocates for it. A stream
+ * holds up to that much memory for the frame's window. WASMOS_INVAL for a
+ * compressing stream, one that already stepped, or a log out of range. */
+int32_t wasmos_zstd_set_window_max(wasmos_zstd_stream_t* stream, uint32_t window_log);
 
 /* Frees a stream, ended or not; NULL is ignored. */
 void wasmos_zstd_free(wasmos_zstd_stream_t* stream);

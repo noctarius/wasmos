@@ -11,7 +11,8 @@
 //! "wasmos " compressed at level 19 and decompressed (both 0, the length, and 1
 //! when the bytes came back), the CLI frame with its checksum's last byte
 //! flipped (DATA) and without its last byte (TRUNCATED), and CPython's frame
-//! decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29).
+//! decompressed through a stream one byte at a time (WASMOS_ZSTD_END, 29),
+//! its window capped at 1 KiB, which that frame fits.
 const wasmos = @import("wasmos.zig");
 const z = @import("libzstd.zig");
 
@@ -52,6 +53,7 @@ pub fn main() u8 {
 
     var stream: ?*z.Stream = null;
     var step_rc = z.wasmos_zstd_decompress_new(&stream);
+    if (step_rc == 0) step_rc = z.wasmos_zstd_set_window_max(stream.?, z.window_log_min);
     var fed: usize = 0;
     var made: usize = 0;
     var streamed: [64]u8 = @splat(0);

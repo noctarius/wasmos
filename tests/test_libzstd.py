@@ -4,7 +4,7 @@ examples/c/libzstd_probe is a position-independent main module that needs
 libzstd.wlp from /boot/system/lib: frames CPython's compression.zstd and the
 zstd CLI wrote, their content size and length, concatenated and skippable
 frames, round trips at a negative, the default and a strong level, streams
-moved in small steps, the refusal of a truncated, corrupt,
+moved in small steps, a stream's window cap refusing a wider frame, the refusal of a truncated, corrupt,
 dictionary-bound, too-large-window and over-large input and of an invalid
 level, and zstd's own ZSTD_compress / ZSTD_decompress /
 ZSTD_getFrameContentSize, which the library exports unchanged for C code
@@ -55,6 +55,7 @@ CHECKS = [
     "round-strong",
     "stream-compress",
     "stream-decompress",
+    "window-max",
     "truncated",
     "corrupt",
     "dictionary",
@@ -71,7 +72,8 @@ SUMMARY = re.compile(rb"libzstd_probe: (\d+) passed (\d+) failed")
 # and decompressed (0, 0, 448, the same bytes); the CLI frame with a flipped
 # checksum (WASMOS_ERR_ZSTD_DATA, -0x00330001) and without its last byte
 # (WASMOS_ERR_ZSTD_TRUNCATED, -0x00330002); CPython's frame through a stream
-# a byte at a time (WASMOS_ZSTD_END, 29 bytes).
+# capped at a 1 KiB window (wasmos_zstd_set_window_max) a byte at a time
+# (WASMOS_ZSTD_END, 29 bytes).
 LANGUAGE_TAIL = (
     b": size 29 hello 0 29 round 0 0 448 1"
     b" corrupt -3342337 truncated -3342338 stream 1 29"

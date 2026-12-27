@@ -24,6 +24,24 @@
 
 #define DATA_LEN 70000u
 
+/* The allocator libzstd.c is compiled with here (LIBZSTD_MALLOC and
+ * LIBZSTD_FREE, tests/unit/BUILD.py): it records the largest single
+ * allocation since a case reset it. */
+static size_t g_largest_alloc;
+
+void* test_zstd_malloc(size_t size);
+void test_zstd_free(void* ptr);
+
+void* test_zstd_malloc(size_t size) {
+    if (size > g_largest_alloc)
+        g_largest_alloc = size;
+    return malloc(size);
+}
+
+void test_zstd_free(void* ptr) {
+    free(ptr);
+}
+
 /* A text-like buffer: runs and repeats that compress, with bytes of an LCG
  * between them that do not. */
 static uint8_t g_data[DATA_LEN];
@@ -66,6 +84,17 @@ static const uint8_t k_needs_dictionary[] = {
 /* An empty frame whose window descriptor asks for 2^31 bytes (exponent 21),
  * one empty last Raw block. */
 static const uint8_t k_huge_window[] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xa8, 0x01, 0x00, 0x00};
+
+/* 100 bytes of 'a' as one Raw block in a frame whose window descriptor asks
+ * for 2^27 bytes (exponent 17), with no content size: a decoder that buffers
+ * its output allocates the whole window for it. */
+static uint8_t g_wide_window[4u + 2u + 3u + 100u];
+
+static void fill_wide_window(void) {
+    const uint8_t head[] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x88, 0x21, 0x03, 0x00};
+    memcpy(g_wide_window, head, sizeof(head));
+    memset(g_wide_window + sizeof(head), 'a', 100u);
+}
 
 /* Compresses `src` with the one-shot call into a malloc'd buffer of the
  * bound's size; returns it with its length in *len, or NULL. */
@@ -435,7 +464,13 @@ static int test_invalid(void) {
         return __LINE__;
     if (wasmos_zstd_compress(3, buf, 4u, buf, sizeof(buf), NULL) != WASMOS_INVAL)
         return __LINE__;
-    if (wasmos_zstd_compress(3, NULL, 4u, buf, sizeof(buf), &n) != WASMOS_INVAL)
+    n = 7u;
+    if (wasmos_zstd_compress(3, NULL, 4u, buf, sizeof(buf), &n) != WASMOS_INVAL || n != 0u)
+        return __LINE__;
+    n = 7u;
+    if (wasmos_zstd_compress(WASMOS_ZSTD_LEVEL_MAX + 1, buf, 4u, buf, sizeof(buf), &n) !=
+            WASMOS_INVAL ||
+        n != 0u)
         return __LINE__;
     if (wasmos_zstd_compress(3, buf, 4u, NULL, 4u, &n) != WASMOS_INVAL)
         return __LINE__;
@@ -635,6 +670,89 @@ static int test_stream_refusals(void) {
     return 0;
 }
 
+/* One-shot decompression writes straight into `dst`: a frame that asks for
+ * a 2^27-byte window costs no allocation near that size, whether the output
+ * fits or not. A stream holds the frame's window, at most 2^window_log
+ * bytes as wasmos_zstd_set_window_max sets it. */
+static int test_window_memory(void) {
+    fill_wide_window();
+    uint8_t out[128];
+    uint32_t n = 7u;
+    g_largest_alloc = 0u;
+    if (wasmos_zstd_decompress(g_wide_window, sizeof(g_wide_window), out, 64u, &n) !=
+            WASMOS_ERR_ZSTD_NO_SPACE ||
+        n != 0u)
+        return __LINE__;
+    if (g_largest_alloc >= (1u << 20)) {
+        fprintf(stderr, "largest allocation %zu\n", g_largest_alloc);
+        return __LINE__;
+    }
+    g_largest_alloc = 0u;
+    if (wasmos_zstd_decompress(g_wide_window, sizeof(g_wide_window), out, 100u, &n) !=
+            WASMOS_ERR_NONE ||
+        n != 100u || out[0] != 'a' || out[99] != 'a')
+        return __LINE__;
+    if (g_largest_alloc >= (1u << 20)) {
+        fprintf(stderr, "largest allocation %zu\n", g_largest_alloc);
+        return __LINE__;
+    }
+
+    /* A stream limited to 2^20 refuses the frame before allocating for it. */
+    wasmos_zstd_stream_t* s = NULL;
+    uint32_t used = 0u, made = 0u;
+    if (wasmos_zstd_decompress_new(&s) != WASMOS_ERR_NONE)
+        return __LINE__;
+    if (wasmos_zstd_set_window_max(s, 20u) != WASMOS_ERR_NONE)
+        return __LINE__;
+    g_largest_alloc = 0u;
+    if (wasmos_zstd_step(s,
+                         g_wide_window,
+                         sizeof(g_wide_window),
+                         &used,
+                         out,
+                         sizeof(out),
+                         &made,
+                         WASMOS_ZSTD_FINISH) != WASMOS_ERR_ZSTD_TOO_LARGE ||
+        g_largest_alloc >= (1u << 20))
+        return __LINE__;
+    wasmos_zstd_free(s);
+    /* The CLI's frame asks for 2^21: refused at 20, decoded at 21. */
+    for (uint32_t log = 20u; log <= 21u; ++log) {
+        if (wasmos_zstd_decompress_new(&s) != WASMOS_ERR_NONE ||
+            wasmos_zstd_set_window_max(s, log) != WASMOS_ERR_NONE)
+            return __LINE__;
+        int32_t rc = wasmos_zstd_step(s,
+                                      k_ref_streamed,
+                                      sizeof(k_ref_streamed),
+                                      &used,
+                                      out,
+                                      sizeof(out),
+                                      &made,
+                                      WASMOS_ZSTD_FINISH);
+        if (rc != (log == 20u ? WASMOS_ERR_ZSTD_TOO_LARGE : WASMOS_ZSTD_END))
+            return __LINE__;
+        wasmos_zstd_free(s);
+    }
+    /* Refused: a log outside the range, a compressing stream, a stream that
+     * already stepped. */
+    if (wasmos_zstd_decompress_new(&s) != WASMOS_ERR_NONE)
+        return __LINE__;
+    if (wasmos_zstd_set_window_max(s, WASMOS_ZSTD_WINDOW_LOG_MIN - 1u) != WASMOS_INVAL ||
+        wasmos_zstd_set_window_max(s, WASMOS_ZSTD_WINDOW_LOG_MAX + 1u) != WASMOS_INVAL ||
+        wasmos_zstd_set_window_max(NULL, 20u) != WASMOS_INVAL)
+        return __LINE__;
+    if (wasmos_zstd_step(s, k_ref_sized, 4u, &used, out, sizeof(out), &made, WASMOS_ZSTD_RUN) !=
+            WASMOS_ERR_NONE ||
+        wasmos_zstd_set_window_max(s, 20u) != WASMOS_INVAL)
+        return __LINE__;
+    wasmos_zstd_free(s);
+    if (wasmos_zstd_compress_new(3, &s) != WASMOS_ERR_NONE ||
+        wasmos_zstd_set_window_max(s, 20u) != WASMOS_INVAL)
+        return __LINE__;
+    wasmos_zstd_free(s);
+    return 0;
+}
+
 int main(void) {
     fill();
     /* Randomized order: a case that leaks state must not be able to make its
@@ -651,6 +769,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_invalid),
         WASMOS_TEST_CASE(test_streams),
         WASMOS_TEST_CASE(test_stream_refusals),
+        WASMOS_TEST_CASE(test_window_memory),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

@@ -206,6 +206,7 @@
         "test_xfer_borrow.py",
         "test_xfer_map_alias.py",
         "test_xfer_map_churn.py",
+        "test_xfer_window_revoke_reuse.py",
         "test_hostcall_refused.py"
       ]
     },

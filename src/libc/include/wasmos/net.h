@@ -598,9 +598,11 @@ static inline int32_t wasmos_net_packet_open(wasmos_net_tcp_t* s, int32_t stack_
  * whole or not at all. Returns `len` on success; WASMOS_ERR_NET_INVALID for a
  * NULL socket, a `len` below the 14-byte ethernet header, or a frame whose
  * record exceeds the TX ring's capacity and so fits no state of the ring;
- * WASMOS_ERR_NET_NOT_READY for a socket that is not open; or
+ * WASMOS_ERR_NET_NOT_READY for a socket that is not open;
  * WASMOS_ERR_NET_QUEUE_FULL when the ring has no room for the record yet, which
- * is retryable: room returns as net-stack drains the ring. */
+ * is retryable: room returns as net-stack drains the ring; or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT when net-stack's read index is not one the
+ * ring can hold, which no wait repairs. */
 static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* frame, int32_t len) {
     if (s == 0 || len < 14) {
         return WASMOS_ERR_NET_INVALID;
@@ -611,8 +613,13 @@ static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* fr
     if ((uint32_t)len > s->tx.capacity || s->tx.capacity - (uint32_t)len < 4u) {
         return WASMOS_ERR_NET_INVALID;
     }
-    if (wasmos_ringbuf_write_record(&s->tx, frame, (uint32_t)len) < 0) {
+    int32_t wrote = wasmos_ringbuf_write_record(&s->tx, frame, (uint32_t)len);
+    if (wrote == WASMOS_ERR_LIBSYS_RING_FULL) {
         return WASMOS_ERR_NET_QUEUE_FULL;
+    }
+    if (wrote < 0) {
+        /* RING_CORRUPT; RECORD_TOO_LARGE cannot occur past the size check. */
+        return wrote;
     }
     (void)wasmos_ipc_send(s->stack_ep,
                           s->reply_ep,
@@ -628,10 +635,11 @@ static inline int32_t wasmos_net_packet_send(wasmos_net_tcp_t* s, const void* fr
 /* Receive one complete ethernet frame into `buf`. Returns its length;
  * WASMOS_ERR_NET_TIMEOUT if no frame arrives before `rounds` doorbells have
  * been waited on; the code of a wait that failed (wasmos_net__recv_on);
- * WASMOS_ERR_NET_INVALID for a NULL socket or a non-positive `cap`; or
- * WASMOS_ERR_NET_NOT_READY for a socket that is not open. Each frame is
- * delivered whole; a frame larger than `cap` is skipped rather than truncated,
- * so the caller never sees a partial frame. */
+ * WASMOS_ERR_NET_INVALID for a NULL socket or a non-positive `cap`;
+ * WASMOS_ERR_NET_NOT_READY for a socket that is not open; or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT once the RX ring is corrupt, which no wait
+ * repairs. Each frame is delivered whole; a frame larger than `cap` is skipped
+ * rather than truncated, so the caller never sees a partial frame. */
 static inline int32_t wasmos_net_packet_recv(wasmos_net_tcp_t* s, void* buf, int32_t cap,
                                              int32_t rounds) {
     wasmos_ipc_message_t msg;
@@ -648,9 +656,12 @@ static inline int32_t wasmos_net_packet_recv(wasmos_net_tcp_t* s, void* buf, int
         if (got >= 0) {
             return got;
         }
-        if (got == -2) {
+        if (got == WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE) {
             (void)wasmos_ringbuf_skip(&s->rx, len + 4u);
             continue;
+        }
+        if (got == WASMOS_ERR_LIBSYS_RING_CORRUPT) {
+            return got;
         }
         rc = wasmos_net__recv_on(s->reply_ep, &msg);
         if (rc < 0) {
@@ -1134,7 +1145,9 @@ static inline int32_t wasmos_net_tcp_recv(wasmos_net_tcp_t* s, void* buf, int32_
          * returns immediately, so no wakeup is lost. */
         int32_t rc = wasmos_net__recv_on(s->reply_ep, &msg);
         if (rc < 0) {
-            if (!wasmos_ringbuf_is_empty(&s->rx)) {
+            /* Bytes that arrived meanwhile are read; a corrupt ring, which
+             * reads nothing however often it is asked, ends the call. */
+            if (wasmos_ringbuf_avail(&s->rx, 1u) > 0) {
                 continue;
             }
             return (wasmos_ringbuf_flags(&s->rx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) ? 0 : rc;

@@ -49,6 +49,10 @@
  * Regression: #1055 -- the close's wait never rang a doorbell owed, so the
  * close_notify stayed in the ring; and a doorbell refused after a read
  * returned its plaintext was forgotten, so the next read waited forever.
+ * Regression: #1083 -- the TX room was wasmos_ringbuf_free, which reads the
+ * shared write word net-stack can store: a rewound word made room appear, the
+ * session handed out that much ciphertext, the ring write took less, and the
+ * rest was lost from the TLS stream; a corrupt ring read as full forever.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <setjmp.h>
@@ -433,6 +437,53 @@ static int test_d_pump_moves_what_fits(void) {
     return 0;
 }
 
+/* The TX room is the producer's own: net-stack storing the client's shared
+ * write word back to the read index makes no room appear, so the session
+ * hands out only the ciphertext the ring takes, and none is lost. */
+static int test_k_tx_room_is_the_clients_to_measure(void) {
+    open_socket_t o;
+    uint8_t queued[48];
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    memset(queued, 0x17, sizeof(queued));
+    if (wasmos_ringbuf_write(&o.sock.tx, queued, sizeof(queued)) != sizeof(queued)) {
+        return __LINE__;
+    }
+    __atomic_store_n(&o.sock.tx.hdr->write, o.sock.tx.hdr->read, __ATOMIC_RELEASE);
+    g_out_pending = 100;
+    if (setjmp(g_spin) != 0) {
+        return __LINE__;
+    }
+    if (wasmos_tls_net_pump(SESSION, &o.sock) != (int32_t)RING_CAP - 48 ||
+        wasmos_tls_pending(SESSION) != 100 - ((int32_t)RING_CAP - 48)) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A TX ring whose read index net-stack left past the write index fails the
+ * pump with the corrupt code, rather than reading as a full ring that never
+ * drains; the session keeps its ciphertext. */
+static int test_l_a_corrupt_tx_ring_fails_the_pump(void) {
+    open_socket_t o;
+    stubs_reset();
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    __atomic_store_n(&o.sock.tx.hdr->read, RING_CAP + 8u, __ATOMIC_RELEASE);
+    g_out_pending = 100;
+    if (setjmp(g_spin) != 0) {
+        return __LINE__;
+    }
+    if (wasmos_tls_net_pump(SESSION, &o.sock) != WASMOS_ERR_LIBSYS_RING_CORRUPT ||
+        wasmos_tls_pending(SESSION) != 100) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* A write with more ciphertext than the TX ring holds, while the drain that
  * frees the ring is one net-stack started before the ring filled: the
  * client's doorbells start none, so only the wait it armed in the ring gets
@@ -541,6 +592,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_h_the_close_rings_an_owed_doorbell),
         WASMOS_TEST_CASE(test_i_a_tx_only_reset_ends_a_read),
         WASMOS_TEST_CASE(test_j_a_refused_doorbell_after_a_read_is_reported_next),
+        WASMOS_TEST_CASE(test_k_tx_room_is_the_clients_to_measure),
+        WASMOS_TEST_CASE(test_l_a_corrupt_tx_ring_fails_the_pump),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

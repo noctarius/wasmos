@@ -76,10 +76,13 @@ static inline int wasmos_tls_net__reset(const wasmos_net_tcp_t* s) {
  * has room, ringing net-stack's TX doorbell when it wrote any or one is owed.
  * It stops only at a full ring or an empty session, so ciphertext left in the
  * session means a full ring -- and a wait for room armed in it, which
- * net-stack answers with NET_IPC_TX_SPACE_NOTIFY. Returns the count moved, or
- * a negative code: WASMOS_ERR_NET_RESET for a connection net-stack has reset,
- * or the code of a refused doorbell (s->tx_error, this call's or an earlier
- * one's). */
+ * net-stack answers with NET_IPC_TX_SPACE_NOTIFY. The room is this side's own
+ * (wasmos_ringbuf_space: its write position against net-stack's read index,
+ * validated), so the session hands out only what the ring then takes. Returns
+ * the count moved, or a negative code: WASMOS_ERR_NET_RESET for a connection
+ * net-stack has reset, WASMOS_ERR_LIBSYS_RING_CORRUPT for a TX ring whose read
+ * index net-stack left where the ring cannot hold it, or the code of a refused
+ * doorbell (s->tx_error, this call's or an earlier one's). */
 static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
     uint8_t chunk[WASMOS_TLS_NET_CHUNK];
     int32_t moved = 0;
@@ -90,7 +93,11 @@ static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
         return WASMOS_ERR_NET_RESET;
     }
     for (;;) {
-        uint32_t room = wasmos_ringbuf_free(&s->tx);
+        int32_t space = wasmos_ringbuf_space(&s->tx, 1u);
+        if (space < 0) {
+            return space;
+        }
+        uint32_t room = (uint32_t)space;
         if (room == 0u) {
             /* The wait is armed before the free space is read again, so
              * either that read sees the room net-stack frees or net-stack
@@ -113,9 +120,13 @@ static inline int32_t wasmos_tls_net__send(int32_t tls, wasmos_net_tcp_t* s) {
         if (n == 0) {
             break;
         }
-        /* The ring's free space only grows behind its producer, so the drained
-         * bytes fit. */
-        (void)wasmos_ringbuf_write(&s->tx, chunk, (uint32_t)n);
+        /* The room was measured from this side's own write position, and
+         * net-stack's read index only moves forward, so the drained bytes
+         * fit. A shorter write means net-stack moved its read index back:
+         * the ciphertext left out is gone from the stream, which is broken. */
+        if (wasmos_ringbuf_write(&s->tx, chunk, (uint32_t)n) != (uint32_t)n) {
+            return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+        }
         moved += n;
     }
     if (moved > 0 || s->tx_doorbell_owed) {

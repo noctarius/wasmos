@@ -511,8 +511,12 @@ mapping does not. This invariant makes that safe:
 >
 > The **window arena** is the linear memory a placement extended the formal
 > size over (`linmem_window_arena.h`, recorded per process). No `memory.grow`
-> ever returns it, so a window unmapped there leaves a gap only windows use,
-> and a placement takes the lowest free spot in the arena before it extends
+> ever returns it, so a window unmapped there leaves a gap only windows use.
+> A window **revoked** under its holder (a lender's release or unborrow, a
+> lender's exit; [DMA Transfers](12-dma-transfers.md), "CPU windows") leaves
+> no gap: its range stays reserved and reads zeros until the holder unmaps it
+> or exits, so no later window lands where the holder may still look. A
+> placement takes the lowest free spot in the arena before it extends
 > the formal size again. A window remapped as it resizes (a libui surface: the
 > new one is mapped before the old one is unmapped) therefore alternates
 > between two spots instead of climbing the reservation until a map fails

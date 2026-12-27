@@ -112,3 +112,27 @@ int32_t net_socket_close(net_socket_pool_t* pool, uint32_t owner_endpoint, uint3
     __builtin_memset(socket, 0, sizeof(*socket));
     return WASMOS_ERR_NONE;
 }
+
+int32_t net_socket_tx_next_record(net_socket_t* socket, void* buf, uint32_t cap) {
+    if (socket == 0 || buf == 0)
+        return WASMOS_ERR_NET_INVALID;
+    for (;;) {
+        uint32_t len = 0u;
+        int32_t got = wasmos_ringbuf_read_record(&socket->tx_ring, buf, cap, &len);
+        if (got != WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE)
+            return got;
+        /* read_record validated len + 4 against the published span before it
+         * reported the length, so the skip drops exactly this record. */
+        (void)wasmos_ringbuf_skip(&socket->tx_ring, len + 4u);
+        wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
+    }
+}
+
+int32_t net_socket_rx_room(net_socket_t* socket, uint32_t len) {
+    if (socket == 0)
+        return WASMOS_ERR_NET_INVALID;
+    int32_t room = wasmos_ringbuf_space(&socket->rx_ring, 1u);
+    if (room < 0)
+        return room;
+    return (uint32_t)room >= len ? WASMOS_ERR_NONE : WASMOS_ERR_NET_QUEUE_FULL;
+}

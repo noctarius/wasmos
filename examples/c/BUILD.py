@@ -62,6 +62,7 @@ SIMPLE = [
     "xfer_borrow",
     "xfer_map_alias",
     "xfer_map_churn",
+    "xfer_revoke_reuse",
 ]
 
 # The examples the initfs image or the kernel image carries

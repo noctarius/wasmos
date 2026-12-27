@@ -1497,13 +1497,16 @@ static void vt_drain_klog_ring(void) {
         uint32_t len = 0;
         int32_t n =
             wasmos_ringbuf_read_record(&g_klog_ring, record, (uint32_t)sizeof(record), &len);
-        if (n == -2) {
+        if (n == WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE) {
             /* Longer than any record the kernel writes: skip it whole. */
             (void)wasmos_ringbuf_skip(&g_klog_ring, 4u + len);
             consumed++;
             continue;
         }
         if (n <= 0) {
+            /* Empty ends the drain, and so does a corrupt ring, which no
+             * further read repairs; a zero-length record was consumed and is
+             * simply passed over. */
             if (n < 0) {
                 break;
             }

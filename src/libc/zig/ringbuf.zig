@@ -21,9 +21,11 @@ pub fn bytesFor(capacity: u32) u32 {
     return HDR_BYTES + capacity;
 }
 
-/// One party's private handle onto a shared ring region. Room for the C
-/// handle (five pointer-sized words on wasm32), checked against the C side on
-/// first use.
+/// One party's private handle onto a shared ring region, holding that
+/// party's shadow of its own index, so it lives as long as the party uses the
+/// ring and is never copied while in use. Room for the C handle (seven 4-byte
+/// words on wasm32), pinned at build time in ringbuf_shim.c and checked again
+/// on first use.
 pub const Ring = struct {
     storage: [8]u32 align(8) = @splat(0),
     live: bool = false,

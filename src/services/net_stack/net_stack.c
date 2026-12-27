@@ -465,7 +465,6 @@ static void net_stack_udp_recv(void* arg, struct udp_pcb* pcb, struct pbuf* p,
 static void net_stack_drain_packet_tx(net_socket_t* socket) {
     uint8_t frame[NET_STACK_FRAME_BYTES];
     net_interface_slot_t* interface = NULL;
-    uint32_t len;
     int32_t got;
 
     if (socket == NULL || socket->family != NET_SOCKET_AF_PACKET ||
@@ -482,14 +481,10 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
         return;
     }
     for (;;) {
-        got = wasmos_ringbuf_read_record(&socket->tx_ring, frame, sizeof(frame), &len);
-        if (got == -1) {
+        /* Stops at an empty or corrupt ring; drops over-frame records itself. */
+        got = net_socket_tx_next_record(socket, frame, sizeof(frame));
+        if (got < 0) {
             return;
-        }
-        if (got == -2) {
-            (void)wasmos_ringbuf_skip(&socket->tx_ring, len + 4u);
-            wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
-            continue;
         }
         if (got < 14) {
             /* Shorter than an ethernet header: not a frame. */
@@ -502,7 +497,6 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
 
 static void net_stack_drain_udp_tx(net_socket_t* socket) {
     uint8_t datagram[sizeof(net_udp_datagram_record_v1_t) + NET_STACK_UDP_DATAGRAM_BYTES];
-    uint32_t len;
     int32_t got;
     ip_addr_t address;
     if (socket == NULL || socket->type != NET_SOCKET_DGRAM || socket->pcb == NULL ||
@@ -510,16 +504,11 @@ static void net_stack_drain_udp_tx(net_socket_t* socket) {
         return;
     }
     for (;;) {
-        got = wasmos_ringbuf_read_record(&socket->tx_ring, datagram, sizeof(datagram), &len);
-        if (got == -1) {
+        /* Stops at an empty or corrupt ring; drops over-MTU records itself, so
+         * one bad client write cannot wedge the socket's ring forever. */
+        got = net_socket_tx_next_record(socket, datagram, sizeof(datagram));
+        if (got < 0) {
             return;
-        }
-        if (got == -2) {
-            /* Drop an over-MTU record so one bad client write cannot wedge
-             * the socket's ring forever. */
-            (void)wasmos_ringbuf_skip(&socket->tx_ring, len + 4u);
-            wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
-            continue;
         }
         net_udp_datagram_record_v1_t* record = (net_udp_datagram_record_v1_t*)datagram;
         uint32_t payload_bytes;
@@ -663,7 +652,13 @@ static err_t net_stack_tcp_connected(void* arg, struct altcp_pcb* pcb, err_t err
 
 /* Inbound stream bytes (or a FIN when p == NULL). Copy the whole segment into
  * the client RX ring and acknowledge it; if the ring cannot hold it, refuse
- * with ERR_MEM so lwIP retains the data and redelivers (TCP flow control). */
+ * with ERR_MEM so lwIP retains the data and redelivers (TCP flow control).
+ * The room is net_socket_rx_room's, measured from net-stack's own write
+ * position. A ring the client corrupted, or one whose room shrank under the
+ * write (only the client's read index can move it), can never deliver the
+ * segment: the connection is aborted, which reaches the client as a reset
+ * (net_stack_tcp_err), rather than lwIP acknowledging bytes the client never
+ * gets. */
 static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p, err_t err) {
     net_socket_t* socket = (net_socket_t*)arg;
     struct pbuf* q;
@@ -685,12 +680,23 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
         net_stack_notify_rx(socket);
         return ERR_OK;
     }
-    if (wasmos_ringbuf_free(&socket->rx_ring) < p->tot_len) {
+    int32_t room = net_socket_rx_room(socket, p->tot_len);
+    if (room == WASMOS_ERR_NET_QUEUE_FULL) {
         /* Backpressure: keep the data in lwIP and let it retry. */
         return ERR_MEM;
     }
-    for (q = p; q != NULL; q = q->next) {
-        (void)wasmos_ringbuf_write(&socket->rx_ring, q->payload, q->len);
+    uint32_t wrote = 0u;
+    if (room == WASMOS_ERR_NONE) {
+        for (q = p; q != NULL; q = q->next) {
+            wrote += wasmos_ringbuf_write(&socket->rx_ring, q->payload, q->len);
+        }
+    }
+    if (wrote != p->tot_len) {
+        /* lwIP leaves a pbuf answered with ERR_ABRT to the callback, so it is
+         * freed here; the abort runs net_stack_tcp_err. */
+        pbuf_free(p);
+        altcp_abort(pcb);
+        return ERR_ABRT;
     }
     altcp_recved(pcb, p->tot_len);
     pbuf_free(p);

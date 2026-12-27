@@ -711,18 +711,22 @@ extern int32_t wasmos_block_buffer_map(void) WASMOS_WASM_IMPORT("wasmos", "block
  * (zero-copy, same pinned-window baseline as block_buffer_map). Returns the
  * linmem byte offset (>= 0) of the mapping; the buffer's bytes are then directly
  * addressable at that offset for the socket-ring fast path. Idempotent per
- * buffer_id. unmap tears the window down. The window never outlives the
- * caller's ownership: a release, an ownership transfer or the process's exit
- * detaches it first, on every CPU, exactly as unmap does, and the buffer's
- * frames are freed only after that. Negative on failure.
+ * buffer_id while the window is live. unmap tears the window down. The
+ * window never outlives the caller's ownership, and the buffer's frames are
+ * freed only after it is detached on every CPU: the owner's own release
+ * detaches it and frees its range, exactly as unmap does. An ownership
+ * transfer REVOKES it instead: the range stays reserved, backed by zeroed
+ * pages, so no later window is placed where the caller may still look; a
+ * map of the revoked window is refused (NO_ACCESS) until unmap frees it.
+ * The process's exit releases every window. Negative on failure.
  */
 extern int32_t wasmos_xfer_buffer_map(int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_map");
 /* Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from
  * linear memory. On return the window is ordinary linear memory again on every
  * CPU and in every view of it the runtime keeps (the kernel's, the ring-3
  * alias): a write through the old offset never reaches the buffer. The window
- * is backed with zeroed pages. Any
- * phys refcount taken at map time is released. Returns 0, also when nothing was
+ * is backed with zeroed pages, and its range, live or revoked, is free for a
+ * later window. Any phys refcount taken at map time is released. Returns 0, also when nothing was
  * mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
  * context, or when the window could not be fully restored. The teardown then
  * completes anyway and leaves a page it had no frame for unmapped (a guest
@@ -1095,22 +1099,30 @@ extern int32_t wasmos_xfer_buffer_lent_borrow(int32_t buffer_id, int32_t lender_
  * writable window. A
  * guest store into a read-only window traps the guest, and a host call that
  * would write into one (any `out` range overlapping it) is refused with
- * WASMOS_ERR_KERNEL_BAD_POINTER. Idempotent per borrow: a second call with
- * the same access returns the same offset. The window lives as long as the
- * borrow: an unborrow by its lender, the owner's release, the owner's exit
- * and the borrower's exit each detach it, on every CPU, before the frames
- * can be reused; xfer_buffer_unmap_borrow detaches it early. Returns a
- * negative WASMOS_ERR_XFER_BUFFER_* code (INACTIVE_BORROW when the caller
- * does not hold the borrow, INVALID_FLAGS for an empty or unknown `flags`
+ * WASMOS_ERR_KERNEL_BAD_POINTER. Idempotent per borrow while the window is
+ * live: a second call with the same access returns the same offset. The
+ * window's mapping lives as long as the borrow: an unborrow by its lender,
+ * the owner's release and the owner's exit each REVOKE it, on every CPU,
+ * before the frames can be reused. A revoked window is not removed: its
+ * range stays reserved, backed by zeroed pages, so an offset the borrower
+ * kept reads zeros and no later window is placed over it; a map of the
+ * revoked window is refused (INACTIVE_BORROW) until
+ * xfer_buffer_unmap_borrow frees the range, and the borrower's exit
+ * releases it. xfer_buffer_unmap_borrow detaches a live window early.
+ * Returns a negative WASMOS_ERR_XFER_BUFFER_* code (INACTIVE_BORROW when
+ * the caller does not hold the borrow or its window is revoked,
+ * INVALID_FLAGS for an empty or unknown `flags`
  * or a different access than an existing window's, INSUFFICIENT_RIGHTS for
  * access the borrow does not grant, NO_BACKING, CAPACITY_EXCEEDED when no
  * window fits) or a WASMOS_ERR_LINMEM_* code from placing the window.
  */
 extern int32_t wasmos_xfer_buffer_map_borrow(int32_t borrow_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_map_borrow");
 /* BORROWER detaches the window xfer_buffer_map_borrow placed for
- * `borrow_id`, exactly as xfer_buffer_unmap does for an owner's window: on
- * return the range is ordinary linear memory again on every CPU and the
- * borrow is untouched (still usable, and its lender still unborrows it).
+ * `borrow_id`, live or revoked, exactly as xfer_buffer_unmap does for an
+ * owner's window: on return the range is ordinary linear memory again on
+ * every CPU, free for a later window, and the borrow is untouched (still
+ * usable, and its lender still unborrows it). A revoked window's range
+ * stays reserved until this call frees it.
  * Returns 0, also when nothing was mapped or the borrow is already gone,
  * or a negative WASMOS_ERR_XFER_BUFFER_* code (INVALID_CONTEXT, INTERNAL
  * when the window could not be fully restored, as for xfer_buffer_unmap).

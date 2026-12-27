@@ -73,11 +73,16 @@ static kmsg_notify_t g_kmsg_notify;
 static ksync_spinlock_t g_serial_lock = {0};
 static uint8_t g_serial_high_alias_enabled = 0;
 
-/* klog ring: physical base + byte size of the VT-owned SPSC ring.
+/* klog ring: physical base of the VT-owned SPSC ring.
  * phys == 0 means no VT ring is registered yet, so console_ring_publish takes nothing
  * and early boot output is transmitted on COM1. */
 static uint64_t g_klog_ring_phys = 0;
-static uint32_t g_klog_ring_bytes = 0;
+/* The kernel's producer handle onto the registered ring, set by
+ * klog_register_ring and used by every publish, so its private `write` shadow
+ * lives as long as the registration (wasmos/ringbuf.h: a handle is rebuilt only
+ * when the region is (re)mapped). Meaningful while g_klog_ring_phys is non-zero;
+ * written and used only under g_serial_lock. */
+static wasmos_ringbuf_t g_klog_ring;
 /* Doorbell for the ring's consumer.  console_ring_publish runs under g_serial_lock,
  * possibly in interrupt context, so it may not send IPC itself; it only raises
  * g_klog_doorbell_pending, and klog_poll() delivers the notify from the scheduler
@@ -132,12 +137,12 @@ static inline uint64_t* serial_klog_ring_phys_slot(void) {
     return (uint64_t*)(void*)addr;
 }
 
-static inline uint32_t* serial_klog_ring_bytes_slot(void) {
-    uintptr_t addr = (uintptr_t)&g_klog_ring_bytes;
+static inline wasmos_ringbuf_t* serial_klog_ring_slot(void) {
+    uintptr_t addr = (uintptr_t)&g_klog_ring;
     if (g_serial_high_alias_enabled && (uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
         addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
     }
-    return (uint32_t*)(void*)addr;
+    return (wasmos_ringbuf_t*)(void*)addr;
 }
 
 static inline uint32_t* serial_klog_notify_endpoint_slot(void) {
@@ -181,7 +186,7 @@ static inline uint8_t* serial_log_port_slot(void) {
 }
 
 /* The registered klog ring's physical base, 0 when none. Acquire pairs with
- * klog_register_ring's release, so the ring's size, doorbell endpoint and owner
+ * klog_register_ring's release, so the ring's handle, doorbell endpoint and owner
  * read after a non-zero result are the ones registered with it. */
 static inline uint64_t klog_ring_phys(void) {
     return __atomic_load_n(serial_klog_ring_phys_slot(), __ATOMIC_ACQUIRE);
@@ -410,17 +415,12 @@ int serial_register_remote_driver(uint32_t endpoint) {
  * full ring, reordered ahead of what the vt has yet to drain.  Raises the
  * doorbell when anything was published. */
 static uint32_t console_ring_publish(uint32_t slot, const char* s) {
-    uint64_t phys = klog_ring_phys();
-    if (!phys || !s) {
+    if (!klog_ring_phys() || !s) {
         return 0;
     }
-    uint32_t bytes = *serial_klog_ring_bytes_slot();
-    /* The stored base is a raw physical address; reach it through the physmap
-     * so writes land from any CR3. */
-    wasmos_ringbuf_t rb;
-    if (wasmos_ringbuf_attach(&rb, phys_to_virt(phys), bytes) != 0) {
-        return 0;
-    }
+    /* Attached through the physmap (klog_register_ring), so writes land from
+     * any CR3. */
+    wasmos_ringbuf_t* rb = serial_klog_ring_slot();
     uint8_t record[VT_CONSOLE_RECORD_MAX];
     uint32_t published = 0;
     while (s[published]) {
@@ -429,7 +429,7 @@ static uint32_t console_ring_publish(uint32_t slot, const char* s) {
             n++;
         }
         uint32_t record_len = vt_console_record_encode(record, slot, s + published, n);
-        if (wasmos_ringbuf_write_record(&rb, record, record_len) < 0) {
+        if (wasmos_ringbuf_write_record(rb, record, record_len) < 0) {
             break;
         }
         published += n;
@@ -443,26 +443,21 @@ static uint32_t console_ring_publish(uint32_t slot, const char* s) {
     return published;
 }
 
-/* Attach `rb` to the registered console ring. Returns 0, or -1 when none is
+/* The kernel's handle onto the registered console ring, or NULL when none is
  * registered. Caller holds g_serial_lock, and keeps holding it for as long as it
- * reads through `rb`: klog_release_ring clears the registration under that lock
+ * uses the handle: klog_release_ring clears the registration under that lock
  * and the vt's buffer is freed only after, so the lock is what keeps the ring's
- * memory alive between the lookup and the read. */
-static int console_ring_attach_locked(wasmos_ringbuf_t* rb) {
-    uint64_t phys = klog_ring_phys();
-    if (!phys) {
-        return -1;
-    }
-    return wasmos_ringbuf_attach(rb, phys_to_virt(phys), *serial_klog_ring_bytes_slot()) == 0 ? 0
-                                                                                              : -1;
+ * memory alive between the lookup and the access. */
+static wasmos_ringbuf_t* console_ring_locked(void) {
+    return klog_ring_phys() ? serial_klog_ring_slot() : NULL;
 }
 
 int console_ring_drained(void) {
-    wasmos_ringbuf_t rb;
     int drained = 1;
     ksync_spinlock_lock(serial_lock_ptr());
-    if (console_ring_attach_locked(&rb) == 0) {
-        drained = wasmos_ringbuf_is_empty(&rb) ? 1 : 0;
+    wasmos_ringbuf_t* rb = console_ring_locked();
+    if (rb) {
+        drained = wasmos_ringbuf_is_empty(rb) ? 1 : 0;
     }
     ksync_spinlock_unlock(serial_lock_ptr());
     return drained;
@@ -589,14 +584,16 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
     ksync_spinlock_lock(serial_lock_ptr());
     preempt_disable();
     const int replacing = klog_ring_phys() != 0;
-    *serial_klog_ring_bytes_slot() = region_bytes;
+    /* The validated handle becomes the kernel's; `rb` is not used again, so
+     * its shadows have one user. */
+    *serial_klog_ring_slot() = rb;
     *serial_klog_notify_endpoint_slot() = notify_endpoint;
     *serial_klog_ring_owner_slot() = owner_context_id;
     if (!replacing) {
         klog_backlog_start(serial_klog_backlog(), serial_kmsg());
     }
     /* Publish phys last, with release: every reader loads phys first with
-     * acquire (klog_ring_phys), so a non-zero phys implies the bytes, doorbell
+     * acquire (klog_ring_phys), so a non-zero phys implies the handle, doorbell
      * endpoint and owner stored above are visible on any CPU. */
     __atomic_store_n(serial_klog_ring_phys_slot(), base, __ATOMIC_RELEASE);
     if (replacing) {
@@ -687,7 +684,7 @@ static void serial_transmit(char c) {
 /* --- Kernel log into the vt's console ring (klog_backlog.h) ----------------- */
 
 typedef struct {
-    wasmos_ringbuf_t rb;
+    wasmos_ringbuf_t* rb;
     uint32_t published;
 } klog_publish_ctx_t;
 
@@ -696,7 +693,7 @@ static int klog_publish_to_ring(void* user, const char* text, uint32_t len) {
     klog_publish_ctx_t* ctx = (klog_publish_ctx_t*)user;
     uint8_t record[VT_CONSOLE_RECORD_MAX];
     uint32_t record_len = vt_console_record_encode(record, VT_CONSOLE_SLOT_KLOG, text, len);
-    if (wasmos_ringbuf_write_record(&ctx->rb, record, record_len) < 0) {
+    if (wasmos_ringbuf_write_record(ctx->rb, record, record_len) < 0) {
         return -1;
     }
     ctx->published++;
@@ -722,7 +719,8 @@ static int klog_publish_to_com1(void* user, const char* text, uint32_t len) {
  * never reaches COM1 around the vt that owns it. Caller holds g_serial_lock. */
 static void klog_backlog_pump_locked(void) {
     klog_publish_ctx_t ctx;
-    if (console_ring_attach_locked(&ctx.rb) != 0) {
+    ctx.rb = console_ring_locked();
+    if (!ctx.rb) {
         return;
     }
     ctx.published = 0;
@@ -871,15 +869,21 @@ void console_write_tty(uint32_t tty, const char* s) {
 }
 
 /* Free bytes in the registered console ring, or 0 when none is registered.
- * Takes g_serial_lock (console_ring_attach_locked); called under the
- * console-space event's lock, so the order is that event's lock, then the
- * serial lock, and nothing holding the serial lock takes the event's. */
+ * The room is the kernel's own write position against the vt's read index,
+ * validated (wasmos_ringbuf_space): the shared write word, which the vt can
+ * store, plays no part, so a vt cannot make room appear that the publish then
+ * finds missing and turn the wait into a spin. A corrupt ring has no room: its
+ * writers wait for it as for a stuck vt. Takes g_serial_lock
+ * (console_ring_locked); called under the console-space event's lock, so the
+ * order is that event's lock, then the serial lock, and nothing holding the
+ * serial lock takes the event's. */
 static uint32_t console_ring_free_bytes(void) {
-    wasmos_ringbuf_t rb;
     uint32_t free_bytes = 0;
     ksync_spinlock_lock(serial_lock_ptr());
-    if (console_ring_attach_locked(&rb) == 0) {
-        free_bytes = wasmos_ringbuf_free(&rb);
+    wasmos_ringbuf_t* rb = console_ring_locked();
+    if (rb) {
+        int32_t space = wasmos_ringbuf_space(rb, 1u);
+        free_bytes = space > 0 ? (uint32_t)space : 0u;
     }
     ksync_spinlock_unlock(serial_lock_ptr());
     return free_bytes;

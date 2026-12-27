@@ -20,6 +20,9 @@
  * Regression: #1050 -- wasmos_net_tcp_send yielded while the TX ring was full:
  * forever once net-stack had reset the connection, and as a busy-wait while
  * the ring drained.
+ * Regression: #1083 -- wasmos_net_packet_send answered every refused record
+ * with the retryable WASMOS_ERR_NET_QUEUE_FULL, a TX ring whose peer index is
+ * corrupt included, which no amount of waiting repairs.
  *
  * Each case returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
 #include <setjmp.h>
@@ -315,6 +318,28 @@ static int test_packet_send_names_each_failure(void) {
     return 0;
 }
 
+/* A TX ring whose read index net-stack left past the write index holds no
+ * state room can come back to: the send names the corrupt ring rather than the
+ * retryable QUEUE_FULL, and queues nothing. */
+static int test_packet_send_names_a_corrupt_ring(void) {
+    open_socket_t o;
+    uint8_t frame[20];
+    stubs_reset();
+    memset(frame, 0xA5, sizeof(frame));
+    if (open_socket_init(&o) != 0) {
+        return __LINE__;
+    }
+    o.sock.tx.hdr->read = o.sock.tx.hdr->write + RING_CAP + 8u;
+    if (wasmos_net_packet_send(&o.sock, frame, (int32_t)sizeof(frame)) !=
+        WASMOS_ERR_LIBSYS_RING_CORRUPT) {
+        return __LINE__;
+    }
+    if (o.sock.tx.hdr->write != 0u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 static int test_if_hwaddr_names_each_failure(void) {
     uint8_t mac[6] = {0};
     stubs_reset();
@@ -587,6 +612,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_tcp_send_waits_for_room),
         WASMOS_TEST_CASE(test_packet_recv_names_each_failure),
         WASMOS_TEST_CASE(test_packet_send_names_each_failure),
+        WASMOS_TEST_CASE(test_packet_send_names_a_corrupt_ring),
         WASMOS_TEST_CASE(test_if_hwaddr_names_each_failure),
         WASMOS_TEST_CASE(test_resolve_names_each_failure),
         WASMOS_TEST_CASE(test_blocking_opens_name_their_setup_failure),

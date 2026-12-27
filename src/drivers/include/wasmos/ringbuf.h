@@ -34,17 +34,49 @@
  * _read_record; a record is written all-or-nothing so a visible length prefix
  * always has its full payload behind it.
  *
- * Mutual distrust note: this core trusts the two indices to be consistent with
- * each other (a compromised peer can corrupt its own side of a shared ring).
- * All copies are bounded by the live free/used span computed from the indices,
- * so a bad index can only cause short/empty transfers within the region, never
- * an out-of-region access. Callers that share a ring with an untrusted peer
- * must still treat received bytes as untrusted input.
+ * Mutual distrust: the peer can write every byte of the region, its own index,
+ * our index and the header included. The core therefore guarantees, against
+ * any peer:
+ *   - Shadow indices. Each handle keeps a private copy of the index its party
+ *     owns (`my_read` for the consumer, `my_write` for the producer), loaded
+ *     once at init/attach and never read back from shared memory; the shared
+ *     word is only ever stored, to publish the shadow. A peer that rewinds our
+ *     index therefore cannot make us replay records or overwrite unread bytes.
+ *   - Validated peer indices. Each call loads the peer's index once and checks
+ *     the span it implies against the capacity cached at attach (never
+ *     re-read): consumer `0 <= peer_write - my_read <= capacity`, producer
+ *     `0 <= my_write - peer_read <= capacity`. A span outside that range --
+ *     including a peer index moved backwards past ours -- is corruption, never
+ *     an empty or a full ring.
+ *   - Clamped spans. No copy ever exceeds the validated span, so no call
+ *     touches a byte outside data[0, capacity), whatever the indices hold. A
+ *     corrupt span moves no bytes: the byte-stream calls return 0, the
+ *     occupancy queries clamp to the capacity, and wasmos_ringbuf_avail /
+ *     _space report it as WASMOS_ERR_LIBSYS_RING_CORRUPT.
+ *   - Distinct record results. wasmos_ringbuf_read_record returns the record's
+ *     length (0 is a real zero-length record), or WASMOS_ERR_LIBSYS_RING_EMPTY,
+ *     WASMOS_ERR_LIBSYS_RING_CORRUPT or WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE,
+ *     so a consumer tells an idle peer from a broken one.
+ *   - Copy out, then check. A record's length prefix is copied into private
+ *     memory once and validated there; no field is fetched from shared memory
+ *     twice.
+ * Received bytes remain untrusted input: the core guarantees where they come
+ * from, not what they say.
+ *
+ * Index primitives: wasmos_ringbuf_avail / _space (validated, in whole units
+ * of the caller's item size), _produce / _consume (advance a shadow without
+ * publishing), _publish / _publish_read (one release store of a shadow), and
+ * _write_record_deferred (a record stored without publishing). They let a
+ * slot-indexed ring and batched submission reuse this validation instead of
+ * repeating the index arithmetic (docs/architecture/33-completion-ports.md).
  *
  * Header-only (static inline), matching the rest of libsys. Depends only on
- * <stdint.h> and clang/gcc atomic + memcpy builtins. */
+ * <stdint.h>, the generated packed error codes (abi/errors.yaml, libsys
+ * domain) and clang/gcc atomic + memcpy builtins. */
 
 #include <stdint.h>
+
+#include "../../../../abi/generated/c/wasmos_status.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,13 +123,26 @@ typedef struct __attribute__((packed, aligned(64))) wasmos_ringbuf_hdr {
 _Static_assert(sizeof(wasmos_ringbuf_hdr_t) == WASMOS_RINGBUF_HDR_BYTES,
                "wasmos_ringbuf_hdr_t must be exactly 64 bytes");
 
+/* The largest data capacity a ring may have. Spans are reported as int32_t
+ * (wasmos_ringbuf_avail / _space, read_record lengths), so every count must fit
+ * one; 1 GiB is far beyond any transfer buffer a ring lives in. */
+#define WASMOS_RINGBUF_MAX_CAPACITY (1u << 30)
+
 /* Live handle onto a region. Pointers reference into the caller's mapping; the
- * handle itself is private per party (not shared) and is rebuilt with attach()
- * whenever the region is (re)mapped. */
+ * handle itself is private per party (not shared), lives as long as the party
+ * uses the ring, and is rebuilt with attach() whenever the region is
+ * (re)mapped. A copy of a handle is a second, independent set of shadows:
+ * after a copy, use only one of the two.
+ *
+ * `my_read` is the consumer's shadow of `read`, `my_write` the producer's of
+ * `write`; each party uses only its own. Both are loaded from the header at
+ * init/attach -- the one time a party reads its own index from shared memory. */
 typedef struct {
     wasmos_ringbuf_hdr_t* hdr;  /* region base */
     uint8_t* data;              /* region base + hdr_bytes */
-    uint32_t capacity;          /* cached hdr->capacity (power of two) */
+    uint32_t capacity;          /* cached hdr->capacity (power of two), never re-read */
+    uint32_t my_read;           /* consumer: next byte to read */
+    uint32_t my_write;          /* producer: next byte to write */
     void (*notify)(void* user); /* doorbell (backend-supplied), may be NULL */
     void* notify_user;
 } wasmos_ringbuf_t;
@@ -123,16 +168,18 @@ static inline uint32_t wasmos_ringbuf_bytes_for(uint32_t capacity) {
 /* Initialize a fresh ring in [base, base+region_bytes): write the header, zero
  * the indices, and build the handle. Call this once, on the party that creates
  * the region (typically the producer/owner) before the peer attaches. capacity
- * must be a power of two and must fit: region_bytes >= hdr + capacity. Returns
- * 0 on success, -1 on bad parameters. */
+ * must be a power of two no larger than WASMOS_RINGBUF_MAX_CAPACITY and must
+ * fit: region_bytes >= hdr + capacity. Returns 0 on success, or
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL handle or base, a capacity that is not
+ * such a power of two, or a region too small. */
 static inline int32_t wasmos_ringbuf_init(wasmos_ringbuf_t* rb, void* base, uint32_t region_bytes,
                                           uint32_t capacity) {
     if (rb == 0 || base == 0)
-        return -1;
-    if (!wasmos_ringbuf_is_pow2(capacity))
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    if (!wasmos_ringbuf_is_pow2(capacity) || capacity > WASMOS_RINGBUF_MAX_CAPACITY)
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     if (region_bytes < wasmos_ringbuf_bytes_for(capacity))
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
 
     wasmos_ringbuf_hdr_t* hdr = (wasmos_ringbuf_hdr_t*)base;
     hdr->capacity = capacity;
@@ -150,6 +197,8 @@ static inline int32_t wasmos_ringbuf_init(wasmos_ringbuf_t* rb, void* base, uint
     rb->hdr = hdr;
     rb->data = (uint8_t*)base + WASMOS_RINGBUF_HDR_BYTES;
     rb->capacity = capacity;
+    rb->my_read = 0u;
+    rb->my_write = 0u;
     rb->notify = 0;
     rb->notify_user = 0;
     return 0;
@@ -157,29 +206,34 @@ static inline int32_t wasmos_ringbuf_init(wasmos_ringbuf_t* rb, void* base, uint
 
 /* Build a handle onto an already-initialized ring (the peer's view, or a
  * re-map after the region moved in the local address space). Validates the
- * header (magic/version/hdr_bytes and a power-of-two capacity that fits) but
- * does NOT touch the indices. Returns 0 on success, -1 if the header is not a
- * valid ring or does not fit region_bytes. */
+ * header (magic/version/hdr_bytes and a power-of-two capacity no larger than
+ * WASMOS_RINGBUF_MAX_CAPACITY that fits) and loads both shadows from the
+ * header's indices without validating them: a pair that is already corrupt is
+ * reported by the first call that uses it. Writes no shared state. Returns 0
+ * on success, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL handle or base, a header
+ * that is not a valid ring, or one that does not fit region_bytes. */
 static inline int32_t wasmos_ringbuf_attach(wasmos_ringbuf_t* rb, void* base,
                                             uint32_t region_bytes) {
     if (rb == 0 || base == 0)
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     wasmos_ringbuf_hdr_t* hdr = (wasmos_ringbuf_hdr_t*)base;
     if (__atomic_load_n(&hdr->magic, __ATOMIC_ACQUIRE) != WASMOS_RINGBUF_MAGIC)
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     if (hdr->version != (uint16_t)WASMOS_RINGBUF_VERSION)
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     if (hdr->hdr_bytes != (uint16_t)WASMOS_RINGBUF_HDR_BYTES)
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     uint32_t capacity = hdr->capacity;
-    if (!wasmos_ringbuf_is_pow2(capacity))
-        return -1;
+    if (!wasmos_ringbuf_is_pow2(capacity) || capacity > WASMOS_RINGBUF_MAX_CAPACITY)
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     if (region_bytes < wasmos_ringbuf_bytes_for(capacity))
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
 
     rb->hdr = hdr;
     rb->data = (uint8_t*)base + WASMOS_RINGBUF_HDR_BYTES;
     rb->capacity = capacity;
+    rb->my_read = __atomic_load_n(&hdr->read, __ATOMIC_ACQUIRE);
+    rb->my_write = __atomic_load_n(&hdr->write, __ATOMIC_ACQUIRE);
     rb->notify = 0;
     rb->notify_user = 0;
     return 0;
@@ -199,22 +253,64 @@ static inline void wasmos_ringbuf_set_notify(wasmos_ringbuf_t* rb, void (*notify
     rb->notify_user = user;
 }
 
+/* --- validated spans (internal) ---
+ *
+ * Not part of the API (the `__` marks them private). Each loads the PEER's
+ * index once, with acquire, and measures it against the caller's own shadow
+ * and the cached capacity. A span over the capacity -- a peer index more than
+ * a capacity ahead, or one moved backwards past the shadow, which unsigned
+ * subtraction turns into a huge span -- is corruption: they return 0 and leave
+ * *out untouched. Otherwise they return 1 with the span in *out, which is
+ * then <= capacity, the bound every copy below relies on. */
+
+/* CONSUMER: bytes the producer published past my_read. */
+static inline int32_t wasmos_ringbuf__readable(const wasmos_ringbuf_t* rb, uint32_t* out) {
+    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_ACQUIRE);
+    uint32_t n = w - rb->my_read;
+    if (n > rb->capacity)
+        return 0;
+    *out = n;
+    return 1;
+}
+
+/* PRODUCER: bytes of room before my_write would overrun `peer_read`, a value
+ * of the consumer's `read` the caller loaded once. */
+static inline int32_t wasmos_ringbuf__room(const wasmos_ringbuf_t* rb, uint32_t peer_read,
+                                           uint32_t* out) {
+    uint32_t used = rb->my_write - peer_read;
+    if (used > rb->capacity)
+        return 0;
+    *out = rb->capacity - used;
+    return 1;
+}
+
+/* PRODUCER: wasmos_ringbuf__room against an acquire load of `read`, which
+ * orders the consumer's copies out before this producer's stores over them. */
+static inline int32_t wasmos_ringbuf__writable(const wasmos_ringbuf_t* rb, uint32_t* out) {
+    return wasmos_ringbuf__room(rb, __atomic_load_n(&rb->hdr->read, __ATOMIC_ACQUIRE), out);
+}
+
 /* --- occupancy queries (safe from either side) ---
  *
- * All four acquire-load BOTH indices, so either party may call any of them. What
+ * All four acquire-load BOTH shared indices, so either party may call any of
+ * them; they read no shadow, so they describe what has been published. What
  * they cannot give is a stable answer: the peer owns one of the two indices and
  * may advance it at any moment. The result is therefore a bound, not a fact, and
  * only in the direction each party controls -- a producer's view of `free` can
- * only grow behind its back, a consumer's view of `used` likewise. Code that
- * needs an exact count must take it from the return value of the write/read that
- * actually moved the data, never from these. */
+ * only grow behind its back, a consumer's view of `used` likewise. A span over
+ * the capacity is clamped to it, so a corrupt ring looks full and never yields
+ * a count larger than the ring; wasmos_ringbuf_avail / _space tell corruption
+ * apart. Code that needs an exact count must take it from the return value of
+ * the write/read that actually moved the data, never from these. */
 
-/* Bytes currently queued (written but not yet consumed). Acquire-loads both
- * indices so it is correct whether the caller is producer or consumer. */
+/* Bytes currently queued (published but not yet consumed), at most the
+ * capacity. Acquire-loads both indices so it is correct whether the caller is
+ * producer or consumer. */
 static inline uint32_t wasmos_ringbuf_used(const wasmos_ringbuf_t* rb) {
     uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_ACQUIRE);
     uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_ACQUIRE);
-    return w - r; /* unsigned wrap is intentional and correct */
+    uint32_t used = w - r; /* unsigned wrap is intentional and correct */
+    return used > rb->capacity ? rb->capacity : used;
 }
 
 static inline uint32_t wasmos_ringbuf_free(const wasmos_ringbuf_t* rb) {
@@ -227,6 +323,81 @@ static inline int32_t wasmos_ringbuf_is_empty(const wasmos_ringbuf_t* rb) {
 
 static inline int32_t wasmos_ringbuf_is_full(const wasmos_ringbuf_t* rb) {
     return wasmos_ringbuf_used(rb) == rb->capacity;
+}
+
+/* --- index primitives ---
+ *
+ * The building blocks of a ring whose items are not byte-stream copies: a
+ * slot-indexed ring (indices count fixed-size slots and `capacity` is the slot
+ * count) and batched submission, which stores several records and publishes
+ * them with one release store (docs/architecture/33-completion-ports.md). The
+ * caller owns the item layout; these own every index check. `unit` is the
+ * item size in index steps: 1 for a slot-indexed ring, the item's bytes for
+ * fixed-size items in a byte ring. A unit of 0 is WASMOS_ERR_LIBSYS_BAD_ARGS. */
+
+/* CONSUMER: whole units published past my_read, or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT. */
+static inline int32_t wasmos_ringbuf_avail(const wasmos_ringbuf_t* rb, uint32_t unit) {
+    uint32_t n = 0u;
+    if (unit == 0u)
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    if (!wasmos_ringbuf__readable(rb, &n))
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+    return (int32_t)(n / unit);
+}
+
+/* PRODUCER: whole units of room past my_write, or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT. */
+static inline int32_t wasmos_ringbuf_space(const wasmos_ringbuf_t* rb, uint32_t unit) {
+    uint32_t n = 0u;
+    if (unit == 0u)
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    if (!wasmos_ringbuf__writable(rb, &n))
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+    return (int32_t)(n / unit);
+}
+
+/* PRODUCER: advance my_write by `n` index steps after the caller has written
+ * the items behind it, without publishing; the peer sees nothing until
+ * wasmos_ringbuf_publish. Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS when `n`
+ * exceeds the room (re-checked here), with nothing advanced; or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT. */
+static inline int32_t wasmos_ringbuf_produce(wasmos_ringbuf_t* rb, uint32_t n) {
+    uint32_t room = 0u;
+    if (!wasmos_ringbuf__writable(rb, &room))
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+    if (n > room)
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    rb->my_write += n;
+    return 0;
+}
+
+/* PRODUCER: publish my_write with one release store, so every item produced
+ * before it is visible to a consumer that acquire-loads `write`. */
+static inline void wasmos_ringbuf_publish(wasmos_ringbuf_t* rb) {
+    __atomic_store_n(&rb->hdr->write, rb->my_write, __ATOMIC_RELEASE);
+}
+
+/* CONSUMER: advance my_read by `n` index steps after the caller has copied
+ * the items out, without publishing; the producer may not reuse their space
+ * until wasmos_ringbuf_publish_read. Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS when
+ * `n` exceeds what is published (re-checked here), with nothing advanced; or
+ * WASMOS_ERR_LIBSYS_RING_CORRUPT. */
+static inline int32_t wasmos_ringbuf_consume(wasmos_ringbuf_t* rb, uint32_t n) {
+    uint32_t avail = 0u;
+    if (!wasmos_ringbuf__readable(rb, &avail))
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+    if (n > avail)
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    rb->my_read += n;
+    return 0;
+}
+
+/* CONSUMER: publish my_read with one release store, after the copies out of
+ * every consumed item, so the producer never overwrites a byte still being
+ * read. */
+static inline void wasmos_ringbuf_publish_read(wasmos_ringbuf_t* rb) {
+    __atomic_store_n(&rb->hdr->read, rb->my_read, __ATOMIC_RELEASE);
 }
 
 /* --- flags ---
@@ -245,7 +416,11 @@ static inline uint32_t wasmos_ringbuf_flags(const wasmos_ringbuf_t* rb) {
 
 /* Both sides may raise flags at once; the atomic OR keeps either's bits. A
  * guest built with atomics compiles it to i32.atomic.rmw.or
- * (docs/architecture/06-memory-management.md, "WASM Atomics"). */
+ * (docs/architecture/06-memory-management.md, "WASM Atomics"), so a WASM
+ * party may raise flags as well as a native one. Completion channels do not
+ * use `flags`: their close and failure travel in-band, as records that carry
+ * a token and an order a flag bit cannot
+ * (docs/architecture/33-completion-ports.md). */
 static inline void wasmos_ringbuf_set_flags(wasmos_ringbuf_t* rb, uint32_t mask) {
     __atomic_or_fetch(&rb->hdr->flags, mask, __ATOMIC_RELEASE);
 }
@@ -279,13 +454,16 @@ static inline void wasmos_ringbuf_set_flags(wasmos_ringbuf_t* rb, uint32_t mask)
  * space; more than 0 means space was freed meanwhile -- write it, and arm
  * again if the ring fills. The wait stays armed either way, so a producer
  * woken must re-read the ring rather than assume room. Arming twice before an
- * answer is one wait. */
+ * answer is one wait. A corrupt `read` reads as no room: the producer waits,
+ * and a consumer that corrupted the ring costs only its own data. */
 static inline uint32_t wasmos_ringbuf_arm_space(wasmos_ringbuf_t* rb) {
+    uint32_t room = 0u;
     uint32_t wanted = __atomic_load_n(&rb->hdr->space_wanted, __ATOMIC_RELAXED) + 1u;
     __atomic_store_n(&rb->hdr->space_wanted, wanted, __ATOMIC_SEQ_CST);
     uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_SEQ_CST);
-    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_RELAXED); /* sole writer */
-    return rb->capacity - (w - r);
+    if (!wasmos_ringbuf__room(rb, r, &room))
+        return 0u;
+    return room;
 }
 
 /* CONSUMER, after advancing `read`: 1 when the producer armed a wait for room
@@ -305,11 +483,12 @@ static inline int32_t wasmos_ringbuf_space_waiter(wasmos_ringbuf_t* rb) {
  *
  * Not part of the API (the `__` marks them private). Each splits one logical
  * copy of `n` bytes at the capacity boundary into at most two memcpys. `n` must
- * already have been clamped to the live free/used span by the caller: these do
- * no bounds checking of their own beyond the wrap split, so an `n` larger than
- * the capacity would overwrite the ring's own data. Neither touches an index or
- * issues a barrier -- the caller owns the acquire-load-before / release-store-
- * after discipline that makes the copy visible in the right order. */
+ * already be bounded by a validated span (wasmos_ringbuf__readable /
+ * __writable), which is at most the capacity: these do no bounds checking of
+ * their own beyond the wrap split, and an `n` larger than the capacity would
+ * run past the data region. Neither touches an index or issues a barrier --
+ * the caller owns the acquire-load-before / release-store-after discipline
+ * that makes the copy visible in the right order. */
 
 static inline void wasmos_ringbuf__store(wasmos_ringbuf_t* rb, uint32_t wpos, const uint8_t* src,
                                          uint32_t n) {
@@ -338,32 +517,39 @@ static inline void wasmos_ringbuf__load(const wasmos_ringbuf_t* rb, uint32_t rpo
 /* --- producer: byte stream --- */
 
 /* Write up to `len` bytes; copies min(len, free) and returns that count (a
- * short write means the ring was near full — that IS the flow control). Does
- * not ring the doorbell; use wasmos_ringbuf_write_signal for that. */
+ * short write means the ring was near full — that IS the flow control). A
+ * corrupt `read` moves nothing and returns 0 (wasmos_ringbuf_space tells it
+ * from a full ring). Does not ring the doorbell; use wasmos_ringbuf_write_signal
+ * for that. */
 static inline uint32_t wasmos_ringbuf_write(wasmos_ringbuf_t* rb, const void* src, uint32_t len) {
-    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_RELAXED); /* sole writer */
-    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_ACQUIRE);
-    uint32_t freeb = rb->capacity - (w - r);
+    uint32_t freeb = 0u;
+    if (!wasmos_ringbuf__writable(rb, &freeb))
+        return 0u;
     uint32_t n = (len < freeb) ? len : freeb;
     if (n != 0u) {
-        wasmos_ringbuf__store(rb, w, (const uint8_t*)src, n);
-        __atomic_store_n(&rb->hdr->write, w + n, __ATOMIC_RELEASE);
+        wasmos_ringbuf__store(rb, rb->my_write, (const uint8_t*)src, n);
+        rb->my_write += n;
+        wasmos_ringbuf_publish(rb);
     }
     return n;
 }
 
-/* --- consumer: byte stream --- */
+/* --- consumer: byte stream ---
+ *
+ * Each returns the count it moved: 0 when the ring is empty, and 0 when the
+ * producer's `write` is corrupt (wasmos_ringbuf_avail tells the two apart). */
 
 /* Copy up to `len` bytes out and advance the read index; returns the count
- * copied (0 when empty). */
+ * copied. */
 static inline uint32_t wasmos_ringbuf_read(wasmos_ringbuf_t* rb, void* dst, uint32_t len) {
-    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_RELAXED); /* sole reader */
-    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_ACQUIRE);
-    uint32_t used = w - r;
+    uint32_t used = 0u;
+    if (!wasmos_ringbuf__readable(rb, &used))
+        return 0u;
     uint32_t n = (len < used) ? len : used;
     if (n != 0u) {
-        wasmos_ringbuf__load(rb, r, (uint8_t*)dst, n);
-        __atomic_store_n(&rb->hdr->read, r + n, __ATOMIC_RELEASE);
+        wasmos_ringbuf__load(rb, rb->my_read, (uint8_t*)dst, n);
+        rb->my_read += n;
+        wasmos_ringbuf_publish_read(rb);
     }
     return n;
 }
@@ -371,60 +557,77 @@ static inline uint32_t wasmos_ringbuf_read(wasmos_ringbuf_t* rb, void* dst, uint
 /* Copy up to `len` bytes out WITHOUT advancing the read index; returns the
  * count copied. Useful to inspect a length prefix before committing. */
 static inline uint32_t wasmos_ringbuf_peek(const wasmos_ringbuf_t* rb, void* dst, uint32_t len) {
-    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_RELAXED);
-    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_ACQUIRE);
-    uint32_t used = w - r;
+    uint32_t used = 0u;
+    if (!wasmos_ringbuf__readable(rb, &used))
+        return 0u;
     uint32_t n = (len < used) ? len : used;
     if (n != 0u)
-        wasmos_ringbuf__load(rb, r, (uint8_t*)dst, n);
+        wasmos_ringbuf__load(rb, rb->my_read, (uint8_t*)dst, n);
     return n;
 }
 
 /* Discard up to `len` bytes from the front; returns the count skipped. */
 static inline uint32_t wasmos_ringbuf_skip(wasmos_ringbuf_t* rb, uint32_t len) {
-    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_RELAXED);
-    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_ACQUIRE);
-    uint32_t used = w - r;
+    uint32_t used = 0u;
+    if (!wasmos_ringbuf__readable(rb, &used))
+        return 0u;
     uint32_t n = (len < used) ? len : used;
-    if (n != 0u)
-        __atomic_store_n(&rb->hdr->read, r + n, __ATOMIC_RELEASE);
+    if (n != 0u) {
+        rb->my_read += n;
+        wasmos_ringbuf_publish_read(rb);
+    }
     return n;
 }
 
 /* --- datagram framing (length-prefixed records) --- */
 
-/* Write one record: a 4-byte little-endian length prefix followed by the
- * payload, published all-or-nothing (the write index only advances once the
- * whole record is in the ring, so a consumer that sees the prefix always has
- * the full payload behind it). Returns `len` on success, or -1 if the record
- * (4 + len bytes) does not currently fit — the caller retries or drops. A
- * record larger than the ring capacity can never fit and always returns -1. */
-static inline int32_t wasmos_ringbuf_write_record(wasmos_ringbuf_t* rb, const void* src,
-                                                  uint32_t len) {
+/* Store one record -- a 4-byte little-endian length prefix followed by the
+ * payload -- and advance my_write past it WITHOUT publishing: the consumer
+ * sees it, whole, at the next wasmos_ringbuf_publish (or the next write that
+ * publishes). Records stored this way are published together by one release
+ * store. Returns `len`; WASMOS_ERR_LIBSYS_RING_FULL when the record (4 + len
+ * bytes) does not fit the room left now, which returns as the consumer drains;
+ * WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE when it exceeds the capacity and can
+ * never fit; or WASMOS_ERR_LIBSYS_RING_CORRUPT. Nothing is stored on failure. */
+static inline int32_t wasmos_ringbuf_write_record_deferred(wasmos_ringbuf_t* rb, const void* src,
+                                                           uint32_t len) {
     uint32_t need = len + 4u;
-    if (need < len)
-        return -1; /* length overflow */
-    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_RELAXED);
-    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_ACQUIRE);
-    uint32_t freeb = rb->capacity - (w - r);
+    uint32_t freeb = 0u;
+    if (need < len || need > rb->capacity)
+        return WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE;
+    if (!wasmos_ringbuf__writable(rb, &freeb))
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
     if (need > freeb)
-        return -1;
+        return WASMOS_ERR_LIBSYS_RING_FULL;
 
     uint8_t hdr[4];
     hdr[0] = (uint8_t)(len & 0xFFu);
     hdr[1] = (uint8_t)((len >> 8) & 0xFFu);
     hdr[2] = (uint8_t)((len >> 16) & 0xFFu);
     hdr[3] = (uint8_t)((len >> 24) & 0xFFu);
-    wasmos_ringbuf__store(rb, w, hdr, 4u);
+    wasmos_ringbuf__store(rb, rb->my_write, hdr, 4u);
     if (len != 0u)
-        wasmos_ringbuf__store(rb, w + 4u, (const uint8_t*)src, len);
-    __atomic_store_n(&rb->hdr->write, w + need, __ATOMIC_RELEASE);
+        wasmos_ringbuf__store(rb, rb->my_write + 4u, (const uint8_t*)src, len);
+    rb->my_write += need;
     return (int32_t)len;
+}
+
+/* Write one record and publish it: wasmos_ringbuf_write_record_deferred, then
+ * one release store of `write`, so a consumer that sees the prefix always has
+ * the full payload behind it. Returns as _deferred does; on failure nothing is
+ * published (records stored earlier with _deferred stay unpublished). */
+static inline int32_t wasmos_ringbuf_write_record(wasmos_ringbuf_t* rb, const void* src,
+                                                  uint32_t len) {
+    int32_t rc = wasmos_ringbuf_write_record_deferred(rb, src, len);
+    if (rc >= 0)
+        wasmos_ringbuf_publish(rb);
+    return rc;
 }
 
 /* Peek the length of the record at the front without consuming it. Returns 1
  * and sets *out_len when a full length prefix is present, 0 when fewer than 4
- * bytes are queued. (A published prefix implies its payload is present.) */
+ * bytes are queued or the producer's `write` is corrupt. The length is the
+ * peer's claim: wasmos_ringbuf_read_record is what validates it. */
 static inline int32_t wasmos_ringbuf_peek_record_len(const wasmos_ringbuf_t* rb,
                                                      uint32_t* out_len) {
     uint8_t hdr[4];
@@ -439,36 +642,47 @@ static inline int32_t wasmos_ringbuf_peek_record_len(const wasmos_ringbuf_t* rb,
 
 /* Read one record into dst (capacity `max`). On success consumes the whole
  * record (prefix + payload), sets *out_len to the record length, and returns
- * the number of payload bytes copied. Returns:
- *   -1 : no complete record at the front, or a corrupt length prefix (nothing
- *        consumed; *out_len untouched),
- *   -2 : record does not fit in `max` (nothing consumed; *out_len is set to the
- *        record length so the caller can grow its buffer and retry). */
+ * that length (>= 0; 0 is a real zero-length record). Otherwise nothing is
+ * consumed, and it returns:
+ *   WASMOS_ERR_LIBSYS_RING_EMPTY: nothing is published past the consumer's
+ *     position (*out_len untouched);
+ *   WASMOS_ERR_LIBSYS_RING_CORRUPT: the producer's `write` is invalid, or the
+ *     bytes at the front cannot be a record a correct producer published -- a
+ *     partial prefix, or a length whose record runs past what is published or
+ *     past the capacity (*out_len untouched; the bogus length is not
+ *     reported);
+ *   WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE: the record is longer than `max`;
+ *     *out_len is set to its length, so the caller can grow its buffer and
+ *     retry, or drop it with wasmos_ringbuf_skip(rb, 4 + len).
+ * The prefix is copied out once and validated in private memory; the payload
+ * goes straight to dst, and `read` is published only after it is copied. */
 static inline int32_t wasmos_ringbuf_read_record(wasmos_ringbuf_t* rb, void* dst, uint32_t max,
                                                  uint32_t* out_len) {
-    uint32_t len = 0u;
-    if (!wasmos_ringbuf_peek_record_len(rb, &len))
-        return -1;
-    /* Reject a corrupt/oversized length prefix WITHOUT over-reading (mutual
-     * distrust: the peer owns its side of a shared ring). `need` overflowing
-     * (len near UINT32_MAX) or exceeding capacity means no legitimate producer
-     * could have published this record — write_record caps need at free <=
-     * capacity. Do not report the bogus length to the caller. */
+    uint32_t avail = 0u;
+    if (!wasmos_ringbuf__readable(rb, &avail))
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+    if (avail == 0u)
+        return WASMOS_ERR_LIBSYS_RING_EMPTY;
+    /* A correct producer publishes a record whole (write_record), so a
+     * published span shorter than a prefix, or shorter than the record its
+     * prefix names, is a forged or truncated stream. */
+    if (avail < 4u)
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
+    uint8_t prefix[4];
+    wasmos_ringbuf__load(rb, rb->my_read, prefix, 4u);
+    uint32_t len = (uint32_t)prefix[0] | ((uint32_t)prefix[1] << 8) | ((uint32_t)prefix[2] << 16) |
+                   ((uint32_t)prefix[3] << 24);
     uint32_t need = len + 4u;
-    if (need < 4u || need > rb->capacity)
-        return -1;
-    /* Whole record must be present (a correct producer publishes it atomically,
-     * so this only trips on a truncated/forged stream). */
-    if (wasmos_ringbuf_used(rb) < need)
-        return -1;
+    if (need < 4u || need > avail)
+        return WASMOS_ERR_LIBSYS_RING_CORRUPT;
     if (out_len)
         *out_len = len;
     if (len > max)
-        return -2;
-
-    (void)wasmos_ringbuf_skip(rb, 4u);
+        return WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE;
     if (len != 0u)
-        (void)wasmos_ringbuf_read(rb, dst, len);
+        wasmos_ringbuf__load(rb, rb->my_read + 4u, (uint8_t*)dst, len);
+    rb->my_read += need;
+    wasmos_ringbuf_publish_read(rb);
     return (int32_t)len;
 }
 
@@ -493,7 +707,7 @@ static inline uint32_t wasmos_ringbuf_write_signal(wasmos_ringbuf_t* rb, const v
 }
 
 /* write_record() and ring the doorbell on the empty->non-empty edge. Returns
- * the _write_record result (len, or -1 when the record does not fit). */
+ * the _write_record result. */
 static inline int32_t wasmos_ringbuf_write_record_signal(wasmos_ringbuf_t* rb, const void* src,
                                                          uint32_t len) {
     uint32_t before = wasmos_ringbuf_used(rb);

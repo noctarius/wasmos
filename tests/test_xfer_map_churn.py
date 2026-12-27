@@ -13,6 +13,15 @@ Regression: #418 -- placement never reused an unmapped window's range: every
 window landed above all earlier ones (measured: +1.06 MiB per 1 MiB map), so a
 resizing libui window climbed its linear memory until mapping failed, and
 before #417 that panicked the kernel.
+
+`xfer_map_churn release` releases each buffer without unmapping it. The
+release revokes the owner's window and, being the owner's own act, frees its
+range (docs/architecture/12-dma-transfers.md, "CPU windows"), so the span
+holds the same bound.
+
+Regression: #1084 -- revoked windows stay reserved until unmap; an owner's
+release that did not also free its own window would leave every released
+buffer's range reserved, and the release run would climb.
 """
 
 import os
@@ -54,8 +63,15 @@ class XferMapChurnTest(unittest.TestCase):
 
     def test_resizing_windows_reuse_linear_memory(self):
         """All rounds map, and the windows stay within a few window sizes."""
+        self._run_churn("")
+
+    def test_a_release_without_unmap_frees_the_owners_window(self):
+        """Releasing without unmapping reuses linear memory just the same."""
+        self._run_churn(" release")
+
+    def _run_churn(self, args):
         mark = self.session.mark()
-        self.session.send("spawn /boot/examples/xfer_map_churn")
+        self.session.send(f"spawn /boot/examples/xfer_map_churn{args}")
         self.assertTrue(
             self.session.expect_from(mark, SPAN, timeout_s=90),
             f"the probe never reported\n--- tail ---\n{self.session.tail()}\n",

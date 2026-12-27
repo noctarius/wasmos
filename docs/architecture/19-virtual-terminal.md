@@ -468,7 +468,9 @@ the kernel's `SERIAL_DRIVER_READ_REQ` (`wasmos_console_read`, doc 17) as empty.
   earlier one). The kernel holds the ring by physical address without a pin,
   so the registration ends with its owner: the reap path drops it
   (`klog_release_ring`) before the owner's transfer buffers are freed. Until a
-  restarted vt registers its own ring, console text goes straight to COM1. The kernel then publishes into it, as
+  restarted vt registers its own ring, console text goes straight to COM1. The kernel then publishes into it, through
+  one handle it keeps for the registration (so its private `write` shadow persists,
+  `wasmos/ringbuf.h`), as
   length-prefixed records of a 32-bit little-endian slot number plus up to 255
   bytes of text, framed by `vt_console_record_encode` / `vt_console_record_slot`
   (`VT_CONSOLE_SLOT_KLOG`, `wasmos_driver_abi.h`; `tests/unit/test_console_record.c`).

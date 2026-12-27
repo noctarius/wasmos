@@ -229,6 +229,11 @@ static int test_index_counter_wrap(void) {
 
     p.hdr->write = 0xFFFFFFF0u;
     p.hdr->read = 0xFFFFFFF0u; /* empty at a near-max index */
+    /* The shadows are loaded at attach, so both parties attach after the seed. */
+    if (wasmos_ringbuf_attach(&p, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
     if (!wasmos_ringbuf_is_empty(&p))
         return __LINE__;
     if (wasmos_ringbuf_free(&p) != CAP)
@@ -298,8 +303,8 @@ static int test_datagram_framing(void) {
     if (rlen != 5u || memcmp(out, b, 5u) != 0)
         return __LINE__;
 
-    /* Empty now: read_record reports "no complete record" (-1). */
-    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != -1)
+    /* Empty now: read_record reports it as such. */
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != WASMOS_ERR_LIBSYS_RING_EMPTY)
         return __LINE__;
     return 0;
 }
@@ -317,10 +322,12 @@ static int test_datagram_undersized_dst_and_toobig(void) {
     if (wasmos_ringbuf_write_record(&p, rec, 20u) != 20)
         return __LINE__;
 
-    /* Destination too small: -2, nothing consumed, length reported for retry. */
+    /* Destination too small: TOO_LARGE, nothing consumed, length reported for
+     * retry. */
     uint8_t small[8];
     uint32_t rlen = 0;
-    if (wasmos_ringbuf_read_record(&c, small, sizeof(small), &rlen) != -2)
+    if (wasmos_ringbuf_read_record(&c, small, sizeof(small), &rlen) !=
+        WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE)
         return __LINE__;
     if (rlen != 20u)
         return __LINE__;
@@ -337,7 +344,7 @@ static int test_datagram_undersized_dst_and_toobig(void) {
 
     /* A record that cannot ever fit the capacity is rejected at write time. */
     uint8_t huge[CAP];
-    if (wasmos_ringbuf_write_record(&p, huge, CAP) != -1)
+    if (wasmos_ringbuf_write_record(&p, huge, CAP) != WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE)
         return __LINE__;
     return 0;
 }
@@ -505,9 +512,9 @@ static int test_record_size_boundary(void) {
         return __LINE__;
 
     /* One byte past the max never fits: rejected at write, nothing queued. */
-    if (wasmos_ringbuf_write_record(&p, big, CAP - 3u) != -1)
+    if (wasmos_ringbuf_write_record(&p, big, CAP - 3u) != WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE)
         return __LINE__;
-    if (wasmos_ringbuf_write_record(&p, big, CAP) != -1)
+    if (wasmos_ringbuf_write_record(&p, big, CAP) != WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE)
         return __LINE__;
     if (!wasmos_ringbuf_is_empty(&p))
         return __LINE__;
@@ -588,7 +595,7 @@ static int test_corrupt_record_prefix(void) {
         return __LINE__;
     uint8_t o[CAP];
     uint32_t rl = 12345u;
-    if (wasmos_ringbuf_read_record(&c, o, sizeof(o), &rl) != -1)
+    if (wasmos_ringbuf_read_record(&c, o, sizeof(o), &rl) != WASMOS_ERR_LIBSYS_RING_CORRUPT)
         return __LINE__;
     if (rl != 12345u)
         return __LINE__; /* out_len untouched on corrupt */
@@ -599,10 +606,15 @@ static int test_corrupt_record_prefix(void) {
      * without over-reading. Reset the indices and forge the max prefix. */
     p.hdr->write = 0u;
     p.hdr->read = 0u;
+    /* Both parties rebuild their handles, so the shadows follow the reset. */
+    if (wasmos_ringbuf_attach(&p, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
     uint8_t of[4] = {0xFF, 0xFF, 0xFF, 0xFF};
     if (wasmos_ringbuf_write(&p, of, 4u) != 4u)
         return __LINE__;
-    if (wasmos_ringbuf_read_record(&c, o, sizeof(o), &rl) != -1)
+    if (wasmos_ringbuf_read_record(&c, o, sizeof(o), &rl) != WASMOS_ERR_LIBSYS_RING_CORRUPT)
         return __LINE__;
     if (wasmos_ringbuf_used(&c) != 4u)
         return __LINE__;
@@ -625,9 +637,11 @@ static int test_partial_prefix_peek(void) {
         return __LINE__;
     if (l != 999u)
         return __LINE__; /* untouched */
+    /* A correct producer publishes a record whole, so a partial prefix is a
+     * truncated stream, not an empty ring. */
     uint8_t o[4];
     uint32_t rl = 0;
-    if (wasmos_ringbuf_read_record(&c, o, sizeof(o), &rl) != -1)
+    if (wasmos_ringbuf_read_record(&c, o, sizeof(o), &rl) != WASMOS_ERR_LIBSYS_RING_CORRUPT)
         return __LINE__;
     return 0;
 }
@@ -690,9 +704,9 @@ static volatile int g_cc_fail;
 
 /* All four thread drivers below busy-retry with sched_yield: the core has no
  * blocking primitive, so a full ring (write copies 0) or an empty one (read
- * returns 0, read_record returns -1) is simply retried until the peer makes
- * room or data. Each returns 0 unconditionally; failures are reported through
- * the g_cc_*_fail flags. */
+ * returns 0, read_record returns WASMOS_ERR_LIBSYS_RING_EMPTY) is simply retried until the peer
+ * makes room or data. Each returns 0 unconditionally; failures are reported through the g_cc_*_fail
+ * flags. */
 static void* cc_byte_producer(void* arg) {
     wasmos_ringbuf_t* p = (wasmos_ringbuf_t*)arg;
     uint8_t stage[37]; /* odd sizes keep producer/consumer chunk boundaries misaligned */
@@ -796,7 +810,8 @@ static void* cc_rec_consumer(void* arg) {
     for (uint32_t idx = 0; idx < CC_RECS; ++idx) {
         uint32_t rlen = 0u;
         int32_t rc;
-        while ((rc = wasmos_ringbuf_read_record(c, buf, sizeof(buf), &rlen)) == -1)
+        while ((rc = wasmos_ringbuf_read_record(c, buf, sizeof(buf), &rlen)) ==
+               WASMOS_ERR_LIBSYS_RING_EMPTY)
             sched_yield();
         uint32_t expect = 4u + (idx % 17u);
         if (rc < 0 || (uint32_t)rc != expect) {
@@ -970,6 +985,8 @@ static int test_wrap_size_matrix(void) {
                 CK(wasmos_ringbuf_attach(&c, region, total) == 0);
                 p.hdr->write = offs[oi];
                 p.hdr->read = offs[oi];
+                CK(wasmos_ringbuf_attach(&p, region, total) == 0); /* shadows follow the seed */
+                CK(wasmos_ringbuf_attach(&c, region, total) == 0);
                 fill_pattern(src, offs[oi], size);
                 CK(wasmos_ringbuf_write(&p, src, size) == size);
                 memset(out, 0, size);
@@ -1016,6 +1033,8 @@ static int test_record_size_matrix(void) {
                 CK(wasmos_ringbuf_attach(&c, region, total) == 0);
                 p.hdr->write = offs[oi]; /* prefix itself may straddle the wrap here */
                 p.hdr->read = offs[oi];
+                CK(wasmos_ringbuf_attach(&p, region, total) == 0); /* shadows follow the seed */
+                CK(wasmos_ringbuf_attach(&c, region, total) == 0);
                 fill_pattern(src, offs[oi] + 1u, plen);
                 CK(wasmos_ringbuf_write_record(&p, src, plen) == (int32_t)plen);
                 uint32_t rl = 0xFFFFFFFFu;
@@ -1114,13 +1133,13 @@ static int test_fuzz_records(void) {
                 next_idx++;
                 count++;
             } else {
-                CK(rc == -1); /* did not fit */
+                CK(rc == WASMOS_ERR_LIBSYS_RING_FULL); /* did not fit */
             }
         } else {
             uint32_t rlen = 0;
             int32_t rc = wasmos_ringbuf_read_record(&c, rbuf, sizeof(rbuf), &rlen);
             if (count == 0u) {
-                CK(rc == -1);
+                CK(rc == WASMOS_ERR_LIBSYS_RING_EMPTY);
             } else {
                 uint32_t elen = qlen[head];
                 uint32_t eidx = qidx[head];
@@ -1268,6 +1287,303 @@ static int test_concurrent_space_wait(void) {
     return 0;
 }
 
+/* --- a peer that writes the other party's index (#1083) ---
+ *
+ * Each case plays the hostile peer by storing straight into the shared header,
+ * which a peer that shares the region can always do. */
+
+/* Regression: #1083 -- the consumer took `write - read` from the peer's
+ * `write` unchecked, so a producer that pushed `write` more than a capacity
+ * ahead made `used` report more bytes than the ring can hold and made
+ * read_record hand out a record from a span no producer could have published. */
+static int test_peer_write_past_capacity(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    const uint8_t rec[4] = {'A', 'B', 'C', 'D'};
+    if (wasmos_ringbuf_write_record(&p, rec, sizeof(rec)) != (int32_t)sizeof(rec))
+        return __LINE__;
+
+    /* The peer moves `write` one byte past a full ring. */
+    __atomic_store_n(&p.hdr->write, p.hdr->read + CAP + 1u, __ATOMIC_RELEASE);
+
+    if (wasmos_ringbuf_used(&c) > CAP)
+        return __LINE__; /* more queued than the ring holds */
+    uint8_t out[16];
+    uint32_t rlen = 0;
+    memset(out, 0, sizeof(out));
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) >= 0)
+        return __LINE__; /* a record read out of a corrupt span */
+    return 0;
+}
+
+/* Regression: #1083 -- a peer `write` moved back below the consumer's read
+ * position made `write - read` wrap to a huge span, so read_record parsed the
+ * stale bytes of an earlier lap as a fresh record and returned them. */
+static int test_peer_write_rewound(void) {
+    enum { SMALL = 16u };
+    static uint8_t region[WASMOS_RINGBUF_HDR_BYTES + SMALL] __attribute__((aligned(64)));
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, region, sizeof(region), SMALL) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, region, sizeof(region)) != 0)
+        return __LINE__;
+    /* Three 8-byte records through a 16-byte ring: the third overwrites the
+     * first, so offset 8 still holds the second -- stale, already consumed. */
+    const uint8_t recs[3][4] = {{'a', 'a', 'a', 'a'}, {'b', 'b', 'b', 'b'}, {'c', 'c', 'c', 'c'}};
+    uint8_t out[8];
+    uint32_t rlen = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (wasmos_ringbuf_write_record(&p, recs[i], 4u) != 4)
+            return __LINE__;
+        if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != 4)
+            return __LINE__;
+    }
+    /* Consumer at 24; the peer rewinds `write` below it. */
+    __atomic_store_n(&p.hdr->write, 20u, __ATOMIC_RELEASE);
+
+    memset(out, 0, sizeof(out));
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) >= 0)
+        return __LINE__; /* a record read behind the consumer's position */
+    for (uint32_t i = 0; i < sizeof(out); ++i) {
+        if (out[i] != 0u)
+            return __LINE__; /* stale bytes copied out */
+    }
+    return 0;
+}
+
+/* Regression: #1083 -- read_record answered both "nothing queued" and "the
+ * length prefix is corrupt" with the same value, so a consumer could not tell
+ * an idle peer from a broken one and kept polling a ring that never recovers. */
+static int test_empty_and_corrupt_differ(void) {
+    wasmos_ringbuf_t p, c;
+    uint8_t out[CAP];
+    uint32_t rlen = 0;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    int32_t empty = wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen);
+
+    /* A length prefix no producer could publish: 0xFFFFFFF0 bytes. */
+    const uint8_t bogus[4] = {0xF0, 0xFF, 0xFF, 0xFF};
+    if (wasmos_ringbuf_write(&p, bogus, sizeof(bogus)) != sizeof(bogus))
+        return __LINE__;
+    int32_t corrupt = wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen);
+
+    if (empty >= 0 || corrupt >= 0)
+        return __LINE__; /* neither is a record */
+    if (empty == corrupt)
+        return __LINE__; /* indistinguishable */
+    return 0;
+}
+
+/* Regression: #1083 -- the consumer re-read its own `read` index from shared
+ * memory on every call, so a peer that stored the old value back made it
+ * deliver a record it had already consumed a second time. */
+static int test_no_replay_after_read_rewind(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    const uint8_t rec[6] = {'r', 'e', 'p', 'l', 'a', 'y'};
+    if (wasmos_ringbuf_write_record(&p, rec, sizeof(rec)) != (int32_t)sizeof(rec))
+        return __LINE__;
+    uint8_t out[16];
+    uint32_t rlen = 0;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != (int32_t)sizeof(rec))
+        return __LINE__;
+
+    /* The peer stores the consumer's `read` back to where it was. */
+    __atomic_store_n(&p.hdr->read, 0u, __ATOMIC_RELEASE);
+
+    memset(out, 0, sizeof(out));
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) >= 0)
+        return __LINE__; /* the consumed record delivered again */
+    return 0;
+}
+
+/* Regression: #1083 -- the byte-stream calls copied min(len, span) with the
+ * span taken from a peer-written index, so a peer index more than a capacity
+ * away let read, peek and write copy `len` bytes, running past the end of the
+ * data region; the wrap split assumes a count no larger than the capacity. */
+static int test_byte_stream_stays_in_region(void) {
+    enum { GUARD = 64u, GUARD_BYTE = 0xEEu, LEN = 3u * CAP };
+    static uint8_t region[WASMOS_RINGBUF_HDR_BYTES + CAP + GUARD] __attribute__((aligned(64)));
+    uint8_t buf[LEN];
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, region, WASMOS_RINGBUF_HDR_BYTES + CAP, CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, region, WASMOS_RINGBUF_HDR_BYTES + CAP) != 0)
+        return __LINE__;
+    uint8_t* guard = region + WASMOS_RINGBUF_HDR_BYTES + CAP;
+    memset(guard, GUARD_BYTE, GUARD);
+
+    /* Producer: the peer moves `read` half the index space away. */
+    __atomic_store_n(&p.hdr->read, 0x80000000u, __ATOMIC_RELEASE);
+    memset(buf, 0x11, sizeof(buf));
+    if (wasmos_ringbuf_write(&p, buf, LEN) > CAP)
+        return __LINE__; /* wrote more than the ring holds */
+    for (uint32_t i = 0; i < GUARD; ++i) {
+        if (guard[i] != GUARD_BYTE)
+            return __LINE__; /* stored past the data region */
+    }
+
+    /* Consumer: the peer moves `write` half the index space away. */
+    __atomic_store_n(&p.hdr->read, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&p.hdr->write, 0x80000000u, __ATOMIC_RELEASE);
+    if (wasmos_ringbuf_peek(&c, buf, LEN) > CAP)
+        return __LINE__; /* peeked past the data region */
+    if (wasmos_ringbuf_read(&c, buf, LEN) > CAP)
+        return __LINE__; /* read past the data region */
+    if (wasmos_ringbuf_skip(&c, LEN) > CAP)
+        return __LINE__; /* skipped more than the ring holds */
+    return 0;
+}
+
+/* --- index primitives (docs/architecture/33-completion-ports.md) --- */
+
+/* avail and space count whole units of the caller's item size, from the
+ * caller's side, and a unit of 0 is refused. */
+static int test_avail_space_in_units(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_avail(&c, 1u) != 0 || wasmos_ringbuf_space(&p, 1u) != (int32_t)CAP)
+        return __LINE__;
+    uint8_t src[20];
+    memset(src, 7, sizeof(src));
+    if (wasmos_ringbuf_write(&p, src, sizeof(src)) != sizeof(src))
+        return __LINE__;
+    if (wasmos_ringbuf_avail(&c, 1u) != 20)
+        return __LINE__;
+    if (wasmos_ringbuf_avail(&c, 8u) != 2)
+        return __LINE__; /* two whole 8-byte items, the rest is a partial one */
+    if (wasmos_ringbuf_space(&p, 1u) != (int32_t)(CAP - 20u))
+        return __LINE__;
+    if (wasmos_ringbuf_space(&p, 16u) != (int32_t)((CAP - 20u) / 16u))
+        return __LINE__;
+    if (wasmos_ringbuf_avail(&c, 0u) != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        wasmos_ringbuf_space(&p, 0u) != WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    /* A peer index outside the capacity is corruption, not a count. */
+    __atomic_store_n(&p.hdr->write, c.my_read + CAP + 1u, __ATOMIC_RELEASE);
+    if (wasmos_ringbuf_avail(&c, 1u) != WASMOS_ERR_LIBSYS_RING_CORRUPT)
+        return __LINE__;
+    __atomic_store_n(&p.hdr->read, p.my_write + 1u, __ATOMIC_RELEASE);
+    if (wasmos_ringbuf_space(&p, 1u) != WASMOS_ERR_LIBSYS_RING_CORRUPT)
+        return __LINE__;
+    return 0;
+}
+
+/* A slot-indexed ring: the producer fills slots and advances its shadow with
+ * produce; the consumer sees nothing until publish, then everything at once,
+ * and the producer gets the slots back only at publish_read. */
+static int test_produce_publish_consume(void) {
+    enum { SLOTS = 8u, SLOT_BYTES = 8u };
+    static uint8_t region[WASMOS_RINGBUF_HDR_BYTES + SLOTS * SLOT_BYTES]
+        __attribute__((aligned(64)));
+    wasmos_ringbuf_t p, c;
+    /* capacity counts slots; the region holds SLOTS * SLOT_BYTES bytes of them. */
+    if (wasmos_ringbuf_init(&p, region, sizeof(region), SLOTS) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, region, sizeof(region)) != 0)
+        return __LINE__;
+    for (uint32_t i = 0; i < 3u; ++i) {
+        memset(p.data + ((p.my_write & (SLOTS - 1u)) * SLOT_BYTES), (int)(0x40 + i), SLOT_BYTES);
+        if (wasmos_ringbuf_produce(&p, 1u) != 0)
+            return __LINE__;
+    }
+    if (wasmos_ringbuf_avail(&c, 1u) != 0)
+        return __LINE__; /* produced, not published: invisible */
+    if (wasmos_ringbuf_space(&p, 1u) != (int32_t)(SLOTS - 3u))
+        return __LINE__; /* the producer counts its own unpublished slots */
+    wasmos_ringbuf_publish(&p);
+    if (wasmos_ringbuf_avail(&c, 1u) != 3)
+        return __LINE__;
+    for (uint32_t i = 0; i < 3u; ++i) {
+        if (c.data[(c.my_read & (SLOTS - 1u)) * SLOT_BYTES] != (uint8_t)(0x40 + i))
+            return __LINE__;
+        if (wasmos_ringbuf_consume(&c, 1u) != 0)
+            return __LINE__;
+    }
+    if (wasmos_ringbuf_space(&p, 1u) != (int32_t)(SLOTS - 3u))
+        return __LINE__; /* consumed, not published: still held */
+    wasmos_ringbuf_publish_read(&c);
+    if (wasmos_ringbuf_space(&p, 1u) != (int32_t)SLOTS)
+        return __LINE__;
+    /* More than the room, or than what is published, advances nothing. */
+    if (wasmos_ringbuf_produce(&p, SLOTS + 1u) != WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_ringbuf_consume(&c, 1u) != WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    if (p.my_write != 3u || c.my_read != 3u)
+        return __LINE__;
+    return 0;
+}
+
+/* Deferred records are stored whole but invisible until one publish, which
+ * makes all of them visible together; a failed deferred store changes nothing. */
+static int test_write_record_deferred(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    const uint8_t a[3] = {1, 2, 3};
+    const uint8_t b[5] = {4, 5, 6, 7, 8};
+    if (wasmos_ringbuf_write_record_deferred(&p, a, sizeof(a)) != 3)
+        return __LINE__;
+    if (wasmos_ringbuf_write_record_deferred(&p, b, sizeof(b)) != 5)
+        return __LINE__;
+    uint8_t out[16];
+    uint32_t rlen = 0;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != WASMOS_ERR_LIBSYS_RING_EMPTY)
+        return __LINE__; /* stored, not published */
+    /* Room is the producer's: 7 + 9 bytes are spoken for. */
+    uint8_t big[CAP];
+    memset(big, 0, sizeof(big));
+    if (wasmos_ringbuf_write_record_deferred(&p, big, CAP - 16u - 3u) !=
+        WASMOS_ERR_LIBSYS_RING_FULL)
+        return __LINE__;
+    wasmos_ringbuf_publish(&p);
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != 3 || memcmp(out, a, 3u) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != 5 || memcmp(out, b, 5u) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != WASMOS_ERR_LIBSYS_RING_EMPTY)
+        return __LINE__;
+    return 0;
+}
+
+/* A zero-length record is a record: read_record returns 0 for it, which is
+ * neither EMPTY nor any other code, and consumes its prefix. */
+static int test_zero_length_record_is_not_empty(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    uint8_t out[4];
+    uint32_t rlen = 99u;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != WASMOS_ERR_LIBSYS_RING_EMPTY)
+        return __LINE__;
+    if (rlen != 99u)
+        return __LINE__; /* untouched on EMPTY */
+    if (wasmos_ringbuf_write_record(&p, 0, 0u) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != 0 || rlen != 0u)
+        return __LINE__;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &rlen) != WASMOS_ERR_LIBSYS_RING_EMPTY)
+        return __LINE__; /* the record was consumed */
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1299,6 +1615,15 @@ int main(void) {
         WASMOS_TEST_CASE(test_concurrent_records),
         WASMOS_TEST_CASE(test_space_wait_contract),
         WASMOS_TEST_CASE(test_concurrent_space_wait),
+        WASMOS_TEST_CASE(test_peer_write_past_capacity),
+        WASMOS_TEST_CASE(test_peer_write_rewound),
+        WASMOS_TEST_CASE(test_empty_and_corrupt_differ),
+        WASMOS_TEST_CASE(test_no_replay_after_read_rewind),
+        WASMOS_TEST_CASE(test_byte_stream_stays_in_region),
+        WASMOS_TEST_CASE(test_avail_space_in_units),
+        WASMOS_TEST_CASE(test_produce_publish_consume),
+        WASMOS_TEST_CASE(test_write_record_deferred),
+        WASMOS_TEST_CASE(test_zero_length_record_is_not_empty),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

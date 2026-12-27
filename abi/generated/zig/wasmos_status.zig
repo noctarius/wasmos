@@ -573,6 +573,10 @@ pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x002A0008; // a service-name
 pub const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x002A0009; // the path does not fit the transfer buffer
 pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x002A000A; // a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task
 pub const WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED: i32 = -0x002A000B; // a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered
+pub const WASMOS_ERR_LIBSYS_RING_EMPTY: i32 = -0x002A000C; // the ring holds no record (wasmos/ringbuf.h wasmos_ringbuf_read_record): the producer has published nothing past the consumer's position
+pub const WASMOS_ERR_LIBSYS_RING_CORRUPT: i32 = -0x002A000D; // the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover
+pub const WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE: i32 = -0x002A000E; // the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit
+pub const WASMOS_ERR_LIBSYS_RING_FULL: i32 = -0x002A000F; // the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains
 pub const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance is not running: it was never started, or it was stopped; no guest code ran
 pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
 pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -1217,6 +1221,10 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "libsys.PATH_TOO_LONG",
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "libsys.BAD_FUTURE_STATUS",
         WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED => "libsys.CHAIN_NOT_ADOPTED",
+        WASMOS_ERR_LIBSYS_RING_EMPTY => "libsys.RING_EMPTY",
+        WASMOS_ERR_LIBSYS_RING_CORRUPT => "libsys.RING_CORRUPT",
+        WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE => "libsys.RING_RECORD_TOO_LARGE",
+        WASMOS_ERR_LIBSYS_RING_FULL => "libsys.RING_FULL",
         WASMOS_ERR_APP_ENTRY_NOT_STARTED => "app_entry.NOT_STARTED",
         WASMOS_ERR_APP_ENTRY_NO_EXPORT => "app_entry.NO_EXPORT",
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "app_entry.START_FUNCTION",
@@ -1781,6 +1789,10 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "the path does not fit the transfer buffer",
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task",
         WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED => "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered",
+        WASMOS_ERR_LIBSYS_RING_EMPTY => "the ring holds no record (wasmos/ringbuf.h wasmos_ringbuf_read_record): the producer has published nothing past the consumer's position",
+        WASMOS_ERR_LIBSYS_RING_CORRUPT => "the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover",
+        WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE => "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit",
+        WASMOS_ERR_LIBSYS_RING_FULL => "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains",
         WASMOS_ERR_APP_ENTRY_NOT_STARTED => "the instance is not running: it was never started, or it was stopped; no guest code ran",
         WASMOS_ERR_APP_ENTRY_NO_EXPORT => "the module exports no function of that name",
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",
@@ -3982,6 +3994,10 @@ pub const LibsysError = error{
     LibsysPathTooLong,
     LibsysBadFutureStatus,
     LibsysChainNotAdopted,
+    LibsysRingEmpty,
+    LibsysRingCorrupt,
+    LibsysRingRecordTooLarge,
+    LibsysRingFull,
 };
 /// The `LibsysError` a packed `libsys` code names, or null for any other code.
 pub fn libsysErrorFromCode(c: i32) ?LibsysError {
@@ -3997,6 +4013,10 @@ pub fn libsysErrorFromCode(c: i32) ?LibsysError {
         WASMOS_ERR_LIBSYS_PATH_TOO_LONG => error.LibsysPathTooLong,
         WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => error.LibsysBadFutureStatus,
         WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED => error.LibsysChainNotAdopted,
+        WASMOS_ERR_LIBSYS_RING_EMPTY => error.LibsysRingEmpty,
+        WASMOS_ERR_LIBSYS_RING_CORRUPT => error.LibsysRingCorrupt,
+        WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE => error.LibsysRingRecordTooLarge,
+        WASMOS_ERR_LIBSYS_RING_FULL => error.LibsysRingFull,
         else => null,
     };
 }
@@ -4014,6 +4034,10 @@ pub fn libsysErrorCode(e: anyerror) ?i32 {
         error.LibsysPathTooLong => WASMOS_ERR_LIBSYS_PATH_TOO_LONG,
         error.LibsysBadFutureStatus => WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
         error.LibsysChainNotAdopted => WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED,
+        error.LibsysRingEmpty => WASMOS_ERR_LIBSYS_RING_EMPTY,
+        error.LibsysRingCorrupt => WASMOS_ERR_LIBSYS_RING_CORRUPT,
+        error.LibsysRingRecordTooLarge => WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE,
+        error.LibsysRingFull => WASMOS_ERR_LIBSYS_RING_FULL,
         else => null,
     };
 }

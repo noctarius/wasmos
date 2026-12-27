@@ -48,7 +48,7 @@ Before the first call to any primitive below, read the document that owns it.
 | `wasmos_future_*`, `wasmos_wasm_coroutine_*`, `async_initialize`, `wasmos_sys_wasm_async_run`, event loops | `docs/architecture/32-coroutines-futures-promises.md` |
 | `idtable_*` | `docs/architecture/35-kernel-object-tables.md` |
 | `ktable_*` | `docs/architecture/35-kernel-object-tables.md` §"Tables read without a lock" |
-| `ringbuf_*` | `src/drivers/include/wasmos/ringbuf.h` is the authority; `docs/architecture/22-networking-virtio-net-and-stack.md` describes the socket data-plane use |
+| `wasmos_ringbuf_*`, the Zig shim's `ringbuf_zig_*` and `ringbuf.Ring` | `src/drivers/include/wasmos/ringbuf.h` is the authority (its header: shadow indices, validated peer indices, the EMPTY/CORRUPT/TOO_LARGE results, the index primitives); `docs/architecture/22-networking-virtio-net-and-stack.md` describes the socket data-plane use. A handle holds its party's index shadow: keep one per party for the ring's life, never a copy in use |
 | Packed error codes, opcodes, generated constants | `docs/architecture/34-abi-idl-and-error-model.md` + the `wasmos-add-*` skills |
 
 One primitive appears under several spellings on purpose. A call site reaches

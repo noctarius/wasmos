@@ -584,6 +584,10 @@ const (
 	WASMOS_ERR_LIBSYS_PATH_TOO_LONG int32 = -0x002A0009 // the path does not fit the transfer buffer
 	WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS int32 = -0x002A000A // a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task
 	WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED int32 = -0x002A000B // a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered
+	WASMOS_ERR_LIBSYS_RING_EMPTY int32 = -0x002A000C // the ring holds no record (wasmos/ringbuf.h wasmos_ringbuf_read_record): the producer has published nothing past the consumer's position
+	WASMOS_ERR_LIBSYS_RING_CORRUPT int32 = -0x002A000D // the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover
+	WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE int32 = -0x002A000E // the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit
+	WASMOS_ERR_LIBSYS_RING_FULL int32 = -0x002A000F // the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains
 	WASMOS_ERR_APP_ENTRY_NOT_STARTED int32 = -0x002B0001 // the instance is not running: it was never started, or it was stopped; no guest code ran
 	WASMOS_ERR_APP_ENTRY_NO_EXPORT int32 = -0x002B0002 // the module exports no function of that name
 	WASMOS_ERR_APP_ENTRY_START_FUNCTION int32 = -0x002B0003 // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -1796,6 +1800,14 @@ func WasmosStrerror(c int32) string {
 		return "a status that names no failure was given where a failure is required: a non-negative one by a reply-status callback or a cancel of an IPC future, a positive one other than WASMOS_FUTURE_CHAIN_NEXT by a continuation callback, or a positive one other than WASMOS_WASM_TASK_YIELDED by a WASM coroutine task"
 	case WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED:
 		return "a then_flat success callback answered WASMOS_FUTURE_CHAIN_NEXT with no future, or with one its adoption continuation could not register on: a future of another runtime, or an adoption continuation still registered"
+	case WASMOS_ERR_LIBSYS_RING_EMPTY:
+		return "the ring holds no record (wasmos/ringbuf.h wasmos_ringbuf_read_record): the producer has published nothing past the consumer's position"
+	case WASMOS_ERR_LIBSYS_RING_CORRUPT:
+		return "the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover"
+	case WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE:
+		return "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit"
+	case WASMOS_ERR_LIBSYS_RING_FULL:
+		return "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains"
 	case WASMOS_ERR_APP_ENTRY_NOT_STARTED:
 		return "the instance is not running: it was never started, or it was stopped; no guest code ran"
 	case WASMOS_ERR_APP_ENTRY_NO_EXPORT:

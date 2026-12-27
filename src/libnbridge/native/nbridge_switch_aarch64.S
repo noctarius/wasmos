@@ -16,13 +16,26 @@
  *   80  x29 x30 (the return address)
  *   96  d8 d9, 112 d10 d11, 128 d12 d13, 144 d14 d15
  *  160  FPCR
- * WASMOS_NBRIDGE_FRAME_BYTES in nbridge.c is this layout. */
+ * WASMOS_NBRIDGE_FRAME_BYTES in nbridge.c is this layout.
+ *
+ * A payload is ELF; the Mach-O branch is a macOS host build of the runtime
+ * (tests/unit/test_nbridge_fibers.c), where C symbols carry a leading
+ * underscore and there is no symbol type, size or stack note. */
+#if defined(__APPLE__)
+#define WASMOS_NBRIDGE_SWITCH _wasmos_nbridge_switch
+#else
+#define WASMOS_NBRIDGE_SWITCH wasmos_nbridge_switch
+#endif
     .text
     .arch_extension fp
-    .globl wasmos_nbridge_switch
-    .hidden wasmos_nbridge_switch
-    .type wasmos_nbridge_switch, %function
-wasmos_nbridge_switch:
+    .globl WASMOS_NBRIDGE_SWITCH
+#if defined(__APPLE__)
+    .private_extern WASMOS_NBRIDGE_SWITCH
+#else
+    .hidden WASMOS_NBRIDGE_SWITCH
+    .type WASMOS_NBRIDGE_SWITCH, %function
+#endif
+WASMOS_NBRIDGE_SWITCH:
     sub sp, sp, #176
     stp x19, x20, [sp, #0]
     stp x21, x22, [sp, #16]
@@ -53,5 +66,7 @@ wasmos_nbridge_switch:
     ldp d14, d15, [sp, #144]
     add sp, sp, #176
     ret
-    .size wasmos_nbridge_switch, .-wasmos_nbridge_switch
+#if !defined(__APPLE__)
+    .size WASMOS_NBRIDGE_SWITCH, .-WASMOS_NBRIDGE_SWITCH
     .section .note.GNU-stack,"",%progbits
+#endif

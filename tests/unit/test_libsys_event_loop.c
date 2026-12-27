@@ -1565,6 +1565,84 @@ static void test_park_hooks_run_before_every_park(void) {
     CHECK(traced("park1") == 4 && traced("park2") == 3, "a removed hook no longer runs");
 }
 
+/* A pre-park hook that arms a timer, once: the loop and the timer it arms, and
+ * the deadline in milliseconds. The cases arm 40 ms, a whole number of ticks
+ * at WASMOS_SCHED_TICK_HZ (250), so the park's bound is exactly 40. */
+static wasmos_sys_event_loop_t* g_arming_loop;
+static wasmos_sys_timer_t g_armed_timer;
+static int32_t g_arm_ms;
+static void on_park_arm_timer(void* user) {
+    on_bell(user);
+    if (!g_armed_timer.armed && g_arm_ms >= 0) {
+        (void)wasmos_sys_event_loop_add_timer(
+            g_arming_loop, &g_armed_timer, g_arm_ms, on_bell, (void*)"armed");
+        g_arm_ms = -1;
+    }
+}
+
+/* Regression: #1108 -- the park's bound was computed before the pre-park hooks
+ * ran, so a timer a hook armed did not bound the park it ran for: with no
+ * poll_timeout_ms the park was unbounded. A timer a hook arms bounds that park
+ * (and beats a later poll_timeout_ms, without running on_timeout); one that is
+ * already due means the poll does not park at all. */
+static void test_a_timer_a_park_hook_arms_bounds_the_park(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_park_hook_t arm = {0, on_park_arm_timer, (void*)"hook"};
+    reset();
+    memset(&g_armed_timer, 0, sizeof(g_armed_timer));
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    g_arming_loop = &loop;
+    g_arm_ms = 40;
+    CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &arm) == 0, "a hook that arms a timer");
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    CHECK(traced("hook") == 1, "the hook ran for the park");
+    CHECK(g_select_wait_calls == 0 && g_select_wait_timeout_calls == 1 &&
+              g_last_wait_timeout_ms == 40,
+          "the park is bounded by the timer the hook armed, not unbounded");
+    CHECK(traced("armed") == 1, "and the timer runs after that park");
+
+    reset();
+    memset(&g_armed_timer, 0, sizeof(g_armed_timer));
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    loop.poll_timeout_ms = 1000;
+    loop.on_timeout = on_timeout_trace;
+    loop.timeout_user = (void*)"tick";
+    g_arming_loop = &loop;
+    g_arm_ms = 40;
+    arm.next = 0;
+    CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &arm) == 0, "the hook on a timed loop");
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    CHECK(g_last_wait_timeout_ms == 40, "the hook's timer beats poll_timeout_ms");
+    CHECK(traced("armed") == 1 && traced("tick") == 0, "its wake is not the loop's timeout");
+
+    reset();
+    memset(&g_armed_timer, 0, sizeof(g_armed_timer));
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    g_arming_loop = &loop;
+    g_arm_ms = 0;
+    arm.next = 0;
+    CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &arm) == 0, "a hook that arms a due timer");
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    CHECK(g_select_wait_calls == 0 && g_select_wait_timeout_calls == 0 && g_wait_recv_calls == 0,
+          "a timer due after the hooks means no park");
+    CHECK(traced("armed") == 1, "and it runs on that poll");
+}
+
+/* Regression: #1109 -- add_endpoint took an endpoint already registered as a
+ * doorbell, which then entered the message rotation and took one of the
+ * loop's endpoint slots. It is refused, as the native and AS loops refuse it,
+ * and the loop is left as it was. */
+static void test_add_endpoint_refuses_a_doorbell(void) {
+    wasmos_sys_event_loop_t loop;
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    CHECK(wasmos_sys_event_loop_add_doorbell(&loop, DOORBELL_EP, on_bell, 0) == 0,
+          "fixture: a doorbell");
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, DOORBELL_EP) == WASMOS_INVAL,
+          "the doorbell as an endpoint is refused");
+    CHECK(loop.extra_count == 0, "and takes no endpoint slot");
+}
+
 /* add_doorbell refuses what add_endpoint refuses, and a third doorbell. */
 static void test_add_doorbell_refusals(void) {
     wasmos_sys_event_loop_t loop;
@@ -1678,6 +1756,9 @@ int main(void) {
          test_hangup_hooks_and_the_handler_see_one_hangup},
         {"L44 pre-park hooks run before every park", test_park_hooks_run_before_every_park},
         {"L45 add_doorbell refusals", test_add_doorbell_refusals},
+        {"L46 a timer a park hook arms bounds the park",
+         test_a_timer_a_park_hook_arms_bounds_the_park},
+        {"L47 add_endpoint refuses a doorbell", test_add_endpoint_refuses_a_doorbell},
         {"L27 recv_matching names a failed receive", test_recv_matching_names_a_failed_receive},
         {"L28 await_reply names each failure", test_await_reply_names_each_failure},
         {"L29 spawn_sync reports the PM code", test_spawn_sync_reports_the_pm_code},

@@ -898,9 +898,16 @@ ND_BUFFER_BORROW_WRITE     = 0x2u
 // int   xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags) -> borrow_id
 //                         -- this service's borrow, if the endpoint's process lent it
 
+// notification endpoints and notify grants (v20; doc 09, "Notify Grants")
+// int   ipc_notify(sender_ctx, endpoint)           -- raise an owned or granted doorbell
+// int   ipc_notification_create(&out_endpoint)
+// int   ipc_notify_grant(owner_ctx, endpoint, grantee_endpoint)
+// int   ipc_notify_revoke(owner_ctx, endpoint, grantee_context)
+// int   ipc_notification_take(owner_ctx, endpoint) -> count, read and cleared
+
 // ABI versioning
 WASMOS_NATIVE_ABI_MAGIC   = 0x574E4150u  /* 'WNAP' */
-WASMOS_NATIVE_ABI_VERSION = 19u
+WASMOS_NATIVE_ABI_VERSION = 20u
 ```
 
 The compositor acquires the framebuffer as an owned xfer buffer via

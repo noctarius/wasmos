@@ -1156,6 +1156,11 @@ int ipc_notify_grant(uint32_t owner_context_id, uint32_t endpoint, uint32_t gran
     if (grantee_context == IPC_CONTEXT_KERNEL || grantee_context == owner_context_id) {
         return IPC_OK;
     }
+#ifdef WASMOS_IPC_TEST_SEAMS
+    if (g_ipc_test_before_grant_insert) {
+        g_ipc_test_before_grant_insert(endpoint, grantee_endpoint);
+    }
+#endif
     rc = ipc_endpoint_insert_grant(owner_context_id, endpoint, grantee_context);
     if (rc != IPC_OK) {
         return rc;
@@ -2089,6 +2094,7 @@ int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value) {
 }
 
 void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination) = 0;
+void (*g_ipc_test_before_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint) = 0;
 void (*g_ipc_test_after_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint) = 0;
 
 uint32_t ipc_test_grant_count(uint32_t endpoint) {

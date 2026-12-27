@@ -974,6 +974,118 @@ static int test_native_timers_and_hangup_hooks(void) {
     return 0;
 }
 
+/* A pre-park hook that arms one timer, once, on the loop it names. The cases
+ * arm whole numbers of ticks at WASMOS_SCHED_TICK_HZ (250), so the wait's
+ * bound is exactly the deadline. */
+static wasmos_sys_native_event_loop_t* g_arming_loop;
+static wasmos_sys_native_timer_t g_armed_timer;
+static int32_t g_arm_ms;
+static void on_park_arm_timer(void* user) {
+    (void)user;
+    order_mark('P');
+    if (!g_armed_timer.armed && g_arm_ms >= 0) {
+        (void)wasmos_sys_native_event_loop_add_timer(
+            g_arming_loop, &g_armed_timer, (uint32_t)g_arm_ms, on_order, (void*)"t");
+        g_arm_ms = -1;
+    }
+}
+
+/* Regression: #1108 -- park() folded the earliest timer into its wait before
+ * the pre-park hooks ran, so a timer a hook armed did not bound the wait the
+ * hook ran for. It bounds that wait, beating a later timeout_ms; one that is
+ * already due means park() does not wait at all. */
+static int test_a_timer_a_native_park_hook_arms_bounds_the_wait(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_park_hook_t arm = {.on_park = on_park_arm_timer};
+    reset_transport();
+    reset_loop_state();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    api.sched_ticks = fake_sched_ticks;
+    api.ipc_select_listen = fake_select_listen;
+    api.ipc_select_wait = fake_select_wait;
+    api.ipc_select_destroy = fake_select_destroy;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    memset(&g_armed_timer, 0, sizeof(g_armed_timer));
+    g_arming_loop = &loop;
+    g_arm_ms = 40;
+    if (wasmos_sys_native_event_loop_add_park_hook(&loop, &arm) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 1u ||
+        g_wait_timeout != 40u) {
+        return __LINE__; /* bounded by the hook's timer, not unbounded */
+    }
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || strcmp(g_order, "Pt") != 0) {
+        return __LINE__; /* the timer runs on the poll after that wait */
+    }
+    g_arm_ms = 20;
+    if (wasmos_sys_native_event_loop_park(&loop, 1000u) != WASMOS_ERR_NONE || g_wait_calls != 2u ||
+        g_wait_timeout != 20u) {
+        return __LINE__; /* and beats a later timeout_ms */
+    }
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || strcmp(g_order, "PtPt") != 0) {
+        return __LINE__;
+    }
+    g_arm_ms = 0;
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 2u) {
+        return __LINE__; /* a timer due after the hooks is not waited for */
+    }
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 0 || strcmp(g_order, "PtPtPt") != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A pre-park hook that adds endpoint 56 to the loop it names, once. */
+static wasmos_sys_native_event_loop_t* g_adding_loop;
+static int g_add_once;
+static void on_park_add_endpoint(void* user) {
+    (void)user;
+    order_mark('A');
+    if (g_add_once) {
+        g_add_once = 0;
+        (void)wasmos_sys_native_event_loop_add_endpoint(g_adding_loop, 56u);
+    }
+}
+
+/* Regression: #1114 -- park() built its select set before the pre-park hooks
+ * ran, so an endpoint a hook added was missing from the set the park waited
+ * on, and a message on it could not wake that park. The set a park waits on
+ * holds what the hooks added. */
+static int test_an_endpoint_a_native_park_hook_adds_wakes_that_park(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_park_hook_t add = {.on_park = on_park_add_endpoint};
+    reset_transport();
+    reset_loop_state();
+    api.sched_current_pid = fake_current_pid;
+    api.ipc_select_listen = fake_select_listen;
+    api.ipc_select_wait = fake_select_wait;
+    api.ipc_select_destroy = fake_select_destroy;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    g_adding_loop = &loop;
+    g_add_once = 1;
+    if (wasmos_sys_native_event_loop_add_park_hook(&loop, &add) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 1u ||
+        strcmp(g_order, "A") != 0) {
+        return __LINE__;
+    }
+    if (g_listen_count != 2u || g_listen_eps[0] != 55u || g_listen_eps[1] != 56u ||
+        g_wait_select != 300u + g_listen_calls) {
+        return __LINE__; /* the wait is on a set that watches the hook's endpoint */
+    }
+    if (wasmos_sys_native_event_loop_park(&loop, 0u) != WASMOS_ERR_NONE || g_wait_calls != 2u ||
+        g_listen_calls != 1u || g_destroy_calls != 0u) {
+        return __LINE__; /* built once: the next park reuses it */
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -993,6 +1105,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_native_poll_takes_its_doorbells_every_time),
         WASMOS_TEST_CASE(test_a_native_park_rebuilds_its_set_on_a_new_generation),
         WASMOS_TEST_CASE(test_native_timers_and_hangup_hooks),
+        WASMOS_TEST_CASE(test_a_timer_a_native_park_hook_arms_bounds_the_wait),
+        WASMOS_TEST_CASE(test_an_endpoint_a_native_park_hook_adds_wakes_that_park),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

@@ -523,9 +523,12 @@ int32_t wasmos_sys_native_event_loop_add_hangup_hook(wasmos_sys_native_event_loo
 /* Remove `hook` from the hangup hooks; a hook not on the list is left alone. */
 void wasmos_sys_native_event_loop_remove_hangup_hook(wasmos_sys_native_event_loop_t* loop,
                                                      wasmos_sys_native_hangup_hook_t* hook);
-/* Add the caller-owned `hook` (on_park and user set by the caller): it runs
- * immediately before every wait of park(), in the order hooks were added.
- * Adding a hook already on the list changes nothing. Returns WASMOS_ERR_NONE,
+/* Add the caller-owned `hook` (on_park and user set by the caller): it runs at
+ * the start of every park() that is to wait, ahead of the set it waits on and
+ * the wait's bound, in the order hooks were added. A hook may remove itself from
+ * its callback, never another hook: the pass reads the next hook before it runs
+ * one, so removing (or freeing) a later hook cuts the pass short or runs a freed
+ * record. Adding a hook already on the list changes nothing. Returns WASMOS_ERR_NONE,
  * or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, hook or callback. */
 int32_t wasmos_sys_native_event_loop_add_park_hook(wasmos_sys_native_event_loop_t* loop,
                                                    wasmos_sys_native_park_hook_t* hook);
@@ -539,9 +542,12 @@ void wasmos_sys_native_event_loop_remove_park_hook(wasmos_sys_native_event_loop_
  * dequeues nothing. The wait is on a select set over the receiver endpoint, the
  * added endpoints and the doorbells, built on the first park and rebuilt
  * (api->ipc_select_destroy + api->ipc_select_listen) whenever
- * endpoint_generation has changed since. The pre-park hooks run immediately
- * before the wait. A timer that is already due returns at once, with no wait
- * and no hook. Returns WASMOS_ERR_NONE after any wake or timeout;
+ * endpoint_generation has changed since. The pre-park hooks run first; the set
+ * is built and the wait bounded after them, so an endpoint or doorbell a hook
+ * adds is watched by this wait and a timer a hook arms bounds it. A timer
+ * already due before the hooks returns at once with no hook and no wait; one a
+ * hook makes due returns after the hooks with no wait. Returns WASMOS_ERR_NONE
+ * after any wake or timeout;
  * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or an api without the select or
  * sched_current_pid hooks (or sched_ticks while a timer is armed); or the
  * negative code of a select set that could not be built (more endpoints than

@@ -258,7 +258,9 @@ impl HangupHook {
 }
 
 /// Caller-owned pre-park hook (`wasmos_sys_park_hook_t`): `on_park` runs
-/// immediately before every park of the loop. While added it must not move.
+/// immediately before every park of the loop, ahead of the park's bound, so a
+/// timer it arms bounds that park. It may remove itself, never another hook.
+/// While added it must not move.
 #[repr(C)]
 pub struct ParkHook {
     next: *mut ParkHook,

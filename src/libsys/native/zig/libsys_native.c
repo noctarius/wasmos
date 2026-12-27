@@ -820,6 +820,32 @@ static void native_take_doorbells(wasmos_sys_native_event_loop_t* loop, uint32_t
     }
 }
 
+/* The bound of park()'s wait into *out_timeout (0 = unbounded): the earliest
+ * timer's deadline or timeout_ms, whichever is sooner. Returns 0 when a timer
+ * is already due, so park() must not wait at all; 1 otherwise. */
+static int native_park_bound(const wasmos_sys_native_event_loop_t* loop, uint32_t timeout_ms,
+                             uint32_t* out_timeout) {
+    uint32_t timeout = timeout_ms;
+    if (loop->timers) {
+        const int32_t left = (int32_t)(loop->timers->deadline_tick - loop->api->sched_ticks());
+        if (left <= 0) {
+            return 0;
+        }
+        /* Rounded up: the kernel rounds the milliseconds back up to whole
+         * ticks, so the wait never ends before the timer's tick. */
+        uint64_t ms =
+            ((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) / WASMOS_SCHED_TICK_HZ;
+        if (ms > 0xFFFFFFFFu) {
+            ms = 0xFFFFFFFFu;
+        }
+        if (timeout == 0u || (uint32_t)ms < timeout) {
+            timeout = (uint32_t)ms;
+        }
+    }
+    *out_timeout = timeout;
+    return 1;
+}
+
 int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
                                           uint32_t timeout_ms) {
     if (!loop || !loop->api || !loop->api->sched_current_pid || !loop->api->ipc_select_listen ||
@@ -828,6 +854,20 @@ int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
         return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     const uint32_t ctx_id = loop->api->sched_current_pid();
+    uint32_t timeout = 0;
+    if (!native_park_bound(loop, timeout_ms, &timeout)) {
+        return WASMOS_ERR_NONE;
+    }
+    /* The hooks run before the set is built and the wait is bounded, so an
+     * endpoint or doorbell a hook adds is in the set this park waits on, and
+     * a timer a hook arms bounds the wait. A hook may remove itself, never
+     * another hook: the next one is read before it runs. */
+    const int hooks_ran = loop->park_hooks != 0;
+    for (wasmos_sys_native_park_hook_t* hook = loop->park_hooks; hook;) {
+        wasmos_sys_native_park_hook_t* next = hook->next;
+        hook->on_park(hook->user);
+        hook = next;
+    }
     if (loop->select_id == WASMOS_SYS_NATIVE_ENDPOINT_NONE ||
         loop->select_generation != loop->endpoint_generation) {
         uint32_t endpoints[1u + WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS +
@@ -852,28 +892,8 @@ int32_t wasmos_sys_native_event_loop_park(wasmos_sys_native_event_loop_t* loop,
         loop->select_id = select_id;
         loop->select_generation = loop->endpoint_generation;
     }
-    uint32_t timeout = timeout_ms;
-    if (loop->timers) {
-        const int32_t left = (int32_t)(loop->timers->deadline_tick - loop->api->sched_ticks());
-        if (left <= 0) {
-            return WASMOS_ERR_NONE;
-        }
-        /* Rounded up: the kernel rounds the milliseconds back up to whole
-         * ticks, so the wait never ends before the timer's tick. */
-        uint64_t ms =
-            ((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) / WASMOS_SCHED_TICK_HZ;
-        if (ms > 0xFFFFFFFFu) {
-            ms = 0xFFFFFFFFu;
-        }
-        if (timeout == 0u || (uint32_t)ms < timeout) {
-            timeout = (uint32_t)ms;
-        }
-    }
-    /* Each hook may remove itself: the next one is read first. */
-    for (wasmos_sys_native_park_hook_t* hook = loop->park_hooks; hook;) {
-        wasmos_sys_native_park_hook_t* next = hook->next;
-        hook->on_park(hook->user);
-        hook = next;
+    if (hooks_ran && !native_park_bound(loop, timeout_ms, &timeout)) {
+        return WASMOS_ERR_NONE;
     }
     uint32_t ready = 0;
     const int rc = loop->api->ipc_select_wait(loop->select_id, ctx_id, &ready, timeout);

@@ -1,0 +1,10 @@
+version = 1
+
+# libzstd.wlp, zstd behind the API of wasmos/libzstd.h and zstd's own
+# (zstd.h) as a shared library (docs/architecture/41-dynamic-libraries.md):
+# staged in /boot/system/lib, NEEDS libc.wlp.
+[package]
+name = "libzstd"
+kind = "library"
+native = false
+aot = true

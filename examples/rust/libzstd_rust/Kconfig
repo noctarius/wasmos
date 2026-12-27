@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBZSTD_RUST
+    bool "libzstd_rust (a Rust main module that compresses with libzstd.wlp)"
+    default y
+    depends on RUST_ENABLE
+    depends on WASMOS_LIB_ZSTD

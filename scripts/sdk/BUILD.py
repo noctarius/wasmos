@@ -33,7 +33,7 @@ ZIG_VA_LIMIT = 32768
 # stem: scripts/sdk_stage.py stages a switched-on one's bindings and removes a
 # switched-off one's archive and link stub from the sysroot. Its headers come
 # from the export "sdk.include_dirs" its manifest adds to when on.
-SWITCHED_LIBRARIES = {"libz": "WASMOS_LIB_ZLIB"}
+SWITCHED_LIBRARIES = {"libz": "WASMOS_LIB_ZLIB", "libzstd": "WASMOS_LIB_ZSTD"}
 AS_SOURCES = [
     "src/libc/assemblyscript/wasmos.ts",
     "src/libc/assemblyscript/coroutine.ts",
@@ -91,6 +91,7 @@ def build(b):
         root / "src/libc/assemblyscript/library/libvg.ts",
         root / "src/libc/assemblyscript/library/libtls.ts",
         root / "src/libc/assemblyscript/library/libz.ts",
+        root / "src/libc/assemblyscript/library/libzstd.ts",
         root / "scripts/wasm_inspect.py",
         root / "scripts/wasm_stack_check.py",
         root / "scripts/sdk_needed.py",

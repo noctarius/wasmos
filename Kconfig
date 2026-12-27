@@ -171,6 +171,7 @@ menu "Libraries"
 # enables is fixed at build time: nothing is loaded optionally at run time.
 
 rsource "src/libz/Kconfig"
+rsource "src/libzstd/Kconfig"
 
 endmenu
 

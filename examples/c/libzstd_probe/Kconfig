@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBZSTD_PROBE
+    bool "libzstd_probe (compression checks of libzstd.wlp and the zstd API it exports)"
+    default y
+    depends on WASMOS_LIB_ZSTD

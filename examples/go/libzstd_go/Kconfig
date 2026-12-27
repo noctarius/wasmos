@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBZSTD_GO
+    bool "libzstd_go (a Go main module that compresses with libzstd.wlp)"
+    default y
+    depends on GO_ENABLE
+    depends on WASMOS_LIB_ZSTD

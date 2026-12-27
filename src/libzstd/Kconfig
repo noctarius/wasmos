@@ -1,0 +1,8 @@
+config WASMOS_LIB_ZSTD
+    bool "libzstd.wlp (Zstandard compression over zstd)"
+    default y
+    help
+      The shared library libzstd.wlp in /boot/system/lib, its static
+      libzstd.a, its headers (<zstd.h>, <zstd_errors.h>,
+      <wasmos/libzstd.h>) and language bindings in the SDK, and the libzstd
+      probes. Off, none of them is built or installed.

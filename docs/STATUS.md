@@ -1695,6 +1695,23 @@ linked feature documents for rationale and rollout plans.
   trailing bytes, short buffers and refused arguments. Not built: the gzFile
   functions (`gzopen`, `gzread`, ...), whose layer reports through `errno`
   (#1167).
+- Zstandard is a system library (#825, doc 41): `libzstd.wlp` is zstd 1.6.0
+  (`libs/zstd`, unmodified) with no assembly, threads, legacy decoders or
+  dictionary builder (`scripts/buildgen/zstd_sources.py`), behind the flat
+  API of `wasmos/libzstd.h` (one-shot calls over one or more frames, bound,
+  first-frame content size and length, compressing and decompressing
+  streams; error domain `zstd`, id 51; a decoder window of at most 2^27
+  bytes) and zstd's own `zstd.h` API, which it exports unchanged; zstd's
+  internals stay hidden. Bound for C, Zig, Rust, Go and AssemblyScript;
+  static programs link `libzstd.a`. Its switch is `WASMOS_LIB_ZSTD` in the
+  "Libraries" menu (default y). `tests/test_libzstd.py` runs
+  `examples/c/libzstd_probe` (C, `-lzstd`, including `ZSTD_compress` /
+  `ZSTD_decompress`, three runs and AOT) and the `libzstd_*` probe of every
+  other language; `tests/unit/test_libzstd.c` (also under ASan/UBSan) covers
+  round trips at negative to strong levels, frames of the reference zstd,
+  concatenated and skippable frames, every truncation, corrupt checksums,
+  headers and blocks, a dictionary ID, an oversized window, short buffers,
+  refused arguments and flushed streams.
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

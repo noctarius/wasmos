@@ -192,6 +192,12 @@ void wasmos_sys_ipc_recv_loop_native(wasmos_driver_api_t* api, uint32_t receiver
     }
 }
 
+/* Whether `request_id` is an id an intent may carry: 1..INT32_MAX, positive
+ * read as the message's signed word (doc 14, "Intent Tracking"). */
+static int native_request_id_valid(uint32_t request_id) {
+    return (int32_t)request_id > 0;
+}
+
 static wasmos_sys_native_intent_t* native_intent_find(wasmos_sys_native_event_loop_t* loop,
                                                       uint32_t request_id) {
     uint32_t i = 0;
@@ -339,13 +345,12 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
     req.type = msg_type;
     req.source = source_endpoint;
     req.destination = destination_endpoint;
-    /* Request ids are non-zero (doc 14, "Intent Tracking"): on_reject and
-     * send_with_request_id refuse 0, so a counter seeded at 0 or wrapped past
-     * UINT32_MAX hands out 1. */
-    if (loop->next_request_id == 0u) {
-        loop->next_request_id = 1u;
-    }
-    req.request_id = loop->next_request_id++;
+    /* Request ids are positive read as the message's signed word, as the WASM
+     * loop and every WASM peer read them (doc 14, "Intent Tracking"): a
+     * counter at 0 or past INT32_MAX hands out 1, and the id after INT32_MAX
+     * is 1. */
+    req.request_id = native_request_id_valid(loop->next_request_id) ? loop->next_request_id : 1u;
+    loop->next_request_id = req.request_id == 0x7FFFFFFFu ? 1u : req.request_id + 1u;
     req.arg0 = arg0;
     req.arg1 = arg1;
     req.arg2 = arg2;
@@ -376,7 +381,7 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
     uint32_t ctx_id = 0;
     int32_t send_rc = 0;
     if (!loop || !loop->api || !loop->api->ipc_send || !loop->api->sched_current_pid ||
-        !on_resolve || request_id == 0) {
+        !on_resolve || !native_request_id_valid(request_id)) {
         return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     if (native_intent_find(loop, request_id)) {
@@ -409,7 +414,8 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
 }
 
 void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint32_t request_id) {
-    wasmos_sys_native_intent_t* intent = native_intent_find(loop, request_id);
+    wasmos_sys_native_intent_t* intent =
+        native_request_id_valid(request_id) ? native_intent_find(loop, request_id) : 0;
     if (!intent) {
         return;
     }
@@ -424,7 +430,7 @@ int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
                                            uint32_t request_id,
                                            wasmos_sys_native_intent_reject_fn on_reject) {
     wasmos_sys_native_intent_t* intent = 0;
-    if (!loop || request_id == 0u) {
+    if (!loop || !native_request_id_valid(request_id)) {
         return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     intent = native_intent_find(loop, request_id);

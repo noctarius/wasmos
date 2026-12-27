@@ -539,6 +539,33 @@ static void test_request_ids_stay_positive(void) {
     CHECK(last_request_id() == 1u, "a base of 0 hands out 1");
 }
 
+/* Request ids are positive read as the wire's signed word, as the WASM loop
+ * and every WASM peer read them (doc 14, "Intent Tracking"): the counter hands
+ * out 1..INT32_MAX, and an id outside that range is refused. */
+static void test_ids_stay_within_int32(void) {
+    wasmos_sys_native_event_loop_t loop;
+    begin(&loop, 0x7FFFFFFFu);
+    (void)wasmos_sys_native_intent_send(
+        &loop, PEER_EP, LOOP_EP, 0x200u, 0, 0, 0, 0, on_intent, "intent", NULL);
+    CHECK(last_request_id() == 0x7FFFFFFFu, "INT32_MAX is handed out");
+    (void)wasmos_sys_native_intent_send(
+        &loop, PEER_EP, LOOP_EP, 0x200u, 0, 0, 0, 0, on_intent, "intent", NULL);
+    CHECK(last_request_id() == 1u, "the id after INT32_MAX is 1");
+    begin(&loop, 0x90000000u);
+    (void)wasmos_sys_native_intent_send(
+        &loop, PEER_EP, LOOP_EP, 0x200u, 0, 0, 0, 0, on_intent, "intent", NULL);
+    CHECK(last_request_id() == 1u, "a base past INT32_MAX hands out 1");
+    begin(&loop, 1u);
+    CHECK(wasmos_sys_native_intent_send_with_request_id(
+              &loop, PEER_EP, LOOP_EP, 0x80000000u, 0x200u, 0, 0, 0, 0, on_intent, "intent") ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a caller-supplied id past INT32_MAX is refused");
+    CHECK(g_sent_count == 0, "nothing was sent");
+    CHECK(wasmos_sys_native_intent_on_reject(&loop, 0x80000000u, on_reject) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "on_reject refuses an id past INT32_MAX");
+}
+
 static void test_a_hangup_releases_its_servers_intents(void) {
     wasmos_sys_native_event_loop_t loop;
     begin(&loop, 1u);
@@ -702,6 +729,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_add_endpoint_refusals),
         WASMOS_TEST_CASE(test_add_doorbell_refusals),
         WASMOS_TEST_CASE(test_request_ids_stay_positive),
+        WASMOS_TEST_CASE(test_ids_stay_within_int32),
         WASMOS_TEST_CASE(test_a_hangup_releases_its_servers_intents),
         WASMOS_TEST_CASE(test_doorbells_are_taken_on_every_poll),
         WASMOS_TEST_CASE(test_timers_fire_in_deadline_order),

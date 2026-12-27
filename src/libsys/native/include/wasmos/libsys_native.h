@@ -409,8 +409,9 @@ uint32_t wasmos_sys_pack_s16_pair_native(int32_t a, int32_t b);
 uint32_t wasmos_sys_hex_u32_native(uint32_t value, uint8_t* out, uint32_t out_len);
 /* Bind a caller-owned loop to `api` and `receiver_endpoint` and clear both
  * tables. `request_id_base` seeds the counter intent_send() draws from; the
- * counter hands out non-zero ids only, so a base of 0 starts at 1 and the id
- * after UINT32_MAX is 1. Ignores
+ * counter hands out ids 1..INT32_MAX only, positive read as the message's
+ * signed word as WASM peers read it, so a base of 0 or past INT32_MAX starts
+ * at 1 and the id after INT32_MAX is 1. Ignores
  * a NULL loop; a NULL api is stored and makes every later loop operation fail
  * rather than fault. */
 void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
@@ -446,11 +447,12 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
                                       void (*on_resolve)(void* user, const nd_ipc_message_t* msg),
                                       void* user, uint32_t* out_request_id);
 /* intent_send() with a caller-chosen `request_id`, for protocols where the id
- * is derived rather than allocated. It must be non-zero and must not already be
+ * is derived rather than allocated. It must be in 1..INT32_MAX and must not already be
  * pending on this loop; the loop's own counter is left untouched, so a caller
  * mixing both forms is responsible for keeping the ranges disjoint. Returns 0
  * on success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback, an
- * unusable api table or a zero id, WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+ * unusable api table or an id outside 1..INT32_MAX,
+ * WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
  * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the transport status when the send
  * fails. */
 int32_t wasmos_sys_native_intent_send_with_request_id(
@@ -460,15 +462,16 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
 /* Drop local tracking of a pending request so its callback can no longer run.
  * The request itself is not recalled: a reply that arrives afterwards matches
  * no intent and falls through to the type handler or the default handler.
- * Silently does nothing for a NULL loop or an id that is not pending. */
+ * Silently does nothing for a NULL loop, an id outside 1..INT32_MAX, or an id
+ * that is not pending. */
 void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint32_t request_id);
 
 /* Give the pending intent `request_id` a reject callback: it runs, with
  * WASMOS_PEER_GONE, instead of on_resolve when the kernel reports the end of
  * the endpoint the request was sent to, and receives the intent's user
  * pointer. Call it right after the send, before the loop is polled again.
- * Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or a zero id;
- * WASMOS_NOENT for an id that is not pending. */
+ * Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or an id outside
+ * 1..INT32_MAX; WASMOS_NOENT for an id that is not pending. */
 int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
                                            uint32_t request_id,
                                            wasmos_sys_native_intent_reject_fn on_reject);

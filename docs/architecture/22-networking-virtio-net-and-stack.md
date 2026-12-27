@@ -520,9 +520,9 @@ of relative rate.
   net-stack has not drained yet goes with the ring. An app that must have its
   last bytes sent waits until the TX ring's `read` reaches its `write` before
   it exits; drained bytes are lwIP's to deliver. `NET_IPC_CLOSE` does not end
-  the borrows: a closed stream socket keeps them until its linger has sent the
-  ring ("Closing a stream socket"), so the wait may follow the close, and an
-  app that exits first turns the linger into a reset.
+  the borrows: a closed stream socket keeps them until its linger has taken
+  the stream ("Closing a stream socket"). An app that exits before net-stack
+  has taken every byte turns the linger into a reset.
 - **Push, both directions.** The producer writes payload into its ring and
   rings a doorbell only on an empty→non-empty edge. A consumer drains the ring
   until it is empty instead of counting doorbells:
@@ -748,7 +748,7 @@ enum {
     NET_IPC_CONNECT              = 0xB02, /* arg0=sock_id arg1=port arg2=addr_v4_nbo */
     NET_IPC_SEND                 = 0xB03, /* not implemented; superseded by the rings */
     NET_IPC_RECV                 = 0xB04, /* not implemented; superseded by the rings */
-    NET_IPC_CLOSE                = 0xB05, /* arg0=sock_id */
+    NET_IPC_CLOSE                = 0xB05, /* arg0=sock_id, arg1=TX write index */
     NET_IPC_POLL                 = 0xB06, /* not implemented */
     NET_IPC_IFADDR_ADD           = 0xB07, /* arg0=record buffer_id arg1=borrow_id arg2=bytes */
     NET_IPC_IFADDR_DEL           = 0xB08, /* arg0=if_idx */
@@ -984,7 +984,9 @@ typedef struct {
     uint32_t connect_request_id;  /* deferred CONNECT/ACCEPT reply */
     uint8_t connect_pending;
     uint8_t rx_refused;           /* lwIP holds a segment the RX ring refused */
-    uint32_t linger_since_ms;     /* sys_now() at the close that began LINGER */
+    uint8_t tls;                  /* pcb is an altcp_tls layer */
+    uint32_t linger_progress_ms;  /* LINGER: sys_now() at its last progress */
+    uint32_t linger_tx_end;       /* LINGER: TX write index at the close */
     uint32_t accept_listener_id;
     uint16_t sni_len;
     uint8_t sni[NET_SOCKET_SNI_MAX];
@@ -1029,35 +1031,53 @@ hands the socket to net-stack instead of freeing it. The socket **lingers**
 (`NET_SOCKET_LINGER`):
 
 - **Handover.** Both rings are flagged `PEER_CLOSED` and `owner_endpoint` is
-  cleared, so no client request can name the socket and no wakeup is sent
-  for it. The slot, the pcb with its callbacks, and both ring borrows stay;
-  `NET_IPC_SOCKET_OPEN` does not hand the slot out while it lingers.
+  cleared, so no client request can name the socket (net-stack refuses every
+  request on a lingering slot) and no wakeup is sent for it. The slot, the
+  pcb with its callbacks, and both ring borrows stay; `NET_IPC_SOCKET_OPEN`
+  does not hand the slot out while it lingers. The pcb's priority drops to
+  `TCP_PRIO_MIN`, so lwIP's pcb allocator may kill a lingering connection to
+  make room for a new one (`tcp_kill_prio`; `MEMP_NUM_TCP_PCB` is 16), which
+  ends the linger through the `err` callback.
+- **The stream's end.** The linger sends the client's stream up to the TX
+  ring's write index at the close (`linger_tx_end`), read from the ring when
+  net-stack serves the close. A ring the kernel has already revoked by then
+  (the client exited, or released or unborrowed it, so it reads zeros:
+  docs/architecture/12, "CPU windows") cannot say, so the client sends the
+  index with the close (`arg1`). Bytes written after the close are not sent.
 - **Drain.** net-stack drains the ring on every lwIP `sent` callback (send
   buffer freed) and on lwIP's poll of the pcb, every 500 ms
   (`altcp_poll`, one TCP coarse-timer period). The poll also resumes a drain
   that no `sent` callback will (lwIP's segment pool was exhausted) and
   checks the deadline. The linger uses no timer of its own.
-- **Graceful end.** Once the ring is drained, net-stack closes the pcb
-  (`altcp_close`), which queues the FIN behind the last byte; lwIP delivers
-  the rest. A close lwIP refuses is retried from the next poll, never
-  turned into an abort. Then the borrows are unmapped and the slot freed.
+- **Graceful end.** Once net-stack's read position reaches the stream's end
+  -- whether or not the ring can still be read: a ring revoked after its
+  last byte was taken loses nothing -- and, on a TLS socket, mbedTLS has no
+  record left in its output buffer (`out_left`; altcp_tls accepts a write
+  whose record the TCP send queue refused and flushes it from its own `sent`
+  and poll callbacks, and closing would free it unsent), net-stack closes
+  the pcb (`altcp_close`), which queues the FIN behind the last byte; lwIP
+  delivers the rest. `tcp_close` does not refuse a connected pcb: a FIN it
+  cannot queue is retried from lwIP's timer (`TF_CLOSEPEND`). Then the
+  borrows are unmapped and the slot freed.
 - **Abort.** net-stack aborts the connection, so the peer sees a reset rather
   than a FIN after a truncated stream, when:
-  - the ring's remaining bytes are lost: the client exited, or released or
-    unborrowed the ring, so the kernel revoked it and it reads zeros
-    (docs/architecture/12, "CPU windows"). Zeroed indices look like an empty
-    ring, so the ring's magic is checked after the indices, from the page
-    they share. A corrupt ring, and one marked `RESET` because lwIP refused
-    a write, are lost too;
+  - bytes of the stream can no longer be taken: the ring was revoked before
+    net-stack took them -- zeroed indices look like an empty ring, so the
+    ring's magic is checked after the indices, from the page they share --
+    or the ring is corrupt, holds less than the stream's end, or is marked
+    `RESET` because lwIP refused a write;
   - inbound data arrives: the client that would read it has closed
     (RFC 1122 §4.2.2.13; lwIP does the same once a pcb is closed,
     `TF_RXCLOSED`). The peer's FIN does not end the linger;
-  - the linger has lasted `NET_STACK_LINGER_MS`, 30 s from the close: the
-    span of lwIP's first four retransmissions at TCP's initial 3 s
-    retransmission timeout (backed off 1×, 2×, 3×, 4×: 3 + 6 + 9 + 12 s). A
-    peer that has taken nothing for that long is not draining the ring, and
-    one that holds its window shut cannot pin a socket slot and the client's
-    ring for longer;
+  - `NET_STACK_LINGER_MS`, 30 s, pass without progress, counted from the
+    close or the last progress (a drain that took bytes, or lwIP reporting
+    bytes acknowledged). That outlasts lwIP's first three retransmissions
+    at TCP's initial 3 s retransmission timeout, which doubles per
+    retransmission (sent 3, 9 and 21 s after the segment). A peer that has
+    acknowledged nothing for that long is not draining the ring, and one
+    that holds its window shut cannot pin a socket slot and the client's
+    ring for longer. A peer that keeps acknowledging keeps the linger going,
+    as it would keep an open connection going;
   - lwIP reports the connection dead (`err` callback), which ends the linger
     too.
 - **A close is a full close.** A socket lwIP holds a refused inbound segment
@@ -1067,15 +1087,19 @@ hands the socket to net-stack instead of freeing it. The socket **lingers**
   BSD behavior for a close with unread data (RFC 1122 §4.2.2.13). Bytes
   already in the client's RX ring were acknowledged when net-stack wrote
   them, and count as received.
-- **Client side.** The rings are the client's (Ring lifetime), so delivery
-  needs them to outlive the linger. `wasmos_net_tcp_close` sends
-  `NET_IPC_CLOSE` without awaiting the reply and unmaps the rings but does
-  not release them (#1028), so they live until the process exits. A process
-  that must have its last bytes delivered and exits right after the close
-  first waits until the TX ring's `read` reaches its `write`: with
-  `wasmos/net.h`, before `wasmos_net_tcp_close` (`wasmos_tls_net_close` does
-  that wait), or after the close through the buffer, as
-  `examples/c/net_tcp_server` does in its `linger` mode.
+- **Client side.** The rings are the client's (Ring lifetime), so the bytes
+  net-stack has not taken need them to outlive the linger.
+  `wasmos_net_tcp_close` sends `NET_IPC_CLOSE` with the ring's write index
+  and without awaiting the reply, and unmaps the rings but does not release
+  them (#1028), so they live until the process exits. A process that must
+  have its last bytes delivered and exits right after the close waits
+  before `wasmos_net_tcp_close` until the TX ring's `read` reaches its
+  `write` (`wasmos_tls_net_close` does that wait); once net-stack has taken
+  every byte, the exit loses nothing. The close's reply comes at once and
+  does not say when the linger ends; a client that keeps the ring buffer
+  can watch the ring's `read` through it after the close, as
+  `examples/c/net_tcp_server` does in its `linger` mode, but
+  `wasmos/net.h` unmaps it.
 
 net-stack writes received payload into the RX ring from lwIP's receive callback
 and sends `NET_IPC_RX_NOTIFY` to `owner_endpoint`.

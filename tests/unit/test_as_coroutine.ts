@@ -1066,6 +1066,48 @@ function testChainRejectionsAreNamed(): i32 {
     return 0;
 }
 
+/** An error callback answering CHAIN_NEXT with the boxed address of `next`. */
+class ChainNextFromError extends OnError {
+    constructor(private next: Future) {
+        super();
+    }
+    call(status: i32, out: Box): i32 {
+        out.value = changetype<usize>(this.next);
+        return FUTURE_CHAIN_NEXT;
+    }
+}
+
+/* Regression: #1123 -- only a thenFlat SUCCESS callback hands the child to a
+ * next future. An error callback's FUTURE_CHAIN_NEXT is a positive status like
+ * any other: the child rejects with WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS and
+ * nothing registers on the future it named. Mirrors
+ * test_then_flat_error_callback_does_not_chain. */
+function testThenFlatErrorCallbackDoesNotChain(): i32 {
+    const runtime = new Runtime();
+    const status = new Box();
+    const source = new Future();
+    const sourcePromise = new Promise();
+    const decoy = new Future();
+    const decoyPromise = new Promise();
+    source.init(sourcePromise);
+    decoy.init(decoyPromise);
+    const adopt = new Continuation();
+    const child = runtime.thenFlat(
+        source,
+        new Continuation(),
+        adopt,
+        null,
+        new ChainNextFromError(decoy),
+    );
+    if (child === null) return 4230;
+    if (!sourcePromise.reject(-5)) return 4231;
+    if (runtime.run() != 0) return 4232;
+    if (!child.poll(status, null)) return 4233;
+    if (<i32>status.value != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) return 4234;
+    if (adopt.active || decoy.continuations !== null) return 4235;
+    return 0;
+}
+
 /** Yields once, then completes with 0. */
 class InnerTask extends Task {
     steps: i32 = 0;
@@ -1111,8 +1153,9 @@ class NestedOuterTask extends Task {
     }
 }
 
-/* A run loop started inside a task restores the outer runtime when it returns,
- * so the task can still await a future the outer runtime has not seen yet. */
+/* Regression: #1124 -- a run loop started inside a task restores the outer
+ * runtime when it returns, so the task can still await a future the outer
+ * runtime has not seen yet. */
 function testNestedRunRestoresTheOuterRuntime(): i32 {
     const runtime = new Runtime();
     const outer = new Coroutine();
@@ -1156,6 +1199,7 @@ export function runTests(): i32 {
         testTaskCompletionPolarity,
         testChainRejectionsAreNamed,
         testNestedRunRestoresTheOuterRuntime,
+        testThenFlatErrorCallbackDoesNotChain,
     ];
     return runShuffled(cases);
 }

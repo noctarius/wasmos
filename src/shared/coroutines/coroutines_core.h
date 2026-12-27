@@ -222,12 +222,14 @@ static int32_t flat_forward_error(void* user, int32_t status, uintptr_t* out_val
  * resolves the child with the callback's output value, a negative return
  * rejects it with that status, and any other positive return rejects it with
  * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. A missing callback forwards the source
- * outcome. A then_flat() success callback's WASMOS_FUTURE_CHAIN_NEXT hands the
- * child to the next future instead (wasmos_future_then_flat). */
+ * outcome. A then_flat() SUCCESS callback's WASMOS_FUTURE_CHAIN_NEXT hands the
+ * child to the next future instead (wasmos_future_then_flat); from an error
+ * callback it is a positive status like any other. */
 static void continuation_dispatch(wasmos_future_continuation_t* continuation) {
     wasmos_future_t* future = continuation->future;
     uintptr_t value = 0;
     int32_t status;
+    bool chains = false;
     continuation->active = false;
     continuation->future = NULL;
     if (!future || future->state == WASMOS_FUTURE_PENDING)
@@ -238,12 +240,13 @@ static void continuation_dispatch(wasmos_future_continuation_t* continuation) {
                      : 0;
         if (!continuation->on_success)
             value = future->value;
+        chains = status == WASMOS_FUTURE_CHAIN_NEXT && continuation->group;
     } else {
         status = continuation->on_error
                      ? continuation->on_error(continuation->user, future->status, &value)
                      : future->status;
     }
-    if (status == WASMOS_FUTURE_CHAIN_NEXT && continuation->group) {
+    if (chains) {
         /* then_flat() parked the caller's adoption continuation in `group`; the
          * child adopts the next future's outcome through it. */
         wasmos_future_t* next = (wasmos_future_t*)value;

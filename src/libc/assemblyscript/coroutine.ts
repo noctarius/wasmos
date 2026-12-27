@@ -637,6 +637,7 @@ function continuationDispatch(continuation: Continuation): void {
     if (future === null || future.state == FutureState.Pending) return;
 
     let status: i32;
+    let chains = false;
     if (future.status == 0) {
         const onSuccess = continuation.onSuccess;
         if (onSuccess !== null) {
@@ -645,13 +646,16 @@ function continuationDispatch(continuation: Continuation): void {
             status = 0;
             box.value = future.value;
         }
+        chains = status == FUTURE_CHAIN_NEXT && continuation.adopt !== null;
     } else {
         const onError = continuation.onError;
         status = onError !== null ? onError.call(future.status, box) : future.status;
     }
 
+    // Only a thenFlat SUCCESS callback's CHAIN_NEXT adopts the next future;
+    // from an error callback it is a positive status like any other.
     const adopt = continuation.adopt;
-    if (status == FUTURE_CHAIN_NEXT && adopt !== null) {
+    if (chains && adopt !== null) {
         continuation.adopt = null;
         const runtime = continuation.child.runtime;
         const next = box.value != 0 ? changetype<Future>(box.value) : null;

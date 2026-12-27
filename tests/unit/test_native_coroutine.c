@@ -1258,6 +1258,42 @@ static int test_then_resets_a_flat_record(void) {
     return 0;
 }
 
+/* then_flat() error callback that returns WASMOS_FUTURE_CHAIN_NEXT and names
+ * the future `user` points at. */
+static int32_t chain_next_from_error(void* user, int32_t status, uintptr_t* out_value) {
+    (void)status;
+    *out_value = (uintptr_t)user;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+/* Regression: #1123 -- only a then_flat() SUCCESS callback hands the child to a
+ * next future. An error callback's WASMOS_FUTURE_CHAIN_NEXT is a positive
+ * status like any other: the child rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS and nothing registers on the value it
+ * returned. */
+static int test_then_flat_error_callback_does_not_chain(void) {
+    wasmos_native_coroutine_runtime_t runtime;
+    wasmos_future_t source, decoy;
+    wasmos_promise_t source_promise, decoy_promise;
+    wasmos_future_continuation_t record = {0}, adopt = {0};
+    wasmos_future_t* child;
+    int32_t status = 0;
+
+    wasmos_native_coroutine_runtime_init(&runtime);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&decoy, &decoy_promise);
+    child = wasmos_future_then_flat(
+        &runtime, &source, &record, &adopt, NULL, chain_next_from_error, &decoy);
+    if (!child || !wasmos_promise_reject(&source_promise, -5) ||
+        wasmos_native_coroutine_run(&runtime) != 0)
+        return __LINE__;
+    if (!wasmos_future_poll(child, &status, NULL) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS || adopt.active ||
+        decoy.continuations != NULL)
+        return __LINE__;
+    return 0;
+}
+
 typedef struct {
     wasmos_native_coroutine_runtime_t inner;
     wasmos_native_coroutine_t inner_coroutine;
@@ -1289,8 +1325,9 @@ static void nested_outer_entry(void* arg) {
     state->yielded_after = 1;
 }
 
-/* A run loop started inside a coroutine restores the outer runtime when it
- * returns, so the outer coroutine can still yield, await and exit. */
+/* Regression: #1124 -- a run loop started inside a coroutine restores the outer
+ * runtime when it returns, so the outer coroutine can still yield, await and
+ * exit. */
 static int test_nested_run_restores_the_outer_runtime(void) {
     wasmos_native_coroutine_runtime_t runtime;
     wasmos_native_coroutine_t outer = {0};
@@ -1315,6 +1352,7 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_then_flat_adopts_the_next_future),
     WASMOS_TEST_CASE(test_then_flat_contracts),
     WASMOS_TEST_CASE(test_then_resets_a_flat_record),
+    WASMOS_TEST_CASE(test_then_flat_error_callback_does_not_chain),
     WASMOS_TEST_CASE(test_nested_run_restores_the_outer_runtime),
     WASMOS_TEST_CASE(test_exit_polarity),
     WASMOS_TEST_CASE(test_group_partial_registration_unlinks),

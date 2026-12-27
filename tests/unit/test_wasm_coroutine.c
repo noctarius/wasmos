@@ -1668,6 +1668,40 @@ static int32_t chain_to_user_future(void* user, uintptr_t value, uintptr_t* out_
     return WASMOS_FUTURE_CHAIN_NEXT;
 }
 
+static int32_t chain_next_from_error(void* user, int32_t status, uintptr_t* out_value) {
+    (void)status;
+    *out_value = (uintptr_t)user;
+    return WASMOS_FUTURE_CHAIN_NEXT;
+}
+
+/* Regression: #1123 -- only a then_flat() SUCCESS callback hands the child to a
+ * next future. An error callback's WASMOS_FUTURE_CHAIN_NEXT is a positive
+ * status like any other: the child rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS and nothing registers on the value it
+ * returned. */
+static int test_then_flat_error_callback_does_not_chain(void) {
+    wasmos_wasm_runtime_t runtime;
+    wasmos_future_t source, decoy;
+    wasmos_promise_t source_promise, decoy_promise;
+    wasmos_future_continuation_t record = {0}, adopt = {0};
+    wasmos_future_t* child;
+    int32_t status = 0;
+
+    wasmos_wasm_runtime_init(&runtime);
+    wasmos_future_init(&source, &source_promise);
+    wasmos_future_init(&decoy, &decoy_promise);
+    child = wasmos_future_then_flat(
+        &runtime, &source, &record, &adopt, NULL, chain_next_from_error, &decoy);
+    if (!child || !wasmos_promise_reject(&source_promise, -5) ||
+        wasmos_wasm_coroutine_run(&runtime) != 0)
+        return __LINE__;
+    if (!wasmos_future_poll(child, &status, NULL) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS || adopt.active ||
+        decoy.continuations != NULL)
+        return __LINE__;
+    return 0;
+}
+
 /* Regression: #664 -- a chain's child future rejects with a named code, never a
  * bare -1: WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS for a callback status that is
  * positive (and not a WASMOS_FUTURE_CHAIN_NEXT adoption), and
@@ -1809,8 +1843,9 @@ static int32_t nested_outer_task(void* user, uintptr_t* out_value) {
     return state->status;
 }
 
-/* A run loop started inside a task restores the outer runtime when it returns,
- * so the task can still await a future the outer runtime has not seen yet. */
+/* Regression: #1124 -- a run loop started inside a task restores the outer
+ * runtime when it returns, so the task can still await a future the outer
+ * runtime has not seen yet. */
 static int test_nested_run_restores_the_outer_runtime(void) {
     wasmos_wasm_runtime_t runtime;
     wasmos_wasm_coroutine_t outer = {0};
@@ -1843,6 +1878,7 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_group_partial_registration_unlinks),
     WASMOS_TEST_CASE(test_task_completion_polarity),
     WASMOS_TEST_CASE(test_chain_rejections_are_named),
+    WASMOS_TEST_CASE(test_then_flat_error_callback_does_not_chain),
     WASMOS_TEST_CASE(test_yield_await_and_join),
     WASMOS_TEST_CASE(test_future_chains_and_deferred_callbacks),
     WASMOS_TEST_CASE(test_race_and_all),

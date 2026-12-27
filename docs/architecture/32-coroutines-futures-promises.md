@@ -2450,10 +2450,11 @@ Every user-space facility in WASMOS is duplicated along two axes, and any
 coroutine/future API must follow the same layout:
 
 - **Axis A — execution model:** `src/libsys/wasm` (C sources and headers built on
-  `"wasmos"` host calls) vs `src/libsys/native` (C sources, assembly context
-  switches, and Zig wrappers in `src/libsys/native/zig/` driving the
-  `wasmos_driver_api_t` table, whose ABI stamp is `WASMOS_NATIVE_ABI_MAGIC`,
-  `'WNAP'`, and `WASMOS_NATIVE_ABI_VERSION`).
+  `"wasmos"` host calls) vs `src/libsys/native` (C sources and Zig wrappers in
+  `src/libsys/native/zig/` driving the `wasmos_driver_api_t` table, whose ABI
+  stamp is `WASMOS_NATIVE_ABI_MAGIC`, `'WNAP'`, and
+  `WASMOS_NATIVE_ABI_VERSION`). The coroutine runtimes of both models, the
+  assembly context switches included, live in `src/shared/coroutines/` (§49.3).
 - **Axis B — language shim:** `src/libc/include/wasmos/*.h` + `src/libc/src/*.c`
   (C), and one shim per guest language: `src/libc/{rust,go,zig,assemblyscript}/`.
   Each carries the general shim (`wasmos.<ext>`) and a coroutine binding
@@ -2594,7 +2595,8 @@ typedef struct wasmos_future {
     wasmos_future_state_t state;
     int32_t status;                   /* negative once FAILED, else 0 */
     uintptr_t value;
-    wasmos_native_coroutine_runtime_t* runtime;  /* bound on first use */
+    wasmos_native_coroutine_runtime_t* runtime;  /* bound on first use; a task's
+                                                    completion: at spawn */
     wasmos_native_coroutine_t* waiters;
     wasmos_future_continuation_t* continuations;
 } wasmos_future_t;
@@ -2623,7 +2625,7 @@ saved. A stack must be at least 1024 bytes.
 | `wasmos_future_poll(future, &status, &value)` | whether it has settled |
 | `wasmos_future_await(future, &value)` | 0 or the rejection status; -1 outside a coroutine |
 | `wasmos_future_then(runtime, future, continuation, on_success, on_error, user)` | child future, or `NULL` |
-| `wasmos_future_then_flat(runtime, future, continuation, adopt_continuation, on_success, on_error, user)` | child future, or `NULL`; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome; with no future, or one `adopt_continuation` cannot register on, the child rejects with `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED` |
+| `wasmos_future_then_flat(runtime, future, continuation, adopt_continuation, on_success, on_error, user)` | child future, or `NULL`; a success callback returns `WASMOS_FUTURE_CHAIN_NEXT` (2) with the next future as its value, and the child adopts that future's outcome; with no future, or one `adopt_continuation` cannot register on, the child rejects with `WASMOS_ERR_LIBSYS_CHAIN_NOT_ADOPTED`; from an error callback `WASMOS_FUTURE_CHAIN_NEXT` is a positive status and rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` |
 | `wasmos_future_race(...)` / `wasmos_future_all(...)` | group future, or `NULL` with nothing registered |
 | `wasmos_promise_resolve(promise, value)` / `_reject(promise, status)` | `false` if already settled; a reject status must be negative |
 
@@ -2716,8 +2718,9 @@ AArch64 hosts. It also covers waiter and joiner fan-out, terminal callback
 registration, unchanged-outcome forwarding, re-entrant callback dispatch,
 contract rejection, yield stress, race/all success and failure paths, exit
 polarity, all-or-none group registration, named rejections for positive
-callback statuses, `then_flat` adoption of a later resolution or rejection and
-its named rejections, and a run loop nested in a coroutine.
+callback statuses, `then_flat` adoption of a later resolution or rejection,
+its named rejections and an error callback's `WASMOS_FUTURE_CHAIN_NEXT`
+rejecting rather than chaining, and a run loop nested in a coroutine.
 `tests/unit/test_native_coroutine.zig` covers the Zig wrappers, `futureThenFlat`
 included.
 

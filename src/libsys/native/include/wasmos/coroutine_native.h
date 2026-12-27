@@ -91,7 +91,8 @@ typedef int32_t (*wasmos_future_success_fn_t)(void* user, uintptr_t value, uintp
 typedef int32_t (*wasmos_future_error_fn_t)(void* user, int32_t status, uintptr_t* out_value);
 
 /* Caller-owned single-settlement cell. `runtime` is bound lazily by the first
- * await/then/group that touches the future and pins it to that runtime. */
+ * await/then/group that touches the future and pins it to that runtime; a
+ * task's completion future is bound to the task's runtime when it starts. */
 typedef struct wasmos_future {
     wasmos_future_state_t state;
     int32_t status; /* 0 while pending or ready; negative once FAILED */

@@ -1908,8 +1908,11 @@ linked feature documents for rationale and rollout plans.
   park. Native gained `wasmos_future_then_flat` (C and Zig `futureThenFlat`);
   both runtimes pin a task's completion future to its runtime at start, and a
   run loop nested in a coroutine restores the outer runtime when it returns, so
-  an await binds to the runtime resuming the caller (the AssemblyScript port
-  follows). `libc.wlp`'s exports are unchanged.
+  an await binds to the runtime resuming the caller (#1124; the AssemblyScript
+  port follows). Only a `then_flat` success callback's
+  `WASMOS_FUTURE_CHAIN_NEXT` adopts the next future; from an error callback it
+  rejects the child with `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` (#1123).
+  `libc.wlp`'s exports are unchanged.
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native

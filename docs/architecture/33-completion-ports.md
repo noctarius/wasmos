@@ -2466,7 +2466,7 @@ final error:
 |---|---|---|---|
 | FAT `fat_op_alloc` (`fs_fat.c:1009-1013`, `FAT_MAX_INFLIGHT` 8) | op pool full | capacity | the record is deferred and stays in the SQ; FAT resumes when an op frees |
 | WFS, one request at a time | serving | capacity | WFS takes the next record only when idle |
-| WFS `wfs_ops.c:40-41`, the child `wasmos_async_start` sites (`wfs_read.c:139`, `wfs_alloc.c`, `wfs_write.c`, `wfs_truncate.c`, `wfs_mount.c`, `wfs_path.c`, `wfs_dir.c`, `wfs_recover.c`, `wfs_sync.c`; 28 in all) | a task record that is neither NEW nor DEAD (`coroutine_wasm.c:62-75`); a zeroed record is NEW, so never capacity | invariant | `WASMOS_ERR_FS_INTERNAL` |
+| WFS `wfs_ops.c:40-41`, the child `wasmos_async_start` sites (`wfs_read.c:139`, `wfs_alloc.c`, `wfs_write.c`, `wfs_truncate.c`, `wfs_mount.c`, `wfs_path.c`, `wfs_dir.c`, `wfs_recover.c`, `wfs_sync.c`; 28 in all) | a task record that is neither NEW nor DEAD (`wasmos_async_start` in `src/shared/coroutines/coroutines_wasm.c`); a zeroed record is NEW, so never capacity | invariant | `WASMOS_ERR_FS_INTERNAL` |
 | WFS `wfs_txn_begin` (`wfs_journal.c:215-216`) | a transaction already open; with one request at a time only a leaked one | invariant | `WASMOS_ERR_FS_INTERNAL` |
 | sysfs snapshots (`fs_sysfs.zig:84-86`, `:692-695`) | open snapshots of rendered leaves | real, per opener | the system-wide table of 64 becomes a growable store with a limit per opener context (64), answered with `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT`; a context's count falls at its CLOSEs, which fs-manager sends for an ended client |
 | sysfs second stream READ (`fs_sysfs.zig:874-878`) | the client sent a READ on a stream with one in flight | real | final `WASMOS_ERR_FS_BUSY` |

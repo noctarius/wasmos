@@ -1996,6 +1996,28 @@ linked feature documents for rationale and rollout plans.
   `WASMOS_NOMEM`, ...) where they returned -1 (#664). `libc.wlp`'s exports and
   `libc.a`'s defined globals are unchanged; `libc.wlp` imports
   `ipc_endpoint_owner` and `xfer_buffer_lent_by` for that check.
+- The libsys event loop is one source for both runtimes,
+  `src/shared/libsys/event_loop.c` (#1116 step 4, doc 14 "Shared Sources"):
+  intents, handlers, dispatch (health probe, hangup rejection and hooks),
+  endpoint and doorbell admission, the take rotation, timers and hooks are one
+  body over the transport glue. The runtime sections keep how a loop waits:
+  the WASM `poll` parks on the loop's select set, and the native `poll` never
+  waits, leaving that to `park`. The capacities stay per runtime. The WASM
+  loop's functions, `static inline` in `wasmos/libsys.h` before, are `libc.a`
+  and `libc.wlp` functions under the same names and signatures, so `libc.wlp`
+  exports `wasmos_sys_event_loop_*`, `wasmos_sys_event_*` and
+  `wasmos_sys_intent_*`. The `wasmos_sys_wasm_*` forwarders stay, and the
+  record layout is pinned by `test_wasm_event_loop_layout.c`. Both loops
+  share one contract, and the native suite (`test_libsys_event_loop_native`)
+  runs the WASM suite's cases:
+  - request ids are 1..`INT32_MAX`;
+  - a refused timer or hook is `WASMOS_ERR_LIBSYS_BAD_ARGS`;
+  - a failing receive is passed over;
+  - a NULL loop is refused with `WASMOS_ERR_LIBSYS_BAD_ARGS`.
+  Native IPC futures answer `WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT` and refuse
+  an `api` without `ipc_peer_await` (#1168), and the AssemblyScript
+  `IpcFuture` answers `IPC_FUTURE_RESENT`. Zig guest manifests take the WASM
+  runtime from `libsys_sources.wasm_runtime()`.
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native

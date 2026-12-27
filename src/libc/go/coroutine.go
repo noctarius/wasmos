@@ -511,6 +511,9 @@ func wasmosGoFutureChain(callbackID uint32, value uintptr) uintptr {
 //
 //go:export wasmos_go_future_success
 func wasmosGoFutureSuccess(callbackID uint32, value uintptr, out *uintptr) int32 {
+	// TODO(#664): the stale-id -1 below, and the -1 a nil Map/Then result
+	// rejects a chain with, reach the awaiting code as a status that names no
+	// refusal; they want a packed code.
 	if callbackID == 0 || callbackID > goFutureCallbackMax || goFutureSuccess[callbackID-1] == nil {
 		return -1
 	}
@@ -570,21 +573,17 @@ func (loop *EventLoop) Init(receiverEndpoint, requestIDBase int32) {
 // handled. A message carrying an in-flight request id from the endpoint that
 // request went to resolves that intent, otherwise a type handler runs,
 // otherwise the default handler; anything unclaimed is dropped. With nothing
-// queued the first iteration parks on the select set instead of spinning.
+// queued the first iteration parks on the select set instead of spinning. A
+// nil loop is WASMOS_ERR_LIBSYS_BAD_ARGS.
 func (loop *EventLoop) Poll(budget int32) int32 {
-	if loop == nil {
-		return 0
-	}
 	return wasmEventLoopPoll(loop, budget)
 }
 
 // Drain dispatches up to budget messages that are already queued (0 means 1)
 // and returns how many were handled; it never parks. For a caller that owns its
-// own outer wait and only needs this loop's queue handled after waking.
+// own outer wait and only needs this loop's queue handled after waking. A nil
+// loop is WASMOS_ERR_LIBSYS_BAD_ARGS.
 func (loop *EventLoop) Drain(budget int32) int32 {
-	if loop == nil {
-		return 0
-	}
 	return wasmEventLoopDrain(loop, budget)
 }
 
@@ -592,13 +591,9 @@ func (loop *EventLoop) Drain(budget int32) int32 {
 // loop's select set, Poll parks until any of the loop's endpoints has a
 // message, and a handler tells them apart by the message's destination. At
 // most seven besides the receiver (a select set watches eight). Returns 0, or
-// WASMOS_INVAL, WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add
-// failure; a nil loop is WASMOS_INVAL (-1, the transport value: this package
-// cannot name the generated constants yet, #577).
+// WASMOS_INVAL (a nil loop included), WASMOS_FULL, WASMOS_NOENT (no select
+// set) or the select_add failure.
 func (loop *EventLoop) AddEndpoint(endpoint int32) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddEndpoint(loop, endpoint)
 }
 
@@ -606,24 +601,19 @@ func (loop *EventLoop) AddEndpoint(endpoint int32) int32 {
 // endpoint this process owns: it joins the select set, and every Poll and Drain
 // takes it and calls onRing (a wasm table address) with user when it was
 // raised, whether or not a message was delivered too. At most two per loop.
-// Returns 0, or WASMOS_INVAL, WASMOS_FULL, WASMOS_NOENT (no select set) or the
-// select_add failure; a nil loop is WASMOS_INVAL (-1, #577).
+// Returns 0, or WASMOS_INVAL (a nil loop included), WASMOS_FULL, WASMOS_NOENT
+// (no select set) or the select_add failure.
 func (loop *EventLoop) AddDoorbell(endpoint int32, onRing Callback, user unsafe.Pointer) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddDoorbell(loop, endpoint, onRing, user)
 }
 
 // AddTimer arms timer to call onExpire (a wasm table address) with user once,
 // deadlineMs milliseconds from now, re-arming it if armed. A park is bounded by
 // the earliest timer, and a poll runs the expired ones before it dispatches.
-// The timer must stay live until it expires or is cancelled. Returns 0 or
-// WASMOS_INVAL; a nil loop is WASMOS_INVAL (-1, #577).
+// The timer must stay live until it expires or is cancelled. Returns 0, or
+// WASMOS_ERR_LIBSYS_BAD_ARGS for a nil loop, timer or callback or a negative
+// deadlineMs.
 func (loop *EventLoop) AddTimer(timer *Timer, deadlineMs int32, onExpire Callback, user unsafe.Pointer) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddTimer(loop, timer, deadlineMs, onExpire, user)
 }
 
@@ -651,12 +641,9 @@ func (hook *HangupHook) Init(onHangup Callback, user unsafe.Pointer) {
 
 // AddHangupHook adds hook, which then runs for every hangup the loop delivers,
 // after the intents are released and before the type or default handler, in
-// the order hooks were added. Returns 0 or WASMOS_INVAL; a nil loop is
-// WASMOS_INVAL (-1, #577).
+// the order hooks were added. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a
+// nil loop or hook or a hook without a callback.
 func (loop *EventLoop) AddHangupHook(hook *HangupHook) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddHangupHook(loop, hook)
 }
 
@@ -678,11 +665,9 @@ func (hook *ParkHook) Init(onPark Callback, user unsafe.Pointer) {
 }
 
 // AddParkHook adds hook, which then runs immediately before every park of the
-// loop. Returns 0 or WASMOS_INVAL; a nil loop is WASMOS_INVAL (-1, #577).
+// loop. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a nil loop or hook or a
+// hook without a callback.
 func (loop *EventLoop) AddParkHook(hook *ParkHook) int32 {
-	if loop == nil {
-		return -1
-	}
 	return wasmEventLoopAddParkHook(loop, hook)
 }
 
@@ -853,10 +838,11 @@ func (op *FSOperation) Stat(loop *EventLoop, endpoint, reply int32, path []byte)
 //
 // Call it only after the future has settled: the stored reply starts zeroed, so
 // an early call reports 0 rather than a real status. An empty dst skips the copy
-// and only reports the status.
+// and only reports the status. A nil operation is WASMOS_ERR_FS_BAD_ARGS, as
+// wasmos_sys_wasm_fs_operation_finish answers a NULL one.
 func (op *FSOperation) Finish(dst []byte, reply *IPCFutureReply) int32 {
 	if op == nil {
-		return -1
+		return WASMOS_ERR_FS_BAD_ARGS
 	}
 	if len(dst) == 0 {
 		return wasmFSOperationFinish(op, nil, 0, reply)
@@ -867,10 +853,10 @@ func (op *FSOperation) Finish(dst []byte, reply *IPCFutureReply) int32 {
 // Result copies out a settled read payload and returns the operation's status
 // or byte count; see FSOperation.Finish for the exact value and the
 // call-after-settlement rule. The reply stays available through the operation's
-// own record.
+// own record. A nil operation is WASMOS_ERR_FS_BAD_ARGS.
 func (op *AsyncFSOperation) Result() int32 {
 	if op == nil {
-		return -1
+		return WASMOS_ERR_FS_BAD_ARGS
 	}
 	return op.operation.Finish(op.read, &op.reply)
 }

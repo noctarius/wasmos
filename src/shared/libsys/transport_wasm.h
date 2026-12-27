@@ -3,8 +3,9 @@
  * docs/architecture/14-libsys-and-service-runtime.md, "Shared Sources").
  *
  * Internal to src/shared/libsys. It maps the transport surface a shared source
- * is written against onto the WASM event loop (static inline in
- * wasmos/libsys.h), the transfer-buffer host calls and wasmos_sched_ticks.
+ * is written against onto the WASM event loop (wasmos/libsys.h, defined by
+ * event_loop.c), the transfer-buffer host calls and wasmos_sched_ticks, and
+ * the event loop itself onto the IPC host calls (the section at the end).
  * transport_native.h maps the same names onto the native runtime; a shared
  * source uses nothing of either runtime but these names and the records it
  * maps itself.
@@ -269,6 +270,81 @@ static inline int32_t transport_reply(transport_loop_t* loop, transport_endpoint
                                       transport_word_t arg0, transport_word_t arg1) {
     return wasmos_ipc_send(
         destination, loop->receiver_endpoint, type, request_id, arg0, arg1, 0, 0);
+}
+
+/* ---- the event loop (event_loop.c) ---------------------------------------
+ *
+ * The loop's own records and capacities, and the host calls it takes
+ * messages, doorbells and sends through. A WASM loop's host calls are
+ * imports, so every loop can send, receive and read the clock, and the
+ * context argument names nobody. */
+
+typedef wasmos_sys_timer_t transport_timer_t;
+typedef wasmos_sys_hangup_hook_t transport_hangup_hook_t;
+typedef wasmos_sys_park_hook_t transport_park_hook_t;
+typedef wasmos_sys_doorbell_t transport_doorbell_t;
+typedef wasmos_sys_loop_fn transport_loop_fn;
+
+#define TRANSPORT_LOOP_INTENT_MAX ((uint32_t)WASMOS_SYS_INTENT_MAX)
+#define TRANSPORT_LOOP_HANDLER_MAX ((uint32_t)WASMOS_SYS_HANDLER_MAX)
+#define TRANSPORT_LOOP_EXTRA_ENDPOINTS ((uint32_t)WASMOS_SYS_LOOP_EXTRA_ENDPOINTS)
+#define TRANSPORT_LOOP_DOORBELLS ((uint32_t)WASMOS_SYS_LOOP_DOORBELLS)
+
+/* Whether `loop` can send (intents, health answers). */
+static inline bool transport_loop_can_send(const transport_loop_t* loop) {
+    return loop != NULL;
+}
+
+/* Whether `loop` can receive from its endpoints. */
+static inline bool transport_loop_can_receive(const transport_loop_t* loop) {
+    return loop != NULL;
+}
+
+/* Whether `loop` can read the scheduler clock its timers run on. */
+static inline bool transport_loop_has_clock(const transport_loop_t* loop) {
+    return loop != NULL;
+}
+
+/* The context the loop's sends and receives run as. A host call runs as the
+ * calling process, so it is 0 here. */
+static inline uint32_t transport_loop_context(const transport_loop_t* loop) {
+    (void)loop;
+    return 0u;
+}
+
+/* Sends `msg` to msg->destination from msg->source (wasmos_ipc_send).
+ * Returns 0, or the send's status. */
+static inline int32_t transport_loop_send(transport_loop_t* loop, uint32_t context,
+                                          const transport_msg_t* msg) {
+    (void)loop;
+    (void)context;
+    return wasmos_ipc_send(msg->destination,
+                           msg->source,
+                           msg->type,
+                           msg->request_id,
+                           msg->arg0,
+                           msg->arg1,
+                           msg->arg2,
+                           msg->arg3);
+}
+
+/* Receives the next message queued on `endpoint` into *out without waiting
+ * (wasmos_ipc_try_recv_message). Whether one was received: an empty endpoint
+ * and a failed receive both answer false. */
+static inline bool transport_loop_try_recv(transport_loop_t* loop, uint32_t context,
+                                           transport_endpoint_t endpoint, transport_msg_t* out) {
+    (void)loop;
+    (void)context;
+    return wasmos_ipc_try_recv_message(endpoint, out) > 0;
+}
+
+/* Takes the notification endpoint `endpoint` (wasmos_ipc_notification_take):
+ * whether it was raised. A failed take answers false. */
+static inline bool transport_loop_doorbell_take(transport_loop_t* loop, uint32_t context,
+                                                transport_endpoint_t endpoint) {
+    (void)loop;
+    (void)context;
+    return wasmos_ipc_notification_take(endpoint) > 0;
 }
 
 #endif /* WASMOS_SHARED_LIBSYS_TRANSPORT_WASM_H */

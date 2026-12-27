@@ -438,7 +438,8 @@ pub const EventLoop = extern struct {
     /// Arms `timer` to run `on_expire(user)` once, `deadline_ms` from now
     /// (re-arming it if armed). A park is bounded by the earliest timer, and a
     /// poll runs the expired ones before it dispatches. The timer must stay in
-    /// place until it expires or is cancelled. Returns 0 or WASMOS_INVAL.
+    /// place until it expires or is cancelled. Returns 0, or
+    /// WASMOS_ERR_LIBSYS_BAD_ARGS for a negative `deadline_ms`.
     pub fn addTimer(self: *EventLoop, timer: *Timer, deadline_ms: i32, on_expire: LoopFn, user: ?*anyopaque) i32 {
         return wasmos_sys_wasm_event_loop_add_timer(self, timer, deadline_ms, on_expire, user);
     }
@@ -447,7 +448,8 @@ pub const EventLoop = extern struct {
         wasmos_sys_wasm_event_loop_cancel_timer(self, timer);
     }
     /// Adds `hook` (its `on_hangup` set), which then runs for every hangup the
-    /// loop delivers, in the order hooks were added. Returns 0 or WASMOS_INVAL.
+    /// loop delivers, in the order hooks were added. Returns 0, or
+    /// WASMOS_ERR_LIBSYS_BAD_ARGS for a hook without a callback.
     pub fn addHangupHook(self: *EventLoop, hook: *HangupHook) i32 {
         return wasmos_sys_wasm_event_loop_add_hangup_hook(self, hook);
     }
@@ -456,7 +458,8 @@ pub const EventLoop = extern struct {
         wasmos_sys_wasm_event_loop_remove_hangup_hook(self, hook);
     }
     /// Adds `hook` (its `on_park` set), which then runs immediately before
-    /// every park. Returns 0 or WASMOS_INVAL.
+    /// every park. Returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS for a hook without a
+    /// callback.
     pub fn addParkHook(self: *EventLoop, hook: *ParkHook) i32 {
         return wasmos_sys_wasm_event_loop_add_park_hook(self, hook);
     }
@@ -606,9 +609,8 @@ extern fn wasmos_future_then(*Runtime, *Future, *Continuation, ?SuccessCallback,
 extern fn wasmos_future_race(*Runtime, *FutureGroup, [*]const *Future, usize, [*]Continuation) ?*Future;
 extern fn wasmos_future_all(*Runtime, *FutureGroup, [*]const *Future, usize, [*]usize, [*]Continuation) ?*Future;
 extern fn wasmos_sys_wasm_event_loop_init(*EventLoop, i32, i32) void;
-// The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the libsys
-// header's own wasmos_sys_event_loop_poll/drain are static inline and not
-// linkable.
+// The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c), which
+// forward to the libc event loop (src/shared/libsys/event_loop.c).
 extern fn wasmos_sys_wasm_event_loop_poll(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_drain(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_add_endpoint(*EventLoop, i32) i32;
@@ -739,6 +741,8 @@ pub const AsyncFsOp = struct {
     }
 };
 
+// TODO(#664): a chain step that starts nothing, and a missing chain, reject the
+// chain with a bare -1 that names no refusal; they want a packed code.
 fn asyncFsChainSuccess(user: ?*anyopaque, value: usize, out: *usize) callconv(.c) i32 {
     _ = value;
     const op: *AsyncFsOp = @ptrCast(@alignCast(user.?));

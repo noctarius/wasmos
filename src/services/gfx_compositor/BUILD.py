@@ -82,6 +82,7 @@ def build(b):
     )
     objs += tc.compile(
         [
+            *libsys_sources.event_loop(root),
             *libsys_sources.svc_watch(root),
             *libsys_sources.sysfs_owner(root),
             *coroutines_sources.native(root),

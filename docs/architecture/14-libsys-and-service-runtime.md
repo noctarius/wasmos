@@ -20,11 +20,11 @@ functions used by WASM drivers and services, and its native counterpart.
 ### Purpose
 
 `libsys` provides a structured event loop on top of the raw IPC host calls. The
-event loop, the blocking helpers, and the string helpers are `static inline`
-functions in the headers. The parts that need state or coroutines (coroutines,
-IPC futures, async filesystem operations, name watches, sysfs owners) are part
-of the C library: their sources are in `src/libsys/wasm` and, where both
-runtimes share one, `src/shared/libsys` (Shared Sources), with the coroutine
+blocking helpers and the string helpers are `static inline` functions in the
+headers. The event loop and the parts that need state or coroutines
+(coroutines, IPC futures, async filesystem operations, name watches, sysfs
+owners) are part of the C library: their sources are in `src/libsys/wasm` and,
+where both runtimes share one, `src/shared/libsys` (Shared Sources), with the coroutine
 runtime in `src/shared/coroutines` (`coroutines_wasm.c` and the core both
 runtimes share, `coroutines_core.c`, doc 32 §49.3), and they build into `libc.a`
 and into the shared
@@ -32,12 +32,15 @@ library `libc.wlp`
 ([Dynamic Libraries](41-dynamic-libraries.md)), whose file calls run on them
 (libc File Calls). A module that links libc, statically or through `libc.wlp`,
 has the runtime with it; there is no separate wasm libsys archive or library.
+A Zig guest, which links no libc, compiles the same sources itself:
+`libsys_sources.wasm_runtime()` names them all.
 The async entry shims (`app_async_entry_wasm.c`, `service_async_entry_wasm.c`)
 and the Go glue are compiled into each module that uses them. The package
 reader (`wasmos/wap_meta.h`, `wap_meta.c`) is built on TinyCBOR and ships in
 `libcbor.a` and `libcbor.wlp`. Native `libsys` (`src/libsys/native`) is a
-separate library of its own; a native module compiles its coroutine runtime
-from `src/shared/coroutines` (`coroutines_native.c`, `coroutines_core.c` and
+separate library of its own; a native module compiles its event loop from
+`src/shared/libsys/event_loop.c` and its coroutine runtime from
+`src/shared/coroutines` (`coroutines_native.c`, `coroutines_core.c` and
 `coroutines_<arch>.S`).
 
 It also exposes a small process-local reentrant mutex helper
@@ -206,7 +209,10 @@ its answer (#554).
 - Returns the number of messages processed.
 
 `budget = 0` is treated as `budget = 1`. Without a select set the whole poll is a
-non-blocking drain, and a bare `while (1) poll()` spins.
+non-blocking drain, and a bare `while (1) poll()` spins. An endpoint whose
+receive fails is passed over for that take, and the poll goes on with the
+loop's other endpoints; it returns the count of messages it dispatched. A NULL
+loop is refused with `WASMOS_ERR_LIBSYS_BAD_ARGS`, by `poll` and `drain` alike.
 
 `wasmos_sys_event_loop_drain(loop, budget)` runs the expired timers, takes the
 doorbells, and delivers the same way but only what is already queued, and never
@@ -407,12 +413,25 @@ event loop, intents, handlers, IPC futures, name watches and the sysfs owner
 helper for native ELF
 services (compositor, font service, network stack). It works on the native driver
 API (`wasmos_driver_api_t`) rather than WASM imports.
-`src/libsys/native/zig/libsys.zig` binds it for Zig.
+`src/libsys/native/zig/libsys.zig` binds it for Zig. The event loop is the WASM
+loop's source, `src/shared/libsys/event_loop.c` (Shared Sources), so intents,
+handlers, dispatch, timers and hooks behave the same in both runtimes: request
+ids are 1..`INT32_MAX`, a refused timer or hook is
+`WASMOS_ERR_LIBSYS_BAD_ARGS`, a failing receive is passed over, and a NULL loop
+or an `api` without `ipc_recv` and `sched_current_pid` is refused with
+`WASMOS_ERR_LIBSYS_BAD_ARGS`.
 
-The native loop differs in one respect: its poll never parks. A native service
+The native loop differs in how it waits: its poll never parks. A native service
 sleeps in its idle hook, in `wasmos_sys_native_event_loop_park`, which waits on a
 select set over the loop's endpoints and doorbells, bounded by the earliest
-timer (doc 32 §50).
+timer (doc 32 §50). Its capacities are its own: 24 handlers
+(`WASMOS_SYS_NATIVE_HANDLER_MAX`), and an endpoint or doorbell is admitted only
+while park's one select set has room for it (`WASMOS_FULL` past
+`WASMOS_SYS_NATIVE_LOOP_SELECT_EPS`, 8, the receiver included). Its IPC futures
+keep the WASM bridge's contract (doc 32 §50): a reply-status callback may answer
+`WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT`, and every send awaits its destination, so
+an `api` without `ipc_peer_await` is refused with `WASMOS_ERR_LIBSYS_BAD_ARGS`
+and nothing is sent.
 
 The Zig binding's event-loop functions are `eventLoopInit`, `eventRegister`,
 `eventSetDefault`, `intentSend`, `intentSendWithRequestId`, `intentCancel`,
@@ -436,17 +455,24 @@ re-exports the defines.
 
 | Source | WASM entry points | Native entry points |
 |---|---|---|
+| `event_loop.c` | `wasmos_sys_event_loop_*`, `wasmos_sys_event_*`, `wasmos_sys_intent_*` | `wasmos_sys_native_event_loop_*`, `wasmos_sys_native_event_*`, `wasmos_sys_native_intent_*` |
 | `svc_watch.c` | `wasmos_sys_svc_watch_*`, `wasmos_sys_svc_await_start` | `wasmos_sys_native_svc_watch_*`, `wasmos_sys_native_svc_await_start` |
 | `sysfs_owner.c` | `wasmos_sys_sysfs_owner_*`, `wasmos_sys_sysfs_stream_answer` | `wasmos_sys_native_sysfs_owner_*` |
 
 A feature only one runtime offers stays in the shared source behind that
-runtime's define: `sysfs_owner.c`'s stream serving is WASM-only.
+runtime's define: `sysfs_owner.c`'s stream serving is WASM-only. In
+`event_loop.c` the runtime sections hold how a loop waits -- the WASM loop's
+select set, made at init, on which `poll` parks; the native loop's `park`, which
+rebuilds its set when an endpoint or doorbell was added -- and each runtime's
+public functions; everything else is one shared body. Its capacities stay in
+the glue, since the record layouts fix them: `TRANSPORT_LOOP_INTENT_MAX`,
+`_HANDLER_MAX`, `_EXTRA_ENDPOINTS` and `_DOORBELLS`.
 
 A shared source is written against a transport surface, which an internal glue
 header maps onto the runtime: `transport_wasm.h` onto the WASM event loop
-(`wasmos/libsys.h`), the transfer-buffer host calls and `wasmos_sched_ticks`;
-`transport_native.h` onto the native event loop and the driver API table it
-borrows. The surface is static inline functions over runtime-typed ids and
+(`wasmos/libsys.h`), the IPC and transfer-buffer host calls and
+`wasmos_sched_ticks`; `transport_native.h` onto the native event loop and the
+driver API table it borrows. The surface is static inline functions over runtime-typed ids and
 buffer views:
 
 | Name | WASM | Native |
@@ -468,6 +494,11 @@ buffer views:
 | `transport_lent_t`; `transport_lent_open(loop, id, lender, writable, &lent)` | `wasmos_ipc_endpoint_owner`, then `wasmos_xfer_buffer_lent_by` | `api->xfer_buffer_lent_borrow`, then `api->xfer_buffer_map_borrowed` |
 | `transport_lent_size`, `_read`, `_write`, `_close` | the transfer capacity; the read/write host calls; nothing to close | the mapping's size; a bounded copy; `api->xfer_buffer_unmap_borrowed` |
 | `transport_reply(loop, to, type, request_id, arg0, arg1)` | `wasmos_ipc_send` | `api->ipc_send` as `api->sched_current_pid()` |
+| `transport_loop_can_send`, `_can_receive`, `_has_clock` (the event loop's) | a non-NULL loop | `api` has `ipc_send`; `ipc_recv` and `sched_current_pid`; `sched_ticks` |
+| `transport_loop_context(loop)` | 0 | `api->sched_current_pid()` |
+| `transport_loop_send(loop, ctx, msg)` | `wasmos_ipc_send` | `api->ipc_send` |
+| `transport_loop_try_recv(loop, ctx, ep, &msg)` | `wasmos_ipc_try_recv_messages`, true for one message | `api->ipc_recv`, true for 0 |
+| `transport_loop_doorbell_take(loop, ctx, ep)` | `wasmos_ipc_notification_take` | `api->ipc_notification_take` |
 
 A buffer a peer lent is opened only when that peer -- the process owning the
 request's source endpoint -- lent it with the rights asked for; a process's own

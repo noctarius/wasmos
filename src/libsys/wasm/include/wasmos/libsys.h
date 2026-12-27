@@ -341,6 +341,8 @@ static inline int wasmos_sys_wait_parked(int32_t rc) {
  * DISCARDED, so this belongs on a private reply endpoint, never on a live
  * service endpoint where it would silently drop incoming requests. It does not
  * check the sender, so a request_id must be unique per reply endpoint. */
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until it ends,
+ * so a peer that needs the caller to answer first deadlocks both. */
 static inline int32_t wasmos_sys_ipc_recv_matching(int32_t reply_endpoint, int32_t request_id,
                                                    wasmos_ipc_message_t* out_reply) {
     for (;;) {
@@ -359,86 +361,26 @@ static inline int32_t wasmos_sys_ipc_recv_matching(int32_t reply_endpoint, int32
     }
 }
 
+/* The event loop's functions below are defined by
+ * src/shared/libsys/event_loop.c, the one source of both runtimes' loops,
+ * which libc.a and libc.wlp carry (docs/architecture/14-libsys-and-service-runtime.md,
+ * "Shared Sources"). */
+
 /* Bind a caller-owned loop to `receiver_endpoint` and clear both tables.
  * `request_id_base` seeds the counter intent_send() draws from, so concurrent
  * loops in one process must use disjoint ranges. Ignores a NULL loop; a
  * negative receiver_endpoint is accepted but leaves the loop with no select-set
  * and nothing to drain. */
-static inline void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop,
-                                              int32_t receiver_endpoint, int32_t request_id_base) {
-    if (!loop) {
-        return;
-    }
-    loop->receiver_endpoint = receiver_endpoint;
-    loop->next_request_id = request_id_base;
-    loop->default_on_message = 0;
-    loop->default_user = 0;
-    /* No clock by default: a loop parks until a message arrives unless its
-     * owner asks for a bounded wait. */
-    loop->poll_timeout_ms = 0;
-    loop->on_timeout = 0;
-    loop->timeout_user = 0;
-    /* Create a select-set watching this loop's endpoint so a poll that finds
-     * nothing queued can park on it instead of returning immediately into a
-     * caller's spin loop (Minos2 design: tasks block on events, never
-     * busy-poll; see docs/architecture/07-scheduling-and-preemption.md).
-     * select_id stays -1 when the set cannot be created, and poll() then
-     * degrades to a non-blocking drain. */
-    loop->select_id = -1;
-    if (receiver_endpoint >= 0) {
-        int32_t sel = wasmos_ipc_select_create();
-        if (sel > 0) {
-            if (wasmos_ipc_select_add(sel, receiver_endpoint) == 0) {
-                loop->select_id = sel;
-            } else {
-                (void)wasmos_ipc_select_destroy(sel);
-            }
-        }
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
-        loop->intents[i].in_use = 0;
-        loop->intents[i].request_id = 0;
-        loop->intents[i].on_resolve = 0;
-        loop->intents[i].user = 0;
-        loop->intent_destination[i] = -1;
-        loop->intent_on_reject[i] = 0;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; ++i) {
-        loop->extra_endpoints[i] = -1;
-    }
-    loop->extra_count = 0;
-    loop->take_cursor = 0;
-    for (int32_t i = 0; i < WASMOS_SYS_HANDLER_MAX; ++i) {
-        loop->handlers[i].in_use = 0;
-        loop->handlers[i].msg_type = 0;
-        loop->handlers[i].on_message = 0;
-        loop->handlers[i].user = 0;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_LOOP_DOORBELLS; ++i) {
-        loop->doorbells[i].endpoint = -1;
-        loop->doorbells[i].on_ring = 0;
-        loop->doorbells[i].user = 0;
-    }
-    loop->doorbell_count = 0;
-    loop->timers = 0;
-    loop->hangup_hooks = 0;
-    loop->park_hooks = 0;
-}
+void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop, int32_t receiver_endpoint,
+                                int32_t request_id_base);
 
 /* Install the fallback handler for messages that match no intent and no typed
  * handler. Returns 0 on success, WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or
  * callback. Replaces any previous default. */
-static inline int32_t
-wasmos_sys_event_set_default(wasmos_sys_event_loop_t* loop,
-                             void (*on_message)(void* user, const wasmos_ipc_message_t* msg),
-                             void* user) {
-    if (!loop || !on_message) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
-    }
-    loop->default_on_message = on_message;
-    loop->default_user = user;
-    return 0;
-}
+int32_t wasmos_sys_event_set_default(wasmos_sys_event_loop_t* loop,
+                                     void (*on_message)(void* user,
+                                                        const wasmos_ipc_message_t* msg),
+                                     void* user);
 
 /* Take messages from `endpoint` as well as from the receiver endpoint: it joins
  * the loop's select set, poll() parks until any of the loop's endpoints has a
@@ -453,59 +395,7 @@ wasmos_sys_event_set_default(wasmos_sys_event_loop_t* loop,
  * WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; WASMOS_NOENT
  * when the loop has no select set (init could not create one); or the
  * select_add failure. */
-static inline int32_t wasmos_sys_event_loop_add_endpoint(wasmos_sys_event_loop_t* loop,
-                                                         int32_t endpoint) {
-    if (!loop || endpoint < 0 || endpoint == loop->receiver_endpoint) {
-        return WASMOS_INVAL;
-    }
-    for (int32_t i = 0; i < loop->extra_count; ++i) {
-        if (loop->extra_endpoints[i] == endpoint) {
-            return WASMOS_INVAL;
-        }
-    }
-    for (int32_t i = 0; i < loop->doorbell_count; ++i) {
-        if (loop->doorbells[i].endpoint == endpoint) {
-            return WASMOS_INVAL;
-        }
-    }
-    if (loop->extra_count >= WASMOS_SYS_LOOP_EXTRA_ENDPOINTS) {
-        return WASMOS_FULL;
-    }
-    if (loop->select_id <= 0) {
-        return WASMOS_NOENT;
-    }
-    const int32_t rc = wasmos_ipc_select_add(loop->select_id, endpoint);
-    if (rc != 0) {
-        return rc < 0 ? rc : WASMOS_INVAL;
-    }
-    loop->extra_endpoints[loop->extra_count++] = endpoint;
-    return WASMOS_ERR_NONE;
-}
-
-/* The endpoint in slot `slot` of the loop's take order: 0 is the receiver
- * endpoint, 1.. the added endpoints. */
-static inline int32_t wasmos_sys_event_loop_endpoint_at(const wasmos_sys_event_loop_t* loop,
-                                                        int32_t slot) {
-    return slot == 0 ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1];
-}
-
-/* Read the next queued message from one of the loop's endpoints into `out`,
- * starting after the endpoint the previous take used. Returns 1 when a message
- * was read, 0 when every endpoint is empty. */
-static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
-                                                 wasmos_ipc_message_t* out) {
-    const int32_t count = 1 + loop->extra_count;
-    for (int32_t k = 0; k < count; ++k) {
-        int32_t slot = (loop->take_cursor + k) % count;
-        const int32_t endpoint = wasmos_sys_event_loop_endpoint_at(loop, slot);
-        if (endpoint < 0 || wasmos_ipc_try_recv_message(endpoint, out) <= 0) {
-            continue;
-        }
-        loop->take_cursor = (slot + 1) % count;
-        return 1;
-    }
-    return 0;
-}
+int32_t wasmos_sys_event_loop_add_endpoint(wasmos_sys_event_loop_t* loop, int32_t endpoint);
 
 /* Take the doorbell `endpoint` as well: it joins the loop's select set, so a
  * park returns when it is raised, and every poll()/drain() takes it
@@ -517,67 +407,13 @@ static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
  * endpoint, or one the loop already takes from; WASMOS_FULL past
  * WASMOS_SYS_LOOP_DOORBELLS; WASMOS_NOENT when the loop has no select set; or
  * the select_add failure. */
-static inline int32_t wasmos_sys_event_loop_add_doorbell(wasmos_sys_event_loop_t* loop,
-                                                         int32_t endpoint,
-                                                         wasmos_sys_loop_fn on_ring, void* user) {
-    if (!loop || !on_ring || endpoint < 0 || endpoint == loop->receiver_endpoint) {
-        return WASMOS_INVAL;
-    }
-    for (int32_t i = 0; i < loop->extra_count; ++i) {
-        if (loop->extra_endpoints[i] == endpoint) {
-            return WASMOS_INVAL;
-        }
-    }
-    for (int32_t i = 0; i < loop->doorbell_count; ++i) {
-        if (loop->doorbells[i].endpoint == endpoint) {
-            return WASMOS_INVAL;
-        }
-    }
-    if (loop->doorbell_count >= WASMOS_SYS_LOOP_DOORBELLS) {
-        return WASMOS_FULL;
-    }
-    if (loop->select_id <= 0) {
-        return WASMOS_NOENT;
-    }
-    const int32_t rc = wasmos_ipc_select_add(loop->select_id, endpoint);
-    if (rc != 0) {
-        return rc < 0 ? rc : WASMOS_INVAL;
-    }
-    wasmos_sys_doorbell_t* slot = &loop->doorbells[loop->doorbell_count++];
-    slot->endpoint = endpoint;
-    slot->on_ring = on_ring;
-    slot->user = user;
-    return WASMOS_ERR_NONE;
-}
-
-/* Take every doorbell of the loop and run the callback of each one that was
- * raised. A take that fails (the endpoint is gone) runs nothing. */
-static inline void wasmos_sys_event_loop_take_doorbells(wasmos_sys_event_loop_t* loop) {
-    for (int32_t i = 0; i < loop->doorbell_count; ++i) {
-        const wasmos_sys_doorbell_t* slot = &loop->doorbells[i];
-        if (wasmos_ipc_notification_take(slot->endpoint) > 0) {
-            slot->on_ring(slot->user);
-        }
-    }
-}
+int32_t wasmos_sys_event_loop_add_doorbell(wasmos_sys_event_loop_t* loop, int32_t endpoint,
+                                           wasmos_sys_loop_fn on_ring, void* user);
 
 /* Unlink `timer` from the loop's list if it is armed there. A timer that is not
  * armed is left alone, so cancelling twice, or cancelling a timer that has
  * already expired, is harmless. */
-static inline void wasmos_sys_event_loop_cancel_timer(wasmos_sys_event_loop_t* loop,
-                                                      wasmos_sys_timer_t* timer) {
-    if (!loop || !timer) {
-        return;
-    }
-    for (wasmos_sys_timer_t** link = &loop->timers; *link; link = &(*link)->next) {
-        if (*link == timer) {
-            *link = timer->next;
-            break;
-        }
-    }
-    timer->next = 0;
-    timer->armed = 0;
-}
+void wasmos_sys_event_loop_cancel_timer(wasmos_sys_event_loop_t* loop, wasmos_sys_timer_t* timer);
 
 /* Arm the caller-owned `timer` to run on_expire(user) once, deadline_ms
  * milliseconds from now, converted to scheduler ticks (WASMOS_SCHED_TICK_HZ)
@@ -585,88 +421,26 @@ static inline void wasmos_sys_event_loop_cancel_timer(wasmos_sys_event_loop_t* l
  * is bounded by its earliest timer, and a poll runs every expired timer after
  * its wait, before it dispatches. The record must stay live until it expires
  * or is cancelled (wasmos_sys_event_loop_cancel_timer). Returns WASMOS_ERR_NONE,
- * or WASMOS_INVAL for a NULL loop, timer or callback, or a negative
- * deadline_ms. */
-static inline int32_t wasmos_sys_event_loop_add_timer(wasmos_sys_event_loop_t* loop,
-                                                      wasmos_sys_timer_t* timer,
-                                                      int32_t deadline_ms,
-                                                      wasmos_sys_loop_fn on_expire, void* user) {
-    if (!loop || !timer || !on_expire || deadline_ms < 0) {
-        return WASMOS_INVAL;
-    }
-    wasmos_sys_event_loop_cancel_timer(loop, timer);
-    const uint32_t ticks =
-        (uint32_t)(((uint64_t)(uint32_t)deadline_ms * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
-    timer->deadline_tick = (uint32_t)wasmos_sched_ticks() + ticks;
-    timer->on_expire = on_expire;
-    timer->user = user;
-    timer->armed = 1;
-    /* After every timer due no later than this one: equal deadlines run in the
-     * order they were armed. */
-    wasmos_sys_timer_t** link = &loop->timers;
-    while (*link && (int32_t)((*link)->deadline_tick - timer->deadline_tick) <= 0) {
-        link = &(*link)->next;
-    }
-    timer->next = *link;
-    *link = timer;
-    return WASMOS_ERR_NONE;
-}
-
-/* Run every timer whose deadline has passed, earliest first, each unlinked
- * before its callback runs. A timer the callback arms again with a deadline
- * that has already passed runs in the same pass. */
-static inline void wasmos_sys_event_loop_run_timers(wasmos_sys_event_loop_t* loop) {
-    if (!loop->timers) {
-        return;
-    }
-    const uint32_t now = (uint32_t)wasmos_sched_ticks();
-    while (loop->timers && (int32_t)(now - loop->timers->deadline_tick) >= 0) {
-        wasmos_sys_timer_t* timer = loop->timers;
-        loop->timers = timer->next;
-        timer->next = 0;
-        timer->armed = 0;
-        timer->on_expire(timer->user);
-    }
-}
+ * or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, timer or callback, or a
+ * negative deadline_ms. */
+int32_t wasmos_sys_event_loop_add_timer(wasmos_sys_event_loop_t* loop, wasmos_sys_timer_t* timer,
+                                        int32_t deadline_ms, wasmos_sys_loop_fn on_expire,
+                                        void* user);
 
 /* Add the caller-owned `hook`, whose on_hangup and user the caller has set, to
  * the loop's hangup hooks: on_hangup runs for every WASMOS_IPC_HANGUP the loop
  * delivers, after the intents addressed to the ended endpoint are released and
  * before the type or default handler. Hooks run in the order they were added;
  * the list has no size limit. Adding a hook that is already on the list changes
- * nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL loop, hook or
- * callback. */
-static inline int32_t wasmos_sys_event_loop_add_hangup_hook(wasmos_sys_event_loop_t* loop,
-                                                            wasmos_sys_hangup_hook_t* hook) {
-    if (!loop || !hook || !hook->on_hangup) {
-        return WASMOS_INVAL;
-    }
-    wasmos_sys_hangup_hook_t** link = &loop->hangup_hooks;
-    for (; *link; link = &(*link)->next) {
-        if (*link == hook) {
-            return WASMOS_ERR_NONE;
-        }
-    }
-    hook->next = 0;
-    *link = hook;
-    return WASMOS_ERR_NONE;
-}
+ * nothing. Returns WASMOS_ERR_NONE, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL
+ * loop, hook or callback. */
+int32_t wasmos_sys_event_loop_add_hangup_hook(wasmos_sys_event_loop_t* loop,
+                                              wasmos_sys_hangup_hook_t* hook);
 
 /* Remove `hook` from the loop's hangup hooks; a hook not on the list is left
  * alone. */
-static inline void wasmos_sys_event_loop_remove_hangup_hook(wasmos_sys_event_loop_t* loop,
-                                                            wasmos_sys_hangup_hook_t* hook) {
-    if (!loop || !hook) {
-        return;
-    }
-    for (wasmos_sys_hangup_hook_t** link = &loop->hangup_hooks; *link; link = &(*link)->next) {
-        if (*link == hook) {
-            *link = hook->next;
-            hook->next = 0;
-            return;
-        }
-    }
-}
+void wasmos_sys_event_loop_remove_hangup_hook(wasmos_sys_event_loop_t* loop,
+                                              wasmos_sys_hangup_hook_t* hook);
 
 /* Add the caller-owned `hook`, whose on_park and user the caller has set, to
  * the loop's pre-park hooks: on_park runs immediately before every park of the
@@ -674,70 +448,24 @@ static inline void wasmos_sys_event_loop_remove_hangup_hook(wasmos_sys_event_loo
  * remove itself from its callback, never another hook: the pass reads the next
  * hook before it runs one, so removing (or freeing) a later hook from a callback
  * cuts the pass short or runs a freed record. Adding a hook that is already on
- * the list changes nothing. Returns WASMOS_ERR_NONE, or WASMOS_INVAL for a NULL
- * loop, hook or callback. */
-static inline int32_t wasmos_sys_event_loop_add_park_hook(wasmos_sys_event_loop_t* loop,
-                                                          wasmos_sys_park_hook_t* hook) {
-    if (!loop || !hook || !hook->on_park) {
-        return WASMOS_INVAL;
-    }
-    wasmos_sys_park_hook_t** link = &loop->park_hooks;
-    for (; *link; link = &(*link)->next) {
-        if (*link == hook) {
-            return WASMOS_ERR_NONE;
-        }
-    }
-    hook->next = 0;
-    *link = hook;
-    return WASMOS_ERR_NONE;
-}
+ * the list changes nothing. Returns WASMOS_ERR_NONE, or
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop, hook or callback. */
+int32_t wasmos_sys_event_loop_add_park_hook(wasmos_sys_event_loop_t* loop,
+                                            wasmos_sys_park_hook_t* hook);
 
 /* Remove `hook` from the loop's pre-park hooks; a hook not on the list is left
  * alone. */
-static inline void wasmos_sys_event_loop_remove_park_hook(wasmos_sys_event_loop_t* loop,
-                                                          wasmos_sys_park_hook_t* hook) {
-    if (!loop || !hook) {
-        return;
-    }
-    for (wasmos_sys_park_hook_t** link = &loop->park_hooks; *link; link = &(*link)->next) {
-        if (*link == hook) {
-            *link = hook->next;
-            hook->next = 0;
-            return;
-        }
-    }
-}
+void wasmos_sys_event_loop_remove_park_hook(wasmos_sys_event_loop_t* loop,
+                                            wasmos_sys_park_hook_t* hook);
 
 /* Register (or replace) the handler for `msg_type`. Returns 0 on success,
  * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback, or
  * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when all WASMOS_SYS_HANDLER_MAX slots are
  * taken by other types. Registering the same type again rewrites its callback
  * and user pointer rather than consuming a second slot. */
-static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
-                                                void (*on_message)(void* user,
-                                                                   const wasmos_ipc_message_t* msg),
-                                                void* user) {
-    if (!loop || !on_message) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_HANDLER_MAX; ++i) {
-        if (loop->handlers[i].in_use && loop->handlers[i].msg_type == msg_type) {
-            loop->handlers[i].on_message = on_message;
-            loop->handlers[i].user = user;
-            return 0;
-        }
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_HANDLER_MAX; ++i) {
-        if (!loop->handlers[i].in_use) {
-            loop->handlers[i].in_use = 1;
-            loop->handlers[i].msg_type = msg_type;
-            loop->handlers[i].on_message = on_message;
-            loop->handlers[i].user = user;
-            return 0;
-        }
-    }
-    return WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL;
-}
+int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
+                                  void (*on_message)(void* user, const wasmos_ipc_message_t* msg),
+                                  void* user);
 
 /* Send a request and register `on_resolve` for the reply that carries the
  * allocated request_id and comes from `destination_endpoint`; the id is
@@ -749,43 +477,11 @@ static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, i
  * will run. The request_id counter advances even on a failed send. Ids are
  * positive, as wasmos_sys_intent_cancel requires: the id after INT32_MAX is 1,
  * and a counter at 0 or below (a base of 0) hands out 1. */
-static inline int32_t
-wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoint,
-                       int32_t source_endpoint, int32_t type, int32_t arg0, int32_t arg1,
-                       int32_t arg2, int32_t arg3,
-                       void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg), void* user,
-                       int32_t* out_request_id) {
-    int32_t request_id = 0;
-    if (!loop || !on_resolve) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
-        if (!loop->intents[i].in_use) {
-            request_id = loop->next_request_id > 0 ? loop->next_request_id : 1;
-            loop->next_request_id = request_id == INT32_MAX ? 1 : request_id + 1;
-            loop->intents[i].in_use = 1;
-            loop->intents[i].request_id = request_id;
-            loop->intents[i].on_resolve = on_resolve;
-            loop->intents[i].user = user;
-            loop->intent_destination[i] = destination_endpoint;
-            loop->intent_on_reject[i] = 0;
-            const int32_t rc = wasmos_ipc_send(
-                destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
-            if (rc != 0) {
-                loop->intents[i].in_use = 0;
-                loop->intents[i].request_id = 0;
-                loop->intents[i].on_resolve = 0;
-                loop->intents[i].user = 0;
-                return rc;
-            }
-            if (out_request_id) {
-                *out_request_id = request_id;
-            }
-            return 0;
-        }
-    }
-    return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
-}
+int32_t wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoint,
+                               int32_t source_endpoint, int32_t type, int32_t arg0, int32_t arg1,
+                               int32_t arg2, int32_t arg3,
+                               void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg),
+                               void* user, int32_t* out_request_id);
 
 /* intent_send() with a caller-chosen `request_id`, for protocols where the id
  * is derived rather than allocated. It must be positive and must not already be
@@ -795,61 +491,17 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
  * non-positive id, WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID for an id already
  * pending, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the status of a send that
  * failed. */
-static inline int32_t wasmos_sys_intent_send_with_request_id(
+int32_t wasmos_sys_intent_send_with_request_id(
     wasmos_sys_event_loop_t* loop, int32_t destination_endpoint, int32_t source_endpoint,
     int32_t request_id, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
-    void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg), void* user) {
-    if (!loop || !on_resolve || request_id <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
-        if (loop->intents[i].in_use && loop->intents[i].request_id == request_id) {
-            return WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID;
-        }
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
-        if (!loop->intents[i].in_use) {
-            loop->intents[i].in_use = 1;
-            loop->intents[i].request_id = request_id;
-            loop->intents[i].on_resolve = on_resolve;
-            loop->intents[i].user = user;
-            loop->intent_destination[i] = destination_endpoint;
-            loop->intent_on_reject[i] = 0;
-            const int32_t rc = wasmos_ipc_send(
-                destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
-            if (rc != 0) {
-                loop->intents[i].in_use = 0;
-                loop->intents[i].request_id = 0;
-                loop->intents[i].on_resolve = 0;
-                loop->intents[i].user = 0;
-                return rc;
-            }
-            return 0;
-        }
-    }
-    return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
-}
+    void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg), void* user);
 
 /* Drop local tracking of a pending request so its callback can no longer run.
  * The request itself is not recalled: a reply that arrives afterwards matches
  * no intent and falls through to the type handler or the default handler.
  * Silently does nothing for a NULL loop, a non-positive id, or an id that is
  * not pending. */
-static inline void wasmos_sys_intent_cancel(wasmos_sys_event_loop_t* loop, int32_t request_id) {
-    if (!loop || request_id <= 0) {
-        return;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
-        if (loop->intents[i].in_use && loop->intents[i].request_id == request_id) {
-            loop->intents[i].in_use = 0;
-            loop->intents[i].request_id = 0;
-            loop->intents[i].on_resolve = 0;
-            loop->intents[i].user = 0;
-            loop->intent_on_reject[i] = 0;
-            return;
-        }
-    }
-}
+void wasmos_sys_intent_cancel(wasmos_sys_event_loop_t* loop, int32_t request_id);
 
 /* Give the pending intent `request_id` a reject callback: it runs, with
  * WASMOS_PEER_GONE, instead of on_resolve when the kernel reports the end of
@@ -858,19 +510,8 @@ static inline void wasmos_sys_intent_cancel(wasmos_sys_event_loop_t* loop, int32
  * Call it right after the send, before the loop is polled again. Returns 0;
  * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or a non-positive id; WASMOS_NOENT
  * for an id that is not pending. */
-static inline int32_t wasmos_sys_intent_on_reject(wasmos_sys_event_loop_t* loop, int32_t request_id,
-                                                  wasmos_sys_intent_reject_fn on_reject) {
-    if (!loop || request_id <= 0) {
-        return WASMOS_ERR_LIBSYS_BAD_ARGS;
-    }
-    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
-        if (loop->intents[i].in_use && loop->intents[i].request_id == request_id) {
-            loop->intent_on_reject[i] = on_reject;
-            return 0;
-        }
-    }
-    return WASMOS_NOENT;
-}
+int32_t wasmos_sys_intent_on_reject(wasmos_sys_event_loop_t* loop, int32_t request_id,
+                                    wasmos_sys_intent_reject_fn on_reject);
 
 /* ---------------------------------------------------- service-name watches
  *
@@ -1165,9 +806,9 @@ int32_t wasmos_sys_sysfs_stream_answer(const wasmos_sys_sysfs_owner_t* owner,
                                        const wasmos_sys_sysfs_stream_t* req, int32_t code,
                                        uint32_t len);
 
-/* Callable exports of the event-loop inlines above, for language bindings,
- * which link against symbols (ipc_future_wasm.c). Each forwards to the inline
- * of the same name without `_wasm_` and has exactly its contract. */
+/* The event loop's exports for language bindings (ipc_future_wasm.c), named
+ * as bindings expect. Each forwards to the function of the same name without
+ * `_wasm_` and has exactly its contract. */
 void wasmos_sys_wasm_event_loop_init(wasmos_sys_event_loop_t* loop, int32_t endpoint,
                                      int32_t request_id_base);
 int32_t wasmos_sys_wasm_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget);
@@ -1291,163 +932,22 @@ int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* oper
                                             void* read_dst, int32_t read_capacity,
                                             wasmos_ipc_message_t* out_reply);
 
-/* Release every intent whose request went to `dead`, the endpoint a
- * WASMOS_IPC_HANGUP names in arg0: its reply can no longer come. Each slot is
- * freed before its reject callback runs with WASMOS_PEER_GONE, so the callback
- * may send again through the table. */
-static inline void wasmos_sys_event_loop_reject_peer(wasmos_sys_event_loop_t* loop, int32_t dead) {
-    for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
-        if (!loop->intents[j].in_use || loop->intent_destination[j] != dead) {
-            continue;
-        }
-        wasmos_sys_intent_reject_fn on_reject = loop->intent_on_reject[j];
-        void* cb_user = loop->intents[j].user;
-        loop->intents[j].in_use = 0;
-        loop->intents[j].request_id = 0;
-        loop->intents[j].on_resolve = 0;
-        loop->intents[j].user = 0;
-        loop->intent_on_reject[j] = 0;
-        if (on_reject) {
-            on_reject(cb_user, WASMOS_PEER_GONE);
-        }
-    }
-}
-
 /* Deliver one received message: a WASMOS_IPC_HEALTH_REQ liveness probe is
  * answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint, and
  * reaches no intent or handler (the answer means this loop is turning). A
  * WASMOS_IPC_HANGUP first releases the intents addressed to the endpoint it
- * names (wasmos_sys_event_loop_reject_peer) and then runs every hangup hook.
+ * names, running each one's reject callback with WASMOS_PEER_GONE, and then
+ * runs every hangup hook.
  * Every message other than a probe then goes to the intent waiting for its
  * request_id from its source, else the handler for its type, else the default
  * handler; a message matching none of those is dropped. */
-static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
-                                                  const wasmos_ipc_message_t* msg) {
-    /* Before the intents: a probe's request_id is the prober's and may equal
-     * one of this loop's own. */
-    if (msg->type == WASMOS_IPC_HEALTH_REQ) {
-        /* Answered from the endpoint that was probed, which may be any of the
-         * loop's endpoints. */
-        (void)wasmos_ipc_send(msg->source,
-                              (int32_t)msg->destination,
-                              WASMOS_IPC_HEALTH_RESP,
-                              msg->request_id,
-                              0,
-                              0,
-                              0,
-                              0);
-        return;
-    }
-    if (msg->type == WASMOS_IPC_HANGUP) {
-        wasmos_sys_event_loop_reject_peer(loop, (int32_t)msg->arg0);
-        /* Each hook may remove itself: the next one is read first. */
-        for (wasmos_sys_hangup_hook_t* hook = loop->hangup_hooks; hook;) {
-            wasmos_sys_hangup_hook_t* next = hook->next;
-            hook->on_hangup(hook->user, msg);
-            hook = next;
-        }
-    }
-    for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
-        if (loop->intents[j].in_use && loop->intents[j].request_id == msg->request_id &&
-            (int32_t)msg->source == loop->intent_destination[j]) {
-            void (*cb)(void* user, const wasmos_ipc_message_t* msg) = loop->intents[j].on_resolve;
-            void* cb_user = loop->intents[j].user;
-            loop->intents[j].in_use = 0;
-            loop->intents[j].request_id = 0;
-            loop->intents[j].on_resolve = 0;
-            loop->intents[j].user = 0;
-            loop->intent_on_reject[j] = 0;
-            cb(cb_user, msg);
-            return;
-        }
-    }
-    for (int32_t j = 0; j < WASMOS_SYS_HANDLER_MAX; ++j) {
-        if (loop->handlers[j].in_use && loop->handlers[j].msg_type == msg->type &&
-            loop->handlers[j].on_message) {
-            loop->handlers[j].on_message(loop->handlers[j].user, msg);
-            return;
-        }
-    }
-    if (loop->default_on_message) {
-        loop->default_on_message(loop->default_user, msg);
-    }
-}
-
-/* How long the next park may last, in milliseconds (0 = unbounded): the
- * earliest timer's deadline or poll_timeout_ms, whichever is sooner.
- * *by_poll_timeout says whether poll_timeout_ms is that bound. Returns -1 when
- * a timer is already due, so the poll must not park at all. */
-static inline int32_t wasmos_sys_event_loop_park_timeout(const wasmos_sys_event_loop_t* loop,
-                                                         int32_t* by_poll_timeout) {
-    int32_t timeout = loop->poll_timeout_ms > 0 ? loop->poll_timeout_ms : 0;
-    *by_poll_timeout = timeout > 0;
-    if (!loop->timers) {
-        return timeout;
-    }
-    const int32_t left = (int32_t)(loop->timers->deadline_tick - (uint32_t)wasmos_sched_ticks());
-    if (left <= 0) {
-        *by_poll_timeout = 0;
-        return -1;
-    }
-    /* Rounded up: the kernel rounds the milliseconds back up to whole ticks, so
-     * the wait never ends before the timer's tick. */
-    uint64_t ms =
-        ((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) / WASMOS_SCHED_TICK_HZ;
-    if (ms > 0x7FFFFFFFu) {
-        ms = 0x7FFFFFFFu;
-    }
-    if (timeout == 0 || (int32_t)ms < timeout) {
-        timeout = (int32_t)ms;
-        *by_poll_timeout = 0;
-    }
-    return timeout;
-}
-
-/* Run every pre-park hook in registration order. A hook may remove itself,
- * never another hook (wasmos_sys_event_loop_add_park_hook): the next one is
- * read before it runs. */
-static inline void wasmos_sys_event_loop_run_park_hooks(wasmos_sys_event_loop_t* loop) {
-    for (wasmos_sys_park_hook_t* hook = loop->park_hooks; hook;) {
-        wasmos_sys_park_hook_t* next = hook->next;
-        hook->on_park(hook->user);
-        hook = next;
-    }
-}
-
-/* Park on the loop's select set for at most timeout_ms (0 = unbounded) and
- * receive from the endpoint whose turn it is (ipc_select_wait_recv): one host
- * call whether the message was already queued or arrives during the park.
- * Returns 1 with `*out` filled. A timeout returns 0 and sets *timed_out. Any
- * other outcome -- a wake for a doorbell or another endpoint of the set, a
- * failed wait, or a failed receive from the endpoint whose turn it is (one
- * destroyed after it joined the loop) -- takes from the loop's endpoints in
- * turn, which passes over an endpoint that cannot be received from as take()
- * always has. Returns 0 when that finds nothing of the loop's, as for a
- * doorbell wake or a wake for an endpoint the caller added to the set itself,
- * whose message stays queued for the caller. */
-static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
-                                                 wasmos_ipc_message_t* out, int32_t timeout_ms,
-                                                 int32_t* timed_out) {
-    const int32_t count = 1 + loop->extra_count;
-    const int32_t slot = loop->take_cursor % count;
-    const int32_t rc = wasmos_ipc_select_wait_recv(loop->select_id,
-                                                   wasmos_sys_event_loop_endpoint_at(loop, slot),
-                                                   out,
-                                                   (int32_t)sizeof(*out),
-                                                   timeout_ms);
-    *timed_out = rc == WASMOS_TIMEOUT;
-    if (rc > 0) {
-        loop->take_cursor = (slot + 1) % count;
-        return 1;
-    }
-    return rc != WASMOS_TIMEOUT && wasmos_sys_event_loop_take(loop, out);
-}
+void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop, const wasmos_ipc_message_t* msg);
 
 /* Deliver up to `budget` messages (0 is treated as 1) and return how many were
- * dispatched; 0 for a NULL loop. Each is delivered by
+ * dispatched, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop. Each is delivered by
  * wasmos_sys_event_loop_dispatch(). When the loop owns a select-set, the first
- * message comes from a PARK on that set (wasmos_sys_event_loop_park), bounded by
- * wasmos_sys_event_loop_park_timeout and returning at once when one of the
+ * message comes from a PARK on that set (ipc_select_wait_recv), bounded by the
+ * earliest timer or poll_timeout_ms, whichever is sooner, and returning at once when one of the
  * loop's endpoints already has a message or a doorbell is raised, so a caller
  * that loops on poll() sleeps rather than spins; the rest of the budget takes
  * only what is already queued. When a timer is already due the poll does not
@@ -1460,73 +960,15 @@ static inline int32_t wasmos_sys_event_loop_park(wasmos_sys_event_loop_t* loop,
  * create one, or its owner gave it up) poll is a non-blocking drain and returns
  * 0 immediately when nothing is queued - a bare `while (1) poll()` then
  * busy-spins. */
-static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget) {
-    int32_t handled = 0;
-    if (!loop) {
-        return 0;
-    }
-    if (budget == 0) {
-        budget = 1;
-    }
-    wasmos_ipc_message_t msg;
-    int32_t have = 0;
-    int32_t timed_out = 0;
-    int32_t by_poll_timeout = 0;
-    int32_t timeout = wasmos_sys_event_loop_park_timeout(loop, &by_poll_timeout);
-    if (loop->select_id > 0 && timeout >= 0 && loop->park_hooks) {
-        wasmos_sys_event_loop_run_park_hooks(loop);
-        timeout = wasmos_sys_event_loop_park_timeout(loop, &by_poll_timeout);
-    }
-    if (loop->select_id > 0 && timeout >= 0) {
-        have = wasmos_sys_event_loop_park(loop, &msg, timeout, &timed_out);
-    } else {
-        have = wasmos_sys_event_loop_take(loop, &msg);
-    }
-    wasmos_sys_event_loop_run_timers(loop);
-    wasmos_sys_event_loop_take_doorbells(loop);
-    if (!have) {
-        if (timed_out && by_poll_timeout && loop->on_timeout) {
-            loop->on_timeout(loop->timeout_user);
-        }
-        return 0;
-    }
-    handled++;
-    wasmos_sys_event_loop_dispatch(loop, &msg);
-    for (int32_t i = 1; i < budget; ++i) {
-        if (!wasmos_sys_event_loop_take(loop, &msg)) {
-            break;
-        }
-        handled++;
-        wasmos_sys_event_loop_dispatch(loop, &msg);
-    }
-    return handled;
-}
+int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget);
 
 /* Deliver up to `budget` messages that are already queued (0 is treated as 1)
- * and return how many were dispatched; never parks and runs no pre-park hook.
+ * and return how many were dispatched, or WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL
+ * loop; never parks and runs no pre-park hook.
  * Like poll() it first runs every expired timer and takes every doorbell. For
  * a caller that owns its own outer wait -- a select-set over several endpoints,
  * a periodic tick -- and only needs this loop's work handled after waking. */
-static inline int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
-    int32_t handled = 0;
-    if (!loop) {
-        return 0;
-    }
-    if (budget == 0) {
-        budget = 1;
-    }
-    wasmos_sys_event_loop_run_timers(loop);
-    wasmos_sys_event_loop_take_doorbells(loop);
-    for (int32_t i = 0; i < budget; ++i) {
-        wasmos_ipc_message_t msg;
-        if (!wasmos_sys_event_loop_take(loop, &msg)) {
-            break;
-        }
-        handled++;
-        wasmos_sys_event_loop_dispatch(loop, &msg);
-    }
-    return handled;
-}
+int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget);
 
 /* Pack up to 16 bytes of a NUL-terminated name into four IPC args (4 bytes
  * each, little-endian); a longer name is truncated and the args are zero-filled
@@ -1601,6 +1043,7 @@ static inline void wasmos_sys_notify_ready(int32_t proc_endpoint, int32_t source
     if (s_ready_reply_ep < 0) {
         return;
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     (void)wasmos_ipc_call(
         proc_endpoint, s_ready_reply_ep, PROC_IPC_NOTIFY_READY, 0, 0, 0, 0, 0, &reply);
 }
@@ -1650,6 +1093,7 @@ static inline int32_t wasmos_sys_spawn_sync(int32_t proc_endpoint, int32_t reply
                                             int32_t module_index, int32_t timeout_ms,
                                             int32_t request_id) {
     wasmos_ipc_message_t reply;
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     const int32_t rc = wasmos_ipc_call(proc_endpoint,
                                        reply_endpoint,
                                        PROC_IPC_SPAWN_SYNC,
@@ -1672,6 +1116,7 @@ static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t 
                                                  int32_t path_len, int32_t timeout_ms,
                                                  int32_t request_id) {
     wasmos_ipc_message_t reply;
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     const int32_t rc = wasmos_ipc_call(proc_endpoint,
                                        reply_endpoint,
                                        PROC_IPC_SPAWN_PATH_SYNC,
@@ -1691,6 +1136,8 @@ static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t 
  * WASMOS_ERR_LIBSYS_NOT_REGISTERED once the attempts are exhausted
  * (wasmos_svc_lookup reports an unknown name and a failed call alike). Blocks on `reply_endpoint`
  * inside every attempt, which must therefore be a private reply endpoint. */
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until it ends,
+ * so a peer that needs the caller to answer first deadlocks both. */
 static inline int32_t wasmos_sys_svc_lookup_retry(int32_t proc_endpoint, int32_t reply_endpoint,
                                                   const char* service_name, int32_t request_id_base,
                                                   int32_t attempts) {
@@ -1792,6 +1239,8 @@ static inline void wasmos_sys_ipc_report_discard(const char* who, int32_t endpoi
     }
 }
 
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until it ends,
+ * so a peer that needs the caller to answer first deadlocks both. */
 static inline int32_t wasmos_sys_ipc_await_reply(int32_t endpoint, int32_t request_id,
                                                  wasmos_ipc_message_t* out,
                                                  wasmos_sys_ipc_other_fn on_other, void* user,
@@ -2106,6 +1555,7 @@ static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply
     rc = wasmos_ipc_send(
         fs_endpoint, reply_endpoint, FS_IPC_READ_PATH_REQ, request_id, path_len, buf_size, bid, b1);
     if (rc == 0) {
+        /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
         rc = wasmos_sys_ipc_recv_matching(reply_endpoint, request_id, &resp);
     }
     if (rc == 0) {

@@ -1,5 +1,6 @@
 """font_service: native ring-3 Zig TTF service (static ELF for the target architecture)."""
 
+import libsys_sources
 import openlibm_sources
 from toolchains import arch
 from wasmos_rules import (
@@ -67,6 +68,15 @@ def build(b):
     objs += tc.compile(
         [libsys / "zig/libsys_native.c", libsys / "heap_native.c"],
         flags=CFLAGS + [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"],
+        subdir="obj/font_service",
+    )
+    # The event loop, built for the native runtime: the define selects it, and
+    # no other source of this module reads it.
+    objs += tc.compile(
+        libsys_sources.event_loop(root),
+        flags=CFLAGS
+        + [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"]
+        + [libsys_sources.NATIVE_DEFINE],
         subdir="obj/font_service",
     )
     objs += tc.compile(

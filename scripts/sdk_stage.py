@@ -265,6 +265,10 @@ def main() -> int:
         "coroutines_core.h",
     ):
         copy(src / "src/shared/coroutines" / c, share / "go/c")
+    # The event loop and the transport header it includes from its own
+    # directory.
+    for c in ("event_loop.c", "transport_wasm.h"):
+        copy(src / "src/shared/libsys" / c, share / "go/c")
     copy(src / "scripts/sdk/default-manifest.toml", share)
     copy(src / "scripts/sdk/WASMOSToolchain.cmake", sdk / "share/cmake/WASMOS")
     copy(src / "scripts/sdk/Platform/WASMOS.cmake", sdk / "share/cmake/WASMOS/Platform")

@@ -344,10 +344,7 @@ def build(b):
         wap = guest(
             c,
             "net_tcp_echo",
-            [
-                c.src("net_tcp_echo/net_tcp_echo.c"),
-                c.root / "src/libsys/wasm/ipc_future_wasm.c",
-            ],
+            [c.src("net_tcp_echo/net_tcp_echo.c")],
             manifest=c.src("net_tcp_echo/linker.metadata"),
         )
         install(c, "examples/net_tcp_echo.wap", wap)

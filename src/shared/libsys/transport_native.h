@@ -3,10 +3,12 @@
  * docs/architecture/14-libsys-and-service-runtime.md, "Shared Sources").
  *
  * Internal to src/shared/libsys. It maps the transport surface listed in
- * transport_wasm.h onto the native event loop (wasmos/libsys_native.h) and the
- * driver API table the loop borrows (loop->api): its transfer-buffer and
- * sched_ticks entries, and for the serving side (transport_serve_ready) its
- * borrow, lent-buffer mapping and ipc_send entries. An owned buffer's bytes are
+ * transport_wasm.h onto the native event loop (wasmos/libsys_native.h, defined
+ * by event_loop.c) and the driver API table the loop borrows (loop->api), and
+ * the event loop itself onto that table's IPC entries (the section at the
+ * end). The transport uses the table's transfer-buffer and sched_ticks
+ * entries, and for the serving side (transport_serve_ready) its borrow,
+ * lent-buffer mapping and ipc_send entries. An owned buffer's bytes are
  * reached through the mapping xfer_buffer_acquire returns, a lent buffer's
  * through xfer_buffer_map_borrowed (docs/architecture/12-dma-transfers.md,
  * "CPU windows"). Native ring 3 is freestanding and links no libc of its
@@ -263,6 +265,74 @@ static inline int32_t transport_reply(transport_loop_t* loop, transport_endpoint
     reply.arg2 = 0;
     reply.arg3 = 0;
     return api->ipc_send(api->sched_current_pid(), destination, &reply);
+}
+
+/* ---- the event loop (event_loop.c) ---------------------------------------
+ *
+ * The loop's own records and capacities, and the api entries it takes
+ * messages, doorbells and sends through. Every send and receive runs as the
+ * context api->sched_current_pid names. */
+
+typedef wasmos_sys_native_timer_t transport_timer_t;
+typedef wasmos_sys_native_hangup_hook_t transport_hangup_hook_t;
+typedef wasmos_sys_native_park_hook_t transport_park_hook_t;
+typedef wasmos_sys_native_doorbell_t transport_doorbell_t;
+typedef wasmos_sys_native_loop_fn transport_loop_fn;
+
+#define TRANSPORT_LOOP_INTENT_MAX WASMOS_SYS_NATIVE_INTENT_MAX
+#define TRANSPORT_LOOP_HANDLER_MAX WASMOS_SYS_NATIVE_HANDLER_MAX
+#define TRANSPORT_LOOP_EXTRA_ENDPOINTS WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS
+#define TRANSPORT_LOOP_DOORBELLS WASMOS_SYS_NATIVE_LOOP_DOORBELLS
+
+/* Whether `loop` can send (intents, health answers): its api has ipc_send and
+ * sched_current_pid. */
+static inline bool transport_loop_can_send(const transport_loop_t* loop) {
+    return loop && loop->api && loop->api->ipc_send && loop->api->sched_current_pid;
+}
+
+/* Whether `loop` can receive from its endpoints: its api has ipc_recv and
+ * sched_current_pid. */
+static inline bool transport_loop_can_receive(const transport_loop_t* loop) {
+    return loop && loop->api && loop->api->ipc_recv && loop->api->sched_current_pid;
+}
+
+/* Whether `loop` can read the scheduler clock its timers run on
+ * (api->sched_ticks). */
+static inline bool transport_loop_has_clock(const transport_loop_t* loop) {
+    return loop && loop->api && loop->api->sched_ticks;
+}
+
+/* The context the loop's sends and receives run as (api->sched_current_pid).
+ * Requires transport_loop_can_send or transport_loop_can_receive. */
+static inline uint32_t transport_loop_context(const transport_loop_t* loop) {
+    return loop->api->sched_current_pid();
+}
+
+/* Sends `msg` to msg->destination as `context` (api->ipc_send). Returns 0, the
+ * send's status, or WASMOS_ERR_LIBSYS_BAD_ARGS for an api without ipc_send. */
+static inline int32_t transport_loop_send(transport_loop_t* loop, uint32_t context,
+                                          const transport_msg_t* msg) {
+    if (!loop->api->ipc_send) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    return loop->api->ipc_send(context, msg->destination, msg);
+}
+
+/* Receives the next message queued on `endpoint` into *out without waiting
+ * (api->ipc_recv: 0 delivered, 1 empty, anything else a failure). Whether one
+ * was received: an empty endpoint and a failed receive both answer false. */
+static inline bool transport_loop_try_recv(transport_loop_t* loop, uint32_t context,
+                                           transport_endpoint_t endpoint, transport_msg_t* out) {
+    return loop->api->ipc_recv(context, endpoint, out) == 0;
+}
+
+/* Takes the notification endpoint `endpoint` (api->ipc_notification_take):
+ * whether it was raised. A failed take, or an api without the entry, answers
+ * false. */
+static inline bool transport_loop_doorbell_take(transport_loop_t* loop, uint32_t context,
+                                                transport_endpoint_t endpoint) {
+    return loop->api->ipc_notification_take &&
+           loop->api->ipc_notification_take(context, endpoint) > 0;
 }
 
 #endif /* WASMOS_SHARED_LIBSYS_TRANSPORT_NATIVE_H */

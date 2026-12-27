@@ -129,6 +129,7 @@ if not library_runtime:
     shims += [
         "coroutines_wasm.c",
         "coroutines_core.c",
+        "event_loop.c",
         "ipc_future_wasm.c",
         "service_runtime_wasm.c",
     ]

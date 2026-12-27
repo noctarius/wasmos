@@ -188,11 +188,18 @@ typedef void (*wasmos_sys_native_random_complete_fn)(void* user, int32_t status)
 /* Caller-owned bridge between one non-blocking IPC request and a local future.
  * reply is copied before the future resolves, so its address remains valid for
  * the caller's operation lifetime. A reply_status callback returns zero to
- * resolve; any other value rejects, and a non-negative one becomes
- * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS because a future rejects only with a
- * negative status. */
+ * resolve, a negative status to reject with it, or
+ * WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT when it has sent a request on the same
+ * record (wasmos_sys_native_ipc_future_send) -- the same one again, or the next
+ * of an exchange the record carries from start to end: that reply settles
+ * nothing and the future waits for the next one. Any other value -- RESENT with
+ * no request in flight included -- rejects with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS, because a future rejects only with a
+ * negative status. The WASM bridge's contract is the same
+ * (WASMOS_SYS_IPC_FUTURE_RESENT, doc 32 §51). */
 typedef int32_t (*wasmos_sys_native_ipc_future_reply_status_fn)(void* user,
                                                                 const nd_ipc_message_t* reply);
+#define WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT 1
 
 /* `active` is set between a successful send and the reply (or a cancel);
  * `reply` holds the last delivered message and is the value the future
@@ -409,8 +416,9 @@ uint32_t wasmos_sys_pack_s16_pair_native(int32_t a, int32_t b);
 uint32_t wasmos_sys_hex_u32_native(uint32_t value, uint8_t* out, uint32_t out_len);
 /* Bind a caller-owned loop to `api` and `receiver_endpoint` and clear both
  * tables. `request_id_base` seeds the counter intent_send() draws from; the
- * counter hands out non-zero ids only, so a base of 0 starts at 1 and the id
- * after UINT32_MAX is 1. Ignores
+ * counter hands out ids 1..INT32_MAX only, positive read as the message's
+ * signed word as WASM peers read it, so a base of 0 or past INT32_MAX starts
+ * at 1 and the id after INT32_MAX is 1. Ignores
  * a NULL loop; a NULL api is stored and makes every later loop operation fail
  * rather than fault. */
 void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
@@ -446,11 +454,12 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
                                       void (*on_resolve)(void* user, const nd_ipc_message_t* msg),
                                       void* user, uint32_t* out_request_id);
 /* intent_send() with a caller-chosen `request_id`, for protocols where the id
- * is derived rather than allocated. It must be non-zero and must not already be
+ * is derived rather than allocated. It must be in 1..INT32_MAX and must not already be
  * pending on this loop; the loop's own counter is left untouched, so a caller
  * mixing both forms is responsible for keeping the ranges disjoint. Returns 0
  * on success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback, an
- * unusable api table or a zero id, WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+ * unusable api table or an id outside 1..INT32_MAX,
+ * WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
  * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the transport status when the send
  * fails. */
 int32_t wasmos_sys_native_intent_send_with_request_id(
@@ -460,15 +469,16 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
 /* Drop local tracking of a pending request so its callback can no longer run.
  * The request itself is not recalled: a reply that arrives afterwards matches
  * no intent and falls through to the type handler or the default handler.
- * Silently does nothing for a NULL loop or an id that is not pending. */
+ * Silently does nothing for a NULL loop, an id outside 1..INT32_MAX, or an id
+ * that is not pending. */
 void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint32_t request_id);
 
 /* Give the pending intent `request_id` a reject callback: it runs, with
  * WASMOS_PEER_GONE, instead of on_resolve when the kernel reports the end of
  * the endpoint the request was sent to, and receives the intent's user
  * pointer. Call it right after the send, before the loop is polled again.
- * Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or a zero id;
- * WASMOS_NOENT for an id that is not pending. */
+ * Returns 0; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or an id outside
+ * 1..INT32_MAX; WASMOS_NOENT for an id that is not pending. */
 int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
                                            uint32_t request_id,
                                            wasmos_sys_native_intent_reject_fn on_reject);
@@ -486,10 +496,9 @@ int32_t wasmos_sys_native_intent_on_reject(wasmos_sys_native_event_loop_t* loop,
  * every hangup hook. Every message
  * other than a probe then goes to the matching intent, else the handler for its
  * type, else the default handler; a message matching none of those is still
- * counted as handled and dropped. An empty queue ends the drain early. A receive error on the
- * receiver endpoint mid-drain returns that receive's status, discarding the
- * count of what was already dispatched, so the return is a progress hint and
- * not an exact tally. */
+ * counted as handled and dropped. An empty queue ends the drain early. An
+ * endpoint whose receive fails, the receiver included, is passed over like an
+ * empty one, so the return is the number of messages dispatched. */
 int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, uint32_t budget);
 /* Take messages from `endpoint` as well as from the receiver endpoint: poll()
  * receives from each in turn, and a handler tells them apart by
@@ -796,7 +805,9 @@ void wasmos_sys_native_ipc_future_init(wasmos_sys_native_ipc_future_t* operation
  * endpoint, which must be one of the loop's), so its end reaches the loop as a
  * hangup even if it never answers, and that hangup rejects every future
  * addressed to it with WASMOS_PEER_GONE. A destination with no owner left
- * rejects the future with WASMOS_PEER_GONE and nothing is sent. */
+ * rejects the future with WASMOS_PEER_GONE and nothing is sent; so does a loop
+ * whose api lacks ipc_peer_await or sched_current_pid, with
+ * WASMOS_ERR_LIBSYS_BAD_ARGS. */
 wasmos_future_t* wasmos_sys_native_ipc_future_send(wasmos_sys_native_event_loop_t* loop,
                                                    wasmos_sys_native_ipc_future_t* operation,
                                                    uint32_t destination_endpoint,

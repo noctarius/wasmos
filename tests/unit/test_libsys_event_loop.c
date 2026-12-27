@@ -7,8 +7,9 @@
  * docs/architecture/09-process-and-ipc.md and otherwise only in the control
  * flow of wasmos_sys_event_loop_poll.
  *
- * The dispatch core is static inline over the WASM hostcall imports, and off
- * wasm WASMOS_WASM_IMPORT expands to nothing, so this file supplies its own
+ * The dispatch core is src/shared/libsys/event_loop.c, built under
+ * WASMOS_COROUTINES_RUNTIME_WASM over the WASM hostcall imports, and off wasm
+ * WASMOS_WASM_IMPORT expands to nothing, so this file supplies its own
  * definitions of those imports: the kernel side becomes a scripted queue and
  * the dispatch logic runs unmodified. Nothing runs under WARP here;
  * the imports below are the only thing standing in for a kernel.
@@ -827,9 +828,14 @@ static void test_handler_registration_replaces_and_bounds(void) {
           "a NULL loop is refused");
 }
 
-static void test_a_null_loop_poll_is_safe(void) {
+/* A NULL loop is refused by poll and drain with WASMOS_ERR_LIBSYS_BAD_ARGS, as
+ * the native loop's poll refuses it. */
+static void test_a_null_loop_poll_is_refused(void) {
     reset();
-    CHECK(wasmos_sys_event_loop_poll(0, 4) == 0, "polling a NULL loop handles nothing");
+    CHECK(wasmos_sys_event_loop_poll(0, 4) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "polling a NULL loop is BAD_ARGS");
+    CHECK(wasmos_sys_event_loop_drain(0, 4) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "draining a NULL loop is BAD_ARGS");
     wasmos_sys_intent_cancel(0, 1);
     wasmos_sys_event_set_default(0, on_default, 0);
     CHECK(g_trace_count == 0, "and none of the NULL-tolerant calls dispatch anything");
@@ -1257,6 +1263,25 @@ static void test_single_message_polls_take_in_turn(void) {
           "alternating between the receiver and the added endpoint");
 }
 
+/* A receive that fails on the receiver endpoint itself passes the turn on as
+ * a failure on an added endpoint does: the drain goes on with the other
+ * endpoints and returns how many it dispatched, as the native loop's does. */
+static void test_a_failing_receiver_does_not_end_the_drain(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    wasmos_sys_event_register(&loop, 0x7100, on_handler, (void*)"handler");
+    g_dead_endpoint = 1;
+    inbox_push_to(5, PEER_EP, 0x7100, 0, 0x11);
+    inbox_push_to(5, PEER_EP, 0x7100, 0, 0x12);
+    CHECK(wasmos_sys_event_loop_drain(&loop, 4) == 2,
+          "the added endpoint's messages are taken past a failing receiver");
+    CHECK(g_trace_count == 2 && g_trace[1].arg0 == 0x12, "in order");
+    CHECK(wasmos_sys_event_loop_drain(&loop, 4) == 0,
+          "a failing receiver with nothing elsewhere is an empty drain");
+}
+
 /* An added endpoint destroyed while it holds the loop's turn is passed over,
  * as an empty one is: a park whose receive from it fails takes from the loop's
  * other endpoints instead of reporting nothing, so the receiver's queue is
@@ -1469,9 +1494,10 @@ static void test_timers_fire_in_deadline_order(void) {
               wasmos_sys_event_loop_add_timer(&loop, &cancelled, 40, on_bell, (void*)"x") == 0 &&
               wasmos_sys_event_loop_add_timer(&loop, &middle, 60, on_bell, (void*)"middle") == 0,
           "four timers armed out of order");
-    CHECK(wasmos_sys_event_loop_add_timer(&loop, &late, -1, on_bell, 0) == WASMOS_INVAL &&
-              wasmos_sys_event_loop_add_timer(&loop, &late, 1, 0, 0) == WASMOS_INVAL,
-          "a negative deadline or a NULL callback is refused");
+    CHECK(wasmos_sys_event_loop_add_timer(&loop, &late, -1, on_bell, 0) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, &late, 1, 0, 0) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a negative deadline or a NULL callback is refused as BAD_ARGS");
     wasmos_sys_event_loop_cancel_timer(&loop, &cancelled);
 
     CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 0, "the first park ends on a timer");
@@ -1514,8 +1540,8 @@ static void test_hangup_hooks_and_the_handler_see_one_hangup(void) {
               wasmos_sys_event_loop_add_hangup_hook(&loop, &two) == 0 &&
               wasmos_sys_event_loop_add_hangup_hook(&loop, &one) == 0,
           "two hooks added, one of them twice");
-    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &empty) == WASMOS_INVAL,
-          "a hook without a callback is refused");
+    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &empty) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a hook without a callback is refused as BAD_ARGS");
     inbox_push_hangup(PEER_EP);
     CHECK(wasmos_sys_event_loop_poll(&loop, 1) == 1, "the hangup is delivered once");
     CHECK(g_trace_count == 3 && strcmp(g_trace[0].who, "hook1") == 0 &&
@@ -1534,6 +1560,33 @@ static int g_park_hook_saw_waits;
 static void on_park_hook(void* user) {
     g_park_hook_saw_waits = g_wait_recv_calls;
     on_bell(user);
+}
+
+/* The timer and hook refusals name the libsys domain, as the native loop's do
+ * (test_libsys_event_loop_native.c, test_timer_and_hook_refusals_are_bad_args). */
+static void test_timer_and_hook_refusals_are_bad_args(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_timer_t timer;
+    wasmos_sys_hangup_hook_t hangup = {0, 0, 0};
+    wasmos_sys_park_hook_t park = {0, 0, 0};
+    memset(&timer, 0, sizeof(timer));
+    reset();
+    wasmos_sys_event_loop_init(&loop, 0x7000, 1);
+    CHECK(wasmos_sys_event_loop_add_timer(NULL, &timer, 1, on_bell, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, NULL, 1, on_bell, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, &timer, 1, NULL, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_timer(&loop, &timer, -1, on_bell, NULL) ==
+                  WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a timer refusal is BAD_ARGS");
+    CHECK(wasmos_sys_event_loop_add_hangup_hook(&loop, &hangup) == WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_hangup_hook(NULL, &hangup) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a hangup hook refusal is BAD_ARGS");
+    CHECK(wasmos_sys_event_loop_add_park_hook(&loop, &park) == WASMOS_ERR_LIBSYS_BAD_ARGS &&
+              wasmos_sys_event_loop_add_park_hook(NULL, &park) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a park hook refusal is BAD_ARGS");
 }
 
 /* Pre-park hooks run immediately before every park, in the order they were
@@ -1725,7 +1778,7 @@ int main(void) {
          test_a_caller_supplied_request_id_must_be_unique},
         {"L10 handler registration replaces and bounds",
          test_handler_registration_replaces_and_bounds},
-        {"L11 a NULL loop poll is safe", test_a_null_loop_poll_is_safe},
+        {"L11 a NULL loop poll is refused", test_a_null_loop_poll_is_refused},
         {"L12 no timeout parks untimed", test_a_loop_without_a_timeout_parks_untimed},
         {"L13 a timeout bounds the park", test_a_timeout_bounds_the_park},
         {"L14 an elapsed window runs on_timeout", test_an_elapsed_window_runs_the_timeout_handler},
@@ -1740,6 +1793,8 @@ int main(void) {
          test_a_foreign_endpoint_in_the_set_is_left_queued},
         {"L35 single-message polls take in turn", test_single_message_polls_take_in_turn},
         {"L36 a dead endpoint does not hold the turn", test_a_dead_endpoint_does_not_hold_the_turn},
+        {"L49 a failing receiver does not end the drain",
+         test_a_failing_receiver_does_not_end_the_drain},
         {"L24 a reply on an added endpoint resolves its intent",
          test_a_reply_on_an_added_endpoint_resolves_its_intent},
         {"L25 a probe on an added endpoint is answered from it",
@@ -1755,6 +1810,7 @@ int main(void) {
         {"L43 hangup hooks and the handler see one hangup",
          test_hangup_hooks_and_the_handler_see_one_hangup},
         {"L44 pre-park hooks run before every park", test_park_hooks_run_before_every_park},
+        {"L48 timer and hook refusals are BAD_ARGS", test_timer_and_hook_refusals_are_bad_args},
         {"L45 add_doorbell refusals", test_add_doorbell_refusals},
         {"L46 a timer a park hook arms bounds the park",
          test_a_timer_a_park_hook_arms_bounds_the_park},

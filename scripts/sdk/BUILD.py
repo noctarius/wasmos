@@ -120,6 +120,9 @@ def build(b):
             "coroutines_core.h",
         )
     ]
+    inputs += [
+        root / "src/shared/libsys" / c for c in ("event_loop.c", "transport_wasm.h")
+    ]
 
     stage = root / "scripts/sdk_stage.py"
     argv = [

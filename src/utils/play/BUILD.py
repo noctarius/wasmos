@@ -2,6 +2,7 @@
 through the audio service."""
 
 import coroutines_sources
+import libsys_sources
 from wasmos_rules import guest, install
 
 # The Kconfig switch that builds this utility (defined in the Kconfig beside
@@ -23,9 +24,7 @@ def build(b):
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/ringbuf.zig",
             b.root / "src/libc/zig/ringbuf_shim.c",
-            *coroutines_sources.wasm(b.root),
-            b.root / "src/libsys/wasm/ipc_future_wasm.c",
-            b.root / "src/libsys/wasm/service_runtime_wasm.c",
+            *libsys_sources.wasm_runtime(b.root),
             b.root / "abi/generated/zig/wasmos_imports.zig",
             b.root / "abi/generated/zig/wasmos_opcodes.zig",
             b.root / "abi/generated/zig/wasmos_status.zig",

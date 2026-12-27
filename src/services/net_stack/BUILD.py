@@ -1,6 +1,7 @@
 """net_stack: native ring-3 TCP/IP + TLS service (lwIP, mbedTLS; static ELF)."""
 
 import coroutines_sources
+import libsys_sources
 from toolchains import arch
 from wasmos_rules import native
 
@@ -129,6 +130,16 @@ def build(b):
             f"-I{root / 'src/drivers/include'}",
             f"-I{libc_inc}",
             f"-I{libsys / 'include'}",
+        ],
+    )
+    objs += cc(
+        libsys_sources.event_loop(root),
+        BASE
+        + [
+            f"-I{root / 'src/drivers/include'}",
+            f"-I{libc_inc}",
+            f"-I{libsys / 'include'}",
+            libsys_sources.NATIVE_DEFINE,
         ],
     )
     objs += cc(

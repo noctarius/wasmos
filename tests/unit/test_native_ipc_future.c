@@ -156,6 +156,7 @@ static int test_resolve_and_copy_reply(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 700u);
     wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
@@ -192,6 +193,7 @@ static int test_reject_send_failure_and_cancel(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 800u);
 
@@ -236,6 +238,83 @@ static int test_reject_send_failure_and_cancel(void) {
     return 0;
 }
 
+/* A reply-status callback that sends the request again on the same record
+ * answers WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT: that reply settles nothing and
+ * the future waits for the next one (doc 32 §51; the WASM bridge's
+ * WASMOS_SYS_IPC_FUTURE_RESENT). RESENT with nothing sent rejects, as nothing
+ * would settle the future otherwise. */
+typedef struct {
+    wasmos_sys_native_event_loop_t* loop;
+    wasmos_sys_native_ipc_future_t* operation;
+    uint32_t resends_left;
+} resend_state_t;
+
+static int32_t resend_once(void* user, const nd_ipc_message_t* reply) {
+    resend_state_t* state = (resend_state_t*)user;
+    if (reply->arg0 != 0u) {
+        return WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT;
+    }
+    if (state->resends_left == 0u) {
+        return 0;
+    }
+    state->resends_left--;
+    if (!wasmos_sys_native_ipc_future_send(
+            state->loop, state->operation, 44u, 55u, 0x124u, 0u, 0u, 0u, 0u, NULL)) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    return WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT;
+}
+
+static int test_a_resent_request_keeps_the_future_waiting(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t operation;
+    wasmos_sys_native_ipc_future_t unsent;
+    resend_state_t state;
+    resend_state_t unsent_state;
+    wasmos_future_t* future;
+    uint32_t first_id = 0u;
+    int32_t status = 0;
+    uintptr_t value = 0u;
+
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 870u);
+    state = (resend_state_t){&loop, &operation, 1u};
+    wasmos_sys_native_ipc_future_init(&operation, resend_once, &state);
+    future = wasmos_sys_native_ipc_future_send(
+        &loop, &operation, 44u, 55u, 0x123u, 0u, 0u, 0u, 0u, &first_id);
+    queued_reply = (nd_ipc_message_t){.request_id = first_id};
+    reply_queued = 1u;
+    if (!future || wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || send_count != 2u ||
+        sent_message.type != 0x124u || sent_message.request_id == first_id || !operation.active ||
+        wasmos_future_poll(future, &status, &value)) {
+        return __LINE__;
+    }
+    queued_reply = (nd_ipc_message_t){.request_id = sent_message.request_id, .arg1 = 9u};
+    reply_queued = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || operation.active ||
+        !wasmos_future_poll(future, &status, &value) || status != 0 ||
+        value != (uintptr_t)&operation.reply || operation.reply.arg1 != 9u) {
+        return __LINE__;
+    }
+
+    unsent_state = (resend_state_t){&loop, &unsent, 0u};
+    wasmos_sys_native_ipc_future_init(&unsent, resend_once, &unsent_state);
+    future = wasmos_sys_native_ipc_future_send(&loop, &unsent, 44u, 55u, 1u, 0u, 0u, 0u, 0u, NULL);
+    queued_reply = (nd_ipc_message_t){.request_id = sent_message.request_id, .arg0 = 1u};
+    reply_queued = 1u;
+    if (!future || wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 ||
+        !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* Regression: #658. A non-negative status names no failure, so a reply-status
  * callback returning one, or a cancel given one, rejects the future with
  * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS rather than a bare -1. */
@@ -251,6 +330,7 @@ static int test_a_non_negative_rejection_is_named(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 850u);
     wasmos_sys_native_ipc_future_init(&positive, reject_from_arg0, NULL);
@@ -280,7 +360,7 @@ static void on_any(void* user, const nd_ipc_message_t* msg) {
 }
 
 /* Regression: #658. The native event loop names each of its refusals and
- * passes a transport status on, as the WASM loop does. */
+ * passes a send's transport status on, as the WASM loop does. */
 static int test_native_loop_refusals_are_named(void) {
     wasmos_driver_api_t api = {0};
     wasmos_sys_native_event_loop_t loop;
@@ -337,10 +417,12 @@ static int test_native_loop_refusals_are_named(void) {
         WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL) {
         return __LINE__;
     }
+    /* A failing receive is passed over like an empty queue, as the WASM loop
+     * passes it over: the poll dispatched nothing. */
     empty_is_error = 1u;
     int32_t rc = wasmos_sys_native_event_loop_poll(&loop, 1u);
     empty_is_error = 0u;
-    return rc == -5 ? 0 : __LINE__; /* the receive's own status */
+    return rc == 0 ? 0 : __LINE__;
 }
 
 /* Regression: #658. The native blocking helpers name their own refusals and
@@ -439,6 +521,7 @@ static int test_a_health_probe_is_answered_by_the_loop(void) {
     reset_transport();
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 900u);
     wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
@@ -592,6 +675,36 @@ static int test_native_intent_ids_are_never_zero(void) {
     return 0;
 }
 
+/* Regression: #1168. Every send awaits its destination first (doc 32 §51), so
+ * an api table without ipc_peer_await or sched_current_pid cannot carry a
+ * future: the future rejects with WASMOS_ERR_LIBSYS_BAD_ARGS and nothing is
+ * sent. A send without the await leaves a future that no server end can
+ * reject. */
+static int test_a_send_without_a_peer_await_is_refused(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t operation;
+    wasmos_future_t* future;
+    uint32_t request_id = 1u;
+    int32_t status = 0;
+    uintptr_t value = 1u;
+
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 880u);
+    wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_native_ipc_future_send(
+        &loop, &operation, 44u, 55u, 1u, 0u, 0u, 0u, 0u, &request_id);
+    if (future != &operation.future || send_count != 0u || operation.active || request_id != 0u ||
+        !wasmos_future_poll(future, &status, &value) || status != WASMOS_ERR_LIBSYS_BAD_ARGS ||
+        value != 0u) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* Regression: #798 -- a server that ends before it ever answered owes the
  * reply endpoint no hangup of its own, so the native bridge awaits the
  * destination before every send; a destination with no owner left rejects
@@ -652,6 +765,7 @@ static int test_another_peers_id_is_not_the_reply(void) {
     g_foreign_handled = 0;
     api.ipc_send = fake_ipc_send;
     api.ipc_recv = fake_ipc_recv;
+    api.ipc_peer_await = fake_peer_await;
     api.sched_current_pid = fake_current_pid;
     wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
     if (wasmos_sys_native_event_register(&loop, 0x502u, on_foreign, NULL) != 0) {
@@ -1211,6 +1325,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_reject_send_failure_and_cancel),
         WASMOS_TEST_CASE(test_service_root_runtime),
         WASMOS_TEST_CASE(test_a_non_negative_rejection_is_named),
+        WASMOS_TEST_CASE(test_a_resent_request_keeps_the_future_waiting),
         WASMOS_TEST_CASE(test_native_loop_refusals_are_named),
         WASMOS_TEST_CASE(test_native_blocking_helpers_name_their_failure),
         WASMOS_TEST_CASE(test_a_health_probe_is_answered_by_the_loop),
@@ -1219,6 +1334,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_loop_takes_from_its_added_endpoints),
         WASMOS_TEST_CASE(test_a_servers_hangup_rejects_its_future),
         WASMOS_TEST_CASE(test_a_send_awaits_its_destination),
+        WASMOS_TEST_CASE(test_a_send_without_a_peer_await_is_refused),
         WASMOS_TEST_CASE(test_native_intent_ids_are_never_zero),
         WASMOS_TEST_CASE(test_a_native_poll_takes_its_doorbells_every_time),
         WASMOS_TEST_CASE(test_a_native_park_rebuilds_its_set_on_a_new_generation),

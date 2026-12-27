@@ -21,6 +21,12 @@ static void native_ipc_future_reply(void* user, const nd_ipc_message_t* reply) {
     if (operation->reply_status) {
         status = operation->reply_status(operation->user, &operation->reply);
     }
+    /* RESENT keeps the future waiting only when a request is in flight again;
+     * a callback that answers it without sending rejects below instead, as
+     * nothing would ever settle the future otherwise. */
+    if (status == WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT && operation->active) {
+        return;
+    }
     if (status == 0) {
         (void)wasmos_promise_resolve(&operation->promise, (uintptr_t)&operation->reply);
     } else {
@@ -69,18 +75,22 @@ wasmos_future_t* wasmos_sys_native_ipc_future_send(wasmos_sys_native_event_loop_
         operation->future.state != WASMOS_FUTURE_PENDING) {
         return 0;
     }
-    /* Awaited before the send (doc 09, "Peer Hangup"): a server that ends
-     * before it ever answers owes the source endpoint no hangup of its own. */
-    if (loop->api && loop->api->ipc_peer_await && loop->api->sched_current_pid) {
-        status = loop->api->ipc_peer_await(
-            loop->api->sched_current_pid(), source_endpoint, destination_endpoint);
-        if (status == WASMOS_NOENT) {
-            status = WASMOS_PEER_GONE;
-        }
-        if (status < 0) {
-            (void)wasmos_promise_reject(&operation->promise, status);
-            return &operation->future;
-        }
+    /* Every send awaits its destination first (doc 09, "Peer Hangup"; doc 32
+     * §51): a server that ends before it ever answers owes the source endpoint
+     * no hangup of its own, and only the await makes the kernel report it. An
+     * api that cannot await cannot carry the future, and nothing is sent. */
+    if (!loop->api || !loop->api->ipc_peer_await || !loop->api->sched_current_pid) {
+        (void)wasmos_promise_reject(&operation->promise, WASMOS_ERR_LIBSYS_BAD_ARGS);
+        return &operation->future;
+    }
+    status = loop->api->ipc_peer_await(
+        loop->api->sched_current_pid(), source_endpoint, destination_endpoint);
+    if (status == WASMOS_NOENT) {
+        status = WASMOS_PEER_GONE;
+    }
+    if (status < 0) {
+        (void)wasmos_promise_reject(&operation->promise, status);
+        return &operation->future;
     }
     status = wasmos_sys_native_intent_send(loop,
                                            destination_endpoint,

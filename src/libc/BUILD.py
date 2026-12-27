@@ -33,28 +33,20 @@ SOURCES = [
     "wasm_fp.c",
 ]
 
-# The service runtime (src/libsys/wasm and the WASM build of the shared libsys
-# sources of src/shared/libsys, libsys_sources.py, over the WASM coroutine
-# runtime of src/shared/coroutines, coroutines_sources.py), part of the C
-# library: libc's file calls (unistd.c) run on its event loop and FS request
-# futures, so libc.a and libc.wlp each define everything they call. The async
-# entry shims and the Go glue in src/libsys/wasm are compiled into each module
-# that uses them by the SDK drivers, not archived (src/libsys/BUILD.py indexes
-# them).
-RUNTIME_SOURCES = [
-    "src/libsys/wasm/ipc_future_wasm.c",
-    "src/libsys/wasm/service_runtime_wasm.c",
-]
+# The service runtime (libsys_sources.wasm_runtime: src/libsys/wasm, the
+# event loop and the other shared libsys sources of src/shared/libsys over the
+# WASM coroutine runtime of src/shared/coroutines), part of the C library:
+# libc's file calls (unistd.c) run on its event loop and FS request futures, so
+# libc.a and libc.wlp each define everything they call. The async entry shims
+# and the Go glue in src/libsys/wasm are compiled into each module that uses
+# them by the SDK drivers, not archived (src/libsys/BUILD.py indexes them).
 
 
 def build(b):
     wasm32 = b.toolchain("wasm32")
     libdir = b.exports["sdk.libdir"]
     sources = [b.src("src/" + s) for s in SOURCES]
-    sources += coroutines_sources.wasm(b.root)
-    sources += [b.root / s for s in RUNTIME_SOURCES]
-    sources += libsys_sources.svc_watch(b.root)
-    sources += libsys_sources.sysfs_owner(b.root)
+    sources += libsys_sources.wasm_runtime(b.root)
     # The define selects the runtime coroutines_core.c and the shared libsys
     # sources are built for; no other source reads it.
     runtime = [coroutines_sources.WASM_DEFINE]

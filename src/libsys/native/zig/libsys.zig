@@ -36,8 +36,12 @@ pub const FutureGroup = c.wasmos_future_group_t;
 /// (`wasmos_sys_native_ipc_future_t`).
 pub const NativeIpcFuture = c.wasmos_sys_native_ipc_future_t;
 /// Predicate deciding whether a reply resolves or rejects an IPC future:
-/// zero resolves, anything else rejects.
+/// zero resolves, `ipc_future_resent` after sending a request on the same
+/// record keeps it waiting for the next reply, anything else rejects.
 pub const NativeIpcFutureReplyStatus = c.wasmos_sys_native_ipc_future_reply_status_fn;
+/// The predicate's answer for a reply it has answered by sending a request on
+/// the same record (`WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT`).
+pub const ipc_future_resent: i32 = c.WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT;
 /// Native service bootstrap record (`wasmos_sys_native_service_t`).
 pub const NativeService = c.wasmos_sys_native_service_t;
 /// Body of a native service, run as the root coroutine
@@ -523,7 +527,8 @@ pub fn hexU32(value: u32, out: []u8) usize {
 
 /// Bind a caller-owned loop to `api` and `receiver_endpoint` and clear its
 /// tables. `request_id_base` seeds the counter `intentSend` draws from, so
-/// concurrent loops need disjoint ranges. Pass-through.
+/// concurrent loops need disjoint ranges; the counter hands out 1..INT32_MAX
+/// (a base of 0 or past INT32_MAX starts at 1). Pass-through.
 pub fn eventLoopInit(loop: *NativeEventLoop, api: anytype, receiver_endpoint: u32, request_id_base: u32) void {
     c.wasmos_sys_native_event_loop_init(loop, asApi(api), receiver_endpoint, request_id_base);
 }
@@ -553,8 +558,8 @@ pub fn intentSend(loop: *NativeEventLoop, destination_endpoint: u32, source_endp
     return c.wasmos_sys_native_intent_send(loop, destination_endpoint, source_endpoint, msg_type, arg0, arg1, arg2, arg3, @ptrCast(on_resolve), user, out_request_id);
 }
 
-/// `intentSend` with a caller-chosen `request_id`, which must be non-zero and
-/// not already pending on this loop. The loop's own counter is untouched, so
+/// `intentSend` with a caller-chosen `request_id`, which must be in
+/// 1..INT32_MAX and not already pending on this loop. The loop's own counter is untouched, so
 /// mixing both forms means keeping the ranges disjoint. Pass-through.
 pub fn intentSendWithRequestId(loop: *NativeEventLoop, destination_endpoint: u32, source_endpoint: u32, request_id: u32, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32, on_resolve: *const fn (?*anyopaque, ?*const anyopaque) callconv(.c) void, user: ?*anyopaque) i32 {
     return c.wasmos_sys_native_intent_send_with_request_id(loop, destination_endpoint, source_endpoint, request_id, msg_type, arg0, arg1, arg2, arg3, @ptrCast(on_resolve), user);

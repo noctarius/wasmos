@@ -711,9 +711,8 @@ run_rust_lint() {
     # compiled in. coroutine.rs and the library bindings go under wasmos/
     # because wasmos.rs declares them as child modules (`pub mod coroutine;`);
     # the bindings of the Kconfig-switched libraries (libz.rs, libzstd.rs,
-    # libbz2.rs)
-    # are sibling modules an app declares itself (`mod libz;`), staged beside
-    # it below.
+    # libbz2.rs) are sibling modules an app declares itself (`mod libz;`),
+    # staged beside it below.
     local stage
     stage="$(mktemp -d "${TMPDIR:-/tmp}/wasmos-rust-lint.XXXXXX")"
     trap 'rm -rf "$stage"' RETURN

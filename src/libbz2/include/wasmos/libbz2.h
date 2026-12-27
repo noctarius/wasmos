@@ -32,8 +32,9 @@
  * tables, or 2.5 bytes per block byte (2.25 MB at level 9) for a stream made
  * with WASMOS_BZ2_SMALL, which decodes about half as fast. Nothing a header
  * says makes a decoder allocate more; wasmos_bz2_set_block_max lowers a
- * decompressing stream's bound. A compressor allocates about 8 bytes per
- * block byte (7.6 MB at level 9) plus 256 KiB.
+ * decompressing stream's bound. A compressor allocates 8 bytes per block
+ * byte plus about 310 KiB of tables (7.52 MB at level 9). A stream of a
+ * sequence is decoded after the previous one's decoder is freed.
  *
  * A stream belongs to one thread of control at a time; the one-shot functions
  * keep no state. */

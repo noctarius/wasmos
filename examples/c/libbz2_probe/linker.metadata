@@ -11,7 +11,7 @@ aot = true
 stack_pages = 16
 heap_pages = 16
 
-# A level-9 compressor holds 7.6 MB and a level-9 decoder 3.6 MB
+# A level-9 compressor holds 7.52 MB and a level-9 decoder 3.6 MB
 # (wasmos/libbz2.h, "Memory").
 [link]
 initial_memory = 262144

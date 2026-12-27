@@ -2766,6 +2766,13 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
         }
         uint32_t tx_borrow_id = g_socket_pool.sockets[request->arg0].tx_borrow_id;
         uint32_t rx_borrow_id = g_socket_pool.sockets[request->arg0].rx_borrow_id;
+        /* The client's last write and its doorbell ring may still be pending:
+         * the loop takes the TX doorbell only after this queue is served. The
+         * ring is drained into the transport here, before the borrow goes; for
+         * TCP, lwIP queues the FIN behind the segments written. */
+        /* TODO(#1107): a TCP drain stops at lwIP's free send buffer, so TX
+         * bytes beyond it are lost when the pcb and the borrow go. */
+        net_stack_drain_socket_tx(&g_socket_pool.sockets[request->arg0]);
         net_stack_pcb_close(&g_socket_pool.sockets[request->arg0]);
         status = net_socket_close(&g_socket_pool, request->source, request->arg0);
         if (status == WASMOS_ERR_NONE) {

@@ -999,7 +999,11 @@ A socket ID is the index into the table. Transitions:
 - any TCP state → `CLOSING` when lwIP reports a fatal error; the slot stays
   occupied until the client closes it
 - any state → `FREE` immediately via `NET_IPC_CLOSE`; lwIP finishes the FIN
-  exchange on its own pcb
+  exchange on its own pcb. The close first drains what the TX ring holds into
+  the transport, because net-stack serves its request queue before it takes
+  the TX doorbell, so a write announced just before the close is still
+  pending. A TCP drain stops at lwIP's free send buffer, and bytes beyond it
+  are lost (#1107)
 
 net-stack writes received payload into the RX ring from lwIP's receive callback
 and sends `NET_IPC_RX_NOTIFY` to `owner_endpoint`.

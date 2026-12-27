@@ -3572,8 +3572,12 @@ linked feature documents for rationale and rollout plans.
   `tcp_output` with `tcp_sndbuf` backpressure (peeked, consumed only once
   accepted, resumed from the `sent` callback); inbound segments copy into the
   RX ring and acknowledge via `tcp_recved`, refusing with `ERR_MEM` when the
-  ring is full so lwIP retains and redelivers. `NET_IPC_CLOSE` closes gracefully
-  after detaching callbacks. The SLIRP TCP echo test covers connect + stream +
+  ring is full so lwIP retains and redelivers. `NET_IPC_CLOSE` first drains
+  the TX ring into the transport, because the client's last write and its
+  doorbell ring may still be pending (#1106); a TCP drain stops at lwIP's free
+  send buffer (#1107). It then closes gracefully after detaching callbacks;
+  `test_net_stack_tcp_server_e2e` closes right after a write and checks that
+  the peer receives it. The SLIRP TCP echo test covers connect + stream +
   echo. Server-side TCP is wired too: `NET_IPC_LISTEN` turns a bound stream
   socket into a listening pcb, and `NET_IPC_ACCEPT` posts a client-owned ring
   pair as an accept slot; the lwIP accept callback pairs an inbound connection

@@ -1348,11 +1348,18 @@ per channel, not the loop's 16 intents.
   Zig port, so the validation that guards against a hostile peer exists
   once. tmpfs and sysfs use the loop form on their libsys event loop.
   - **`chan.c` allocates.** It calls `malloc`, `free`, `realloc` and
-    `calloc`, which a Zig guest has only if something exports them:
-    `libui_shim.c` does for the guests that link it (player); tmpfs, sysfs
-    and midi export a shared Zig allocator shim
-    (`src/libc/zig/c_alloc.zig`, over the module's own heap) from the commit
-    that links `chan.c` into them. Native Zig services (font_service) have
+    `calloc`, which a Zig guest has only if something defines them:
+    `libui_shim.c` does for the guests that link it (player). tmpfs, sysfs
+    and midi link a shared C shim, `src/libc/zig/c_alloc_shim.c`, compiled
+    like `libui_shim.c` and serving those four calls from the module's Zig
+    heap (`std.heap.wasm_allocator`, which sysfs already uses) through two
+    exported Zig functions in `driver.zig`, which every such module imports,
+    so the exports are emitted. It is C rather than Zig so that its
+    definitions are module objects, which the linker takes before any
+    archive: tmpfs and sysfs link no `-lc`; midi links `-lc`, where a call
+    into `stdlib.c` would pull libc's `malloc` too (`scripts/sdk/wasmos-zig`
+    warns of exactly this) and the duplicate fails the link rather than
+    passing silently. Native Zig services (font_service) have
     `heap_native.c`.
   - **In-tree modules, not libc.wlp consumers.** `wasmos-zig` refuses
     `chan.c` and `chan_wasm.c` in a module whose link set loads `libc.wlp`,
@@ -1438,7 +1445,25 @@ end to end:
   (`ipc_owed_deliver` and `ipc_send_from` both stop at `IPC_QUEUE_DEPTH`).
   That answer then goes through `reply_to_client`'s bounded retry (8192
   yields, #1087), which the process manager's next drain ends; it is the one
-  case of that retry the process manager can cause.
+  case of that retry the process manager can cause. If that retry gives up
+  (the process manager parked meanwhile in another receive, such as
+  `pm_request_broker_spawn_plan`'s, `process_manager_spawn.c:1179`), the
+  answer is lost and its place stays taken until fs-manager ends. Only a
+  dead fs-manager's hangup can occupy that slot, so the case needs the
+  answer, the hangup and that park together; it is accepted and tracked with
+  #1087.
+- **The gate frees by request id.** A place is freed when an answer whose
+  request id matches an outstanding request on that endpoint arrives, never
+  per message received: hangups and unmatched (late, already-released)
+  messages free nothing.
+- **CLONE_CWD is sent at once or not at all.** The process manager sends
+  `FSMGR_IPC_CLONE_CWD_REQ` before it unparks the child
+  (`pm_inherit_child_cwd`, `process_manager_spawn.c:1226-1263`), and the
+  child's own first request must not overtake it. It is therefore a plain
+  send, made only when `fs_ctrl_endpoint` has a free place: when the gate is
+  at its bound or the send is refused, it is dropped and the child starts at
+  the root, as today when that send fails. It is never queued in the gate's
+  FIFO or on an owed list, from which it could arrive after the child ran.
 - **A place is freed only by its answer, and every answer comes in bounded
   time.** A path job fails at its step deadline (`PM_FS_REPLY_TIMEOUT_MS`,
   15 s) as today, but the place its request holds stays taken until
@@ -1447,20 +1472,36 @@ end to end:
   deadline would let more requests be outstanding than the endpoint holds.
   The answer is bounded because fs-manager puts a deadline on every request
   of the process manager's (user decision D-i):
-  - **The deadline.** `FSMGR_PM_REQUEST_TIMEOUT_MS`, 12 s, counted from the
-    turn fs-manager takes the request, covers every backend step of it,
-    waits in a control channel's backlog included. At the deadline
-    fs-manager cancels the outstanding backend submission (a backlogged one
-    is simply removed) and answers the process manager `WASMOS_TIMEOUT` at
-    once. 12 s is below the process manager's 15 s, so fs-manager's answer
-    normally fails the job before the process manager's own deadline does
-    (that deadline stays, as the backstop for fs-manager itself not
-    answering), and the place is free when the job fails. It is below
-    `WASMOS_BLOCK_HOLD_MS` (30 s) too, so a FAT or WFS waiting out its disk
-    driver's restart times the process manager's requests out, as the
-    process manager's 15 s deadline does today; a driver restart that reads
-    its own `.wap` from that disk fails and is retried by its supervisor as
-    today.
+  - **The deadline.** `FSMGR_PM_REQUEST_TIMEOUT_MS` equals the process
+    manager's `PM_FS_REPLY_TIMEOUT_MS` (15 s) and is counted from the turn
+    fs-manager takes the request, which is at or after the process manager
+    sent it. It covers every backend step of the request, waits in a control
+    channel's backlog included, and enters fs-manager's next-deadline
+    computation, so its park never outlasts the earliest one. Being equal,
+    it changes no outcome: a step that answers within 15 s succeeds as
+    today, and a later one fails the job at the process manager's own 15 s
+    deadline as today. What it adds is the answer that frees the place, at
+    most 15 s plus fs-manager's queueing after the job failed. It is below
+    `WASMOS_BLOCK_HOLD_MS` (30 s), so a FAT or WFS waiting out its disk
+    driver's restart answers no process-manager request in time, as today;
+    a driver restart that reads its own `.wap` from that disk fails and is
+    retried by its supervisor as today.
+  - **Order at the deadline.** fs-manager first answers the process manager
+    `WASMOS_TIMEOUT` and marks the record answered, THEN calls
+    `wasmos_sys_chan_cancel` on the submission. The library runs the
+    `CANCELLED` callback inside that call for a backlogged request and for
+    an admitted `INLINE` or `SLICE` one (only an `ATTACHED` target defers
+    it, §"Deadlines and cancellation"), so the record must already be
+    answered when the callback runs. Exactly one answer reaches the process
+    manager either way.
+  - **An answered record's callback changes no client state.** The
+    process manager's descriptor table at fs-manager may have changed since
+    the deadline (a timed-out CLOSE's slot reused by a new OPEN), so the
+    callback of an answered record frees its handle and record and does
+    nothing else, with one exception: a late OPEN completion's backend fd is
+    discard-closed. It never closes, opens or rewrites a process-manager
+    descriptor slot (`fsmgr_relay_done`'s fd bookkeeping,
+    `fs_manager.c:2724-2727`, runs only for an unanswered record).
   - **The answer comes before the range is free.** This is the one exception
     to "a relay answers its client only after the range is released"
     (§"Reply sinks"): a READ with a buffer target is answered at the
@@ -1468,20 +1509,25 @@ end to end:
     completion, its channel's close acknowledgement or its hangup. Its record
     stays live, marked answered, until the submission's callback ends it,
     and writes nothing more to the process manager.
-  - **The process manager retires the buffer.** A READ answered
-    `WASMOS_TIMEOUT` makes the process manager release that buffer (the
-    owner's release revokes fs-manager's grant and the backend's reborrow by
-    cascade; a disk transfer still mapped keeps its frames until it ends, doc
-    12) and never reuse it; the next READ uses a fresh buffer.
+  - **The process manager retires the buffer**, as it already does: a path
+    job's buffer serves only that job, and a failed answer frees the job
+    with its buffer (`pm_path_job_free`, `process_manager_spawn.c:1320-1326`).
+    The owner's release revokes fs-manager's grant and the backend's
+    reborrow by cascade; a disk transfer still mapped keeps its frames until
+    it ends (doc 12). Nothing new is needed for it.
   - **A timed-out OPEN** whose backend completes later has its new fd
     discard-closed by fs-manager (§"Reply sinks", "An OPEN no one will hear
     of").
   - **A timed-out CLOSE** frees the process manager's descriptor slot at
     fs-manager at the deadline, so its slots (`FSMGR_CLIENT_FD_CAP`) cannot
-    run out on a hung backend. The backend's own descriptor stays open at
-    that backend until it completes the CLOSE, or until it ends, which drops
-    fs-manager's descriptors with it; a hung backend holds it no longer than
-    it holds anything else.
+    run out on a hung backend. If the CLOSE had reached the backend, the
+    backend's descriptor closes when it completes the CLOSE late (the
+    callback changes nothing else), or when the backend ends. If the CLOSE
+    was still in the control channel's backlog, the cancel removes it before
+    the backend ever sees it, so fs-manager puts a discard CLOSE of that
+    backend fd on the backend's induced-CLOSE queue (§"The backend link");
+    otherwise the descriptor would stay open for as long as the backend
+    lives.
   - **What a hung backend wedges.** Only its own control channel: its
     cancelled submissions keep their CQ slots until it completes them, so
     after 63 of them later requests to it wait in the control backlog and
@@ -1744,9 +1790,10 @@ stays plain IPC.
   number is not fs-manager's to bound. At most 16 of them
   (`FSMGR_RELEASE_CLOSES_MAX`, kept) are in flight on a backend's control
   channel; the rest wait in a growable per-backend queue of induced CLOSEs
-  (a `list_t`, holding release CLOSEs of ended clients and discard CLOSEs of
-  live ones alike; the per-client-slot release list does not hold the
-  latter) and go as those complete, so the process manager's request never
+  (a `list_t`, holding release CLOSEs of ended clients, discard CLOSEs of
+  live ones and of the process manager's timed-out CLOSEs cancelled from the
+  backlog alike; the per-client-slot release list does not hold the latter
+  two) and go as those complete, so the process manager's request never
   queues behind more than 16 of them.
 - The ipc channel exists only while other plain-IPC clients exist, and goes
   with them in PR 4.
@@ -1770,7 +1817,17 @@ stays plain IPC.
   doorbell: 5 of `IPC_SELECT_EPS_MAX`'s 8, whatever the number of backends
   (`FS_BACKEND_CAP` 16). No endpoint exists per backend, and #1085 is not
   needed.
-- **Opening.** On a backend's class ADD, fs-manager registers
+- **Opening.** fs-manager learns of backends from its `fs.backend` class
+  subscription and the lookup that follows it (`fs_manager.c:1418-1449`),
+  so one backend endpoint can be seen twice: in the lookup's result and as
+  a class ADD. It opens a backend's channels exactly once per backend
+  endpoint, at the first sighting of either kind; a later sighting of an
+  endpoint whose channels are opening or open is ignored (the backend's
+  entry, keyed by endpoint, is updated in place as `backend_register`
+  already does). A second set of opens would exceed the holder's reserve
+  and the per-lender deferred cap, be refused `WASMOS_NOMEM`, and mark the
+  backend failed; opening on ADD alone would miss every backend registered
+  before the subscription. At that sighting fs-manager registers
   `ipc_peer_await(g_reply_endpoint, backend)` and opens the control, ipc and
   data channels by borrow offer. BACKEND_INFO is the control channel's first
   request; a backend is used only once it is answered. The stream pool opens
@@ -1784,8 +1841,8 @@ stays plain IPC.
   logs the backend and the status, closes any of its channels that did
   open, never publishes its mount, answers a MOUNT waiting for it, and every
   `FSMGR_IPC_MOUNT_WAIT` for that mount, `WASMOS_ERR_FS_NO_BACKEND`, and
-  routes nothing to it. It is tried again only on the backend's next class
-  ADD (a restart). fs-manager does not retry a refused open: the causes are a
+  routes nothing to it. It is tried again only when the backend appears at
+  a new endpoint (a restart's class ADD). fs-manager does not retry a refused open: the causes are a
   misconfigured or broken backend, which a retry would only hide.
 - **Nothing on the link is refusable.** Requests travel in SQs, answers in
   CQs, both doorbells are grants, the opens are borrow offers and the
@@ -1822,10 +1879,17 @@ BACKEND_INFO wins"):
   loop (WFS, tmpfs, sysfs; sysfs's `nameSlot` lookup moves to it); FAT and
   fs-init send `SVC_IPC_SUBSCRIBE_NAME_REQ` and then `SVC_IPC_LOOKUP_REQ`
   themselves, answered on their control or reply endpoint (fs-init's select
-  set holds its service endpoint, its doorbell and its reply endpoint). A
-  request the process manager refuses (its endpoint full) is sent again on
-  the backend's next turn; a watch that fails is restarted from its
-  `on_fail` on a loop timer, not inline. The bound endpoint's owner
+  set holds its service endpoint, its doorbell and its reply endpoint). The
+  lookup is sent only after `SVC_IPC_SUBSCRIBE_NAME_RESP` accepted the
+  subscription, and again after every re-subscription, as kernel init
+  (`kernel_init_runtime.c:546-566`) and the libsys watch
+  (`svc_watch_wasm.c:149-157`) do. A request the process manager refuses
+  (its endpoint full) is sent again on the backend's next turn, which the
+  next offer, event or answer to arrive provides; a watch that fails is
+  restarted from its `on_fail` on a loop timer, not inline. The holder's
+  hangup clears the owner only when it names the current holder's context
+  (a former holder's late hangup changes nothing), and the resolution that
+  follows subscribes and looks up again. The bound endpoint's owner
   (`wasmos_ipc_endpoint_owner`) is the trusted context.
 - **A name bound to a dead endpoint.** Names are never removed
   (`libsys.h:609-612`): a watch or lookup made while fs-manager is dead
@@ -1844,9 +1908,11 @@ BACKEND_INFO wins"):
   endpoint of its own (`wasmos_svc_register_class_flags`, `ipc.h:264-307`) and
   discards nothing on `g_reply_endpoint`. So WFS's watch may start before or
   after `register_class`, after those two lookups. The volume release at
-  SHUTDOWN (`wfs_volume_claim(0)`, `:1193`) is synchronous on
-  `g_reply_endpoint` too and may discard an event; it runs only when WFS is
-  about to end. FAT and fs-init start theirs before registering their class.
+  SHUTDOWN (`wfs_volume_claim(0)`, `:1193`) looks the volume manager up
+  synchronously on `g_reply_endpoint`, and may discard an event, only when
+  its endpoint was never resolved at mount (`fs_wfs.c:1089-1116`); the claim
+  itself is a `wasmos_sys_ipc_send_retry`. It runs only when WFS is about to
+  end. FAT and fs-init start theirs before registering their class.
 - **A BACKEND_INFO before the name binds.** fs-manager's IPC BACKEND_INFO is
   usually already queued when a backend's serving loop starts, before the
   name binds. A backend holds every BACKEND_INFO, IPC or channel, that
@@ -2175,8 +2241,12 @@ channel clients applies to it, and the data channel never holds it.
   pending records for it (`IPC_QUEUE_DEPTH` places on each of its two reply
   endpoints, §"The Process Manager"), so its request is never answered
   `WASMOS_NOMEM`. A record answered at its deadline but still waiting for its
-  backend's callback stops counting against the reserve. Any other sender
-  whose record cannot be allocated is answered `WASMOS_NOMEM`.
+  backend's callback stops counting against the reserve. The reserve
+  suffices because the process manager keeps at most 32 requests
+  outstanding per reply endpoint; a process-manager record past it would
+  come from the general heap and, if that failed, be answered
+  `WASMOS_NOMEM`, which fails that job as any fs error does. Any other
+  sender whose record cannot be allocated is answered `WASMOS_NOMEM`.
 
 **The process manager's guarantee, end to end.** Its request is an owed
 message to fs-manager (§"The Process Manager"), so it is not refused. fs-manager
@@ -2258,8 +2328,9 @@ typedef struct {
   quiesce's among them), do not end it: they call `wasmos_sys_chan_cancel`
   on the submission and the record ends in the `CANCELLED` callback. The
   exception is the process manager's deadline (§"The Process Manager"): it
-  answers the sink `WASMOS_TIMEOUT` at once and marks it answered, and the
-  callback later frees the record without answering again. A record with no
+  answers the sink `WASMOS_TIMEOUT` and marks it answered, then cancels; the
+  callback, which may run inside that cancel, frees the record without
+  answering again and without touching the client's descriptor state. A record with no
   submission outstanding (between steps, or before its first) ends where it
   is aborted. So no callback can find its record freed, and no record is
   answered twice.

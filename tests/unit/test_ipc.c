@@ -3251,6 +3251,33 @@ static void grant_race_observe_hook(uint32_t endpoint, uint32_t grantee_endpoint
     g_grant_window_seen = (int)ipc_test_grant_count(endpoint);
 }
 
+/* The grantee's release runs after its owner was resolved and before the grant
+ * is inserted: the release finds no grant to prune, so the insertion records
+ * one for a dead context, and only the re-check's drop takes it back out. */
+static void grant_race_release_before_insert_hook(uint32_t endpoint, uint32_t grantee_endpoint) {
+    (void)endpoint;
+    (void)grantee_endpoint;
+    g_ipc_test_before_grant_insert = 0;
+    ipc_endpoints_release_owner(g_grant_race_ctx);
+}
+
+static void test_a_grantee_released_before_the_insert_leaves_nothing(void) {
+    uint32_t owner = fresh_ctx(), peer = fresh_ctx();
+    uint32_t bell = 0, peer_ep = 0;
+    CHECK(ipc_notification_create(owner, &bell) == IPC_OK, "the doorbell exists");
+    CHECK(ipc_endpoint_create(peer, &peer_ep) == IPC_OK, "the peer has an endpoint");
+
+    g_grant_race_ctx = peer;
+    g_ipc_test_before_grant_insert = grant_race_release_before_insert_hook;
+    CHECK(ipc_notify_grant(owner, bell, peer_ep) == IPC_ERR_NOENT,
+          "a grantee released before the insert is NOENT");
+    g_ipc_test_before_grant_insert = 0;
+    CHECK(ipc_test_grant_count(bell) == 0u, "and the re-check dropped the grant it inserted");
+    CHECK(ipc_notify_from(peer, bell) == IPC_ERR_PERM, "its context cannot ring");
+
+    ipc_endpoints_release_owner(owner);
+}
+
 static void test_a_grant_racing_the_grantees_release_leaves_nothing(void) {
     uint32_t owner = fresh_ctx(), peer = fresh_ctx(), live = fresh_ctx();
     uint32_t bell = 0, peer_ep = 0, live_ep = 0;
@@ -4629,6 +4656,8 @@ int main(void) {
          test_a_grant_racing_the_grantees_release_leaves_nothing},
         {"G7 a select stays ready until the take", test_a_select_stays_ready_until_the_take},
         {"G8 a ring allocates nothing", test_a_ring_allocates_nothing},
+        {"G9 a grantee released before the insert leaves nothing",
+         test_a_grantee_released_before_the_insert_leaves_nothing},
     };
 
     ipc_init();

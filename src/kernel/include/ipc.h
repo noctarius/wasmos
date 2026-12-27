@@ -542,6 +542,12 @@ uint32_t ipc_test_contact_count(uint32_t endpoint);
  * in which a concurrent release and send can run. NULL (the default) calls
  * nothing. */
 extern void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination);
+/* Called by ipc_notify_grant after it has resolved the grantee endpoint's owner
+ * and before it inserts the grant: the window in which the grantee's release
+ * runs before the insertion, so that release has no grant to prune and the
+ * re-check after the insertion has to drop it. NULL (the default) calls
+ * nothing. */
+extern void (*g_ipc_test_before_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint);
 /* Called by ipc_notify_grant after it has inserted the grant and dropped the
  * endpoint's lock, before it looks the grantee endpoint up again: the window in
  * which the grantee's release can run. NULL (the default) calls nothing. */

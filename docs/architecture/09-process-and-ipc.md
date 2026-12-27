@@ -1487,7 +1487,11 @@ refused with `DMA_MAPPED` (a disk transfer still mapped below the relay's
 grant): the relay records the reborrow for reuse and retries the unborrow
 until it succeeds or the upstream borrow is gone, and until then the client
 holds its buffer with that grant beneath it; the client's own release ends it
-by the teardown cascade. fs-manager does so toward
+by the teardown cascade. A second exception is fs-manager's deadline on a
+request of the process manager's, which answers `WASMOS_TIMEOUT` while the
+backend may still write the buffer: the process manager then releases that
+buffer and never reuses it, and the release revokes every grant below it.
+fs-manager does so toward
 each backend for every client buffer it forwards, channel clients' and
 plain-IPC clients' alike ([Completion Channels](33-completion-ports.md),
 "Zero copy: the client's target, reborrowed"; designed, not implemented).

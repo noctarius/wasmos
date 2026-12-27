@@ -1193,9 +1193,7 @@ watched by that park. A hook may remove itself, never another hook. The channel 
 registers one per channel, to flush unflushed submissions on the client side
 and unpublished completions on the service side (§"Batched submission").
 
-The park's timeout is computed before the pre-park hooks run, so a timer a
-hook arms does not bound the park that follows it. The channel library
-therefore never arms a timer from a park hook: the loop form re-arms its
+The channel library arms no timer from a park hook: the loop form re-arms its
 deadline timer after each open, submit, close and expiry, outside the park.
 WFS's owed scan, which runs from a pre-park hook, arms no timer; it serves
 records, and their completions are flushed by the same hook.
@@ -1208,10 +1206,10 @@ any. A loop needs at most two doorbell slots and two select-set entries. The
 doorbells share the select set's 8 entries (`IPC_SELECT_EPS_MAX`) with the
 receiver and the extra endpoints, so both fit only while a loop has at most
 five extra endpoints. With six, a second doorbell does not fit; with seven,
-none does. The WASM loop refuses it at once: `add_doorbell` returns
-`ipc_select_add`'s refusal. The native loop accepts it, and the refusal shows
-at the next `park`: that park destroys its old set before `ipc_select_listen`
-refuses the larger one, so it and every later park fail (#1115).
+none does. Both loops refuse it at once: the WASM loop's `add_doorbell`
+returns `ipc_select_add`'s refusal, and the native loop's returns `WASMOS_FULL`
+once the receiver, the added endpoints and the doorbells fill the eight
+entries its `park` set holds (#1159).
 `doorbells[]` is a fixed array of 2 until #1085 makes the loop's arrays
 growable. Channel requests use the channel's own token table, which is growable
 per channel, not the loop's 16 intents.
@@ -1354,9 +1352,10 @@ per channel, not the loop's 16 intents.
   AssemblyScript ports them.
 - **Zig services serve through the C library.** A WASM Zig guest already
   compiles the runtime's C sources into its module (the WASM coroutine
-  runtime from `scripts/buildgen/coroutines_sources.py`, built with its
-  `WASMOS_COROUTINES_RUNTIME_WASM` define, plus `ipc_future_wasm.c` and
-  `service_runtime_wasm.c`, listed in its `BUILD.py`) and reaches them
+  runtime, the event loop, the name watch, the sysfs owner, `ipc_future_wasm.c`
+  and `service_runtime_wasm.c`, all named by
+  `scripts/buildgen/libsys_sources.py`'s `wasm_runtime()` and built with the
+  `WASMOS_COROUTINES_RUNTIME_WASM` define its `BUILD.py` passes) and reaches them
   through `extern fn` declarations; `ringbuf_shim.c` /
   `ringbuf.zig` are the same pattern for the ring. The channel library is
   linked the same way: `chan.c` and its WASM glue are listed as sources, and

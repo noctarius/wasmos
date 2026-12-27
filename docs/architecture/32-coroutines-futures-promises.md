@@ -2569,13 +2569,14 @@ The coroutine runtime lives in `src/shared/coroutines`, split by target:
 |---|---|---|
 | L1 + L2 core | `src/shared/coroutines/coroutines_core.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` | `src/shared/coroutines/coroutines_core.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM`; port in `src/libc/assemblyscript/coroutine.ts` |
 | L2 mechanism | `src/shared/coroutines/coroutines_native.c` (glue `coroutines_native.h`), `coroutines_{x86_64,aarch64}.S` | `src/shared/coroutines/coroutines_wasm.c` (glue `coroutines_wasm.h`) |
+| Event loop | `src/shared/libsys/event_loop.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`); `park` is native-only | `src/shared/libsys/event_loop.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`); `poll` parks on the loop's select set; port in `src/libc/assemblyscript/eventloop.ts` |
 | IPC futures | `ipc_future_native.c` | `ipc_future_wasm.c`; `src/libc/assemblyscript/eventloop.ts` |
 | Service runtime and entry | `service_runtime_native.c`, `service_async_entry_native.c` | `service_runtime_wasm.c`, `service_async_entry_wasm.c`, `app_async_entry_wasm.c`, `go_async_app_wasm.c` |
 | Service watch and await | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`) | `src/shared/libsys/svc_watch.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`) |
 | sysfs owner | `src/shared/libsys/sysfs_owner.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_NATIVE` (transport `transport_native.h`) | `src/shared/libsys/sysfs_owner.c` (shared), built with `WASMOS_COROUTINES_RUNTIME_WASM` (transport `transport_wasm.h`); stream serving WASM-only |
 | Language bindings | `zig/libsys.zig` | `src/libc/{rust/coroutine.rs,zig/coroutine.zig,go/coroutine.go}`, `go_coroutine_trampoline.c` |
 | Kernel gap for M:N | native `futex_wait`/`futex_wake`, or parking on endpoints | none; one worker per instance |
-| Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, IPC futures, service runtime, watch and sysfs owner); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |
+| Built into | each native service or driver's image | `libc.a` and `libc.wlp` (the core, event loop, IPC futures, service runtime, watch and sysfs owner; a Zig guest compiles the same list, `libsys_sources.wasm_runtime()`); the entry shims and `go_coroutine_trampoline.c` into each module that uses them |
 
 ### 49.4 Recommended sequencing (supersedes §44 phase boundaries where they conflict)
 
@@ -2685,7 +2686,11 @@ caller-owned future. `wasmos_sys_native_ipc_future_send()` posts the ordinary
 non-blocking IPC request and records its generated `request_id`; the existing
 single endpoint pump resolves the operation with a copy of the matched reply.
 A protocol-specific reply-status callback may reject the future; a non-negative
-rejection status becomes `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`. Local
+rejection status becomes `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS`. It may also
+answer `WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT` after sending on the same record,
+as the WASM bridge's `WASMOS_SYS_IPC_FUTURE_RESENT` (§51): the reply settles
+nothing and the future waits for the next one; RESENT with no request in flight
+rejects. Local
 `wasmos_sys_native_ipc_future_cancel()` removes the intent and rejects it; it
 does not cancel transport work, so a later reply matches no intent and goes to the
 loop's type or default handler.
@@ -2694,6 +2699,9 @@ The future follows the server it was sent to, as the WASM bridge does
 `api->ipc_peer_await` from the source endpoint on the destination, and the
 loop's hangup for that destination rejects the future with `WASMOS_PEER_GONE`
 through the intent's reject callback (`wasmos_sys_native_intent_on_reject`).
+An `api` without `ipc_peer_await` or `sched_current_pid` cannot follow the
+server, so the send rejects with `WASMOS_ERR_LIBSYS_BAD_ARGS` and nothing is
+sent.
 The C and Zig wrappers expose the same caller-storage contract.
 The native net-stack uses this path for `NETDRV_IPC_LINK_GET`: a coroutine per
 interface awaits the driver's reply before the interface comes up.
@@ -2915,7 +2923,10 @@ completes a pending random request with that code. The AssemblyScript
 
 A protocol callback may also answer `WASMOS_SYS_IPC_FUTURE_RESENT`: it has sent
 the request again on the same record, the reply settles nothing, and the future
-waits for the next one.
+waits for the next one. RESENT with no request in flight rejects, since nothing
+would settle the future otherwise. The native bridge
+(`WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT`, §50) and the AssemblyScript
+`ReplyStatus` (`IPC_FUTURE_RESENT`) answer it the same way.
 
 The FS request future (`wasmos_sys_wasm_fs_request_t`) is the one FS exchange
 of the C bindings: libc's file calls are this record, sent from libc's own

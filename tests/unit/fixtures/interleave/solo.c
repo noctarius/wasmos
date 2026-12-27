@@ -12,6 +12,29 @@ int32_t task(int32_t id, int32_t seed, int32_t depth) {
     return s_level(id, seed, depth, depth, 0, interleave_suspend_next, &down);
 }
 
+/* The deepest level of a chain that does not suspend. */
+static int32_t no_suspend(int32_t id, int32_t seed, int32_t depth, void* cb) {
+    (void)id;
+    (void)seed;
+    (void)depth;
+    (void)cb;
+    return 0;
+}
+
+/* `depth` frames on the shadow stack without suspending. Returns the
+ * corrupted words of the activation's frames. */
+int32_t deep(int32_t id, int32_t seed, int32_t depth) {
+    s_reset(id);
+    int32_t down = 0;
+    return s_level(id, seed, depth, depth, 0, no_suspend, &down);
+}
+
+/* Suspends once and returns 0, calling nothing after the suspension. */
+int32_t pause(int32_t id) {
+    interleave_suspend(id);
+    return 0;
+}
+
 /* Executes `unreachable`, at once or, when `after` is set, after one
  * suspension. */
 int32_t boom(int32_t id, int32_t after) {

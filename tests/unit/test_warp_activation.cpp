@@ -1,0 +1,581 @@
+/* Acceptance tests of the coroutine switcher of WARP link sets
+ * (src/kernel/warp/activation.h; docs/architecture/32, §52; #204): green-thread
+ * activations that switch ONLY through warp_activation_enter and
+ * warp_activation_leave, on host WARP and the link-set loader of
+ * warp_link_set.hpp.
+ *
+ * Every activation runs on a native stack of its own (warp_activations.hpp)
+ * and has a shadow-stack region of its own in every module. It enters the
+ * switcher on its native stack before its export call and after every resume,
+ * and leaves it before it suspends and after its call returned or trapped.
+ * What the switch has to carry is test_warp_interleave's subject; here the
+ * switcher carries it.
+ *
+ * A missing switch lets a trap of one activation unwind onto another's native
+ * stack, which ends the process, so every case runs in a child process of its
+ * own: the parent names the case's phase when the child ended, and how. A case
+ * passes when its child exits 0. argv[1] is the fixture directory
+ * (tests/unit/fixtures/interleave). Each case returns 0 to pass or __LINE__
+ * to fail (test_shuffle.h). */
+#include <cerrno>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "src/WasmModule/WasmModule.hpp"
+#include "src/core/common/TrapCode.hpp"
+
+#include "warp/activation.h"
+#include "warp_activations.hpp"
+#include "warp_link_set.hpp"
+
+#include "test_shuffle.h"
+
+namespace {
+
+using warp_activations::Activation;
+using warp_link_set::File;
+using warp_link_set::LinkSet;
+using warp_link_set::Member;
+using warp_link_set::stack_fence;
+
+std::string g_dir;
+
+/* Shadow stack a module gets from the layout, the region an activation gets
+ * per module, and how long a case's child may take. Every fixture frame is
+ * under 100 bytes. */
+constexpr uint32_t kModuleStack = 16u * 1024u;
+constexpr uint32_t kRegion = 4096u;
+constexpr uint32_t kPages = 16u;
+constexpr int kChildSeconds = 10;
+
+/* --- Child processes ------------------------------------------------------- */
+
+/* Written by a case's child, read by the parent once the child ended: the
+ * phase the child is in, and the first failure it found. */
+struct Report {
+    char phase[128];
+    char failure[512];
+};
+
+Report* g_report = nullptr;
+
+void phase(const char* text) {
+    std::snprintf(g_report->phase, sizeof g_report->phase, "%s", text);
+}
+
+void fail(const char* format, ...) __attribute__((format(printf, 1, 2)));
+
+void fail(const char* format, ...) {
+    if (g_report->failure[0] != '\0') {
+        return;
+    }
+    va_list ap;
+    va_start(ap, format);
+    std::vsnprintf(g_report->failure, sizeof g_report->failure, format, ap);
+    va_end(ap);
+}
+
+/* Runs `body` in a child process and reports how it ended. The parent has no
+ * threads of its own (test_shuffle's watchdog is SIGALRM), so the child is a
+ * full copy of the suite. */
+int isolated(const char* label, const std::function<int()>& body) {
+    std::memset(g_report, 0, sizeof *g_report);
+    phase("loading the link set");
+    std::fflush(nullptr);
+    pid_t pid = fork();
+    if (pid < 0) {
+        std::fprintf(stderr, "  %s: fork: %s\n", label, std::strerror(errno));
+        return __LINE__;
+    }
+    if (pid == 0) {
+        int rc = body();
+        std::fflush(nullptr);
+        _exit(rc == 0 ? 0 : 1);
+    }
+    int status = 0;
+    pid_t done = 0;
+    for (int ms = 0; ms < kChildSeconds * 1000; ms += 10) {
+        done = waitpid(pid, &status, WNOHANG);
+        if (done != 0) {
+            break;
+        }
+        const struct timespec tick = {0, 10 * 1000 * 1000};
+        nanosleep(&tick, nullptr);
+    }
+    if (done == 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        std::fprintf(stderr,
+                     "  %s: did not end within %d s, in phase \"%s\"\n",
+                     label,
+                     kChildSeconds,
+                     g_report->phase);
+        return __LINE__;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        return 0;
+    }
+    if (WIFSIGNALED(status)) {
+        std::fprintf(stderr,
+                     "  %s: died of signal %d (%s) in phase \"%s\"%s%s\n",
+                     label,
+                     WTERMSIG(status),
+                     strsignal(WTERMSIG(status)),
+                     g_report->phase,
+                     g_report->failure[0] ? "; " : "",
+                     g_report->failure);
+    } else {
+        std::fprintf(stderr,
+                     "  %s: failed in phase \"%s\": %s\n",
+                     label,
+                     g_report->phase,
+                     g_report->failure);
+    }
+    return __LINE__;
+}
+
+/* --- The link sets --------------------------------------------------------- */
+
+struct Frames {
+    const char* prefix;
+    uint32_t member;
+};
+
+struct SetSpec {
+    const char* label;
+    std::vector<File> files;
+    std::vector<Frames> frames;
+};
+
+const SetSpec k_solo = {"solo", {{"solo.wasm", ""}}, {{"s", 0u}}};
+const SetSpec k_pair = {"main2 -> libb -> main",
+                        {{"main2.wasm", ""}, {"libb.wlp", "libb.wlp"}},
+                        {{"m", 0u}, {"b", 1u}, {"cb", 0u}}};
+const SetSpec k_chain = {"main3 -> liba -> libb -> main",
+                         {{"main3.wasm", ""}, {"liba.wlp", "liba.wlp"}, {"libb.wlp", "libb.wlp"}},
+                         {{"m", 0u}, {"a", 1u}, {"b", 2u}, {"cb", 0u}}};
+
+LinkSet* g_ls = nullptr;
+
+/* An activation of the running case and its switcher state. */
+struct Coroutine {
+    Activation run;
+    std::vector<warp_activation_member_t> members;
+    warp_activation_t act = {};
+    uint32_t region = kRegion; /* bytes per module */
+    uint32_t region_top = 0;   /* member 0's region end; member k's lies k regions below */
+};
+
+Coroutine& coroutine(int32_t id) {
+    return *static_cast<Coroutine*>(warp_activations::find(id)->user);
+}
+
+void host_suspend(uint8_t const* params, uint8_t* results, void* ctx) {
+    static_cast<void>(results);
+    static_cast<void>(ctx);
+    int32_t id = 0;
+    std::memcpy(&id, params, sizeof id);
+    Coroutine& c = coroutine(id);
+    warp_activation_leave(&c.act);
+    warp_activations::yield_to_driver(id);
+    warp_activation_enter(&c.act);
+}
+
+const warp_link_set::HostImport k_host_imports[] = {{"env", "suspend", "(i)", &host_suspend}};
+
+/* On the activation's native stack, right before its export call: its
+ * regions, one per member, and its native stack fence go to the switcher. */
+void enter_first(Activation& a) {
+    Coroutine& c = *static_cast<Coroutine*>(a.user);
+    c.members.assign(g_ls->members.size(), warp_activation_member_t{});
+    for (size_t k = 0; k < g_ls->members.size(); ++k) {
+        warp_activation_member_t& m = c.members[k];
+        m.linmem = g_ls->members[k].wasm->getLinearMemoryRegion(0u, 0u);
+        m.stack_pointer = warp_link_set::stack_pointer_cell(g_ls->members[k]);
+        m.stack_high = c.region_top - static_cast<uint32_t>(k) * c.region;
+        m.stack_low = m.stack_high - c.region;
+    }
+    warp_activation_init(
+        &c.act, c.members.data(), static_cast<uint32_t>(c.members.size()), a.fence);
+    warp_activation_enter(&c.act);
+}
+
+void leave_last(Activation& a) {
+    warp_activation_leave(&static_cast<Coroutine*>(a.user)->act);
+}
+
+/* Loads `spec` in the child and makes its member 0 the default entry. */
+int load_set(LinkSet& ls, const SetSpec& spec) {
+    int rc = warp_link_set::load(ls, g_dir, spec.files, kPages, kModuleStack);
+    if (rc != 0) {
+        fail("loading %s failed at line %d", spec.label, rc);
+        return rc;
+    }
+    g_ls = &ls;
+    warp_activations::Hooks hooks;
+    hooks.before_call = enter_first;
+    hooks.after_call = leave_last;
+    warp_activations::configure(ls.members[0].wasm.get(), hooks);
+    return 0;
+}
+
+/* The first byte above the layout's last module, 16-byte aligned: where the
+ * activations' regions start. */
+uint32_t regions_base(const LinkSet& ls) {
+    return (ls.layout.memory_end + 15u) & ~15u;
+}
+
+/* Activation `id` of the running case on native stack `stack`, calling
+ * `entry`(args) in member 0 unless `module` names another instance; its
+ * regions are slot `slot` above regions_base, `region` bytes per member. */
+void setup(Coroutine& c, int32_t id, int stack, const char* entry, std::vector<int32_t> args,
+           uint32_t slot, uint32_t region = kRegion) {
+    c.run.id = id;
+    c.run.entry = entry;
+    c.run.args = std::move(args);
+    c.run.stack_index = stack;
+    c.run.user = &c;
+    c.region = region;
+    const uint32_t members = static_cast<uint32_t>(g_ls->members.size());
+    c.region_top = regions_base(*g_ls) + (slot + 1u) * members * region;
+}
+
+bool start(Coroutine& c, const char* what) {
+    phase(what);
+    if (!warp_activations::start(c.run)) {
+        fail("%s: no thread", what);
+        return false;
+    }
+    return true;
+}
+
+void finish(Coroutine& c, const char* what) {
+    phase(what);
+    warp_activations::finish(c.run);
+}
+
+/* Whether activation `c` ended with `result` and no trap or exception. */
+bool ended_clean(const Coroutine& c, const char* name) {
+    const Activation& a = c.run;
+    if (a.done && !a.trapped && a.error.empty() && a.result == 0) {
+        return true;
+    }
+    fail("%s %s with result %#x%s%s",
+         name,
+         a.done ? "ended" : "did not end",
+         static_cast<unsigned>(a.result),
+         a.error.empty() ? "" : ", threw: ",
+         a.error.c_str());
+    return false;
+}
+
+/* Whether activation `c` ended in a WARP trap with `code`. */
+bool ended_trapped(const Coroutine& c, const char* name, vb::TrapCode code) {
+    const Activation& a = c.run;
+    if (a.done && a.trapped && a.trap_code == static_cast<uint32_t>(code)) {
+        return true;
+    }
+    fail("%s %s, trapped %d (code %u), result %#x%s%s; expected a trap with code %u",
+         name,
+         a.done ? "ended" : "did not end",
+         a.trapped ? 1 : 0,
+         a.trap_code,
+         static_cast<unsigned>(a.result),
+         a.error.empty() ? "" : ", threw: ",
+         a.error.c_str(),
+         static_cast<unsigned>(code));
+    return false;
+}
+
+uint32_t call_u32(Member& m, const char* name, int32_t arg) {
+    return static_cast<uint32_t>(
+        m.wasm->callExportedFunctionWithName<1>(stack_fence(), name, arg)[0].i32);
+}
+
+/* Whether activation `c`'s frames in every module of `spec` lie in its own
+ * regions. */
+bool frames_within(const SetSpec& spec, const Coroutine& c, const char* name) {
+    for (const Frames& f : spec.frames) {
+        Member& m = g_ls->members[f.member];
+        uint32_t lo = call_u32(m, (std::string(f.prefix) + "_frame_lo").c_str(), c.run.id);
+        uint32_t hi = call_u32(m, (std::string(f.prefix) + "_frame_hi").c_str(), c.run.id);
+        const warp_activation_member_t& r = c.members[f.member];
+        if (lo < r.stack_low || hi > r.stack_high || lo >= hi) {
+            fail("%s's %s frames [%#x, %#x) outside its region [%#x, %#x)",
+                 name,
+                 f.prefix,
+                 lo,
+                 hi,
+                 r.stack_low,
+                 r.stack_high);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* --- Cases ----------------------------------------------------------------- */
+
+/* An activation entered while another is suspended, on a native stack below
+ * the suspended one's, reaches the host and suspends; both end intact
+ * (#1129: nativeStackFence). */
+int test_an_activation_entered_below_a_suspended_one_reaches_the_host(void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 2, "task", {0, 1000, 1}, 0);
+        setup(b, 1, 1, "task", {1, 2000, 1}, 1);
+        if (!start(a, "start A on the highest stack") || !start(b, "start B below A")) {
+            return __LINE__;
+        }
+        finish(a, "finish A");
+        finish(b, "finish B");
+        return ended_clean(a, "A") && ended_clean(b, "B") ? 0 : __LINE__;
+    });
+}
+
+/* An activation resumed after a later one entered on a native stack above its
+ * own runs to its end on its own stack (#1129: stackFence). */
+int test_an_activation_resumed_below_a_later_one_runs_to_its_end(void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 0, "task", {0, 1000, 1}, 0);
+        setup(b, 1, 1, "task", {1, 2000, 1}, 1);
+        if (!start(a, "start A on the lowest stack") || !start(b, "start B above A")) {
+            return __LINE__;
+        }
+        finish(a, "finish A");
+        finish(b, "finish B");
+        return ended_clean(a, "A") && ended_clean(b, "B") ? 0 : __LINE__;
+    });
+}
+
+/* Activations A, B and C of `spec`: start A, start B, finish A, start C one
+ * level deeper, finish C, finish B, each later one on a native stack below the
+ * earlier ones. Every frame stays intact and in its activation's regions
+ * (#1129). */
+int interleave(const char* label, const SetSpec& spec) {
+    return isolated(label, [&spec] {
+        LinkSet ls;
+        if (load_set(ls, spec) != 0) {
+            return __LINE__;
+        }
+        Coroutine c[3];
+        setup(c[0], 0, 2, "task", {0, 1000, 1}, 0);
+        setup(c[1], 1, 1, "task", {1, 2000, 1}, 1);
+        setup(c[2], 2, 0, "task", {2, 3000, 2}, 2);
+        if (!start(c[0], "start A") || !start(c[1], "start B")) {
+            return __LINE__;
+        }
+        finish(c[0], "finish A");
+        if (!start(c[2], "start C")) {
+            return __LINE__;
+        }
+        finish(c[2], "finish C");
+        finish(c[1], "finish B");
+        phase("check");
+        const char* names[] = {"A", "B", "C"};
+        for (int i = 0; i < 3; ++i) {
+            if (!ended_clean(c[i], names[i]) || !frames_within(spec, c[i], names[i])) {
+                return __LINE__;
+            }
+        }
+        return 0;
+    });
+}
+
+int test_interleaved_activations_of_one_module_keep_their_frames(void) {
+    return interleave(__func__, k_solo);
+}
+
+int test_interleaved_activations_across_a_library_keep_their_frames(void) {
+    return interleave(__func__, k_pair);
+}
+
+int test_interleaved_activations_across_two_libraries_keep_their_frames(void) {
+    return interleave(__func__, k_chain);
+}
+
+/* A trap in activation B while A is suspended ends B's call with the trap; A
+ * resumes and ends intact (#1130). B's native stack lies above A's. */
+int test_a_trap_while_another_activation_is_suspended_is_reported_to_its_own_call(void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 0, "task", {0, 1000, 1}, 0);
+        setup(b, 1, 1, "boom", {1, 0}, 1);
+        if (!start(a, "start A") || !start(b, "start B, which traps at once")) {
+            return __LINE__;
+        }
+        if (!ended_trapped(b, "B", vb::TrapCode::UNREACHABLE)) {
+            return __LINE__;
+        }
+        finish(a, "finish A");
+        return ended_clean(a, "A") ? 0 : __LINE__;
+    });
+}
+
+/* The same through a library: A is suspended in main's callback below libb,
+ * and B enters libb itself and traps there. */
+int test_a_trap_in_a_library_while_another_activation_is_suspended_in_it_is_reported_to_its_own_call(
+    void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_chain) != 0) {
+            return __LINE__;
+        }
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 0, "task", {0, 1000, 1}, 0);
+        setup(b, 1, 1, "b_boom", {1, 0}, 1);
+        b.run.module = ls.members[2].wasm.get();
+        if (!start(a, "start A") || !start(b, "start B in libb, which traps at once")) {
+            return __LINE__;
+        }
+        if (!ended_trapped(b, "B", vb::TrapCode::UNREACHABLE)) {
+            return __LINE__;
+        }
+        finish(a, "finish A");
+        return ended_clean(a, "A") ? 0 : __LINE__;
+    });
+}
+
+/* A trap in activation B after A, which entered the instance first, has
+ * returned ends B's call with the trap (#1130). A calls nothing after its
+ * suspension. */
+int test_a_trap_after_the_first_activation_returned_is_reported_to_its_own_call(void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 0, "pause", {0}, 0);
+        setup(b, 1, 1, "boom", {1, 1}, 1);
+        if (!start(a, "start A") || !start(b, "start B, which suspends before it traps")) {
+            return __LINE__;
+        }
+        finish(a, "finish A");
+        if (!ended_clean(a, "A")) {
+            return __LINE__;
+        }
+        finish(b, "resume B, which traps");
+        return ended_trapped(b, "B", vb::TrapCode::UNREACHABLE) ? 0 : __LINE__;
+    });
+}
+
+/* Activation B, whose regions lie right above A's, recurses deeper than its
+ * 1 KiB region while A is suspended: B's call ends in a trap, and A resumes
+ * with its frames intact (#1131). B suspends nowhere and runs on a native
+ * stack below A's. */
+int test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour(void) {
+    return isolated(__func__, [] {
+        LinkSet ls;
+        if (load_set(ls, k_solo) != 0) {
+            return __LINE__;
+        }
+        constexpr uint32_t kSmall = 1024u;
+        Coroutine a;
+        Coroutine b;
+        setup(a, 0, 2, "task", {0, 1000, 2}, 0, kSmall);
+        setup(b, 1, 1, "deep", {1, 2000, 24}, 1, kSmall);
+        if (!start(a, "start A") || !start(b, "start B, which overflows its region")) {
+            return __LINE__;
+        }
+        const bool b_trapped = b.run.done && b.run.trapped;
+        finish(a, "finish A");
+        if (!b_trapped) {
+            fail("B %s without a trap (result %#x); A %s with %d corrupted words of its frames%s%s",
+                 b.run.done ? "ended" : "did not end",
+                 static_cast<unsigned>(b.run.result),
+                 a.run.done ? "ended" : "did not end",
+                 a.run.result,
+                 a.run.error.empty() ? "" : ", threw: ",
+                 a.run.error.c_str());
+            return __LINE__;
+        }
+        return ended_clean(a, "A") ? 0 : __LINE__;
+    });
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::fprintf(stderr, "usage: %s fixture-dir\n", argv[0]);
+        return 2;
+    }
+    g_dir = argv[1];
+    void* page =
+        mmap(nullptr, sizeof(Report), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    if (page == MAP_FAILED) {
+        std::perror("mmap");
+        return 2;
+    }
+    g_report = static_cast<Report*>(page);
+    warp_link_set::init_environment();
+    warp_link_set::set_host_imports(k_host_imports,
+                                    sizeof(k_host_imports) / sizeof(k_host_imports[0]));
+    static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_an_activation_entered_below_a_suspended_one_reaches_the_host),
+        WASMOS_TEST_CASE(test_an_activation_resumed_below_a_later_one_runs_to_its_end),
+        WASMOS_TEST_CASE(test_interleaved_activations_of_one_module_keep_their_frames),
+        WASMOS_TEST_CASE(test_interleaved_activations_across_a_library_keep_their_frames),
+        WASMOS_TEST_CASE(test_interleaved_activations_across_two_libraries_keep_their_frames),
+        WASMOS_TEST_CASE(
+            test_a_trap_while_another_activation_is_suspended_is_reported_to_its_own_call),
+        WASMOS_TEST_CASE(
+            test_a_trap_in_a_library_while_another_activation_is_suspended_in_it_is_reported_to_its_own_call),
+        WASMOS_TEST_CASE(
+            test_a_trap_after_the_first_activation_returned_is_reported_to_its_own_call),
+        WASMOS_TEST_CASE(test_a_shadow_stack_overflow_traps_instead_of_corrupting_a_neighbour),
+    };
+    /* Every case runs, each in its own child, and every failure is named. */
+    const int count = static_cast<int>(sizeof(cases) / sizeof(cases[0]));
+    int order[WASMOS_TEST_MAX_CASES];
+    uint64_t seed = wasmos_test_shuffle(order, count);
+    int failures = 0;
+    for (int i = 0; i < count; ++i) {
+        const wasmos_test_case_t& test = cases[order[i]];
+        wasmos_test_case_begin(test.name);
+        int rc = test.fn();
+        wasmos_test_case_end();
+        if (rc != 0) {
+            ++failures;
+            std::fprintf(stderr, "FAIL %s (marker %d)\n", test.name, rc);
+        } else {
+            std::fprintf(stderr, "ok   %s\n", test.name);
+        }
+    }
+    if (failures != 0) {
+        std::fprintf(stderr, "test_warp_activation: %d of %d cases failed\n", failures, count);
+        wasmos_test_report_seed(seed);
+    }
+    vb::WasmModule::destroyEnvironment();
+    return failures == 0 ? 0 : 1;
+}

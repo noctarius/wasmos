@@ -1521,11 +1521,19 @@ def build(b):
     # ENABLE_ADVANCED_APIS: the compile overload that binds imported globals
     # (WasmModule.hpp), which a link set's __memory_base, __table_base and GOT
     # entries need.
+    # test_warp_activation runs the same activations through the coroutine
+    # switcher of the kernel's WARP glue (src/kernel/warp/activation.h), each
+    # case in a child process of its own.
     link_set_tests = [
-        ("test_warp_dylink", unit / "test_warp_dylink.cpp", "fixtures/dylink"),
+        ("test_warp_dylink", [unit / "test_warp_dylink.cpp"], "fixtures/dylink"),
         (
             "test_warp_interleave",
-            unit / "test_warp_interleave.cpp",
+            [unit / "test_warp_interleave.cpp"],
+            "fixtures/interleave",
+        ),
+        (
+            "test_warp_activation",
+            [unit / "test_warp_activation.cpp", R("src/kernel/warp/activation.cpp")],
             "fixtures/interleave",
         ),
     ]
@@ -1546,6 +1554,7 @@ def build(b):
                 "-fvisibility=default",
             ],
         )
+    last_steps = []
     link_set_runs = warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64")
     link_set_flags = (
         warp_host["flags"]
@@ -1554,13 +1563,15 @@ def build(b):
             "-pthread",
             "-iquote",
             str(R("src/kernel/include")),
+            "-iquote",
+            str(R("src/kernel")),
             f"-I{unit}",
         ]
         if warp_host
         else []
     )
     if warp_host and not link_set_runs:
-        for src in link_set_shared + [t[1] for t in link_set_tests]:
+        for src in link_set_shared + [src for t in link_set_tests for src in t[1]]:
             b.index(src, [clangxx, *link_set_flags])
     if link_set_runs:
         host = b.toolchain("host")
@@ -1574,9 +1585,9 @@ def build(b):
             cflags=["-std=c11", "-iquote", str(R("src/kernel/include"))],
             subdir="obj/warp_dylink_test",
         )
-        for test, src, fixtures in link_set_tests:
+        for test, srcs, fixtures in link_set_tests:
             objs = shared + host.compile(
-                [src], cxxflags=link_set_flags, subdir="obj/warp_dylink_test"
+                srcs, cxxflags=link_set_flags, subdir="obj/warp_dylink_test"
             )
             b.command(
                 [test],
@@ -1585,7 +1596,8 @@ def build(b):
                 description=f"LINK[host] {test}",
             )
             built.append(test)
-            steps.append([f"./{test}", str(unit / fixtures)])
+            step = [f"./{test}", str(unit / fixtures)]
+            (last_steps if test == "test_warp_activation" else steps).append(step)
 
     # The threads-proposal atomics through host WARP: every 0xFE opcode against
     # a reference model, and two threads contending in instances over one
@@ -1659,6 +1671,11 @@ def build(b):
         )
         built.append(test)
         steps.append([f"./{test}"])
+
+    # The coroutine switcher's acceptance tests run last: they fail until the
+    # switcher of #204 carries its state (#1129, #1130, #1131), and the first
+    # failing step ends the gate, so every other suite runs before them.
+    steps += last_steps
 
     # Every step runs under STEP_TIMEOUT_S (scripts/run_bounded_steps.py): the
     # backstop for a hang outside the C suites' per-case watchdog

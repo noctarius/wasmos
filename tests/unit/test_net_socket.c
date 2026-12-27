@@ -323,6 +323,36 @@ static int test_tx_drain_state_never_takes_a_revoked_ring_for_drained(void) {
     return 0;
 }
 
+/* A lingering socket whose client waited until net-stack took every byte,
+ * then exited (wasmos_tls_net_close does that wait), has nothing left to
+ * send: the revoke that follows the exit must not turn the linger into a
+ * reset. Taking the zeroed ring for lost there would abort a connection that
+ * main closed gracefully, and drop the unacknowledged tail with it.
+ * Regression: #1107 (review of #1127) -- a revoked ring always read as lost. */
+static int test_tx_fully_taken_then_revoked_is_drained(void) {
+    net_socket_pool_t pool;
+    net_socket_pool_init(&pool);
+    wasmos_ringbuf_t client_tx;
+    CHECK(wasmos_ringbuf_init(&client_tx, tx_region, sizeof(tx_region), CAPACITY) == 0);
+    CHECK(wasmos_ringbuf_init(&(wasmos_ringbuf_t){0}, rx_region, sizeof(rx_region), CAPACITY) == 0);
+    net_socket_open_descriptor_v1_t descriptor = valid_descriptor();
+    uint32_t id = 0;
+    CHECK(net_socket_open(&pool, 600u, &descriptor, tx_region, rx_region, &id) == WASMOS_ERR_NONE);
+    net_socket_t* socket = &pool.sockets[id];
+    pool.sockets[id].state = NET_SOCKET_CONNECTED;
+    uint8_t bytes[40];
+    memset(bytes, 0x7E, sizeof(bytes));
+    CHECK(wasmos_ringbuf_write(&client_tx, bytes, sizeof(bytes)) == sizeof(bytes));
+    CHECK(net_socket_linger(&pool, 600u, id, 0u) == WASMOS_ERR_NONE);
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_PENDING);
+    CHECK(wasmos_ringbuf_skip(&socket->tx_ring, sizeof(bytes)) == sizeof(bytes));
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_DRAINED);
+    memset(tx_region, 0, sizeof(tx_region));
+    CHECK(net_socket_tx_drain_state(socket) == NET_SOCKET_TX_DRAINED);
+    CHECK(net_socket_linger_end(&pool, id) == WASMOS_ERR_NONE);
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -334,6 +364,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_rx_room_is_net_stacks_to_measure),
         WASMOS_TEST_CASE(test_linger_keeps_the_slot_from_its_client),
         WASMOS_TEST_CASE(test_tx_drain_state_never_takes_a_revoked_ring_for_drained),
+        WASMOS_TEST_CASE(test_tx_fully_taken_then_revoked_is_drained),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

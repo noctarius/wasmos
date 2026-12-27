@@ -686,6 +686,43 @@ static void test_taking_a_link_down_ends_each_submission_once(void) {
     CHECK(g_set.links == 0, "freed once its channels closed");
 }
 
+/* A link taken down while its control channel is still opening, and one
+ * failed while its ipc and data channels are, closes each channel the backend
+ * accepts afterwards: the link is freed once they close, and the backend keeps
+ * no channel (no seat of its reserve) for it. */
+static void test_a_channel_that_opens_after_the_link_ended_is_closed(void) {
+    reset();
+    (void)f_new();
+    party_t* b = backend_new();
+    b->open_defer = 1;
+    int32_t rc = 0;
+    fsmgr_link_t* link = fsmgr_link_sight(&g_set, b->ep, 7, &rc);
+    pump();
+    CHECK(link->state == FSMGR_LINK_OPENING, "control channel opening");
+    fsmgr_link_down(link);
+    b->open_defer = 0;
+    wasmos_sys_chan_service_resume(&b->svc);
+    pump();
+    CHECK(b->opens == 1, "the backend accepted the control channel late");
+    CHECK(b->svc.chan_count == 0u, "and the link closed it");
+    CHECK(g_set.links == 0, "the down link is freed");
+
+    party_t* b2 = backend_new();
+    g_ev.open_rest_on_control_up = 0;
+    link = fsmgr_link_sight(&g_set, b2->ep, 8, &rc);
+    pump();
+    CHECK(link->state == FSMGR_LINK_CONTROL_UP, "control up");
+    b2->open_defer = 1;
+    CHECK(fsmgr_link_open_rest(link) == 0, "ipc and data opening");
+    pump();
+    fsmgr_link_fail(link, WASMOS_ERR_FS_BACKEND_IPC);
+    b2->open_defer = 0;
+    wasmos_sys_chan_service_resume(&b2->svc);
+    pump();
+    CHECK(b2->opens == 3, "the backend accepted ipc and data late");
+    CHECK(b2->svc.chan_count == 0u, "and the failed link closed every channel");
+}
+
 /* fs-manager's deadline on the process manager's requests (doc 33, "The
  * Process Manager", D-i) answers and marks the record BEFORE it cancels,
  * because the cancel ends a backlogged request and an admitted one without a
@@ -807,6 +844,7 @@ int main(void) {
     test_a_cancelled_request_ends_once();
     test_a_backend_end_ends_each_submission_once();
     test_taking_a_link_down_ends_each_submission_once();
+    test_a_channel_that_opens_after_the_link_ended_is_closed();
     test_a_cancel_says_whether_the_backend_saw_the_request();
     test_a_cancelled_range_ends_at_its_late_completion();
     printf("test_fs_manager_link: %d checks, %d failures\n", g_checks, g_failures);

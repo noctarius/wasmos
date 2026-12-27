@@ -106,8 +106,22 @@ static void link_fail(fsmgr_link_t* link, int32_t status) {
 
 /* ------------------------------------------------------------------ opens */
 
-static void link_rest_opened(fsmgr_link_t* link, int32_t status) {
-    if (link->state != FSMGR_LINK_REST_OPENING) {
+/* A channel whose open succeeded after its link failed or went down is closed
+ * at once: nothing will use it, and while open it keeps the link from being
+ * freed and holds a seat of the backend's reserve. Returns 1 when `link` is
+ * past its opens that way. */
+static int link_ended_open(fsmgr_link_t* link, wasmos_sys_chan_t* chan, int32_t status) {
+    if (link->state != FSMGR_LINK_FAILED && link->state != FSMGR_LINK_DOWN) {
+        return 0;
+    }
+    if (status == 0) {
+        link_close_chan(chan);
+    }
+    return 1;
+}
+
+static void link_rest_opened(fsmgr_link_t* link, wasmos_sys_chan_t* chan, int32_t status) {
+    if (link_ended_open(link, chan, status) || link->state != FSMGR_LINK_REST_OPENING) {
         return;
     }
     if (status != 0) {
@@ -122,7 +136,7 @@ static void link_rest_opened(fsmgr_link_t* link, int32_t status) {
 
 static void link_on_control_open(void* user, int32_t status) {
     fsmgr_link_t* link = (fsmgr_link_t*)user;
-    if (link->state != FSMGR_LINK_OPENING) {
+    if (link_ended_open(link, &link->control, status) || link->state != FSMGR_LINK_OPENING) {
         return;
     }
     if (status != 0) {
@@ -134,11 +148,13 @@ static void link_on_control_open(void* user, int32_t status) {
 }
 
 static void link_on_ipc_open(void* user, int32_t status) {
-    link_rest_opened((fsmgr_link_t*)user, status);
+    fsmgr_link_t* link = (fsmgr_link_t*)user;
+    link_rest_opened(link, &link->ipc, status);
 }
 
 static void link_on_data_open(void* user, int32_t status) {
-    link_rest_opened((fsmgr_link_t*)user, status);
+    fsmgr_link_t* link = (fsmgr_link_t*)user;
+    link_rest_opened(link, &link->data, status);
 }
 
 fsmgr_link_t* fsmgr_link_sight(fsmgr_links_t* set, uint32_t endpoint, int32_t pid,
@@ -348,6 +364,12 @@ static void link_stream_closed(void* user, int32_t status) {
 static void link_stream_opened(void* user, int32_t status) {
     fsmgr_stream_t* s = (fsmgr_stream_t*)user;
     fsmgr_link_t* link = s->link;
+    if (status == 0 && (link->state == FSMGR_LINK_FAILED || link->state == FSMGR_LINK_DOWN)) {
+        /* Opened after its link ended: closed like the link's others. */
+        s->closing = 1;
+        (void)wasmos_sys_chan_close_cb(&s->chan, 0, link_stream_closed, s);
+        return;
+    }
     if (status != 0) {
         /* The pool keeps the channels it has, and the waiting READs wait for
          * room on one of them; with none left open they end. */

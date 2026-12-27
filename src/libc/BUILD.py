@@ -7,6 +7,7 @@ watches, the sysfs owner helper; docs/architecture/
 14-libsys-and-service-runtime.md), which libc's own file calls run on."""
 
 import coroutines_sources
+import libsys_sources
 import openlibm_sources
 
 # Everything under src/ except startup.c, which becomes crt1.o. script.c is
@@ -32,16 +33,17 @@ SOURCES = [
     "wasm_fp.c",
 ]
 
-# The service runtime (src/libsys/wasm, over the WASM coroutine runtime of
-# src/shared/coroutines, coroutines_sources.py), part of the C library: libc's
-# file calls (unistd.c) run on its event loop and FS request futures, so libc.a
-# and libc.wlp each define everything they call. The async entry shims and the
-# Go glue in src/libsys/wasm are compiled into each module that uses them by
-# the SDK drivers, not archived (src/libsys/BUILD.py indexes them).
+# The service runtime (src/libsys/wasm and the WASM build of the shared libsys
+# sources of src/shared/libsys, libsys_sources.py, over the WASM coroutine
+# runtime of src/shared/coroutines, coroutines_sources.py), part of the C
+# library: libc's file calls (unistd.c) run on its event loop and FS request
+# futures, so libc.a and libc.wlp each define everything they call. The async
+# entry shims and the Go glue in src/libsys/wasm are compiled into each module
+# that uses them by the SDK drivers, not archived (src/libsys/BUILD.py indexes
+# them).
 RUNTIME_SOURCES = [
     "src/libsys/wasm/ipc_future_wasm.c",
     "src/libsys/wasm/service_runtime_wasm.c",
-    "src/libsys/wasm/svc_watch_wasm.c",
     "src/libsys/wasm/sysfs_owner_wasm.c",
 ]
 
@@ -52,8 +54,9 @@ def build(b):
     sources = [b.src("src/" + s) for s in SOURCES]
     sources += coroutines_sources.wasm(b.root)
     sources += [b.root / s for s in RUNTIME_SOURCES]
-    # The define selects the runtime coroutines_core.c is built for; no other
-    # source reads it.
+    sources += libsys_sources.svc_watch(b.root)
+    # The define selects the runtime coroutines_core.c and the shared libsys
+    # sources are built for; no other source reads it.
     runtime = [coroutines_sources.WASM_DEFINE]
     objs = wasm32.compile(sources, flags=runtime)
     # The math library: openlibm (libs/openlibm, a subtree, never edited), one

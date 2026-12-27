@@ -11,6 +11,7 @@ functions used by WASM drivers and services, and its native counterpart.
 
 **Sources**: `src/libsys/wasm/include/wasmos/libsys.h`,
 `src/libsys/wasm/include/wasmos/libsys_string.h`, `src/libsys/wasm/*.c`,
+`src/shared/libsys` (both runtimes),
 `src/libsys/native/include/wasmos/libsys_native.h` and
 `src/libsys/native/zig/libsys.zig` (native variant)
 
@@ -22,7 +23,8 @@ functions used by WASM drivers and services, and its native counterpart.
 event loop, the blocking helpers, and the string helpers are `static inline`
 functions in the headers. The parts that need state or coroutines (coroutines,
 IPC futures, async filesystem operations, name watches, sysfs owners) are part
-of the C library: their sources are in `src/libsys/wasm`, with the coroutine
+of the C library: their sources are in `src/libsys/wasm` and, where both
+runtimes share one, `src/shared/libsys` (Shared Sources), with the coroutine
 runtime in `src/shared/coroutines` (`coroutines_wasm.c` and the core both
 runtimes share, `coroutines_core.c`, doc 32 §49.3), and they build into `libc.a`
 and into the shared
@@ -310,8 +312,10 @@ makes no libc file call. The AssemblyScript `File`/`fs` binding
   Deadlines are enforced by `wasmos_sys_svc_watch_set_expire`, which the
   owner calls from its loop: a loop has one timeout hook, and it is the
   owner's.
-- The native C runtime (`svc_watch_native.c`) and `libsys.zig`
-  (`svcWatch*`, `svcAwaitStart`) carry the same contract.
+- One source, `src/shared/libsys/svc_watch.c`, implements both the WASM
+  functions and the native `wasmos_sys_native_svc_watch_*` ones (Shared
+  Sources); `libsys.zig` (`svcWatch*`, `svcAwaitStart`) binds the native ones
+  with the same contract.
 
 `wasmos_sys_svc_lookup_retry(proc_endpoint, reply_endpoint, name, request_id_base, attempts)`:
 - Sends `SVC_IPC_LOOKUP_REQ (0x221)` for the named service, up to
@@ -392,6 +396,53 @@ The Zig binding's event-loop functions are `eventLoopInit`, `eventRegister`,
 `eventLoopPoll`, `eventLoopPark`, `eventLoopAddDoorbell`, `eventLoopAddTimer`,
 `eventLoopCancelTimer` and the hook add/remove pairs; `svcLookupRetry` and `svcLookupEndpointRetry` look a service up
 with retry.
+
+---
+
+### Shared Sources
+
+A part of libsys whose logic does not depend on the runtime is one source in
+`src/shared/libsys`, compiled once per runtime: into `libc.a` and `libc.wlp`
+for WASM, into each native module that uses it for native. The coroutine
+runtime's define selects the runtime -- `WASMOS_COROUTINES_RUNTIME_WASM` or
+`WASMOS_COROUTINES_RUNTIME_NATIVE`, exactly one, as for `coroutines_core.c`
+([Coroutines, Futures, and Promises](32-coroutines-futures-promises.md) §49.3)
+-- because a shared source settles futures of the coroutine core built for the
+same runtime. `scripts/buildgen/libsys_sources.py` names the sources and
+re-exports the defines.
+
+| Source | WASM entry points | Native entry points |
+|---|---|---|
+| `svc_watch.c` | `wasmos_sys_svc_watch_*`, `wasmos_sys_svc_await_start` | `wasmos_sys_native_svc_watch_*`, `wasmos_sys_native_svc_await_start` |
+
+A shared source is written against a transport surface, which an internal glue
+header maps onto the runtime: `transport_wasm.h` onto the WASM event loop
+(`wasmos/libsys.h`), the transfer-buffer host calls and `wasmos_sched_ticks`;
+`transport_native.h` onto the native event loop and the driver API table it
+borrows. The surface is static inline functions over runtime-typed ids:
+
+| Name | WASM | Native |
+|---|---|---|
+| `transport_loop_t`, `transport_msg_t` | `wasmos_sys_event_loop_t`, `wasmos_ipc_message_t` | `wasmos_sys_native_event_loop_t`, `nd_ipc_message_t` |
+| `transport_word_t`, `_endpoint_t`, `_request_t`, `_buffer_t` | `int32_t` | `uint32_t` |
+| `transport_ready(loop)` | a non-NULL loop | a loop whose `api` has the transfer-buffer entries |
+| `transport_endpoint_valid(ep)` | `ep >= 0` | `ep != WASMOS_SYS_NATIVE_ENDPOINT_NONE` |
+| `transport_ticks(loop)` | `wasmos_sched_ticks` | `api->sched_ticks`, 0 without one |
+| `transport_intent_send`, `_cancel`, `_on_reject`, `transport_event_register` | `wasmos_sys_intent_*`, `wasmos_sys_event_register` | `wasmos_sys_native_intent_*`, `wasmos_sys_native_event_register` |
+| `transport_pack_name16(name, words)` | `wasmos_ipc_pack_name16` | `wasmos_sys_ipc_pack_name16_native` |
+| `transport_xfer_stage(loop, bytes, size, &id)` | `wasmos_xfer_stage` | `api->xfer_buffer_acquire`, then a copy through the mapping |
+| `transport_xfer_release(loop, id)` | `wasmos_xfer_buffer_release` | `api->xfer_buffer_release` |
+
+An intent's request id 0 is "no request" in both runtimes. The public records
+keep the layouts each runtime's header fixes; where they differ -- a WASM watch
+marks "unbound" and "no buffer" with -1 in `endpoint` and `buffer_id`, a native
+one with its `bound` and `has_buffer` flags -- the shared source maps both onto
+one set of accessors in a record section of its own, and defines each
+runtime's public functions as wrappers over its shared ones. Native ring 3 is
+freestanding, and a Zig guest compiles the WASM build against its compat
+`<string.h>` without libc: a shared source uses only `strlen`, `memcpy` and
+`memset`, which native modules link from `src/libc/src/string.c` and `mem.c`
+and a Zig guest from its C shim.
 
 ---
 

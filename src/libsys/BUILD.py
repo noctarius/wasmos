@@ -6,6 +6,7 @@ glue and the native libsys sources, and builds the third-party guest archives:
 TinyCBOR, nanosvg, TinyVG and Monocypher, static and position-independent."""
 
 import coroutines_sources
+import libsys_sources
 from wasmos_rules import NATIVE_RING3_CFLAGS
 
 # The service runtime and the manifest reader, built by src/libc/BUILD.py and
@@ -13,7 +14,6 @@ from wasmos_rules import NATIVE_RING3_CFLAGS
 ARCHIVED = [
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
-    "svc_watch_wasm.c",
     "sysfs_owner_wasm.c",
     "wap_meta.c",
 ]
@@ -45,7 +45,10 @@ def build(b):
     native_sources = [*b.glob("native/*.c"), *b.glob("native/zig/*.c")]
     for src in native_sources:
         b.index(src, [native.tc.cc, *native.tc.cflags, *native_flags])
-    for src in coroutines_sources.native(b.root):
+    # The native builds of the shared coroutine and libsys sources, with the
+    # define that selects the runtime; their WASM builds are libc's.
+    shared = [*coroutines_sources.native(b.root), *libsys_sources.svc_watch(b.root)]
+    for src in shared:
         b.index(
             src,
             [

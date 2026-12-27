@@ -1,6 +1,7 @@
 """gfx_compositor: native ring-3 Zig service (static ELF for the target architecture)."""
 
 import coroutines_sources
+import libsys_sources
 from toolchains import arch
 from wasmos_rules import (
     NATIVE_RING3_CFLAGS,
@@ -81,7 +82,7 @@ def build(b):
     )
     objs += tc.compile(
         [
-            libsys / "svc_watch_native.c",
+            *libsys_sources.svc_watch(root),
             *coroutines_sources.native(root),
             libsys / "sysfs_owner_native.c",
         ],

@@ -1,6 +1,7 @@
 """player: the media player, a libui window over the audio and midi services."""
 
 import coroutines_sources
+import libsys_sources
 from wasmos_rules import guest, install
 
 # The Kconfig switch that builds this utility (defined in the Kconfig beside
@@ -27,7 +28,7 @@ def build(b):
             b.root / "src/libaudiocodec/audiocodec.c",
             *coroutines_sources.wasm(b.root),
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
-            b.root / "src/libsys/wasm/svc_watch_wasm.c",
+            *libsys_sources.svc_watch(b.root),
             b.root / "abi/generated/zig/wasmos_imports.zig",
             b.root / "abi/generated/zig/wasmos_opcodes.zig",
             b.root / "abi/generated/zig/wasmos_status.zig",

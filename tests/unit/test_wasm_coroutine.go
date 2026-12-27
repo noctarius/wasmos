@@ -730,6 +730,21 @@ func testReceiveDoesNotAllocate() int32 {
 	return 0
 }
 
+// A nil FS operation answers WASMOS_ERR_FS_BAD_ARGS from Finish and Result,
+// as wasmos_sys_wasm_fs_operation_finish answers a NULL record, not a bare -1
+// that names no refusal.
+func testANilFSOperationIsBadArgs() int32 {
+	var op *FSOperation
+	if op.Finish(nil, nil) != WASMOS_ERR_FS_BAD_ARGS {
+		return 1190
+	}
+	var async *AsyncFSOperation
+	if async.Result() != WASMOS_ERR_FS_BAD_ARGS {
+		return 1191
+	}
+	return 0
+}
+
 //go:wasmexport runTests
 func runTests() int32 {
 	if rc := testFFISmoke(); rc != 0 {
@@ -772,6 +787,9 @@ func runTests() int32 {
 		return rc
 	}
 	if rc := testReceiveDoesNotAllocate(); rc != 0 {
+		return rc
+	}
+	if rc := testANilFSOperationIsBadArgs(); rc != 0 {
 		return rc
 	}
 	return testCallbackRegistryReclaim()

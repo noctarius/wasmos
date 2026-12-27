@@ -1172,6 +1172,8 @@ unsafe extern "C" fn async_fs_chain_success(
         if let Some(chain) = (*op).chain {
             let next = chain(&mut *op);
             if next.is_null() {
+                // TODO(#664): a chain step that starts nothing rejects the chain with a
+                // bare -1 that names no refusal; it wants a packed code.
                 return -1;
             }
             *out = next as usize;

@@ -508,6 +508,9 @@ func wasmosGoFutureChain(callbackID uint32, value uintptr) uintptr {
 //
 //go:export wasmos_go_future_success
 func wasmosGoFutureSuccess(callbackID uint32, value uintptr, out *uintptr) int32 {
+	// TODO(#664): the stale-id -1 below, and the -1 a nil Map/Then result
+	// rejects a chain with, reach the awaiting code as a status that names no
+	// refusal; they want a packed code.
 	if callbackID == 0 || callbackID > goFutureCallbackMax || goFutureSuccess[callbackID-1] == nil {
 		return -1
 	}
@@ -832,10 +835,11 @@ func (op *FSOperation) Stat(loop *EventLoop, endpoint, reply int32, path []byte)
 //
 // Call it only after the future has settled: the stored reply starts zeroed, so
 // an early call reports 0 rather than a real status. An empty dst skips the copy
-// and only reports the status.
+// and only reports the status. A nil operation is WASMOS_ERR_FS_BAD_ARGS, as
+// wasmos_sys_wasm_fs_operation_finish answers a NULL one.
 func (op *FSOperation) Finish(dst []byte, reply *IPCFutureReply) int32 {
 	if op == nil {
-		return -1
+		return WASMOS_ERR_FS_BAD_ARGS
 	}
 	if len(dst) == 0 {
 		return wasmFSOperationFinish(op, nil, 0, reply)
@@ -846,10 +850,10 @@ func (op *FSOperation) Finish(dst []byte, reply *IPCFutureReply) int32 {
 // Result copies out a settled read payload and returns the operation's status
 // or byte count; see FSOperation.Finish for the exact value and the
 // call-after-settlement rule. The reply stays available through the operation's
-// own record.
+// own record. A nil operation is WASMOS_ERR_FS_BAD_ARGS.
 func (op *AsyncFSOperation) Result() int32 {
 	if op == nil {
-		return -1
+		return WASMOS_ERR_FS_BAD_ARGS
 	}
 	return op.operation.Finish(op.read, &op.reply)
 }

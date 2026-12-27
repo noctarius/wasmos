@@ -341,6 +341,8 @@ static inline int wasmos_sys_wait_parked(int32_t rc) {
  * DISCARDED, so this belongs on a private reply endpoint, never on a live
  * service endpoint where it would silently drop incoming requests. It does not
  * check the sender, so a request_id must be unique per reply endpoint. */
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until it ends,
+ * so a peer that needs the caller to answer first deadlocks both. */
 static inline int32_t wasmos_sys_ipc_recv_matching(int32_t reply_endpoint, int32_t request_id,
                                                    wasmos_ipc_message_t* out_reply) {
     for (;;) {
@@ -1041,6 +1043,7 @@ static inline void wasmos_sys_notify_ready(int32_t proc_endpoint, int32_t source
     if (s_ready_reply_ep < 0) {
         return;
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     (void)wasmos_ipc_call(
         proc_endpoint, s_ready_reply_ep, PROC_IPC_NOTIFY_READY, 0, 0, 0, 0, 0, &reply);
 }
@@ -1090,6 +1093,7 @@ static inline int32_t wasmos_sys_spawn_sync(int32_t proc_endpoint, int32_t reply
                                             int32_t module_index, int32_t timeout_ms,
                                             int32_t request_id) {
     wasmos_ipc_message_t reply;
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     const int32_t rc = wasmos_ipc_call(proc_endpoint,
                                        reply_endpoint,
                                        PROC_IPC_SPAWN_SYNC,
@@ -1112,6 +1116,7 @@ static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t 
                                                  int32_t path_len, int32_t timeout_ms,
                                                  int32_t request_id) {
     wasmos_ipc_message_t reply;
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     const int32_t rc = wasmos_ipc_call(proc_endpoint,
                                        reply_endpoint,
                                        PROC_IPC_SPAWN_PATH_SYNC,
@@ -1131,6 +1136,8 @@ static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t 
  * WASMOS_ERR_LIBSYS_NOT_REGISTERED once the attempts are exhausted
  * (wasmos_svc_lookup reports an unknown name and a failed call alike). Blocks on `reply_endpoint`
  * inside every attempt, which must therefore be a private reply endpoint. */
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until it ends,
+ * so a peer that needs the caller to answer first deadlocks both. */
 static inline int32_t wasmos_sys_svc_lookup_retry(int32_t proc_endpoint, int32_t reply_endpoint,
                                                   const char* service_name, int32_t request_id_base,
                                                   int32_t attempts) {
@@ -1232,6 +1239,8 @@ static inline void wasmos_sys_ipc_report_discard(const char* who, int32_t endpoi
     }
 }
 
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until it ends,
+ * so a peer that needs the caller to answer first deadlocks both. */
 static inline int32_t wasmos_sys_ipc_await_reply(int32_t endpoint, int32_t request_id,
                                                  wasmos_ipc_message_t* out,
                                                  wasmos_sys_ipc_other_fn on_other, void* user,
@@ -1546,6 +1555,7 @@ static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply
     rc = wasmos_ipc_send(
         fs_endpoint, reply_endpoint, FS_IPC_READ_PATH_REQ, request_id, path_len, buf_size, bid, b1);
     if (rc == 0) {
+        /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
         rc = wasmos_sys_ipc_recv_matching(reply_endpoint, request_id, &resp);
     }
     if (rc == 0) {

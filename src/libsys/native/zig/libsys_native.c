@@ -361,6 +361,9 @@ int32_t wasmos_sys_native_random_float_async(wasmos_sys_native_event_loop_t* loo
     return WASMOS_ERR_NONE;
 }
 
+/* TODO(#139): a synchronous wait: the caller's loop serves nothing until the
+ * reply arrives, so a peer that needs the caller to answer first deadlocks
+ * both. Callers move to wasmos_sys_native_ipc_future_send. */
 int32_t wasmos_sys_ipc_recv_matching_native(wasmos_driver_api_t* api, uint32_t receiver_endpoint,
                                             uint32_t request_id, nd_ipc_message_t* out_message) {
     uint32_t ctx_id = 0;
@@ -428,7 +431,10 @@ int32_t wasmos_sys_ipc_send_retry_native(wasmos_driver_api_t* api, uint32_t dest
     }
 }
 
-/* Synchronous send+recv: sends the request and waits on `source_endpoint` for
+/* TODO(#139): a synchronous exchange, with wasmos_sys_ipc_recv_matching_native's
+ * deadlock; callers move to wasmos_sys_native_ipc_future_send.
+ *
+ * Synchronous send+recv: sends the request and waits on `source_endpoint` for
  * the reply carrying `request_id`, discarding anything else that lands there,
  * as wasmos_ipc_call does in the libc, with an await registered first
  * (api->ipc_peer_await) so a server that dies before it first answers ends the
@@ -507,6 +513,7 @@ int32_t wasmos_sys_net_resolve_native(wasmos_driver_api_t* api, uint32_t source_
         (void)api->xfer_buffer_release(buffer_id);
         return -1;
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     rc = wasmos_sys_ipc_call_native(api,
                                     source_endpoint,
                                     stack_endpoint,
@@ -549,6 +556,7 @@ int32_t wasmos_sys_svc_register_native(wasmos_driver_api_t* api, uint32_t proc_e
     if (api->ipc_send(ctx_id, proc_endpoint, &msg) != 0) {
         return -1;
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     if (wasmos_sys_ipc_recv_matching_native(api, source_endpoint, request_id, &msg) != 0) {
         return -1;
     }
@@ -582,6 +590,7 @@ int32_t wasmos_sys_svc_lookup_native(wasmos_driver_api_t* api, uint32_t proc_end
     if (rc != 0) {
         return rc;
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     rc = wasmos_sys_ipc_recv_matching_native(api, source_endpoint, request_id, &msg);
     if (rc != 0) {
         return rc;
@@ -669,6 +678,7 @@ int32_t wasmos_sys_svc_register_class_flags_native(wasmos_driver_api_t* api, uin
     (void)str_copy_bytes(desc->name, WASMOS_SVC_NAME_MAX, name, name_len);
     desc->instance = instance;
     (void)str_copy_bytes(desc->class_name, WASMOS_SVC_CLASS_MAX, class_name, class_len);
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     rc = wasmos_sys_ipc_call_native(api,
                                     source_endpoint,
                                     proc_endpoint,
@@ -713,6 +723,7 @@ int32_t wasmos_sys_svc_lookup_class_native(wasmos_driver_api_t* api, uint32_t pr
     if (str_copy_bytes((char*)buf, WASMOS_SVC_CLASS_MAX, class_name, class_len) != 0) {
         buf[0] = '\0';
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     if (wasmos_sys_ipc_call_native(api,
                                    source_endpoint,
                                    proc_endpoint,
@@ -755,6 +766,7 @@ int32_t wasmos_sys_svc_subscribe_class_native(wasmos_driver_api_t* api, uint32_t
     if (str_copy_bytes((char*)buf, WASMOS_SVC_CLASS_MAX, class_name, class_len) != 0) {
         buf[0] = '\0';
     }
+    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
     if (wasmos_sys_ipc_call_native(api,
                                    source_endpoint,
                                    proc_endpoint,

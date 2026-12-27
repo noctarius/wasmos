@@ -742,6 +742,8 @@ pub const AsyncFsOp = struct {
     }
 };
 
+// TODO(#664): a chain step that starts nothing, and a missing chain, reject the
+// chain with a bare -1 that names no refusal; they want a packed code.
 fn asyncFsChainSuccess(user: ?*anyopaque, value: usize, out: *usize) callconv(.c) i32 {
     _ = value;
     const op: *AsyncFsOp = @ptrCast(@alignCast(user.?));

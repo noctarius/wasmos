@@ -2933,6 +2933,9 @@ linked feature documents for rationale and rollout plans.
   object, whose record keeps its 144 bytes whatever the size says. This is
   deliberately unlike `fs-fat`, where `O_TRUNC` resets the size without freeing
   the chain and a truncated file keeps its capacity.
+  Each step of the tree trim judges the free task's own join result (#1120);
+  `test_wfs_truncate` builds with pattern-initialized locals, so a step that
+  reads a local only an earlier step set fails there.
 - WFS writes are reachable from a guest: `FS_IPC_WRITE_REQ` is served, `OPEN`
   accepts write modes, `O_TRUNC` truncates BEFORE the fd is handed out (so the fd
   latches the truncated size) and `O_APPEND` starts the cursor at the end. An fd

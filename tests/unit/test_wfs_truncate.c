@@ -102,7 +102,8 @@ static int read_big(void* c, uint64_t off, void* dst, uint32_t len) {
 
 static int setup(void) {
     static wfs_mkfs_entry_t entries[2];
-    static wfs_mkfs_node_t plan[2];
+    /* One slot per entry plus the root's (wfs_mkfs.h, #1119). */
+    static wfs_mkfs_node_t plan[2 + 1];
     wfs_mkfs_params_t params;
     wfs_mkfs_sink_t sink;
     wfs_mount_ctx_t m;

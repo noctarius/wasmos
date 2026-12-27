@@ -147,8 +147,23 @@ static bool sysfs_owner_holds(sysfs_owner_t* owner, sysfs_owner_slot_t slot) {
     return *sysfs_owner_fields(owner, slot).held != 0;
 }
 static transport_xfer_t sysfs_owner_xfer(sysfs_owner_t* owner, sysfs_owner_slot_t slot) {
-    const sysfs_owner_fields_t f = sysfs_owner_fields(owner, slot);
-    transport_xfer_t xfer = {*f.id, f.map ? *f.map : NULL};
+    transport_xfer_t xfer;
+    switch (slot) {
+    case SYSFS_OWNER_LOOKUP:
+        xfer.id = owner->lookup_bid;
+        xfer.map = owner->lookup_buf;
+        break;
+    case SYSFS_OWNER_QUEUE:
+        xfer.id = owner->queue_bid;
+        xfer.map = owner->queue;
+        break;
+    default:
+        /* The subscription's and the descriptor's buffers are only released,
+         * never read back, so no mapping is kept for them. */
+        xfer.id = *sysfs_owner_fields(owner, slot).id;
+        xfer.map = NULL;
+        break;
+    }
     return xfer;
 }
 static void sysfs_owner_hold(sysfs_owner_t* owner, sysfs_owner_slot_t slot,

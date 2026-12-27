@@ -360,10 +360,10 @@ static void chan_q_push(wasmos_sys_chan_op_t** head, wasmos_sys_chan_op_t** tail
 
 static void chan_q_remove(wasmos_sys_chan_op_t** head, wasmos_sys_chan_op_t** tail,
                           wasmos_sys_chan_op_t* op) {
-    if (op->prev) {
-        op->prev->next = op->next;
-    } else {
+    if (*head == op) {
         *head = op->next;
+    } else {
+        op->prev->next = op->next;
     }
     if (op->next) {
         op->next->prev = op->prev;
@@ -1530,7 +1530,10 @@ static void chan_expire(wasmos_sys_chan_t* chan, uint32_t now) {
         wasmos_sys_chan_op_t* due = 0;
         wasmos_sys_chan_op_t* const lists[3] = {chan->admitted, chan->wait_head, chan->slice_head};
         for (int i = 0; i < 3 && !due; ++i) {
+            /* An op is freed only once it is on none of the lists (its state
+             * names the one it is on), so each pass reads live ops only. */
             for (wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
+                // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
                 if (op->has_deadline && !op->ended && !op->end_pending &&
                     chan_tick_passed(now, op->deadline_tick)) {
                     due = op;
@@ -2106,7 +2109,6 @@ static int svc_open(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_offer_
                            (uint32_t)offsetof(wasmos_chan_open_t, service_doorbell),
                            &bell,
                            sizeof(bell));
-    status = 0;
     svc_answer(svc, o, 0);
     return 0;
 
@@ -2207,11 +2209,9 @@ static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
         svc_drop(svc, sc, 0); /* corrupt index or a partial record */
         return 0;
     }
-    uint8_t prefix[4];
-    (void)wasmos_ringbuf_peek(&sc->sq, prefix, 4u);
-    uint32_t len = (uint32_t)prefix[0] | ((uint32_t)prefix[1] << 8) | ((uint32_t)prefix[2] << 16) |
-                   ((uint32_t)prefix[3] << 24);
-    if (len < WASMOS_CHAN_REQUEST_BYTES || len > (uint32_t)avail - 4u) {
+    uint32_t len = 0;
+    if (!wasmos_ringbuf_peek_record_len(&sc->sq, &len) || len < WASMOS_CHAN_REQUEST_BYTES ||
+        len > (uint32_t)avail - 4u) {
         svc_drop(svc, sc, 0);
         return 0;
     }
@@ -2579,13 +2579,14 @@ int32_t wasmos_sys_chan_result_write(wasmos_sys_chan_service_t* svc, wasmos_sys_
         return WASMOS_ERR_CHAN_RESULT_TOO_LARGE;
     }
     if (h->target == WASMOS_CHAN_RESULT_INLINE) {
-        if (!h->scratch && h->result_max) {
-            h->scratch = calloc(1, h->result_max);
-            if (!h->scratch) {
-                return WASMOS_NOMEM;
-            }
-        }
+        /* n > 0 implies result_max > 0 (checked above). */
         if (n) {
+            if (!h->scratch) {
+                h->scratch = calloc(1, h->result_max);
+                if (!h->scratch) {
+                    return WASMOS_NOMEM;
+                }
+            }
             CHAN_MEMCPY(h->scratch + at, src, n);
         }
     } else if (n) {

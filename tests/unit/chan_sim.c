@@ -181,6 +181,9 @@ int32_t sim_new_borrow(sim_t* s, uint32_t buffer, uint32_t lender, uint32_t borr
             return WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED;
         }
     }
+    if (s->nborrows < 0 || s->nborrows >= SIM_BORROWS) {
+        return WASMOS_NOMEM;
+    }
     sborrow_t* b = &s->borrows[s->nborrows];
     memset(b, 0, sizeof(*b));
     b->buffer = buffer;

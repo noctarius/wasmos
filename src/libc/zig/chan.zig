@@ -81,8 +81,9 @@ comptime {
 // struct); tests/unit/test_chan_zig.zig checks them against the C sizes and
 // offsets.
 
-/// on_open's and on_request's "not now": the library keeps the offer or the
-/// record and asks again after `Service.resumeServe`.
+/// on_open's and on_request's "not now": a deferred offer is offered again
+/// after `Service.resumeServe`; a deferred record stays in the SQ for the next
+/// scan, which the resume's ring starts.
 pub const DEFER: i32 = 1;
 
 /// A service's limits (wasmos_sys_chan_limits_t); 0 takes the library's

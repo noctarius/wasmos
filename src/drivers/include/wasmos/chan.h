@@ -590,8 +590,10 @@ typedef struct {
     wasmos_sys_chan_svc_chan_t* chan;
 } wasmos_sys_chan_req_t;
 
-/* on_open's and on_request's "not now": the library keeps the offer or the
- * record and asks again after wasmos_sys_chan_service_resume. */
+/* on_open's and on_request's "not now". A deferred offer is kept unanswered
+ * and offered again after wasmos_sys_chan_service_resume; a deferred record
+ * stays in the SQ and is copied afresh by the next scan, which the resume's
+ * ring starts (doc 33 §"Batched submission"). */
 #define WASMOS_SYS_CHAN_DEFER 1
 
 /* The service's callbacks:

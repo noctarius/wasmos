@@ -36,8 +36,8 @@ static int g_checks;
  * ops, handles and channels. Client and service cores live as long as their
  * process and have no teardown, so the cores each case leaves behind are not
  * leaks; leak detection is off. */
-const char* __asan_default_options(void);
-const char* __asan_default_options(void) {
+const char* __asan_default_options(void);  // NOLINT(bugprone-reserved-identifier): ASan's hook
+const char* __asan_default_options(void) { // NOLINT(bugprone-reserved-identifier)
     return "detect_leaks=0";
 }
 
@@ -68,22 +68,22 @@ static int g_nparty;
 #define REQ_DEFER 2 /* answer DEFER */
 
 typedef struct {
+    /* Run inside on_request before it answers (a nested poll). */
+    void (*hook)(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req);
+    wasmos_sys_chan_svc_chan_t* dropped[16];
+    wasmos_sys_chan_svc_chan_t* held_chan[64];
     int req_mode;
     int open_defer; /* on_open answers DEFER while set */
     int32_t open_rc;
-    wasmos_sys_chan_req_ref_t held[64];
-    uint32_t held_token[64];
-    uint32_t held_opcode[64];
-    wasmos_sys_chan_svc_chan_t* held_chan[64];
     int nheld;
-    char order[128]; /* the channel tag (svc_chan->user) of every record taken */
     int norder;
     int opens, drops;
-    wasmos_sys_chan_svc_chan_t* dropped[16];
-    /* Run inside on_request before it answers (a nested poll). */
-    void (*hook)(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req);
+    uint32_t held_token[64];
+    uint32_t held_opcode[64];
+    wasmos_sys_chan_req_ref_t held[64];
     char next_tag; /* tag the next accepted channel gets */
     uint8_t last_payload[16];
+    char order[128]; /* the channel tag (svc_chan->user) of every record taken */
 } tsvc_t;
 
 static tsvc_t g_tsvc[4];
@@ -1191,7 +1191,8 @@ static void test_cancel(void) {
     /* The caller reuses its record once the request has ended, while the
      * library still holds the request's slot until the late completion. */
     memset(&ops[0], 0xA5, sizeof(ops[0]));
-    wasmos_sys_chan_op_t reused = ops[0];
+    uint8_t reused[sizeof(ops[0])];
+    memcpy(reused, (const uint8_t*)&ops[0], sizeof(reused));
     wasmos_sys_chan_cancel(&ops[1]);
     CHECK(r[1].calls == 1 && r[1].status == WASMOS_ERR_CHAN_CANCELLED, "slice op ends at once");
     CHECK(chan.hole_count == 1 && chan.holes[0].length == 512 - 300,
@@ -1205,7 +1206,8 @@ static void test_cancel(void) {
     wasmos_sys_chan_service_flush(&s->svc);
     pump();
     CHECK(r[0].calls == 1 && r[1].calls == 1, "late completions call nothing back");
-    CHECK(memcmp(&reused, &ops[0], sizeof(reused)) == 0, "the reused record is untouched");
+    CHECK(memcmp(reused, (const uint8_t*)&ops[0], sizeof(reused)) == 0,
+          "the reused record is untouched");
     CHECK(r[2].calls == 1 && r[2].status == WASMOS_ERR_CHAN_CANCELLED,
           "attached op ends CANCELLED at its completion");
     CHECK(chan.outstanding == 0, "slots given back");
@@ -1923,7 +1925,7 @@ static void test_done_slices_and_attached_close(void) {
         pump();
         CHECK(chan.state == WASMOS_SYS_CHAN_CLOSED, "channel ended");
         CHECK(sim_buf(&g_sim, res) != 0, "result buffer kept for the DONE slice");
-        CHECK(memcmp(r.op->result, data, 100) == 0, "the slice is still readable");
+        CHECK(r.op && memcmp(r.op->result, data, 100) == 0, "the slice is still readable");
         wasmos_sys_chan_release_result(&chan, r.op);
         CHECK(sim_buf(&g_sim, res) == 0, "released with the last slice");
         CHECK(live_bufs_of(c->kp.ctx) == 0, "nothing left");

@@ -271,16 +271,26 @@ typedef void (*wasmos_sys_chan_status_cb)(void* user, int32_t status);
 
 /* A request's target in an attached application buffer (submit_to): the
  * buffer, the borrow it is held through when the caller is a borrower
- * (0 when it owns it), the range, and the rights the service needs
- * (WASMOS_SYS_CHAN_WRITE for a result, READ for request input). With a
- * non-zero upstream_borrow the submission attaches the buffer itself, by
- * reborrowing that grant on the first reference. */
+ * (0 when it owns it) and the context that lent it, the range, and the rights
+ * the service needs. With a non-zero upstream_borrow the submission attaches
+ * the buffer itself, by reborrowing that grant on the first reference, once
+ * the kernel confirms that upstream_borrow is the grant through which `lender`
+ * lent the caller `buffer_id` with at least `rights` (lent_borrow): a borrow
+ * id alone may name another lender's object, so a relay never forwards a
+ * (buffer, borrow) pair it has not had confirmed.
+ *  - rights containing WASMOS_SYS_CHAN_WRITE: a RESULT target, which receives
+ *    the request's result (capacity = result_max);
+ *  - rights WASMOS_SYS_CHAN_READ alone: an INPUT target, request input the
+ *    service reads (such as a WRITE's data): the service is lent the range
+ *    whatever its size, the request carries no result (result_max 0), and the
+ *    range stays held until the service can no longer read it. */
 typedef struct {
     uint32_t buffer_id;
     uint32_t upstream_borrow;
     uint32_t offset;
     uint32_t capacity;
     uint32_t rights;
+    uint32_t lender; /* upstream_borrow != 0: the context that lent buffer_id */
 } wasmos_sys_chan_target_t;
 
 /* Submission flags. NO_RING stores the record without publishing it: a
@@ -324,7 +334,8 @@ struct wasmos_sys_chan_op {
     uint32_t result_offset;
     wasmos_sys_chan_att_t* att; /* ATTACHED: the attachment it holds a reference on */
     uint32_t copy_to_range;     /* submit_to sent INLINE: copy the result into the range */
-    uint32_t range_offset;      /* the attached range (ATTACHED, or copy_to_range) */
+    uint32_t input_range;       /* an INPUT target: the service reads the range */
+    uint32_t range_offset;      /* the attached range (ATTACHED, copy_to_range or input) */
     uint32_t range_capacity;
     uint8_t* inline_copy;   /* the inline result, library heap */
     uint32_t deadline_tick; /* with has_deadline: when it ends WASMOS_TIMEOUT */
@@ -481,13 +492,17 @@ int32_t wasmos_sys_chan_submit_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t*
                                   uint32_t result_max, int32_t timeout_ms, uint32_t flags,
                                   wasmos_sys_chan_cb cb, void* user);
 
-/* As wasmos_sys_chan_submit_cb, with the result going into a range of an
- * attached application buffer; target->capacity is result_max. A capacity at
- * most inline_bytes goes INLINE and the library copies the result into the
- * range at its completion. WASMOS_ERR_CHAN_NOT_ATTACHED for a buffer not
- * attached (upstream_borrow 0) or a range overlapping one held;
- * WASMOS_ERR_CHAN_NO_CAPACITY for a range outside the extent; a reborrow's code
- * for an upstream_borrow target that cannot be attached. */
+/* As wasmos_sys_chan_submit_cb, with a range of an attached application
+ * buffer as the request's target (wasmos_sys_chan_target_t). A RESULT target's
+ * capacity is result_max; one at most inline_bytes goes INLINE and the library
+ * copies the result into the range at its completion. An INPUT target is lent
+ * to the service whatever its size and the request has no result. Either
+ * range is held until the service can no longer touch it.
+ * WASMOS_ERR_CHAN_NOT_ATTACHED for a buffer not attached (upstream_borrow 0)
+ * or a range overlapping one held; WASMOS_ERR_CHAN_NO_CAPACITY for a range
+ * outside the extent; WASMOS_ERR_CHAN_NOT_LENT for an upstream_borrow that is
+ * not `lender`'s grant of buffer_id with the rights; a reborrow's code for an
+ * upstream_borrow target that cannot be attached. */
 int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op,
                                      uint32_t opcode, const void* payload, uint32_t length,
                                      const wasmos_sys_chan_target_t* target, int32_t timeout_ms,
@@ -527,11 +542,14 @@ int32_t wasmos_sys_chan_close_cb(wasmos_sys_chan_t* chan, int32_t timeout_ms,
 /* Attachments (counted per service endpoint, shared by the client's channels
  * to it). attach_buffer lends an owned buffer of `size` bytes with `rights`,
  * or adds a reference to its attachment (rights must be a subset);
- * attach_lent reborrows the grant `upstream_borrow` (rights within it). Return
- * 0, WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION, or the kernel's code. */
+ * attach_lent reborrows the grant `upstream_borrow` (rights within it), which
+ * must be the grant through which `lender` lent the caller `buffer_id`.
+ * Return 0, WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION,
+ * WASMOS_ERR_CHAN_NOT_LENT (attach_lent: not that grant), or the kernel's
+ * code. */
 int32_t wasmos_sys_chan_attach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t size,
                                       uint32_t rights);
-int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
+int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t lender,
                                     uint32_t upstream_borrow, uint32_t rights);
 /* Drop the caller's reference now; when it was the last and no range is held,
  * undo the borrow before returning and return its status (a DMA_MAPPED refusal

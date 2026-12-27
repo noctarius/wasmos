@@ -338,9 +338,10 @@ static uint32_t app_buffer(party_t* a, uint32_t size, uint32_t rights, uint32_t*
     return id;
 }
 
-static wasmos_sys_chan_target_t target_of(uint32_t buf, uint32_t grant, uint32_t off,
-                                          uint32_t cap) {
-    wasmos_sys_chan_target_t t = {buf, grant, off, cap, WASMOS_SYS_CHAN_WRITE};
+/* A result target in `a`'s buffer, named by F's grant and lent by `a`. */
+static wasmos_sys_chan_target_t target_of(const party_t* a, uint32_t buf, uint32_t grant,
+                                          uint32_t off, uint32_t cap) {
+    wasmos_sys_chan_target_t t = {buf, grant, off, cap, WASMOS_SYS_CHAN_WRITE, a->kp.ctx};
     return t;
 }
 
@@ -474,8 +475,8 @@ static void test_requests_on_one_buffer_share_one_reborrow(void) {
     b->hold = 1;
     uint32_t grant = 0;
     uint32_t buf = app_buffer(a, 8192, WASMOS_SYS_CHAN_WRITE, &grant);
-    wasmos_sys_chan_target_t t1 = target_of(buf, grant, 0, 1024);
-    wasmos_sys_chan_target_t t2 = target_of(buf, grant, 4096, 1024);
+    wasmos_sys_chan_target_t t1 = target_of(a, buf, grant, 0, 1024);
+    wasmos_sys_chan_target_t t2 = target_of(a, buf, grant, 4096, 1024);
     rec_t r1, r2;
     memset(&r1, 0, sizeof(r1));
     memset(&r2, 0, sizeof(r2));
@@ -507,7 +508,7 @@ static void test_an_inline_target_makes_no_reborrow(void) {
     b->hold = 1;
     uint32_t grant = 0;
     uint32_t buf = app_buffer(a, 4096, WASMOS_SYS_CHAN_WRITE, &grant);
-    wasmos_sys_chan_target_t t = target_of(buf, grant, 0, 64);
+    wasmos_sys_chan_target_t t = target_of(a, buf, grant, 0, 64);
     rec_t r;
     memset(&r, 0, sizeof(r));
     int32_t rc = 0;
@@ -533,8 +534,8 @@ static void test_an_overlapping_target_is_refused(void) {
     b->hold = 1;
     uint32_t grant = 0;
     uint32_t buf = app_buffer(a, 8192, WASMOS_SYS_CHAN_WRITE, &grant);
-    wasmos_sys_chan_target_t t1 = target_of(buf, grant, 0, 1024);
-    wasmos_sys_chan_target_t t2 = target_of(buf, grant, 512, 1024);
+    wasmos_sys_chan_target_t t1 = target_of(a, buf, grant, 0, 1024);
+    wasmos_sys_chan_target_t t2 = target_of(a, buf, grant, 512, 1024);
     rec_t r1, r2;
     memset(&r1, 0, sizeof(r1));
     memset(&r2, 0, sizeof(r2));
@@ -564,7 +565,7 @@ static void test_the_stream_pool_grows_and_shrinks(void) {
     memset(r, 0, sizeof(r));
     int32_t rc = 0;
     for (uint32_t i = 0; i < 70u; ++i) {
-        wasmos_sys_chan_target_t t = target_of(buf, grant, i * 32u, 32u);
+        wasmos_sys_chan_target_t t = target_of(a, buf, grant, i * 32u, 32u);
         CHECK(submit(link, FSMGR_LINK_STREAM, FS_IPC_READ_REQ, &t, &r[i], &rc) && rc == 0,
               "stream read taken");
     }
@@ -743,7 +744,7 @@ static void test_a_cancelled_range_ends_at_its_late_completion(void) {
     b->hold = 1;
     uint32_t grant = 0;
     uint32_t buf = app_buffer(a, 8192, WASMOS_SYS_CHAN_WRITE, &grant);
-    wasmos_sys_chan_target_t t = target_of(buf, grant, 0, 4096);
+    wasmos_sys_chan_target_t t = target_of(a, buf, grant, 0, 4096);
     rec_t r;
     memset(&r, 0, sizeof(r));
     int32_t rc = 0;
@@ -758,6 +759,41 @@ static void test_a_cancelled_range_ends_at_its_late_completion(void) {
     CHECK(r.calls == 1 && r.status == WASMOS_ERR_CHAN_CANCELLED, "ended once, at the late answer");
 }
 
+/* A WRITE whose data is larger than an SQ record holds names the client's
+ * buffer as an INPUT target (rights READ; doc 33, "Request payloads"): the
+ * backend takes the request, holds F's READ reborrow of the client's grant to
+ * read the data, and the reborrow is undone before the answer's callback. */
+static void test_a_write_names_its_data_as_an_input_target(void) {
+    reset();
+    (void)f_new();
+    party_t* b = backend_new();
+    party_t* a = party_new();
+    fsmgr_link_t* link = link_up(b);
+    b->hold = 1;
+    uint32_t grant = 0;
+    uint32_t buf =
+        app_buffer(a, 16384, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE, &grant);
+    wasmos_sys_chan_target_t t = target_of(a, buf, grant, 0, 9000);
+    t.rights = WASMOS_SYS_CHAN_READ;
+    wasmos_fs_write_req_t req = {3, 9000, buf, 0};
+    rec_t r;
+    memset(&r, 0, sizeof(r));
+    r.probe_upstream = grant;
+    int32_t rc = 0;
+    fsmgr_sub_t* sub = fsmgr_link_submit(
+        link, FSMGR_LINK_IPC, FS_IPC_WRITE_REQ, &req, sizeof(req), 0, &t, 0, rec_cb, &r, &rc);
+    pump();
+    CHECK(sub && rc == 0, "submitted");
+    CHECK(r.calls == 0 && b->nheld == 1, "the backend took the WRITE (not refused NOT_LENT)");
+    CHECK(k_lent_borrow(&b->kp, buf, g_f->kp.ctx, WASMOS_SYS_CHAN_READ) > 0,
+          "the backend reads the data through F's READ reborrow");
+    const uint32_t reply[4] = {9000, 0, 0, 0};
+    CHECK(wasmos_sys_chan_complete(&b->svc, b->held[0], 0, reply, 0, 0) == 0, "answer");
+    pump();
+    CHECK(r.calls == 1 && r.status == 0 && r.reply[0] == 9000u, "written");
+    CHECK(r.probe_reborrows == 0, "reborrow undone before the callback");
+}
+
 int main(void) {
     test_channel_choice_and_process_manager();
     test_a_backend_seen_twice_is_opened_once();
@@ -766,6 +802,7 @@ int main(void) {
     test_induced_closes_are_capped_and_all_go();
     test_requests_on_one_buffer_share_one_reborrow();
     test_an_inline_target_makes_no_reborrow();
+    test_a_write_names_its_data_as_an_input_target();
     test_an_overlapping_target_is_refused();
     test_the_stream_pool_grows_and_shrinks();
     test_a_cancelled_request_ends_once();

@@ -390,16 +390,34 @@ static int32_t pending_submit(fsmgr_pending_t* entry, uint32_t opcode, const voi
 }
 
 /* A target in a client's buffer for the backend to write (or, `rights` READ,
- * to read): the buffer, fs-manager's borrow of it, the range from offset 0. */
-static wasmos_sys_chan_target_t client_target(int32_t buffer_id, int32_t grant, uint32_t capacity,
-                                              uint32_t rights) {
+ * to read: an input target): the buffer, fs-manager's borrow of it and the
+ * client context that lent it, the range from offset 0. The library confirms
+ * with the kernel that `grant` is `context`'s grant of `buffer_id` before it
+ * reborrows it. */
+static wasmos_sys_chan_target_t client_target(int32_t buffer_id, int32_t context, int32_t grant,
+                                              uint32_t capacity, uint32_t rights) {
     wasmos_sys_chan_target_t t;
     t.buffer_id = (uint32_t)buffer_id;
     t.upstream_borrow = (uint32_t)grant;
     t.offset = 0;
     t.capacity = capacity;
     t.rights = rights;
+    t.lender = context > 0 ? (uint32_t)context : 0u;
     return t;
+}
+
+/* `client_borrow` is the grant through which the client `state` lent
+ * fs-manager `buffer_id` with at least `rights` (xfer_buffer_lent_borrow).
+ * fs-manager holds grants from every client, so neither its own access to a
+ * buffer nor a borrow id a client names says whose it is: every request that
+ * names a buffer fs-manager reads, writes or reborrows passes this check
+ * first. */
+static int client_grant_ok(const fs_client_state_t* state, int32_t buffer_id,
+                           int32_t client_borrow, int32_t rights) {
+    if (!state || state->context_id <= 0 || buffer_id <= 0 || client_borrow <= 0) {
+        return 0;
+    }
+    return wasmos_xfer_buffer_lent_borrow(buffer_id, state->context_id, rights) == client_borrow;
 }
 
 /* `want` bytes of a client's buffer, clamped to what the buffer holds: the
@@ -709,12 +727,17 @@ static int32_t pending_resolve(fsmgr_pending_t* entry, fsmgr_step_t step, int32_
 
 /* Read `len` bytes of a client's path out of its buffer at `offset` and join it
  * onto the client's working directory into `out` (FSMGR_PATH_MAX bytes).
- * fs-manager reads through the grant the client lent it and never writes the
+ * fs-manager reads only a buffer the client itself lent it with READ
+ * (xfer_buffer_lent_by), never one another client lent, and never writes the
  * client's buffer. Returns 0 or a negative packed code. */
 static int32_t client_path_join(const fs_client_state_t* state, int32_t buffer_id, int32_t len,
                                 int32_t offset, char* out) {
     if (len <= 0) {
         return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (!state || state->context_id <= 0 ||
+        wasmos_xfer_buffer_lent_by(buffer_id, state->context_id, WASMOS_BUFFER_GRANT_READ) != 0) {
+        return WASMOS_ERR_FS_NOT_LENT;
     }
     if (len >= FSMGR_PATH_MAX || offset + len > wasmos_xfer_buffer_size()) {
         return WASMOS_ERR_FS_PATH_TOO_LONG;
@@ -1164,6 +1187,12 @@ static int handle_read_path_req(fs_client_state_t* state, int32_t source, int32_
         send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
         return 1;
     }
+    /* The file goes into the client's buffer through the grant reborrowed
+     * below: it must be the client's own WRITE grant on the buffer it names. */
+    if (!client_grant_ok(state, buffer_id, client_borrow, WASMOS_BUFFER_GRANT_WRITE)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return 1;
+    }
     /* Resolved against the client's working directory, same as every other path
      * op: READ_PATH is a fused open+read+close, not a different namespace. The
      * open is a path request like any other (pending_send_path), so it follows
@@ -1244,6 +1273,7 @@ static void fsmgr_read_path_step(fsmgr_pending_t* entry, int32_t type, int32_t r
         const wasmos_fs_fd_req_t req = {(uint32_t)entry->fd, 0, 0, 0};
         const wasmos_sys_chan_target_t target =
             client_target(entry->client_buffer,
+                          entry->context,
                           entry->client_grant,
                           client_capacity(entry->client_grant, entry->read_cap),
                           WASMOS_SYS_CHAN_WRITE);
@@ -2479,11 +2509,7 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
     /* The grant reborrowed below is the one this check finds -- the client's
      * own WRITE borrow on the buffer it names -- and the client's arg3 must
      * name exactly it: a borrow id alone could be another client's grant. */
-    const int32_t lent = state->context_id > 0
-                             ? wasmos_xfer_buffer_lent_borrow(
-                                   client_buffer, state->context_id, WASMOS_BUFFER_GRANT_WRITE)
-                             : WASMOS_ERR_FS_NOT_LENT;
-    if (lent <= 0 || lent != client_borrow) {
+    if (!client_grant_ok(state, client_buffer, client_borrow, WASMOS_BUFFER_GRANT_WRITE)) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
         return;
     }
@@ -2505,8 +2531,11 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
     req.path_len = (uint32_t)tail_len;
     memcpy(g_payload, &req, sizeof(req));
     memcpy(g_payload + sizeof(req), tail, (uint32_t)tail_len);
-    target = client_target(
-        client_buffer, client_borrow, client_capacity(client_borrow, cap), WASMOS_SYS_CHAN_WRITE);
+    target = client_target(client_buffer,
+                           state->context_id,
+                           client_borrow,
+                           client_capacity(client_borrow, cap),
+                           WASMOS_SYS_CHAN_WRITE);
     rc = pending_submit(entry,
                         FS_IPC_READDIR_REQ,
                         g_payload,
@@ -3035,11 +3064,7 @@ static void handle_readlink_req(fs_client_state_t* state, int32_t source, int32_
     }
     /* The client's own WRITE grant on the buffer it names, as READDIR checks:
      * a borrow id alone could be another client's. */
-    const int32_t lent = state->context_id > 0
-                             ? wasmos_xfer_buffer_lent_borrow(
-                                   buffer_id, state->context_id, WASMOS_BUFFER_GRANT_WRITE)
-                             : WASMOS_ERR_FS_NOT_LENT;
-    if (lent <= 0 || lent != client_borrow) {
+    if (!client_grant_ok(state, buffer_id, client_borrow, WASMOS_BUFFER_GRANT_WRITE)) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
         return;
     }
@@ -3429,6 +3454,15 @@ static void handle_fd_req(fs_client_state_t* state, int32_t source, int32_t requ
         send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
         return;
     }
+    /* A READ's bytes go into the buffer (WRITE), a WRITE's come out of it
+     * (READ), through the client's own grant only. */
+    if ((type == FS_IPC_READ_REQ &&
+         !client_grant_ok(state, buffer_id, client_borrow, WASMOS_BUFFER_GRANT_WRITE)) ||
+        (type == FS_IPC_WRITE_REQ &&
+         !client_grant_ok(state, buffer_id, client_borrow, WASMOS_BUFFER_GRANT_READ))) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return;
+    }
     g_req_kind = fsmgr_link_choose(g_req_pm, 0, stream);
     g_req_count = g_req_pm ? FSMGR_COUNT_NONE : stream ? FSMGR_COUNT_STREAM : FSMGR_COUNT_IPC;
     entry = pending_for_client(FSMGR_STEP_FORWARD, backend, source, request_id, state->context_id);
@@ -3450,6 +3484,7 @@ static void handle_fd_req(fs_client_state_t* state, int32_t source, int32_t requ
         length = (uint32_t)sizeof(req);
         if (type == FS_IPC_READ_REQ) {
             target = client_target(buffer_id,
+                                   state->context_id,
                                    client_borrow,
                                    client_capacity(client_borrow, arg1),
                                    WASMOS_SYS_CHAN_WRITE);
@@ -3472,7 +3507,8 @@ static void handle_fd_req(fs_client_state_t* state, int32_t source, int32_t requ
             length += count;
         } else {
             req.data_buffer_id = (uint32_t)buffer_id;
-            target = client_target(buffer_id, client_borrow, count, WASMOS_SYS_CHAN_READ);
+            target = client_target(
+                buffer_id, state->context_id, client_borrow, count, WASMOS_SYS_CHAN_READ);
             use_target = &target;
         }
         memcpy(g_payload, &req, sizeof(req));

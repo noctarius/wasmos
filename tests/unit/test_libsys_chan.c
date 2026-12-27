@@ -761,20 +761,20 @@ static void test_attach_and_detach_now(void) {
     rec_t r;
     memset(&r, 0, sizeof(r));
     r.probe_borrow = xborrow;
-    wasmos_sys_chan_target_t t = {x, 0, 0, 512, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t = {x, 0, 0, 512, WASMOS_SYS_CHAN_WRITE, 0};
     CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 3, "r", 1, &t, 0, 0, rec_cb, &r) == 0,
           "attached submit");
-    wasmos_sys_chan_target_t ov = {x, 0, 256, 512, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t ov = {x, 0, 256, 512, WASMOS_SYS_CHAN_WRITE, 0};
     rec_t r2;
     memset(&r2, 0, sizeof(r2));
     CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 3, "r", 1, &ov, 0, 0, rec_cb, &r2) ==
               WASMOS_ERR_CHAN_NOT_ATTACHED,
           "overlapping range refused");
-    wasmos_sys_chan_target_t out = {x, 0, 4000, 600, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t out = {x, 0, 4000, 600, WASMOS_SYS_CHAN_WRITE, 0};
     CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 3, "r", 1, &out, 0, 0, rec_cb, &r2) ==
               WASMOS_ERR_CHAN_NO_CAPACITY,
           "range outside the extent refused");
-    wasmos_sys_chan_target_t none = {x + 77, 0, 0, 512, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t none = {x + 77, 0, 0, 512, WASMOS_SYS_CHAN_WRITE, 0};
     CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 3, "r", 1, &none, 0, 0, rec_cb, &r2) ==
               WASMOS_ERR_CHAN_NOT_ATTACHED,
           "unattached buffer refused");
@@ -819,7 +819,7 @@ static void test_attach_shared_and_inline_copy(void) {
           "more rights than the attachment refused");
     rec_t r;
     memset(&r, 0, sizeof(r));
-    wasmos_sys_chan_target_t t = {x, 0, 100, 16, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t = {x, 0, 100, 16, WASMOS_SYS_CHAN_WRITE, 0};
     CHECK(wasmos_sys_chan_submit_to_cb(&b, 0, 4, "inline!", 7, &t, 0, 0, rec_cb, &r) == 0,
           "small target");
     pump();
@@ -934,7 +934,8 @@ static int32_t relay_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys
                                       req->result_borrow_id,
                                       req->result_offset,
                                       req->result_max,
-                                      WASMOS_SYS_CHAN_WRITE};
+                                      WASMOS_SYS_CHAN_WRITE,
+                                      req->client_context};
         CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down,
                                            &f->op,
                                            req->opcode,
@@ -1053,7 +1054,7 @@ static void test_relay_dma_mapped_and_keying(void) {
     memset(&f, 0, sizeof(f));
     rec_t rr;
     memset(&rr, 0, sizeof(rr));
-    wasmos_sys_chan_target_t t = {x, (uint32_t)up1, 0, 1024, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t = {x, (uint32_t)up1, 0, 1024, WASMOS_SYS_CHAN_WRITE, c->kp.ctx};
     CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &t, 0, 0, rec_cb, &rr) == 0,
           "R submits with the upstream borrow");
     pump();
@@ -1080,7 +1081,7 @@ static void test_relay_dma_mapped_and_keying(void) {
     CHECK(up2 > 0 && up2 != up1, "a new upstream borrow");
     rec_t r2;
     memset(&r2, 0, sizeof(r2));
-    wasmos_sys_chan_target_t t2 = {x, (uint32_t)up2, 0, 1024, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t2 = {x, (uint32_t)up2, 0, 1024, WASMOS_SYS_CHAN_WRITE, c->kp.ctx};
     CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &t2, 0, 0, rec_cb, &r2) == 0,
           "new upstream: new attachment, not the stale one");
     CHECK(r->cl.atts != att && r->cl.atts->upstream == (uint32_t)up2, "keyed by upstream");
@@ -1147,6 +1148,126 @@ static void test_relay_on_drop_cancels(void) {
     CHECK(live_bufs_of(c->kp.ctx) == 0, "client released its buffers");
 }
 
+/* What the backend saw of the last request it took (input-target cases). */
+static struct {
+    uint32_t target;
+    uint32_t result_max;
+    uint32_t length;
+} g_seen;
+
+static void seen_hook(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req) {
+    (void)svc;
+    g_seen.target = req->result_target;
+    g_seen.result_max = req->result_max;
+    g_seen.length = req->length;
+}
+
+/* An INPUT target (rights READ alone; a WRITE's data the relay forwards): the
+ * backend is lent the range with READ whatever its size -- a large one is not
+ * sent as a result target the backend would have to hold WRITE on, a small one
+ * is not copied into -- the request carries no result, and a cancelled one
+ * keeps its range and grant until the backend can no longer read it. */
+static void test_input_targets(void) {
+    party_t* c = relay_setup(8);
+    party_t* r = g_relay.r;
+    party_t* b = g_relay.b;
+    tsvc_of(b)->hook = seen_hook;
+    uint32_t x = 0, xs = 0;
+    void* xb = 0;
+    k_acquire(&c->kp, 8192, &x, &xb, &xs);
+    memset(xb, 'D', 8192);
+    int32_t up = k_borrow(&c->kp, r->ep, x, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE);
+    CHECK(up > 0, "C lends R its buffer");
+    rec_t big, small;
+    memset(&big, 0, sizeof(big));
+    memset(&small, 0, sizeof(small));
+    wasmos_sys_chan_op_t big_op;
+    wasmos_sys_chan_target_t tb = {x, (uint32_t)up, 0, 6000, WASMOS_SYS_CHAN_READ, c->kp.ctx};
+    wasmos_sys_chan_target_t ts = {x, (uint32_t)up, 6000, 100, WASMOS_SYS_CHAN_READ, c->kp.ctx};
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, &big_op, 3, "w", 1, &tb, 0, 0, rec_cb, &big) ==
+              0,
+          "a large input target is submitted");
+    pump();
+    CHECK(big.calls == 0, "the backend took it (not answered NOT_LENT by the library)");
+    CHECK(tsvc_of(b)->nheld == 1, "backend holds the large input request");
+    CHECK(g_seen.target == WASMOS_CHAN_RESULT_INLINE && g_seen.result_max == 0u,
+          "an input request names no result target");
+    int32_t grant = k_lent_borrow(&b->kp, x, r->kp.ctx, WASMOS_SYS_CHAN_READ);
+    CHECK(grant > 0, "the backend holds the relay's READ grant of the input buffer");
+    char got[8] = {0};
+    CHECK(k_read(&b->kp, x, (uint32_t)grant, 5000, got, sizeof(got)) >= 0 && got[0] == 'D',
+          "and reads the data through it");
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 3, "w", 1, &ts, 0, 0, rec_cb, &small) == 0,
+          "a small input target is submitted");
+    pump();
+    CHECK(tsvc_of(b)->nheld == 2 && g_seen.result_max == 0u, "backend holds the small one too");
+    CHECK(reborrows_r_to_b() == 1, "one READ grant serves both");
+    wasmos_sys_chan_cancel(&big_op);
+    CHECK(big.calls == 0, "a cancelled input request waits while the backend may read");
+    CHECK(reborrows_r_to_b() == 1, "and its grant stays");
+    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[1], 0, 0, 0, 0) == 0, "B small");
+    pump();
+    CHECK(small.calls == 1 && small.status == 0 && small.len == 0, "small ends with no result");
+    CHECK(memcmp((uint8_t*)xb + 6000, "DDDDDDDD", 8) == 0, "nothing is copied into an input range");
+    CHECK(reborrows_r_to_b() == 1, "the cancelled one still holds the grant");
+    CHECK(wasmos_sys_chan_complete(&b->svc, tsvc_of(b)->held[0], 0, 0, 0, 0) == 0, "B big");
+    pump();
+    CHECK(big.calls == 1 && big.status == WASMOS_ERR_CHAN_CANCELLED,
+          "the cancelled one ends at the backend's completion");
+    CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "grant undone with the last reference");
+}
+
+/* A relay names its client's buffer by (buffer, upstream borrow, lender), and
+ * the library has the kernel confirm the borrow is that lender's grant of that
+ * buffer before it reborrows anything or copies into it: a client naming
+ * another client's buffer with its own grant gets nothing lent or written. */
+static void test_target_names_the_lenders_grant(void) {
+    party_t* c = relay_setup(8);
+    party_t* r = g_relay.r;
+    party_t* v = client_new(); /* the victim: another client of the relay */
+    uint32_t cx = 0, vx = 0, sz = 0;
+    void* cb = 0;
+    void* vb = 0;
+    k_acquire(&c->kp, 4096, &cx, &cb, &sz);
+    k_acquire(&v->kp, 4096, &vx, &vb, &sz);
+    memset(vb, 'V', 4096);
+    int32_t upc = k_borrow(&c->kp, r->ep, cx, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE);
+    int32_t upv = k_borrow(&v->kp, r->ep, vx, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE);
+    CHECK(upc > 0 && upv > 0, "both clients lend R a buffer");
+    rec_t rr;
+    memset(&rr, 0, sizeof(rr));
+    const uint32_t w = WASMOS_SYS_CHAN_WRITE;
+    wasmos_sys_chan_target_t forged = {vx, (uint32_t)upc, 0, 1024, w, c->kp.ctx};
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &forged, 0, 0, rec_cb, &rr) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "the victim's buffer under the client's grant is refused");
+    wasmos_sys_chan_target_t posed = {vx, (uint32_t)upc, 0, 1024, w, v->kp.ctx};
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &posed, 0, 0, rec_cb, &rr) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "naming the victim as lender does not make the client's grant its");
+    wasmos_sys_chan_target_t inl = {vx, (uint32_t)upc, 0, 64, w, c->kp.ctx};
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &inl, 0, 0, rec_cb, &rr) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "an inline-sized target the library would copy into is refused the same way");
+    wasmos_sys_chan_target_t input = {vx, (uint32_t)upc, 0, 1024, WASMOS_SYS_CHAN_READ, c->kp.ctx};
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &input, 0, 0, rec_cb, &rr) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "an input target is refused the same way");
+    CHECK(wasmos_sys_chan_attach_lent(&g_relay.down, vx, c->kp.ctx, (uint32_t)upc, w) ==
+              WASMOS_ERR_CHAN_NOT_LENT,
+          "attach_lent confirms the pair too");
+    CHECK(reborrows_r_to_b() == 0 && r->cl.atts == 0, "nothing was reborrowed or recorded");
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_relay.down, 0, 2, "z", 1, &(wasmos_sys_chan_target_t){
+              cx, (uint32_t)upc, 0, 1024, w, c->kp.ctx}, 0, 0, rec_cb, &rr) == 0,
+          "the client's own buffer under its own grant is forwarded");
+    pump();
+    CHECK(wasmos_sys_chan_complete(&g_relay.b->svc, tsvc_of(g_relay.b)->held[0], 0, 0, 0, 0) == 0,
+          "B done");
+    pump();
+    CHECK(rr.calls == 1 && rr.status == 0, "served");
+    CHECK(memchr(vb, 0, 4096) == 0 && ((uint8_t*)vb)[0] == 'V', "the victim's buffer untouched");
+}
+
 /* ===================================================================== */
 /* Cancel                                                                */
 /* ===================================================================== */
@@ -1171,7 +1292,7 @@ static void test_cancel(void) {
     void* xb = 0;
     k_acquire(&c->kp, 1024, &x, &xb, &xs);
     CHECK(wasmos_sys_chan_attach_buffer(&chan, x, 1024, WASMOS_SYS_CHAN_WRITE) == 0, "attach");
-    wasmos_sys_chan_target_t t = {x, 0, 0, 512, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t = {x, 0, 0, 512, WASMOS_SYS_CHAN_WRITE, 0};
     (void)wasmos_sys_chan_submit_cb(&chan, &ops[0], 1, "i", 1, 8, 0, 0, rec_cb, &r[0]);
     (void)wasmos_sys_chan_submit_cb(&chan, &ops[1], 1, "s", 1, 300, 0, 0, rec_cb, &r[1]);
     (void)wasmos_sys_chan_submit_to_cb(&chan, &ops[2], 1, "a", 1, &t, 0, 0, rec_cb, &r[2]);
@@ -1880,11 +2001,15 @@ static void test_foreign_target_and_rights(void) {
     void* xb = 0;
     k_acquire(&r->kp, 1024, &x, &xb, &xs);
     int32_t up = k_borrow(&r->kp, rr->ep, x, WASMOS_SYS_CHAN_WRITE);
-    CHECK(wasmos_sys_chan_attach_lent(
-              &g_relay.down, x, (uint32_t)up, WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE) ==
-              WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION,
+    CHECK(wasmos_sys_chan_attach_lent(&g_relay.down,
+                                      x,
+                                      r->kp.ctx,
+                                      (uint32_t)up,
+                                      WASMOS_SYS_CHAN_READ | WASMOS_SYS_CHAN_WRITE) != 0,
           "rights beyond the upstream borrow refused");
-    CHECK(wasmos_sys_chan_attach_lent(&g_relay.down, x, (uint32_t)up, WASMOS_SYS_CHAN_WRITE) == 0,
+    CHECK(reborrows_r_to_b() == 0, "and nothing reborrowed");
+    CHECK(wasmos_sys_chan_attach_lent(
+              &g_relay.down, x, r->kp.ctx, (uint32_t)up, WASMOS_SYS_CHAN_WRITE) == 0,
           "attach_lent within the rights");
     CHECK(k_lent_borrow(&b->kp, x, rr->kp.ctx, WASMOS_SYS_CHAN_WRITE) > 0,
           "the third party sees the relay's grant");
@@ -1944,7 +2069,7 @@ static void test_done_slices_and_attached_close(void) {
     tsvc_of(s)->req_mode = REQ_HOLD;
     rec_t r;
     memset(&r, 0, sizeof(r));
-    wasmos_sys_chan_target_t t = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE, 0};
     (void)wasmos_sys_chan_submit_to_cb(&chan, 0, 1, "a", 1, &t, 0, 0, rec_cb, &r);
     pump();
     st_t closed = {0, 1};
@@ -2085,8 +2210,8 @@ static void test_deadline_attached(void) {
         rec_t t, k;
         memset(&t, 0, sizeof(t));
         memset(&k, 0, sizeof(k));
-        wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE};
-        wasmos_sys_chan_target_t t2 = {x, 0, 1024, 1024, WASMOS_SYS_CHAN_WRITE};
+        wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE, 0};
+        wasmos_sys_chan_target_t t2 = {x, 0, 1024, 1024, WASMOS_SYS_CHAN_WRITE, 0};
         wasmos_sys_chan_op_t kop;
         CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 1, "t", 1, &t1, 40, 0, range_cb, &t) == 0,
               "deadline");
@@ -2180,7 +2305,7 @@ static void test_deadline_close(void) {
     memset(&t, 0, sizeof(t));
     (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "a", 1, 8, 0, 0, rec_cb, &a);
     (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "b", 1, 200, 0, 0, rec_cb, &b);
-    wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE};
+    wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE, 0};
     (void)wasmos_sys_chan_submit_to_cb(&chan, 0, 1, "t", 1, &t1, 0, 0, rec_cb, &t);
     pump();
     CHECK(tsvc_of(s)->nheld == 3, "three held");
@@ -2264,6 +2389,8 @@ int main(void) {
     test_relay_upstream_targets();
     test_relay_dma_mapped_and_keying();
     test_relay_on_drop_cancels();
+    test_input_targets();
+    test_target_names_the_lenders_grant();
     test_cancel();
     test_close();
     test_service_ends();

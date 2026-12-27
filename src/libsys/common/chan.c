@@ -249,11 +249,14 @@ static wasmos_sys_chan_att_t* chan_att_new(wasmos_sys_chan_client_t* cl, uint32_
  * service is lent it: `upstream` is reborrowed on the first such reference.
  * Without, the record only tracks the ranges of requests whose result the
  * library copies into the buffer itself (an INLINE submit_to), and no
- * reborrow is made for them. Returns it with one more reference, or NULL with
- * *out_rc set. */
+ * reborrow is made for them. A record is made only for a (buffer, upstream)
+ * pair the kernel confirms -- `upstream` is the grant through which `lender`
+ * lent the caller `buffer_id` with `rights` -- so a found record names a
+ * confirmed pair. Returns it with one more reference, or NULL with *out_rc
+ * set. */
 static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
-                                                uint32_t upstream, uint32_t rights, int lend,
-                                                int32_t* out_rc) {
+                                                uint32_t lender, uint32_t upstream,
+                                                uint32_t rights, int lend, int32_t* out_rc) {
     wasmos_sys_chan_client_t* cl = chan->cl;
     wasmos_sys_chan_att_t* att = chan_att_find(cl, chan->service_ep, buffer_id, upstream);
     if (att) {
@@ -272,6 +275,10 @@ static wasmos_sys_chan_att_t* chan_att_get_lent(wasmos_sys_chan_t* chan, uint32_
         }
         chan_att_reuse(cl, att);
         return att;
+    }
+    if (lender == 0u || cl->kops->lent_borrow(cl->k, buffer_id, lender, rights) != (int32_t)upstream) {
+        *out_rc = WASMOS_ERR_CHAN_NOT_LENT;
+        return 0;
     }
     int32_t size = cl->kops->borrow_size(cl->k, upstream);
     if (size < 0) {
@@ -411,6 +418,14 @@ static void chan_op_release_range(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t*
     op->att = 0;
     chan_att_drop_range(att, op->range_offset, op->range_capacity);
     (void)chan_att_unref(chan->cl, att);
+}
+
+/* The service may still touch the request's range once it has taken the
+ * record: an ATTACHED result's, written, or an INPUT target's, read. Such a
+ * request's end waits for the service (its completion, the close
+ * acknowledgement or its end). */
+static int chan_op_range_live(const wasmos_sys_chan_op_t* op) {
+    return op->target == WASMOS_CHAN_RESULT_ATTACHED || op->input_range;
 }
 
 static void chan_op_free_payload(wasmos_sys_chan_op_t* op) {
@@ -771,6 +786,10 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
     }
     wasmos_sys_chan_client_t* cl = chan->cl;
     uint32_t rights = target->rights ? target->rights : WASMOS_SYS_CHAN_WRITE;
+    /* An INPUT target (READ alone) is read by the service, so it is lent
+     * whatever its size and never receives a result. */
+    int input = (rights & WASMOS_SYS_CHAN_WRITE) == 0u;
+    int lend = input || target->capacity > chan->params.inline_bytes;
     wasmos_sys_chan_att_t* att = 0;
     int32_t rc = 0;
     /* The submission's reference: the library takes it here and drops it when
@@ -780,9 +799,10 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
          * the caller's own borrow, so the service is lent nothing for it. */
         att = chan_att_get_lent(chan,
                                 target->buffer_id,
+                                target->lender,
                                 target->upstream_borrow,
                                 rights,
-                                target->capacity > chan->params.inline_bytes,
+                                lend,
                                 &rc);
         if (!att) {
             return rc;
@@ -810,7 +830,13 @@ int32_t wasmos_sys_chan_submit_to_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op
     op->range_capacity = target->capacity;
     op->result_max = target->capacity;
     op->result_buffer_id = target->buffer_id;
-    if (target->capacity <= chan->params.inline_bytes) {
+    if (input) {
+        /* The service finds the buffer in the payload and checks its own
+         * borrow of it; the request names no result target. */
+        op->target = WASMOS_CHAN_RESULT_INLINE;
+        op->result_max = 0u;
+        op->input_range = 1;
+    } else if (target->capacity <= chan->params.inline_bytes) {
         /* The service refuses ATTACHED at or below inline_bytes: the result
          * rides inline and the library copies it into the range. */
         op->target = WASMOS_CHAN_RESULT_INLINE;
@@ -857,8 +883,8 @@ static void chan_op_abort(wasmos_sys_chan_op_t* op, int32_t status) {
     if (op->state != WASMOS_SYS_CHAN_OP_ADMITTED) {
         return;
     }
-    if (op->target == WASMOS_CHAN_RESULT_ATTACHED) {
-        /* The service may still write the range: the end is reported when it
+    if (chan_op_range_live(op)) {
+        /* The service may still touch the range: the end is reported when it
          * no longer can. */
         op->end_pending = 1;
         op->end_status = status;
@@ -1052,7 +1078,7 @@ static void chan_close_internal(wasmos_sys_chan_t* chan, int32_t status) {
         if (op->ended || op->end_pending) {
             continue;
         }
-        if (op->target == WASMOS_CHAN_RESULT_ATTACHED) {
+        if (chan_op_range_live(op)) {
             op->end_pending = 1;
             op->end_status = status;
         }
@@ -1093,7 +1119,7 @@ static void chan_close_expired(wasmos_sys_chan_t* chan) {
     wasmos_sys_chan_op_t* op = chan->admitted;
     while (op) {
         wasmos_sys_chan_op_t* next = op->next;
-        if (op->target != WASMOS_CHAN_RESULT_ATTACHED) {
+        if (!chan_op_range_live(op)) {
             chan_op_unadmit(chan, op, 0);
             chan_op_release_range(chan, op);
             if (op->ended) {
@@ -1667,7 +1693,7 @@ int32_t wasmos_sys_chan_attach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_i
     return 0;
 }
 
-int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
+int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id, uint32_t lender,
                                     uint32_t upstream_borrow, uint32_t rights) {
     if (!chan || rights == 0u || upstream_borrow == 0u) {
         return WASMOS_INVAL;
@@ -1677,7 +1703,7 @@ int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
     }
     int32_t rc = 0;
     wasmos_sys_chan_att_t* att =
-        chan_att_get_lent(chan, buffer_id, upstream_borrow, rights, 1, &rc);
+        chan_att_get_lent(chan, buffer_id, lender, upstream_borrow, rights, 1, &rc);
     if (!att) {
         return rc;
     }

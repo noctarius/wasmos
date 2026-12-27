@@ -273,7 +273,8 @@ names one of them:
      write data, or both), unless it is already lent, and records its extent;
    - a buffer the caller holds only as a BORROWER (a relay forwarding its own
      client's buffer, §"First User: fs-manager") is registered with
-     `wasmos_sys_chan_attach_lent(chan, buffer_id, upstream_borrow, rights)`,
+     `wasmos_sys_chan_attach_lent(chan, buffer_id, lender, upstream_borrow,
+     rights)`,
      which REBORROWS that grant to the service (rights ⊆ the upstream
      borrow's) instead of borrowing;
    - it unregisters with `wasmos_sys_chan_detach_buffer(chan, buffer_id)`,
@@ -327,9 +328,21 @@ names one of them:
    the range, which the client's release ends by the same cascade.
 
    A submit then passes `wasmos_sys_chan_target_t {buffer_id, upstream_borrow,
-   offset, capacity, rights}` in place of a result capacity. Large results, such as file
-   reads, land directly in the application's memory, with no copy through the
-   shared result buffer.
+   offset, capacity, rights, lender}` in place of a result capacity. Large
+   results, such as file reads, land directly in the application's memory,
+   with no copy through the shared result buffer.
+
+   **The rights say which way the range goes.** A target whose rights include
+   `BUFFER_BORROW_WRITE` is a RESULT target, as above. A target with
+   `BUFFER_BORROW_READ` alone is an INPUT target: request input the service
+   reads, such as a WRITE's data beyond the SQ record (§"Request payloads").
+   The library lends an input range to the service whatever its size (never
+   the inline copy), sends the request with no result (`INLINE`,
+   `result_max = 0`), and holds the range like an `ATTACHED` one: a cancel or
+   deadline reports the end only once the service can no longer read it. The
+   service finds the buffer in the payload and checks it itself
+   (`xfer_buffer_lent_by` READ against the channel's client), as a plain-IPC
+   service does.
 
 **Client-side validation (the library).**
 - **Submit.** The library refuses:
@@ -340,6 +353,13 @@ names one of them:
     `WASMOS_ERR_CHAN_NOT_ATTACHED`;
   - a range not inside the attached extent (64-bit arithmetic, no overflow):
     `WASMOS_ERR_CHAN_NO_CAPACITY`;
+  - an `upstream_borrow` that is not the grant through which `lender` lent
+    the caller `buffer_id` with the target's rights (the kernel's
+    `xfer_buffer_lent_borrow`, asked when the attachment record is made):
+    `WASMOS_ERR_CHAN_NOT_LENT`. A borrow id alone can name another lender's
+    object, so a relay never forwards a (buffer, borrow) pair a client
+    named without this confirmation, and nothing is reborrowed or copied
+    for a refused one;
   - an `upstream_borrow` target whose reborrow fails: the reborrow's code.
   A `submit_to` downgraded to `INLINE` (capacity at most `inline_bytes`)
   takes no attachment reference and, with `upstream_borrow != 0`, makes no
@@ -1237,7 +1257,7 @@ per channel, not the loop's 16 intents.
     inline result into the range itself on completion, because the service
     refuses `ATTACHED` at or below `inline_bytes`.
   - `wasmos_sys_chan_attach_buffer(chan, buffer_id, size, rights)`,
-    `wasmos_sys_chan_attach_lent(chan, buffer_id, upstream_borrow, rights)` and
+    `wasmos_sys_chan_attach_lent(chan, buffer_id, lender, upstream_borrow, rights)` and
     `wasmos_sys_chan_detach_buffer(chan, buffer_id)` register and unregister
     application buffers, counted per service (§"Result targets"). Detach
     returns a future; the loop-less forms are `wasmos_sys_chan_detach_cb`

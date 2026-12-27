@@ -234,6 +234,7 @@ pub const Service = extern struct {
     in_scan: u8 = 0,
     rescan_owed: u8 = 0,
     resume_owed: u8 = 0,
+    drop_depth: u8 = 0,
 
     /// Serve on `loop` (the loop form): the service's doorbell in a slot, its
     /// offers from a type handler, its hangups from a hangup hook, completions
@@ -272,7 +273,8 @@ pub const Service = extern struct {
     }
     /// Complete `ref`: write `result` per its target (null: report what
     /// `resultWrite` placed), then its CQ slot with `status` and `reply`.
-    /// 0, or WASMOS_ERR_CHAN_CLOSED for a dropped channel or a stale ref.
+    /// 0, or WASMOS_ERR_CHAN_CLOSED for a dropped channel, a CQ the client
+    /// let fill (the channel is then dropped), or a stale ref.
     pub fn complete(self: *Service, ref: ReqRef, status: i32, reply: ?*const [4]u32, result: ?[]const u8) i32 {
         const ptr: ?*const anyopaque = if (result) |r| @ptrCast(r.ptr) else null;
         const len: u32 = if (result) |r| @intCast(r.len) else 0;

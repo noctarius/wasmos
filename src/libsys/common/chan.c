@@ -559,10 +559,10 @@ static int chan_try_admit(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t** head,
         return 0;
     }
     if ((uint32_t)room < need) {
-        if (!chan->space_armed) {
-            chan->space_armed = 1;
-            room = (int32_t)wasmos_ringbuf_arm_space(&chan->sq);
-        }
+        /* Armed on every attempt that finds too little room: a wake answers
+         * the wait, so one still short after it needs a new one (arming twice
+         * before an answer is one wait). */
+        room = (int32_t)wasmos_ringbuf_arm_space(&chan->sq);
         if ((uint32_t)room < need) {
             return 0;
         }
@@ -596,7 +596,6 @@ static int chan_try_admit(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t** head,
         return 0;
     }
     chan_op_free_payload(op);
-    chan->space_armed = 0;
     chan->unflushed = 1;
     chan->outstanding++;
     chan_q_remove(head, tail, op);
@@ -638,8 +637,7 @@ void wasmos_sys_chan_flush(wasmos_sys_chan_t* chan) {
         if (wasmos_ringbuf_write_record_deferred(&chan->sq, &close, sizeof(close)) >= 0) {
             chan->close_owed = 0;
             chan->unflushed = 1;
-        } else if (!chan->space_armed) {
-            chan->space_armed = 1;
+        } else {
             (void)wasmos_ringbuf_arm_space(&chan->sq);
         }
     }
@@ -1605,6 +1603,9 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
         while (chan) {
             uint32_t gen = cl->list_gen;
             wasmos_sys_chan_t* next = chan->next;
+            /* TODO(#1153): an open whose acceptance is already in the
+             * descriptor expires here before chan_check_open reads it, and the
+             * service keeps a channel the client forgot. */
             chan_expire(chan, cl->kops->ticks(cl->k));
             if (gen != cl->list_gen || chan->state == WASMOS_SYS_CHAN_CLOSED) {
                 /* expired; the list may have changed */
@@ -1975,7 +1976,9 @@ static uint32_t svc_limit(uint32_t v, uint32_t dflt) {
 }
 
 /* Answer an offer in the client's descriptor: on BAD_OPEN every limit first,
- * then the status last, and ring the client. */
+ * then the status last, and ring the client.
+ * TODO(#1154): the doorbell rung is the one the descriptor names, not checked
+ * as the offering context's. */
 static void svc_answer(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_offer_t* offer,
                        int32_t status) {
     const wasmos_sys_chan_limits_t* l = &svc->limits;
@@ -2338,6 +2341,9 @@ static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
         }
     } else if (status == 0 && hdr.result_target == WASMOS_CHAN_RESULT_ATTACHED) {
         buffer = hdr.result_buffer_id;
+        if (buffer == 0u) {
+            status = WASMOS_ERR_CHAN_BAD_REQUEST; /* no range for the result */
+        }
     }
     if (status == 0 && buffer != 0u) {
         /* The buffer must be lent by THIS channel's client, so no client can
@@ -2424,6 +2430,9 @@ static int svc_take_one(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
     return 1;
 }
 
+/* TODO(#1153): a scan checks records but not the SQ/CQ header magic, so a
+ * channel whose client released its rings is not dropped here and keeps its
+ * mappings and its place in limit_channels. */
 void wasmos_sys_chan_service_scan(wasmos_sys_chan_service_t* svc) {
     if (!svc) {
         return;
@@ -2631,7 +2640,10 @@ int32_t wasmos_sys_chan_complete(wasmos_sys_chan_service_t* svc, wasmos_sys_chan
     svc_handle_free(svc, h);
     sc->handles--;
     if (full) {
+        /* Nothing was written: the client overran its CQ, and the channel
+         * is dropped. */
         svc_drop(svc, sc, 0);
+        return WASMOS_ERR_CHAN_CLOSED;
     }
     return 0;
 }
@@ -2645,6 +2657,8 @@ int32_t wasmos_sys_chan_req_live(const wasmos_sys_chan_service_t* svc,
     return h && !h->chan->dropped && h->chan_generation == h->chan->generation;
 }
 
+/* TODO(#1154): the kernel write's offset is h->offset + at in 32 bits; a
+ * target offset near 2^32 wraps to a low offset of the same buffer. */
 int32_t wasmos_sys_chan_result_write(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_req_ref_t ref,
                                      uint32_t at, const void* src, uint32_t n) {
     if (!svc || (n && !src)) {

@@ -430,7 +430,6 @@ struct wasmos_sys_chan {
     uint8_t cq_consumed;  /* CQ slots consumed, read not published */
     uint8_t close_owed;   /* the close record waits for SQ room */
     uint8_t closed_ack;   /* the acknowledgement or the hangup arrived */
-    uint8_t space_armed;
     uint8_t has_deadline;
     uint32_t deadline_tick;
     uint8_t* slot_copy;        /* slot_bytes: the private copy of one CQ slot */
@@ -745,8 +744,9 @@ void wasmos_sys_chan_service_resume(wasmos_sys_chan_service_t* svc);
  * written: the request completes
  * WASMOS_ERR_CHAN_RESULT_TOO_LARGE with no bytes; a write the kernel refuses
  * completes with its code. Returns 0; WASMOS_ERR_CHAN_CLOSED for a dropped
- * channel (nothing written, the handle freed) or a stale reference (nothing
- * touched). */
+ * channel (nothing written, the handle freed), a CQ the client let fill
+ * (nothing written, the handle freed, the channel dropped) or a stale
+ * reference (nothing touched). */
 int32_t wasmos_sys_chan_complete(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_req_ref_t ref,
                                  int32_t status, const uint32_t* reply, const void* result,
                                  uint32_t length);

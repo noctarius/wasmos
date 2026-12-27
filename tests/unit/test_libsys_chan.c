@@ -683,6 +683,53 @@ static void test_a_record_whose_consume_fails_is_not_taken_again(void) {
           "A's channel is dropped");
 }
 
+/* A request too large for the SQ room left after the service's wake arms
+ * the wait again: the wake answered the first wait, so without a new one the
+ * service would never ring for the space it frees next (ringbuf.h,
+ * wasmos_ringbuf_arm_space: "arm again if the ring fills"). */
+static int g_space_taken;
+static tsvc_t* g_space_svc;
+static void hold_first_defer_rest(wasmos_sys_chan_service_t* svc,
+                                  const wasmos_sys_chan_req_t* req) {
+    (void)svc;
+    (void)req;
+    g_space_svc->req_mode = g_space_taken++ == 0 ? REQ_HOLD : REQ_DEFER;
+}
+
+static void test_a_woken_producer_still_short_of_room_arms_again(void) {
+    sim_reset();
+    g_space_taken = 0;
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.sq_bytes = 256;
+    p.max_request = 200;
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, &p, &st) == 0, "open with a 256-byte SQ");
+    g_space_svc = tsvc_of(s);
+    tsvc_of(s)->hook = hold_first_defer_rest;
+    static char payload[200];
+    rec_t a, b, d;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&d, 0, sizeof(d));
+    /* A 132 bytes and B 92 bytes leave 32; C needs 182. */
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 1, payload, 100, 8, 0, 0, rec_cb, &a) == 0, "A");
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 2, payload, 60, 8, 0, 0, rec_cb, &b) == 0, "B");
+    CHECK(wasmos_sys_chan_submit_cb(&chan, 0, 3, payload, 150, 8, 0, 0, rec_cb, &d) == 0, "C");
+    CHECK(chan.wait_head != 0, "C waits for room");
+    wasmos_sys_chan_flush(&chan);
+    /* The service takes A (164 free) and defers B, then rings for the wait. */
+    party_turn(s);
+    CHECK(tsvc_of(s)->nheld == 1, "A taken, B deferred");
+    party_turn(c);
+    CHECK(chan.wait_head != 0, "C still waits: 164 bytes free");
+    CHECK(chan.sq.hdr->space_wanted != chan.sq.hdr->space_answered,
+          "and a wait for room is armed again");
+}
+
 /* Fixed chunks: each SLICE takes one chunk whatever its size. */
 static void test_fixed_chunks(void) {
     sim_reset();
@@ -1829,6 +1876,65 @@ static wasmos_chan_completion_t cq_slot(const wasmos_sys_chan_t* chan, uint32_t 
     return c;
 }
 
+/* An ATTACHED record naming no buffer (result_buffer_id 0) is answered
+ * BAD_REQUEST and never reaches on_request: there is no range for a result. */
+static void test_an_attached_record_naming_no_buffer_is_bad(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    wasmos_chan_request_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.token = 5;
+    hdr.opcode = 3;
+    hdr.result_target = WASMOS_CHAN_RESULT_ATTACHED;
+    hdr.result_max = chan.params.inline_bytes + 64u;
+    hdr.result_buffer_id = 0;
+    raw_submit(c, &chan, &hdr, 0, 0);
+    party_turn(s);
+    wasmos_chan_completion_t got = cq_slot(&chan, 0);
+    CHECK(tsvc_of(s)->nheld == 0, "on_request never sees it");
+    CHECK(got.token == 5 && got.status == WASMOS_ERR_CHAN_BAD_REQUEST, "answered BAD_REQUEST");
+}
+
+/* complete() on a channel whose CQ is full writes nothing and drops the
+ * channel: it says so (WASMOS_ERR_CHAN_CLOSED), as for any completion that
+ * wrote nothing because the channel is gone. */
+static void test_a_completion_into_a_full_cq_reports_closed(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.cq_entries = 16;
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, &p, &st) == 0, "open with 16 CQ slots");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    /* A client that never reads its CQ: 16 requests fill it. */
+    for (uint32_t i = 0; i < 17u; ++i) {
+        wasmos_chan_request_t hdr;
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.token = 100u + i;
+        hdr.opcode = 3;
+        hdr.result_target = WASMOS_CHAN_RESULT_INLINE;
+        raw_submit(c, &chan, &hdr, 0, 0);
+        party_turn(s);
+        CHECK(tsvc_of(s)->nheld == 1, "the request is held");
+        int32_t rc = wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0);
+        tsvc_of(s)->nheld = 0;
+        if (i < 16u) {
+            CHECK(rc == 0 && tsvc_of(s)->drops == 0, "a completion with room is written");
+        } else {
+            CHECK(tsvc_of(s)->drops == 1, "the full CQ dropped the channel");
+            CHECK(rc == WASMOS_ERR_CHAN_CLOSED, "the completion that found it full reports CLOSED");
+        }
+    }
+}
+
 static int g_flip_done;
 
 static void flip_descriptor(uint32_t buffer, uint8_t* mem) {
@@ -2589,6 +2695,9 @@ int main(void) {
     test_a_corrupt_sq_read_ends_the_waiting_request();
     test_on_drop_completes_outside_a_scan();
     test_a_record_whose_consume_fails_is_not_taken_again();
+    test_a_woken_producer_still_short_of_room_arms_again();
+    test_an_attached_record_naming_no_buffer_is_bad();
+    test_a_completion_into_a_full_cq_reports_closed();
     test_fixed_chunks();
     test_cq_backlog();
     test_sq_full_arms_space();

@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FSMGR_GRANT_PROBE
+    bool "fsmgr_grant_probe"
+    default y

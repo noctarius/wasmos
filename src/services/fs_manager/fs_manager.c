@@ -193,8 +193,22 @@ static int32_t reply_to_client(int32_t source, int32_t type, int32_t request_id,
         source, g_fs_endpoint, type, request_id, a0, a1, a2, a3, FSMGR_REPLY_SEND_RETRIES);
 }
 
-/* Returns WASMOS_ERR_NONE, or the packed reason the listing could not be sent. */
-static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t req_id, int32_t buffer_id) {
+/* The client context `context` lent fs-manager `buffer_id` with at least
+ * `rights` (xfer_buffer_lent_by). fs-manager holds grants from every client, so
+ * its own access to a buffer does not say whose it is: a request that names a
+ * buffer but no grant passes this before fs-manager reads or writes the buffer,
+ * and is answered WASMOS_ERR_FS_NOT_LENT when it fails. A request that also
+ * names a grant passes client_grant_ok instead. */
+static int client_lent(int32_t context, int32_t buffer_id, int32_t rights) {
+    return context > 0 && buffer_id > 0 &&
+           wasmos_xfer_buffer_lent_by(buffer_id, context, rights) == 0;
+}
+
+/* FSMGR_IPC_QUERY_MOUNTS_REQ: the mount table, written at offset 0 of
+ * `buffer_id`, which the requesting context `context` lent WRITE. Returns
+ * WASMOS_ERR_NONE, or the packed reason the listing could not be sent. */
+static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t context, int32_t req_id,
+                                             int32_t buffer_id) {
     /* Sized for every mount a default boot carries plus the runtime ones, each
      * now also naming its device. The loop stops appending when the next line
      * would not fit, so a buffer that is too small silently drops the mounts at
@@ -242,6 +256,9 @@ static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t req_id, int
     }
     if (buffer_id <= 0) {
         return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (!client_lent(context, buffer_id, WASMOS_BUFFER_GRANT_WRITE)) {
+        return WASMOS_ERR_FS_NOT_LENT;
     }
     if (wasmos_sys_buffer_write(buffer_id, mounts, (int32_t)pos, 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
@@ -409,9 +426,9 @@ static wasmos_sys_chan_target_t client_target(int32_t buffer_id, int32_t context
 /* `client_borrow` is the grant through which the client `state` lent
  * fs-manager `buffer_id` with at least `rights` (xfer_buffer_lent_borrow).
  * fs-manager holds grants from every client, so neither its own access to a
- * buffer nor a borrow id a client names says whose it is: every request that
- * names a buffer fs-manager reads, writes or reborrows passes this check
- * first. */
+ * buffer nor a borrow id a client names says whose it is: a request that names
+ * a buffer and a grant passes this check before fs-manager reads, writes or
+ * reborrows the buffer; one that names a buffer alone passes client_lent. */
 static int client_grant_ok(const fs_client_state_t* state, int32_t buffer_id, int32_t client_borrow,
                            int32_t rights) {
     if (!state || state->context_id <= 0 || buffer_id <= 0 || client_borrow <= 0) {
@@ -1031,13 +1048,18 @@ static void fsmgr_mount_waits_fail(const char* path, wasmos_error_code_t code) {
 }
 
 /* FSMGR_IPC_MOUNT_WAIT_REQ: arg0=buffer_id arg1=offset arg2=size of a
- * wasmos_fsmgr_mount_wait_desc_t the caller lent READ. The path is copied out
- * here; the reply is deferred until the mount exists (fsmgr_mount_waits_fire). */
-static void handle_mount_wait_req(int32_t source, int32_t request_id, int32_t buffer_id,
-                                  int32_t offset, int32_t size) {
+ * wasmos_fsmgr_mount_wait_desc_t the requesting context `context` lent READ.
+ * The path is copied out here; the reply is deferred until the mount exists
+ * (fsmgr_mount_waits_fire). */
+static void handle_mount_wait_req(int32_t source, int32_t context, int32_t request_id,
+                                  int32_t buffer_id, int32_t offset, int32_t size) {
     wasmos_fsmgr_mount_wait_desc_t desc;
     fsmgr_mount_wait_t* slot = 0;
 
+    if (!client_lent(context, buffer_id, WASMOS_BUFFER_GRANT_READ)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return;
+    }
     if (size < (int32_t)sizeof(desc) || offset < 0 ||
         wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
@@ -1078,9 +1100,11 @@ static void handle_mount_wait_req(int32_t source, int32_t request_id, int32_t bu
 #define FSMGR_LIST_OPEN_CHUNK 2048u
 
 /* FSMGR_IPC_LIST_OPEN_REQ: write the open files the descriptor names into the
- * caller's buffer and answer at once; nothing here waits on a backend. A
- * caller may list its own context's files; any other context's, or every one,
- * needs fs.inspect, since a path names what another process is working on. */
+ * caller's buffer and answer at once; nothing here waits on a backend. The
+ * buffer holds the descriptor and receives the listing, so the caller's
+ * context lent it READ and WRITE. A caller may list its own context's files;
+ * any other context's, or every one, needs fs.inspect, since a path names what
+ * another process is working on. */
 static void handle_list_open_req(int32_t source, int32_t source_owner, int32_t request_id,
                                  int32_t buffer_id, int32_t offset, int32_t size) {
     static uint8_t listing[FSMGR_LIST_OPEN_CHUNK];
@@ -1088,6 +1112,11 @@ static void handle_list_open_req(int32_t source, int32_t source_owner, int32_t r
     uint32_t records = 0;
     uint32_t next = 0;
 
+    if (!client_lent(
+            source_owner, buffer_id, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return;
+    }
     if (size < (int32_t)sizeof(desc) || offset < 0 ||
         wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
@@ -1307,15 +1336,17 @@ static void fsmgr_read_path_step(fsmgr_pending_t* entry, int32_t type, int32_t r
  * fs-manager canonicalizes the path, so it is the only party that knows what the
  * directory ended up being: a client that derived its own answer would drift
  * from this one on "..", on redundant slashes, and on a refused chdir. Reporting
- * it back leaves exactly one authority. Requires the client to have granted
- * WRITE; a client that granted only READ gets 0 and keeps its own idea.
+ * it back leaves exactly one authority. Written only into a buffer the client
+ * itself lent WRITE (client_lent); a client that lent only READ gets 0 and
+ * keeps its own idea.
  *
  * Reported in arg1, not arg0: arg0 of an FS_IPC_RESP is the operation status and
  * a client reads any non-zero value there as a failure. */
 static int32_t chdir_report_cwd(const fs_client_state_t* state, int32_t buffer_id) {
     int32_t len = (int32_t)strlen(state->cwd);
 
-    if (buffer_id <= 0 || len <= 0 || len >= wasmos_xfer_buffer_size()) {
+    if (buffer_id <= 0 || len <= 0 || len >= wasmos_xfer_buffer_size() ||
+        !client_lent(state->context_id, buffer_id, WASMOS_BUFFER_GRANT_WRITE)) {
         return 0;
     }
     if (wasmos_xfer_buffer_write(buffer_id, (const uint8_t*)state->cwd, len, 0) != 0) {
@@ -1364,6 +1395,10 @@ static int handle_chdir_mount(fs_client_state_t* state, int32_t source, int32_t 
         requested[0] = '/';
         requested[1] = '\0';
     } else {
+        if (!client_lent(state->context_id, buffer_id, WASMOS_BUFFER_GRANT_READ)) {
+            send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+            return 1;
+        }
         if (wasmos_xfer_buffer_read(buffer_id, requested, path_len, 0) != 0) {
             send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
             return 1;
@@ -2605,6 +2640,10 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
         return;
     }
+    if (!client_lent(state->context_id, buffer_id, WASMOS_BUFFER_GRANT_READ)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return;
+    }
     if (wasmos_xfer_buffer_read(buffer_id, desc, desc_len, 0) != 0) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
         return;
@@ -2797,6 +2836,10 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
     if (buffer_id <= 0 || path_len <= 0 || path_len >= (int32_t)sizeof(requested) ||
         path_len >= wasmos_xfer_buffer_size()) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_PATH_TOO_LONG);
+        return;
+    }
+    if (!client_lent(state->context_id, buffer_id, WASMOS_BUFFER_GRANT_READ)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
         return;
     }
     if (wasmos_xfer_buffer_read(buffer_id, requested, path_len, 0) != 0) {
@@ -3601,7 +3644,7 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
         return;
     }
     if (type == FSMGR_IPC_MOUNT_WAIT_REQ) {
-        handle_mount_wait_req(source, request_id, arg0, arg1f, arg2f);
+        handle_mount_wait_req(source, source_owner, request_id, arg0, arg1f, arg2f);
         return;
     }
     if (type == FSMGR_IPC_LIST_OPEN_REQ) {
@@ -3609,10 +3652,10 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
         return;
     }
     if (type == FSMGR_IPC_QUERY_MOUNTS_REQ) {
-        /* Client owns the listing buffer (arg2) and granted fs-manager W;
+        /* Client owns the listing buffer (arg2) and lent fs-manager WRITE;
          * fs-manager writes it and replies. fs-manager is the grant's
          * BORROWER, so it does not unborrow — the client releases (cascade). */
-        wasmos_error_code_t mounts_err = fsmgr_emit_mounts(source, request_id, arg2f);
+        wasmos_error_code_t mounts_err = fsmgr_emit_mounts(source, source_owner, request_id, arg2f);
         if (mounts_err != WASMOS_ERR_NONE) {
             send_fs_error(source, request_id, mounts_err);
         }

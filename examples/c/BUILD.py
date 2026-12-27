@@ -23,6 +23,7 @@ SIMPLE = [
     "dev_probe",
     "fs_leave_open",
     "fsb_probe",
+    "fsmgr_grant_probe",
     "fs_open_smoke",
     "fs_write_smoke",
     "font_probe",

@@ -5,9 +5,9 @@
  * mkdir/rmdir/unlink) and the stream API (fopen/fwrite/fread/fclose).
  *
  * Covered: O_CREAT of a new empty file, a 1 KiB write that forces the file to
- * grow across clusters, a 12 KiB write and read in one call each (larger than
- * a channel record, so fs-manager hands the backend the client's buffer as an
- * input target, docs/architecture/33-completion-ports.md), directory
+ * grow across clusters, a 12 KiB write and read in one call each on /user
+ * (larger than a channel record, so fs-manager hands the backend the client's
+ * buffer as an input target, docs/architecture/33-completion-ports.md), directory
  * create/remove including the requirement that
  * rmdir refuse a non-empty directory, stream write then "ab" append then
  * read-back, O_TRUNC replacing contents, O_APPEND extending them, and stat
@@ -20,7 +20,8 @@
  * during the run and restores it before exiting, so a failure part-way leaves
  * it modified and the next run reports "original mismatch". It also leaves
  * /boot/create.txt and /boot/stdio.txt behind — create.txt is deliberately not
- * deleted, see the note at the recreate step. */
+ * deleted, see the note at the recreate step. The large step needs /user
+ * mounted writable and removes the file it writes there. */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
@@ -117,10 +118,14 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: grow verify failed");
         return 1;
     }
+    /* The large step runs on /user, a FAT image, not on the /boot ESP:
+     * TODO(#1161): CI's QEMU 8.2 vvfat returns wrong bytes for a /boot file
+     * written in clusters that are not contiguous, so a mismatch there could
+     * not be told from an fs-fat fault. */
     for (size_t i = 0; i < sizeof(large); ++i) {
         large[i] = large_pattern(i);
     }
-    fd = open("/boot/create.txt", O_WRONLY | O_TRUNC);
+    fd = open("/user/fws_large.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         puts("fs-write-smoke: large open failed");
         return 1;
@@ -131,11 +136,11 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: large write failed");
         return 1;
     }
-    if (stat("/boot/create.txt", &st) != 0 || st.st_size != (off_t)sizeof(large)) {
+    if (stat("/user/fws_large.bin", &st) != 0 || st.st_size != (off_t)sizeof(large)) {
         puts("fs-write-smoke: large stat failed");
         return 1;
     }
-    fd = open("/boot/create.txt", O_RDONLY);
+    fd = open("/user/fws_large.bin", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: large reopen failed");
         return 1;
@@ -151,6 +156,10 @@ int main(int argc, char** argv) {
         printf("fs-write-smoke: large verify failed (read %ld, first difference at %ld)\n",
                (long)rc,
                (long)at);
+        return 1;
+    }
+    if (unlink("/user/fws_large.bin") != 0) {
+        puts("fs-write-smoke: large unlink failed");
         return 1;
     }
     /* Clear anything a previous run left behind, so mkdir below is verifying

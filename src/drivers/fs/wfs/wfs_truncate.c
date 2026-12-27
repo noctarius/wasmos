@@ -498,7 +498,8 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
 
         case WFS_TRUNC_PC_TRIM_FREE_JOINED:
             joined = 0;
-            if (wasmos_wasm_coroutine_join(&ctx->free_task, &joined) == WASMOS_WASM_AWAIT_PENDING) {
+            jr = wasmos_wasm_coroutine_join(&ctx->free_task, &joined);
+            if (jr == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
             ctx->free_started = 0u;

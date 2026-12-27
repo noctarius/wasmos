@@ -92,7 +92,8 @@ static int read_zeros(void* c, uint64_t off, void* dst, uint32_t len) {
 
 static int setup(void) {
     static wfs_mkfs_entry_t entries[5];
-    static wfs_mkfs_node_t plan[5];
+    /* One slot per entry plus the root's (wfs_mkfs.h, #1119). */
+    static wfs_mkfs_node_t plan[5 + 1];
     wfs_mkfs_params_t params;
     wfs_mkfs_sink_t sink;
     wfs_mount_ctx_t m;

@@ -402,7 +402,9 @@ uint32_t wasmos_sys_pack_s16_pair_native(int32_t a, int32_t b);
  * nothing) when out is NULL or the buffer is too small. */
 uint32_t wasmos_sys_hex_u32_native(uint32_t value, uint8_t* out, uint32_t out_len);
 /* Bind a caller-owned loop to `api` and `receiver_endpoint` and clear both
- * tables. `request_id_base` seeds the counter intent_send() draws from. Ignores
+ * tables. `request_id_base` seeds the counter intent_send() draws from; the
+ * counter hands out non-zero ids only, so a base of 0 starts at 1 and the id
+ * after UINT32_MAX is 1. Ignores
  * a NULL loop; a NULL api is stored and makes every later loop operation fail
  * rather than fault. */
 void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,

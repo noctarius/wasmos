@@ -1922,10 +1922,13 @@ linked feature documents for rationale and rollout plans.
   set the running one: per activation it carries every member's
   `__stack_pointer` (the imported `env.__stack_pointer`, or the global a
   fixed-layout main module defines and exports), both native stack fences and
-  the trap target of every instance, and each member's shadow-stack bound;
-  leaving puts back the pointers from outside every activation. No kernel code
-  calls it yet; `test_warp_activation` and `test_warp_interleave` run it on
-  host WARP, including fixed-layout and library members.
+  the trap target of every instance, and each member's shadow-stack bound.
+  Entering saves that state as it is outside every activation and leaving puts
+  it back, so an export call outside the switcher resumes with its own. No
+  kernel code calls it yet (#1156: load coroutine modules as link sets, locate
+  every member's `__stack_pointer`); `test_warp_activation` and
+  `test_warp_interleave` run it on host WARP, including a fixed-layout main
+  module with its library and library members.
 - The bound is a sanctioned WARP patch (`libs/SANCTIONED_PATCHES.md`,
   "Shadow-stack bound of a link-set member"): the basedata field
   `Basedata::FromEnd::shadowStackLow` (0 = no bound), checked after every

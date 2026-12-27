@@ -212,8 +212,9 @@ shadow stack follows its data or that has none (AssemblyScript), and at the
 top of the shadow stack for a module linked stack-first (Zig, Rust and TinyGo,
 and C where its `wasm-ld` places the stack first; the stack is
 `[0, stack size)`), which exports `__stack_pointer` to say so. Every SDK
-driver exports a fixed-layout main module's `__stack_pointer`, wherever its
-stack lies; it is the cell the coroutine switcher switches and WARP bounds
+driver whose language has a linear-memory shadow stack exports a
+fixed-layout main module's `__stack_pointer`, wherever its stack lies
+(AssemblyScript's `--runtime minimal` has none); it is the cell the coroutine switcher switches and WARP bounds
 ([Coroutines](32-coroutines-futures-promises.md), §52.3). No data segment covers the region.
 The loader places load-time libraries and their shadow stacks inside it and
 refuses the link set with a layout error when they do not fit.

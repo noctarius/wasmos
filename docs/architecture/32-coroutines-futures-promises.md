@@ -3020,25 +3020,41 @@ coroutine switcher (`src/kernel/warp/activation.h`,
   a fixed-layout main module defines and exports as `__stack_pointer`
   ([Dynamic Libraries](41-dynamic-libraries.md), "Memory Layout"). A main
   module whose pointer is neither imported nor exported cannot take part: the
-  switcher finds no cell to switch, so at most one activation may have frames
-  on its one shadow stack. Outside every activation each member's pointer
-  holds the value it had before the first activation entered, on the
-  module's own shadow stack: `warp_activation_init` records it and
-  `warp_activation_leave` puts it back, so an export call made outside the
-  switcher while activations are suspended never builds frames in a
-  suspended activation's region;
+  switcher finds no cell to switch and cannot tell whether the module has a
+  shadow stack at all, so its activations would share its one shadow stack,
+  unbounded; the kernel's loader is to refuse such a module (#1156);
 - **both native stack fences of every instance**: `stackFence` and
   `nativeStackFence` (`Basedata::FromEnd`), which point at the running
   activation's native stack. WARP sets `nativeStackFence` only in an
   instance's outermost export call and checks it at every import call;
 - **the trap target of every instance**: `trapStackReentry`,
   `trapHandlerPtr` and `lastFrameRefPtr`, so a trap unwinds to the call of
-  the activation that trapped, on its own native stack. A suspending
-  activation's target is saved and cleared, so the next activation's first
-  export call is an outermost one;
+  the activation that trapped, on its own native stack. A fresh activation
+  enters with none, so its first export call is an outermost one;
 - **the shadow-stack bound of every instance**: `shadowStackLow`
-  (`Basedata::FromEnd`), the running activation's `stack_low` in that member,
-  cleared when it leaves.
+  (`Basedata::FromEnd`), the running activation's `stack_low` in that member.
+
+The same state outside every activation belongs to whatever export call of
+the instance runs there: none, or a call no coroutine runs, such as the
+process's own export call, which may be suspended in a host call on its own
+native stack while activations run. `warp_activation_enter` saves that
+outside state of every instance as it finds it (every `__stack_pointer`,
+both fences, the trap target and the bound), and `warp_activation_leave`
+puts it back unchanged. Exactly one activation runs at a time and every
+enter is followed by the same activation's leave, so the saved state is
+always the outside one: an export call outside the switcher resumes with
+its own `__stack_pointer`s, fences and trap target, builds its frames on
+each module's own shadow stack and never in a suspended activation's
+region, and a trap in it unwinds to its own call.
+
+The switcher works only on modules loaded as a link set: only a link-set
+member keeps every global, `__stack_pointer` included, in link data, where
+the switcher saves and installs it and WARP bounds it. A module loaded as a
+plain module may keep `__stack_pointer` in a register and cannot take part.
+The kernel loads a module as a link set when it carries `dylink.0` or names a
+library ([Dynamic Libraries](41-dynamic-libraries.md), "Loading at Spawn");
+a fixed-layout main module linked without a library region and loaded
+without libraries is a plain module (#1156).
 
 Each activation's region in a member is aligned to 64 KiB
 (`WARP_ACTIVATION_PAGE`) above a **guard gap** of the same size that no live
@@ -3119,12 +3135,14 @@ Single-invocation suspend/resume already works on WARP (`process_yield`
 (`src/kernel/warp/activation.{h,cpp}`) is part of the kernel's WARP glue and
 carries every member's `__stack_pointer`, imported or defined and exported,
 both native stack fences and the trap target of every instance, puts back
-every member's `__stack_pointer` from outside every activation when one
-leaves, and bounds every member's shadow-stack pointer by the running
+the outside state it saved on enter when an activation leaves, and bounds every member's shadow-stack pointer by the running
 activation's region (#1131).
 `tests/unit/test_warp_activation.cpp` runs it on host WARP, and
 `tests/unit/test_warp_interleave.cpp` pins WARP's bound check on its own; no
-kernel code calls the switcher yet.
+kernel code calls the switcher yet. The kernel still has to load every
+module that runs coroutines as a link set, locate each member's
+`__stack_pointer` cell and refuse a member with a shadow stack but no
+locatable pointer (#1156).
 
 The guard is WARP's bound check, not a protected page. WASMOS builds WARP
 with active bounds and stack checks (`WARP_CODEGEN_DEFINES`), so WARP installs

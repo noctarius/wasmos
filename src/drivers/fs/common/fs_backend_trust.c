@@ -235,6 +235,12 @@ int fsbt_hand_on_message(fs_backend_trust_t* t, const wasmos_ipc_message_t* msg)
     if (t->resolve != FSBT_RESOLVE_HAND || !msg) {
         return 0;
     }
+    /* Every message of the resolution comes from the process manager: the
+     * event's cookie is public and the request ids are predictable, so the
+     * source is what tells the process manager's from a stranger's. */
+    if (msg->source != t->proc_endpoint) {
+        return 0;
+    }
     if (msg->type == SVC_IPC_NAME_EVENT) {
         if ((uint32_t)msg->arg1 != FSBT_HAND_COOKIE) {
             return 0;

@@ -194,8 +194,9 @@ void fsbt_hand_start(fs_backend_trust_t* t, int32_t proc_endpoint, int32_t reply
 void fsbt_hand_turn(fs_backend_trust_t* t);
 
 /* Take a message received on the reply endpoint: the subscription's and the
- * lookup's answers and SVC_IPC_NAME_EVENT. Returns 1 when consumed, 0 for a
- * message that is not the resolution's. */
+ * lookup's answers and SVC_IPC_NAME_EVENT, each only from the process manager
+ * (source == proc_endpoint). Returns 1 when consumed, 0 for a message that is
+ * not the resolution's, a stranger's included. */
 int fsbt_hand_on_message(fs_backend_trust_t* t, const wasmos_ipc_message_t* msg);
 
 /* --- through the libsys service watch (a backend with an event loop) --- */

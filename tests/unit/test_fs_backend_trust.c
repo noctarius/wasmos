@@ -459,6 +459,49 @@ static void test_registered_after_binds_from_the_event_and_rebinds(void) {
     CHECK(g_trust.holder_context == fsm2->kp.ctx, "...and binds nothing");
 }
 
+/* A message as `from` sent it to the reply endpoint. */
+static int deliver_from(uint32_t from, int32_t type, int32_t request_id, int32_t a0, int32_t a1,
+                        int32_t a2) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.request_id = request_id;
+    m.arg0 = a0;
+    m.arg1 = a1;
+    m.arg2 = a2;
+    m.source = (int32_t)from;
+    return fsbt_hand_on_message(&g_trust, &m);
+}
+
+/* SVC_IPC_NAME_EVENT and the lookup's answer come from the process manager
+ * alone: the cookie is public (FSBT_HAND_COOKIE) and the request ids are
+ * predictable, so a stranger that sends either to the backend's reply
+ * endpoint naming its own endpoint is not believed. The holder stays bound,
+ * and the stranger is still refused every request but BACKEND_INFO. */
+static void test_a_forged_event_or_answer_binds_nothing(void) {
+    reset();
+    party_t* fsm = party_new(0);
+    party_t* evil = party_new(0);
+    int32_t look = hand_subscribed();
+    CHECK(deliver_from(evil->ep, SVC_IPC_LOOKUP_RESP, look, (int32_t)evil->ep, 0, 0) == 0,
+          "a stranger's answer to the lookup is not the resolution's");
+    CHECK(!fsbt_bound(&g_trust), "...and binds nothing");
+    deliver(SVC_IPC_LOOKUP_RESP, look, (int32_t)fsm->ep, 0, 0);
+    CHECK(g_trust.holder_context == fsm->kp.ctx, "the process manager's answer binds");
+    CHECK(deliver_from(evil->ep,
+                       SVC_IPC_NAME_EVENT,
+                       0,
+                       SVC_NAME_EVENT_BIND,
+                       (int32_t)FSBT_HAND_COOKIE,
+                       (int32_t)evil->ep) == 0,
+          "a stranger's NAME_EVENT is not the resolution's");
+    CHECK(g_trust.holder_context == fsm->kp.ctx && g_trust.holder_endpoint == (int32_t)fsm->ep,
+          "the holder stays bound");
+    CHECK(fsbt_may_serve(&g_trust, evil->kp.ctx) == WASMOS_ERR_FS_NOT_AUTHORIZED,
+          "the stranger is still refused");
+    CHECK(fsbt_may_serve(&g_trust, fsm->kp.ctx) == 0, "the holder is still served");
+}
+
 /* Round-9 MINOR 12: a name bound to a dead endpoint stays unbound until the
  * next event. */
 static void test_a_dead_endpoint_binds_nothing(void) {
@@ -769,6 +812,7 @@ int main(void) {
     test_unbound_defers_offers_and_believes_no_opener();
     test_registered_before_binds_from_the_lookup();
     test_registered_after_binds_from_the_event_and_rebinds();
+    test_a_forged_event_or_answer_binds_nothing();
     test_a_dead_endpoint_binds_nothing();
     test_refused_requests_are_resent_on_the_next_turn();
     test_a_failed_watch_restarts_from_the_timer();

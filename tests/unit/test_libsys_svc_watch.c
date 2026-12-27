@@ -354,6 +354,25 @@ static int test_event_binds_after_a_miss(void) {
     return 0;
 }
 
+/* A name event comes from the process manager alone: the cookies are small
+ * and sequential, so a stranger's SVC_IPC_NAME_EVENT carrying a watch's
+ * cookie and its own endpoint binds nothing, and the process manager's next
+ * event still binds. */
+static int test_a_strangers_event_binds_nothing(void) {
+    fresh();
+    wasmos_sys_svc_watch_t w = {0};
+    wasmos_sys_svc_watch_start(&g_set, &w, "fs.vfs", 0, on_bind, on_fail, &g_obs);
+    answer_subscribe_and_lookup(-1);
+    push(SVC_IPC_NAME_EVENT, 0, SVC_NAME_EVENT_BIND, (int32_t)w.cookie, 66, 6);
+    g_inbox[(g_inbox_head + g_inbox_count - 1) % INBOX_MAX].source = 66;
+    wasmos_sys_event_loop_poll(&g_loop, 4);
+    CHECK(g_obs.binds == 0 && w.endpoint != 66, "a stranger's event binds nothing");
+    push(SVC_IPC_NAME_EVENT, 0, SVC_NAME_EVENT_BIND, (int32_t)w.cookie, 91, 9);
+    wasmos_sys_event_loop_poll(&g_loop, 4);
+    CHECK(g_obs.binds == 1 && g_obs.last_endpoint == 91, "the process manager's event binds");
+    return 0;
+}
+
 /* The same endpoint reported twice -- by the lookup and by the event of the
  * registration that raced it -- is one bind; a different endpoint later is a
  * rebind (a restarted provider). */
@@ -626,6 +645,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_subscribes_then_looks_up),
         WASMOS_TEST_CASE(test_lookup_hit_binds),
         WASMOS_TEST_CASE(test_event_binds_after_a_miss),
+        WASMOS_TEST_CASE(test_a_strangers_event_binds_nothing),
         WASMOS_TEST_CASE(test_duplicate_is_one_bind_and_new_endpoint_rebinds),
         WASMOS_TEST_CASE(test_refused_subscribe_fails_with_the_pm_code),
         WASMOS_TEST_CASE(test_await_resolves_and_unsubscribes),

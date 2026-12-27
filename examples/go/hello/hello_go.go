@@ -50,6 +50,12 @@ var (
 	listNames [listEntries][listNameLen]byte
 )
 
+// statContinuation is the record CatchGo registers on the stat future. It is
+// package state because the future settles after fileUnlinked returns, and
+// TinyGo keeps a local whose address only reaches C on the stack, where the
+// next call reuses it.
+var statContinuation Continuation
+
 // sameName reports whether line is exactly name.
 func sameName(line []byte, name *[listNameLen]byte) bool {
 	if len(line) != listNameLen {
@@ -206,7 +212,6 @@ func fileUnlinked(unlink *AsyncFSOperation) *Future {
 	if unlink.Result() < 0 {
 		return failUnlink(unlink)
 	}
-	var statContinuation Continuation
 	return fs.StatAsync(helloPath).future.CatchGo(AsyncAppRuntime(), &statContinuation, func(_ int32) (uintptr, int32) {
 		_ = std.Puts("long filename write: true\n")
 		_ = std.Puts("long filename unlink: true\n")

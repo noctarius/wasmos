@@ -41,6 +41,10 @@ class HelloGoTest(unittest.TestCase):
             )
 
     def test_exec_hello_go(self):
+        # Regression: #1173 -- the CatchGo continuation for the final stat was
+        # a local of fileUnlinked, left on the Go stack after it returned; a
+        # reused slot cleared it and the rejection never reached the callback,
+        # so the program hung after "startup.nsh readable: true".
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect(
             "hello_go",

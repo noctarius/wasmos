@@ -1188,6 +1188,7 @@ static const wasmos_sys_chan_service_ops_t k_chan_ops = {
     fat_on_open,
     fat_on_request,
     fat_on_drop,
+    0,
 };
 
 /* Answer a BACKEND_INFO, IPC or channel; the trust rule has decided whether

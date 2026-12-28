@@ -160,11 +160,14 @@ pub const Kops = opaque {};
 ///  - on_request: 0 (taken: the service completes it on every path) or DEFER
 ///    (the record stays in the SQ);
 ///  - on_drop: the channel was dropped, once, before a later complete on it
-///    returns WASMOS_ERR_CHAN_CLOSED.
+///    returns WASMOS_ERR_CHAN_CLOSED;
+///  - on_unmap: the channel's windows were unmapped, once for every channel
+///    on_open accepted (for a close, after its acknowledgement).
 pub const ServiceOps = extern struct {
     on_open: ?*const fn (svc: *Service, chan: *SvcChan, context: u32, user: ?*anyopaque) callconv(.c) i32 = null,
     on_request: *const fn (svc: *Service, req: *const Req, user: ?*anyopaque) callconv(.c) i32,
     on_drop: ?*const fn (svc: *Service, chan: *SvcChan, context: u32, user: ?*anyopaque) callconv(.c) void = null,
+    on_unmap: ?*const fn (svc: *Service, chan: *SvcChan, context: u32, user: ?*anyopaque) callconv(.c) void = null,
 };
 
 /// A ring handle (wasmos_ringbuf_t), as SvcChan embeds it.

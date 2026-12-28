@@ -77,7 +77,7 @@ typedef struct {
     int32_t open_rc;
     int nheld;
     int norder;
-    int opens, drops;
+    int opens, drops, unmaps;
     int drop_completes; /* on_drop completes every held request (a relay's cancels) */
     uint32_t held_token[64];
     uint32_t held_opcode[64];
@@ -150,7 +150,17 @@ static void t_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     }
 }
 
-static const wasmos_sys_chan_service_ops_t g_tops = {t_on_open, t_on_request, t_on_drop};
+static void t_on_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                       uint32_t context, void* user) {
+    tsvc_t* t = user;
+    (void)svc;
+    (void)chan;
+    (void)context;
+    t->unmaps++;
+}
+
+static const wasmos_sys_chan_service_ops_t g_tops = {
+    t_on_open, t_on_request, t_on_drop, t_on_unmap};
 
 static void sim_reset(void) {
     sim_clear();
@@ -1246,7 +1256,7 @@ static void relay_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_ch
     }
 }
 
-static const wasmos_sys_chan_service_ops_t g_relay_ops = {0, relay_on_request, relay_on_drop};
+static const wasmos_sys_chan_service_ops_t g_relay_ops = {0, relay_on_request, relay_on_drop, 0};
 
 /* C -> R -> B with R's channel to B given `down_cq` entries. */
 static party_t* relay_setup(uint32_t down_cq) {
@@ -1820,6 +1830,48 @@ static void test_close(void) {
     CHECK(wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0) ==
               WASMOS_ERR_CHAN_CLOSED,
           "a stale reference touches nothing");
+}
+
+/* A closed channel whose acknowledgement waits for a held handle keeps its
+ * windows mapped, so it keeps its place in limit_channels: a second open from
+ * that context is BAD_OPEN until the handle completes and the windows are
+ * unmapped. */
+static void test_a_closing_channel_keeps_its_place_until_unmapped(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = party_new();
+    wasmos_sys_chan_limits_t l;
+    memset(&l, 0, sizeof(l));
+    l.protocol = PROTO;
+    l.channels = 1;
+    service_start(s, &l);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t r;
+    memset(&r, 0, sizeof(r));
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "h", 1, 8, 0, 0, rec_cb, &r);
+    pump();
+    st_t closed = {0, 1};
+    CHECK(wasmos_sys_chan_close_cb(&chan, 0, st_cb, &closed) == 0, "close");
+    pump();
+    CHECK(tsvc_of(s)->drops == 1 && closed.calls == 0, "dropped, acknowledgement held");
+    CHECK(mapped_by(s->kp.ctx) == 2 && tsvc_of(s)->unmaps == 0,
+          "the closing channel's windows stay mapped");
+    wasmos_sys_chan_t second;
+    st_t st2 = {0, 1};
+    const int32_t early = open_chan(c, &second, s, PROTO, 0, &st2);
+    CHECK(early == WASMOS_ERR_CHAN_BAD_OPEN,
+          "a channel holding windows counts toward limit_channels");
+    (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0);
+    pump();
+    CHECK(closed.calls == 1 && closed.status == 0, "acknowledged once the handle completed");
+    CHECK(mapped_by(s->kp.ctx) == 0 && tsvc_of(s)->unmaps == 1, "and unmapped, once");
+    if (early != 0) { /* an accepted early open stays linked: never opened twice */
+        st2.calls = 0;
+        CHECK(open_chan(c, &second, s, PROTO, 0, &st2) == 0, "then the place is free");
+    }
 }
 
 static void test_service_ends(void) {
@@ -2989,6 +3041,7 @@ int main(void) {
     test_input_and_result_targets_share_a_lent_attachment();
     test_cancel();
     test_close();
+    test_a_closing_channel_keeps_its_place_until_unmapped();
     test_service_ends();
     test_client_ends();
     test_nested_hangup_during_scan();

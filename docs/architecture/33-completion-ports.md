@@ -1044,7 +1044,9 @@ On any failure it writes the `chan` code (and, on `BAD_OPEN`, all its limits,
 
 A channel's identity at the service is `(client context, channel)`. The
 channel part is the service's own index, which it never sends; a client
-context may have several channels, up to `limit_channels`. A hangup for a
+context may have several channels, up to `limit_channels`. A channel counts
+toward it while the service holds its windows: a closed channel whose
+acknowledgement waits for a handle (§"Closing") still counts. A hangup for a
 context drops all of that context's channels. Per-client state a protocol
 keeps (fs-manager's cwd, `fsmgr_client_get(context)`) stays keyed by context.
 The open returns no channel id, and `CLOSE` travels in-band.
@@ -1072,7 +1074,7 @@ still write into it.
    - once the channel has no request handle outstanding, writes one completion
      with token 0 and opcode `WASMOS_CHAN_CLOSE` into the reserved slot,
      publishes it, and rings;
-   - then unmaps.
+   - then unmaps, and calls the service's `on_unmap` callback.
 
    A service writes results only inside `complete` or
    `wasmos_sys_chan_result_write`, both of which refuse a dropped channel. A
@@ -1107,7 +1109,13 @@ violation, the client's hangup) reaches the service through
 `on_drop(svc, chan, context, user)`, called once per channel, after the drop
 and before any later `complete` returns `CLOSED`. A service with work queued
 on a channel's behalf (fs-manager's backend submissions still waiting in a
-backend channel's backlog) cancels it there.
+backend channel's backlog) cancels it there. The windows of a channel dropped
+by anything but the close record are unmapped at the drop; a closed channel's
+stay mapped until its acknowledgement. Either way the library reports the
+unmap once through `on_unmap(svc, chan, context, user)`, for every channel
+`on_open` accepted (an open that fails after `on_open` accepted is reported
+dropped and unmapped too). Resources a service sizes by the windows
+(fs-manager's window budget) are given back there, not at `on_drop`.
 
 ### Failure
 
@@ -1362,7 +1370,8 @@ per channel, not the loop's 16 intents.
     - `on_request(svc, req, user)`: one validated request; returns 0 (taken)
       or `WASMOS_SYS_CHAN_DEFER` (§"Batched submission", "Pacing is per
       record");
-    - `on_drop(svc, chan, context, user)`: §"Closing".
+    - `on_drop(svc, chan, context, user)` and
+      `on_unmap(svc, chan, context, user)`: §"Closing".
   - `wasmos_sys_chan_service_on_message(svc, msg)` takes the caller's
     `WASMOS_IPC_BORROW_OFFER` and `WASMOS_IPC_HANGUP` messages. It returns 1
     for an offer (consumed) and 0 for a hangup, which is never consumed, so
@@ -2541,7 +2550,12 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
   libc's private loop and an application loop together cost 40 KiB.
   `on_open` refuses an open that would pass the budget with `WASMOS_NOMEM`,
   and the libsys file layer fails the call with `ENOMEM`; there is no second
-  path.
+  path. A channel's share returns at `on_unmap`, when its windows are
+  unmapped, not at `on_drop`: a closed channel whose acknowledgement waits for
+  a request fs-manager still holds (a sysfs stream READ no writer feeds) keeps
+  both windows mapped, and keeps its share and its place in `limit_channels`,
+  until that request completes. So the budget and the channel limit cover
+  every channel that holds windows, closed or not.
   - **The budget sums sizes, not the arena's span.** Windows are placed in
     linear memory at page granularity, and the formal size rises to the
     64 KiB page that holds the highest window's end

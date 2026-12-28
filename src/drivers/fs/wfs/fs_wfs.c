@@ -1602,7 +1602,8 @@ static void wfs_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
     fsbt_on_drop(&g_trust, chan);
 }
 
-static const wasmos_sys_chan_service_ops_t k_chan_ops = {wfs_on_open, wfs_on_request, wfs_on_drop};
+static const wasmos_sys_chan_service_ops_t k_chan_ops = {
+    wfs_on_open, wfs_on_request, wfs_on_drop, 0};
 
 /* The trust rule's answer to a BACKEND_INFO: on IPC as wfs_report_backend_info
  * does; on a channel the mount name then the device id as the result, with

@@ -712,6 +712,7 @@ static const wasmos_sys_chan_service_ops_t k_chan_ops = {
     initfs_on_open,
     initfs_on_request,
     initfs_on_drop,
+    0,
 };
 
 /* --- the trust rule's side ------------------------------------------------ */

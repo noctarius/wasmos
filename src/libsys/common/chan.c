@@ -1876,6 +1876,9 @@ static void svc_handle_free(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_hand
 /* Service: channels                                                     */
 /* ===================================================================== */
 
+/* Unmap a channel's SQ and CQ windows, once, and report it through on_unmap:
+ * from here the channel holds no window and no place in limit_channels. Only
+ * a channel on_open accepted reaches it. */
 static void svc_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* sc) {
     if (sc->unmapped) {
         return;
@@ -1889,6 +1892,9 @@ static void svc_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     }
     sc->sq_base = 0;
     sc->cq_base = 0;
+    if (svc->ops && svc->ops->on_unmap) {
+        svc->ops->on_unmap(svc, sc, sc->context, svc->user);
+    }
 }
 
 /* Write one completion slot and advance the private CQ write shadow. The
@@ -2100,9 +2106,11 @@ static int32_t svc_check_offer(wasmos_sys_chan_service_t* svc, const wasmos_sys_
         (d->result_bytes != 0u) != (d->result_buffer_id != 0u)) {
         return WASMOS_ERR_CHAN_BAD_OPEN;
     }
+    /* A channel counts while it holds windows: a closed one whose
+     * acknowledgement waits for a handle still has its SQ and CQ mapped. */
     uint32_t open = 0;
     for (uint32_t i = 0; i < svc->chan_count; ++i) {
-        open += !svc->chans[i]->dropped && svc->chans[i]->context == o->lender;
+        open += !svc->chans[i]->unmapped && svc->chans[i]->context == o->lender;
     }
     if (open >= l->channels) {
         return WASMOS_ERR_CHAN_BAD_OPEN;

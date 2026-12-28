@@ -640,7 +640,11 @@ typedef struct {
  *    wasmos_sys_chan_complete on every path that ends it) or
  *    WASMOS_SYS_CHAN_DEFER (the record stays in the SQ);
  *  - on_drop: the channel was dropped (close record, dead header, violation,
- *    the client's end), once, before any later complete returns CLOSED. */
+ *    the client's end), once, before any later complete returns CLOSED;
+ *  - on_unmap: the channel's SQ and CQ windows were unmapped, once for every
+ *    channel on_open accepted: at the drop, or -- for a close -- after its
+ *    acknowledgement, which waits for its last handle. Until then the
+ *    channel holds its windows and its place in limit_channels. */
 typedef struct {
     int32_t (*on_open)(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
                        uint32_t context, void* user);
@@ -648,6 +652,8 @@ typedef struct {
                           void* user);
     void (*on_drop)(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
                     uint32_t context, void* user);
+    void (*on_unmap)(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                     uint32_t context, void* user);
 } wasmos_sys_chan_service_ops_t;
 
 /* One request handle (the service-wide pool). */

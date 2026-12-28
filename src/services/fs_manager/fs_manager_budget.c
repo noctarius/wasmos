@@ -25,7 +25,7 @@ int32_t fsmgr_budget_on_open(fsmgr_budget_t* b, const wasmos_sys_chan_svc_chan_t
     return 0;
 }
 
-void fsmgr_budget_on_drop(fsmgr_budget_t* b, const wasmos_sys_chan_svc_chan_t* chan) {
+void fsmgr_budget_on_unmap(fsmgr_budget_t* b, const wasmos_sys_chan_svc_chan_t* chan) {
     const uint64_t cost = budget_cost_of(chan);
     b->used = b->used >= cost ? b->used - cost : 0u;
 }

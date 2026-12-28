@@ -86,7 +86,7 @@ static void s_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     (void)user;
 }
 
-static const wasmos_sys_chan_service_ops_t g_sops = {s_on_open, s_on_request, s_on_drop};
+static const wasmos_sys_chan_service_ops_t g_sops = {s_on_open, s_on_request, s_on_drop, 0};
 
 static void svc_start(svc_t* s, uint32_t ctx) {
     memset(s, 0, sizeof(*s));

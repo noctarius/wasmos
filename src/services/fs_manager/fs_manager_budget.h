@@ -8,8 +8,11 @@
  * a budget of their own, FSMGR_CHAN_WINDOW_BYTES: an open that would pass it
  * is refused WASMOS_NOMEM in on_open, before anything is mapped; the library
  * answers a placement it cannot make (WASMOS_ERR_LINMEM_NO_WINDOW) or a grant
- * the doorbell's quota refuses with WASMOS_NOMEM as well and reports the
- * channel dropped, which gives its share back. The budget sums window sizes,
+ * the doorbell's quota refuses with WASMOS_NOMEM as well, after unmapping
+ * what it placed. A channel's share is given back when its windows are
+ * unmapped (the library's on_unmap), not at its drop: a closed channel whose
+ * acknowledgement waits for a handle (a sysfs stream READ no writer feeds)
+ * keeps both windows mapped until then. The budget sums window sizes,
  * not the arena's span: released windows leave holes, so a placement can still
  * fail below the budget, which is set under the space left by the backend
  * windows and the heap so that this is the exception.
@@ -40,7 +43,7 @@
 #define FSMGR_CHAN_LIMIT_CHANNELS 4u
 
 typedef struct {
-    uint64_t used; /* bytes of the windows of every channel accepted and not dropped */
+    uint64_t used; /* bytes of the windows of every channel accepted and not yet unmapped */
 } fsmgr_budget_t;
 
 /* The windows one channel maps: page_round(64 + sq_bytes) + page_round(64 +
@@ -51,7 +54,7 @@ uint64_t fsmgr_budget_window_cost(uint32_t sq_bytes, uint32_t cq_entries, uint32
  * when the budget cannot hold it (nothing taken). */
 int32_t fsmgr_budget_on_open(fsmgr_budget_t* b, const wasmos_sys_chan_svc_chan_t* chan);
 
-/* on_drop's: give the cost of `chan`, accepted by on_open, back. */
-void fsmgr_budget_on_drop(fsmgr_budget_t* b, const wasmos_sys_chan_svc_chan_t* chan);
+/* on_unmap's: give the cost of `chan`, accepted by on_open, back. */
+void fsmgr_budget_on_unmap(fsmgr_budget_t* b, const wasmos_sys_chan_svc_chan_t* chan);
 
 #endif

@@ -358,7 +358,8 @@ static void fsh_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
     (void)user;
 }
 
-static const wasmos_sys_chan_service_ops_t g_fsh_ops = {fsh_on_open, fsh_on_request, fsh_on_drop};
+static const wasmos_sys_chan_service_ops_t g_fsh_ops = {
+    fsh_on_open, fsh_on_request, fsh_on_drop, 0};
 
 /* The stub's turn: its offers and hangups, then its scan; an end the turn
  * asked for comes after it. */

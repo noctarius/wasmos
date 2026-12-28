@@ -4312,8 +4312,8 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
     return 0;
 }
 
-/* on_drop: the channel's windows leave the budget, and its records'
- * submissions still waiting in a backend channel's backlog are cancelled --
+/* on_drop: the channel's records' submissions still waiting in a backend
+ * channel's backlog are cancelled --
  * each ends at once in its CANCELLED callback, its completion writing
  * nothing. A submission the backend already took is left to complete; the
  * channel's close acknowledgement waits for it (doc 33, "Reply sinks"). */
@@ -4322,7 +4322,6 @@ static void fsmgr_chan_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_s
     (void)svc;
     (void)context;
     (void)user;
-    fsmgr_budget_on_drop(&g_budget, chan);
     for (;;) {
         fsmgr_pending_t* waiting = 0;
         for (fsmgr_pending_t* e = g_pending.live; e; e = e->next) {
@@ -4339,8 +4338,19 @@ static void fsmgr_chan_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_s
     }
 }
 
+/* on_unmap: the channel's windows are unmapped -- at the drop, or for a close
+ * after its acknowledgement -- and leave the budget (doc 33, "Memory
+ * budget"). */
+static void fsmgr_chan_on_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                                uint32_t context, void* user) {
+    (void)svc;
+    (void)context;
+    (void)user;
+    fsmgr_budget_on_unmap(&g_budget, chan);
+}
+
 static const wasmos_sys_chan_service_ops_t g_chan_ops = {
-    fsmgr_chan_on_open, fsmgr_chan_on_request, fsmgr_chan_on_drop};
+    fsmgr_chan_on_open, fsmgr_chan_on_request, fsmgr_chan_on_drop, fsmgr_chan_on_unmap};
 
 /* Service entry point. Brings up the endpoints (a service endpoint published
  * as "fs.vfs", and a reply endpoint where the process manager's start-up

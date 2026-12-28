@@ -1153,6 +1153,32 @@ static void test_detach_dma_mapped_retry(void) {
     CHECK(c->cl.atts == 0 && sim_borrow(&g_sim, xborrow) == 0, "unborrowed");
 }
 
+/* A detach waiting for a refused unborrow (DMA_MAPPED) when the service ends:
+ * the borrow went with the service, so the detach callback runs with
+ * WASMOS_PEER_GONE and the record is forgotten. */
+static void test_detach_waiting_for_a_retry_ends_at_the_hangup(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    uint32_t x = 0, xs = 0;
+    void* xb = 0;
+    k_acquire(&c->kp, 1024, &x, &xb, &xs);
+    CHECK(wasmos_sys_chan_attach_buffer(&chan, x, 1024, WASMOS_SYS_CHAN_WRITE) == 0, "attach");
+    uint32_t xborrow = c->cl.atts->borrow_id;
+    g_sim.borrows[xborrow - BORROW_BASE].dma_mapped = 1;
+    st_t detached = {0, 1};
+    CHECK(wasmos_sys_chan_detach_cb(&chan, x, st_cb, &detached) == 0, "detach_cb");
+    CHECK(detached.calls == 0 && c->cl.atts != 0 && c->cl.atts->retry, "waiting for the retry");
+    kill_party(s);
+    pump();
+    CHECK(detached.calls == 1, "the detach callback ran once");
+    CHECK(detached.status == WASMOS_PEER_GONE, "with PEER_GONE");
+    CHECK(c->cl.atts == 0, "the record is forgotten");
+}
+
 /* ===================================================================== */
 /* Relay: a client lends R a buffer; R forwards targets to B             */
 /* ===================================================================== */
@@ -3033,6 +3059,7 @@ int main(void) {
     test_attach_and_detach_now();
     test_attach_shared_and_inline_copy();
     test_detach_dma_mapped_retry();
+    test_detach_waiting_for_a_retry_ends_at_the_hangup();
     test_relay_upstream_targets();
     test_relay_dma_mapped_and_keying();
     test_relay_on_drop_cancels();

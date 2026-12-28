@@ -326,7 +326,9 @@ names one of them:
    poll while such attachments remain (`wasmos_sys_chan_client_poll`, which
    the loop form runs on every ring of the client's doorbell and every expiry
    of its deadline timer), because a channel that never closes (fs-manager's
-   backend channels) would otherwise never retry. An attachment whose upstream
+   backend channels) would otherwise never retry. The service's end forgets
+   every attachment lent to it, since its borrows end with it; a detach
+   waiting for such a retry then completes with `WASMOS_PEER_GONE`. An attachment whose upstream
    borrow has ended (the client released its buffer, which revoked the
    reborrow by cascade) is forgotten when its retry finds it gone. A service
    ends its own downstream reborrows of a request's target before it completes

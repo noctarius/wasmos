@@ -607,6 +607,36 @@ static void test_a_dma_mapped_read_buffer_is_kept_until_unborrowed(void) {
     CHECK(sim_buf(&g_sim, io) == NULL, "the client poll it ran unborrowed and released it");
 }
 
+/* fs-manager ends while the unborrow of a given-back read buffer is refused
+ * (DMA mapped): the borrow went with fs-manager, so the buffer is released at
+ * the hangup. */
+static void test_a_dma_mapped_read_buffer_is_released_at_the_hangup(void) {
+    static uint8_t content[192 * 1024];
+    static uint8_t got[sizeof(content)];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t r;
+    fsh_reset();
+    fsh_file_set("/big", content, sizeof(content));
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/big", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&r);
+    wasmos_future_t* f = wasmos_sys_wasm_fs_read_async(&loop, &r, ep(), fd, got, 64 * 1024);
+    CHECK(settle(&loop, f), "a 64 KiB read completes");
+    const uint32_t io = newest_buf(WASMOS_SYS_FS_IO_MIN);
+    sborrow_t* b = io ? lent(io) : NULL;
+    CHECK(b != NULL, "through a lent read buffer");
+    if (!b) {
+        return;
+    }
+    b->dma_mapped = 1;
+    f = wasmos_sys_wasm_fs_read_async(&loop, &r, ep(), fd, got, 128 * 1024);
+    CHECK(settle(&loop, f), "a 128 KiB read completes through a larger buffer");
+    CHECK(sim_buf(&g_sim, io) != NULL, "the mapped buffer is kept");
+    fsh_end();
+    spin(&loop, 8);
+    CHECK(sim_buf(&g_sim, io) == NULL, "it is released at fs-manager's end");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(NULL);
     int pid = fork();
@@ -646,6 +676,7 @@ int main(void) {
     failed += RUN(test_a_channel_whose_client_lost_its_loop_is_replaced);
     failed += RUN(test_a_read_without_a_read_buffer_goes_short);
     failed += RUN(test_a_dma_mapped_read_buffer_is_kept_until_unborrowed);
+    failed += RUN(test_a_dma_mapped_read_buffer_is_released_at_the_hangup);
     printf("test_libsys_fs: %s\n", failed ? "FAILED" : "ok");
     return failed ? 1 : 0;
 }

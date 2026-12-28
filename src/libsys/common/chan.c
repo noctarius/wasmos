@@ -1565,14 +1565,23 @@ int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
             chan_finish(chan, WASMOS_PEER_GONE, closing ? 0 : WASMOS_PEER_GONE);
         }
     }
-    /* Its borrows went with it: forget its attachments. */
-    wasmos_sys_chan_att_t* a = cl->atts;
-    while (a) {
-        wasmos_sys_chan_att_t* next = a->next;
-        if (a->service_ep == msg->arg0) {
-            chan_att_free(cl, a);
+    /* Its borrows went with it: forget its attachments. A detach waiting for
+     * one (an unborrow refused DMA_MAPPED) ends now, with WASMOS_PEER_GONE;
+     * its callback may change the list, so the walk starts over after it. */
+    for (;;) {
+        wasmos_sys_chan_att_t* a = cl->atts;
+        while (a && a->service_ep != msg->arg0) {
+            a = a->next;
         }
-        a = next;
+        if (!a) {
+            break;
+        }
+        wasmos_sys_chan_status_cb cb = a->on_detached;
+        void* user = a->detached_user;
+        chan_att_free(cl, a);
+        if (cb) {
+            cb(user, WASMOS_PEER_GONE);
+        }
     }
     return 0;
 }

@@ -574,7 +574,8 @@ int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
  * for none. */
 int32_t wasmos_sys_chan_detach_now(wasmos_sys_chan_t* chan, uint32_t buffer_id);
 /* Drop the caller's reference; cb runs once the last reference has gone and
- * the borrow is undone, with the unborrow's status. Returns 0 or
+ * the borrow is undone, with the unborrow's status, or with WASMOS_PEER_GONE
+ * when the service ends first (its borrows end with it). Returns 0 or
  * WASMOS_ERR_CHAN_NOT_ATTACHED. */
 int32_t wasmos_sys_chan_detach_cb(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                   wasmos_sys_chan_status_cb cb, void* user);
@@ -582,7 +583,8 @@ int32_t wasmos_sys_chan_detach_cb(wasmos_sys_chan_t* chan, uint32_t buffer_id,
 /* Take the caller's WASMOS_IPC_HANGUP messages (never consumed: returns 0).
  * One naming a service endpoint delivers the completions that service
  * published before it ended, then ends every channel to it with
- * WASMOS_PEER_GONE. */
+ * WASMOS_PEER_GONE, forgets the attachments lent to it, and ends a detach
+ * waiting for one with WASMOS_PEER_GONE. */
 int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
                                           const wasmos_sys_chan_msg_t* msg);
 

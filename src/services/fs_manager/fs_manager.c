@@ -4338,10 +4338,10 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
 }
 
 /* on_drop: the channel's records' submissions still waiting in a backend
- * channel's backlog are cancelled --
- * each ends at once in its CANCELLED callback, its completion writing
- * nothing. A submission the backend already took is left to complete; the
- * channel's close acknowledgement waits for it (doc 33, "Reply sinks"). */
+ * channel's backlog are cancelled -- each ends at once in its CANCELLED
+ * callback, its completion writing nothing. A submission the backend already
+ * took is left to complete; the channel's close acknowledgement waits for it
+ * (doc 33, "Reply sinks"). The budget share returns at on_unmap. */
 static void fsmgr_chan_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
                                uint32_t context, void* user) {
     (void)svc;

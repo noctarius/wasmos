@@ -159,6 +159,8 @@ declare function plant(
 
 
 @external("harness", "fsNoCloseAck") declare function fsNoCloseAck(): i32;
+// Transfer buffers alive in the fake kernel.
+@external("harness", "buffersAlive") declare function buffersAlive(): i32;
 
 
 @external("harness", "mutexScript") declare function mutexScript(busy: i32, rc: i32): i32;
@@ -637,6 +639,24 @@ function testAnUnknownTokenFailsTheChannel(): i32 {
     return 0;
 }
 
+/** A loop's fs channel that failed and waits for its close acknowledgement
+ * answers every later call with the code it failed with; it is never opened
+ * again in place, so nothing new is offered or acquired while it closes. */
+function testAClosingChannelIsNotOpenedAgain(): i32 {
+    reset();
+    fsMode(FS_MODE_BOGUS_TOKEN);
+    fsNoCloseAck();
+    if (new File(3).close()) return 2801;
+    if (fsLastError() != WASMOS_ERR_CHAN_PROTOCOL) return 2802;
+    const offers = fsOffers(fsEp());
+    const alive = buffersAlive();
+    if (new File(3).close()) return 2803;
+    if (fsLastError() != WASMOS_ERR_CHAN_PROTOCOL) return 2804;
+    if (fsOffers(fsEp()) != offers || offers != 1) return 2805;
+    if (buffersAlive() != alive || fsSubmissions() != 1) return 2806;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
@@ -662,6 +682,7 @@ export function runTests(): i32 {
         testARequestPastItsDeadlineTimesOut,
         testACloseEndsAtItsAcknowledgementOrDeadline,
         testAnUnknownTokenFailsTheChannel,
+        testAClosingChannelIsNotOpenedAgain,
     ];
     return runShuffled(cases);
 }

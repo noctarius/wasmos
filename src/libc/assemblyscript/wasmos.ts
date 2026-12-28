@@ -566,9 +566,9 @@ class FsCall extends ChanOpCallback {
 
 /* The fs channel of one loop. `receiver` is the loop's receiver endpoint at
  * the open: a loop re-initialised over another receiver is a new loop. A link
- * retired from its loop (its fs-manager endpoint went stale) is closed, and
- * its I/O buffers go with the close; it is reused once its channel is
- * CLOSED. */
+ * retired from its loop (the loop ended, or its fs-manager endpoint went
+ * stale) is closed, its I/O buffers go with the close, and it is dropped once
+ * its channel has ended. Each link has a Channel of its own, opened once. */
 class FsLink {
     next: FsLink | null = null;
     loop: EventLoop | null = null;
@@ -673,51 +673,79 @@ function fsLoop(): EventLoop | null {
     return loop;
 }
 
-/* The fs channel of `loop` to fs-manager at `endpoint`, open or opening: the
- * loop's live link, or one whose open has started. A link whose channel ended
- * opens again; one open to another endpoint is closed and retired. null with
- * g_fsLastError set to the open's code; an endpoint the kernel no longer has
- * (WASMOS_NOENT) is an fs-manager that ended, WASMOS_PEER_GONE. */
+/* Unlist `l`: its channel is CLOSED and off its client's list. */
+function fsLinkUnlist(l: FsLink): void {
+    let prev: FsLink | null = null;
+    let cur = g_fsLinks;
+    while (cur !== null && cur !== l) {
+        prev = cur;
+        cur = cur.next;
+    }
+    if (cur === null) return;
+    if (prev === null) g_fsLinks = l.next;
+    else prev.next = l.next;
+    l.next = null;
+}
+
+/* Whether `l`'s channel has ended and left its client: it is CLOSED with no
+ * request the service may still touch (Channel.idle). */
+function fsLinkEnded(l: FsLink): bool {
+    return l.chan.state == CHAN_CLOSED && l.chan.idle();
+}
+
+/* The fs channel of `loop` to fs-manager at `endpoint`: the loop's live link,
+ * or a new one whose open has started (fs_wasm.c, fs_link_for). A link of an
+ * earlier loop is retired; one whose channel ended is dropped; one to another
+ * endpoint is retired, closed when it is open, and dropped once its channel
+ * has ended. A link to this endpoint that is CLOSING, or CLOSED with a request
+ * still held, is returned as it is, and fsBegin fails the call with its
+ * channel's code: a channel is never opened again in place. Retired links
+ * whose channels ended are dropped here too. null with g_fsLastError set to
+ * the open's code; an endpoint the
+ * kernel no longer has (WASMOS_NOENT) is an fs-manager that ended,
+ * WASMOS_PEER_GONE. */
 function fsLinkFor(loop: EventLoop, endpoint: i32): FsLink | null {
     let l = g_fsLinks;
+    while (l !== null) {
+        const next = l.next;
+        if (l.retired && fsLinkEnded(l)) {
+            l.releaseIo();
+            fsLinkUnlist(l);
+        }
+        l = next;
+    }
+    l = g_fsLinks;
     while (l !== null && (l.loop !== loop || l.retired)) l = l.next;
     if (l !== null && l.receiver != loop.receiverEndpoint) {
         l.retired = true;
         l.loop = null;
+        if (l.chan.state == CHAN_OPEN && l.chan.close(0, l.onClosed) != 0) l.releaseIo();
         l = null;
     }
-    if (l !== null && l.chan.state == CHAN_OPEN && l.endpoint != endpoint) {
+    if (l !== null && fsLinkEnded(l)) {
+        l.releaseIo();
+        fsLinkUnlist(l);
+        l = null;
+    }
+    if (l !== null && l.endpoint != endpoint) {
         l.retired = true;
-        if (l.chan.close(0, l.onClosed) != 0) l.releaseIo();
+        if (l.chan.state == CHAN_OPEN && l.chan.close(0, l.onClosed) != 0) l.releaseIo();
         l = null;
-    }
-    if (l !== null && (l.chan.state == CHAN_OPEN || l.chan.state == CHAN_OPENING)) {
-        return l;
     }
     if (l !== null) {
-        l.releaseIo();
-    } else {
-        /* A retired link whose close ended, or a new one. */
-        l = g_fsLinks;
-        while (l !== null && !(l.retired && (l.chan.state == 0 || l.chan.state == CHAN_CLOSED))) {
-            l = l.next;
-        }
-        if (l === null) {
-            l = new FsLink();
-            l.next = g_fsLinks;
-            g_fsLinks = l;
-        }
+        return l;
     }
+    l = new FsLink();
     l.loop = loop;
     l.receiver = loop.receiverEndpoint;
     l.endpoint = endpoint;
-    l.retired = false;
     const rc = l.chan.open(loop, endpoint, CHAN_PROTOCOL_FS, g_fsParams, 0, null);
     if (rc != 0) {
-        l.retired = true;
         g_fsLastError = rc == WASMOS_NOENT ? WASMOS_PEER_GONE : rc;
         return null;
     }
+    l.next = g_fsLinks;
+    g_fsLinks = l;
     return l;
 }
 

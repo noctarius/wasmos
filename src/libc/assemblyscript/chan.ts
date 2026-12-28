@@ -1652,6 +1652,15 @@ export class Channel {
     }
 
     /**
+     * Whether the channel holds nothing and is on no client's list: never
+     * opened, or CLOSED with no request the service may still touch. Only an
+     * idle channel opens.
+     */
+    idle(): bool {
+        return this.state == 0 || (this.state == CHAN_CLOSED && this.admitted === null);
+    }
+
+    /**
      * Open a channel to `serviceEp` on `loop`'s client, made by the loop's
      * first open (wasmos_sys_chan_open_loop_cb): grant the service a ring,
      * acquire, map, initialise and lend the SQ, CQ and result buffer, await the
@@ -1660,7 +1669,8 @@ export class Channel {
      * (the descriptor's, WASMOS_PEER_GONE, WASMOS_TIMEOUT past `timeoutMs`).
      * Returns 0, or the code a step failed with before anything was offered
      * (then `onOpen` does not run and the channel is CLOSED with nothing
-     * held).
+     * held). A channel that is not idle (see idle()) is refused WASMOS_INVAL
+     * and left as it is.
      */
     open(
         loop: EventLoop,
@@ -1670,6 +1680,7 @@ export class Channel {
         timeoutMs: i32,
         onOpen: ChanStatusCallback | null,
     ): i32 {
+        if (!this.idle()) return WASMOS_INVAL;
         const cl = ChanClient.forLoop(loop);
         if (cl === null) return g_clientError;
         let sq = params.sqBytes != 0 ? params.sqBytes : 4096;

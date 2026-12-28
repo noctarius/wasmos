@@ -165,7 +165,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_NOT_ABSOLUTE` | -0x00040018 | path must be absolute (does not start with '/') |
 | `WASMOS_ERR_FS_NO_BACKEND` | -0x00040019 | no registered backend serves the requested mount |
 | `WASMOS_ERR_FS_REBORROW` | -0x0004001A | reborrowing the client's xfer-buffer grant to the backend failed |
-| `WASMOS_ERR_FS_BACKEND_IPC` | -0x0004001B | the backend ended or left its class before it completed |
+| `WASMOS_ERR_FS_BACKEND_IPC` | -0x0004001B | the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed |
 | `WASMOS_ERR_FS_BAD_FD` | -0x0004001C | fd is not present in this client's fd table |
 | `WASMOS_ERR_FS_REPLY_SEND` | -0x0004001D | the reply could not be delivered to the client |
 | `WASMOS_ERR_FS_BAD_MAGIC` | -0x0004001E | not a volume of this filesystem type |

@@ -219,7 +219,7 @@ enum {
     WASMOS_ERR_FS_NOT_ABSOLUTE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 24), /* path must be absolute (does not start with '/') */
     WASMOS_ERR_FS_NO_BACKEND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 25), /* no registered backend serves the requested mount */
     WASMOS_ERR_FS_REBORROW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 26), /* reborrowing the client's xfer-buffer grant to the backend failed */
-    WASMOS_ERR_FS_BACKEND_IPC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 27), /* the backend ended or left its class before it completed */
+    WASMOS_ERR_FS_BACKEND_IPC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 27), /* the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed */
     WASMOS_ERR_FS_BAD_FD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 28), /* fd is not present in this client's fd table */
     WASMOS_ERR_FS_REPLY_SEND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 29), /* the reply could not be delivered to the client */
     WASMOS_ERR_FS_BAD_MAGIC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 30), /* not a volume of this filesystem type */
@@ -1579,7 +1579,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_NOT_ABSOLUTE: return "path must be absolute (does not start with '/')";
     case WASMOS_ERR_FS_NO_BACKEND: return "no registered backend serves the requested mount";
     case WASMOS_ERR_FS_REBORROW: return "reborrowing the client's xfer-buffer grant to the backend failed";
-    case WASMOS_ERR_FS_BACKEND_IPC: return "the backend ended or left its class before it completed";
+    case WASMOS_ERR_FS_BACKEND_IPC: return "the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed";
     case WASMOS_ERR_FS_BAD_FD: return "fd is not present in this client's fd table";
     case WASMOS_ERR_FS_REPLY_SEND: return "the reply could not be delivered to the client";
     case WASMOS_ERR_FS_BAD_MAGIC: return "not a volume of this filesystem type";

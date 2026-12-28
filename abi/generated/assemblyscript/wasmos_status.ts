@@ -198,7 +198,7 @@ export const WASMOS_ERR_FS_NO_CLIENT_SLOT: i32 = -0x00040017; // per-client stat
 export const WASMOS_ERR_FS_NOT_ABSOLUTE: i32 = -0x00040018; // path must be absolute (does not start with '/')
 export const WASMOS_ERR_FS_NO_BACKEND: i32 = -0x00040019; // no registered backend serves the requested mount
 export const WASMOS_ERR_FS_REBORROW: i32 = -0x0004001A; // reborrowing the client's xfer-buffer grant to the backend failed
-export const WASMOS_ERR_FS_BACKEND_IPC: i32 = -0x0004001B; // the backend ended or left its class before it completed
+export const WASMOS_ERR_FS_BACKEND_IPC: i32 = -0x0004001B; // the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed
 export const WASMOS_ERR_FS_BAD_FD: i32 = -0x0004001C; // fd is not present in this client's fd table
 export const WASMOS_ERR_FS_REPLY_SEND: i32 = -0x0004001D; // the reply could not be delivered to the client
 export const WASMOS_ERR_FS_BAD_MAGIC: i32 = -0x0004001E; // not a volume of this filesystem type
@@ -910,7 +910,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_NOT_ABSOLUTE: return "path must be absolute (does not start with '/')";
     case WASMOS_ERR_FS_NO_BACKEND: return "no registered backend serves the requested mount";
     case WASMOS_ERR_FS_REBORROW: return "reborrowing the client's xfer-buffer grant to the backend failed";
-    case WASMOS_ERR_FS_BACKEND_IPC: return "the backend ended or left its class before it completed";
+    case WASMOS_ERR_FS_BACKEND_IPC: return "the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed";
     case WASMOS_ERR_FS_BAD_FD: return "fd is not present in this client's fd table";
     case WASMOS_ERR_FS_REPLY_SEND: return "the reply could not be delivered to the client";
     case WASMOS_ERR_FS_BAD_MAGIC: return "not a volume of this filesystem type";

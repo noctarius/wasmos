@@ -21,8 +21,10 @@
  *
  * The stub can end (fsh_end, or at the next channel offer or request), and be
  * registered again at a new endpoint (fsh_restart); a file can be a stream
- * whose READs wait for input (fsh_file_stream, fsh_type); the next request can
- * be failed with a code (fsh_fail_next).
+ * whose READs wait for input (fsh_file_stream, fsh_type), one at a time: a
+ * second READ of the stream while one waits completes WASMOS_ERR_FS_BUSY, as
+ * sysfs answers it; the next request can be failed with a code
+ * (fsh_fail_next).
  *
  * The host calls an fs client reaches beyond chan_loop_host.c are here too:
  * the transfer-buffer calls over chan_sim's objects (the process as owner),
@@ -57,6 +59,11 @@ extern int g_fsh_yields;
  * FS_IPC_* - FS_IPC_OPEN_REQ (abi/opcodes.yaml). */
 extern int g_fsh_opens;
 extern int g_fsh_served[64];
+/* Channels the stub dropped (their close, or the client's end). */
+extern int g_fsh_drops;
+/* When nonzero, the next wasmos_xfer_buffer_acquire of the process fails with
+ * this code (and clears it). */
+extern int32_t g_fsh_acquire_fail;
 /* Requests the stub received, answered or not. */
 extern int g_fsh_requests;
 /* What wasmos_xfer_buffer_size reports (the kernel's transfer chunk). */

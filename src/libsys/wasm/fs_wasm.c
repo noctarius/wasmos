@@ -40,9 +40,14 @@ typedef struct {
  * endpoint at the open: a loop at the same address over another receiver is
  * a new loop (wasmos/libsys.h, the loop-form client's "Lifetime"). A link
  * whose channel ended is dropped by the loop's next request, which opens a
- * new one; a link whose fs-manager endpoint went stale is closed and retired,
- * and freed when the close ends. Requests that wait -- for the open, or for
- * the read buffer -- are on the waiting list, in order. */
+ * new one. A link that is no longer its loop's -- the loop is a new one, its
+ * client lost the loop, or its fs-manager endpoint went stale -- is retired:
+ * its channel is closed (fs-manager drops its side at once), its idle I/O
+ * buffers are released, and it is freed once its channel has ended. A retired
+ * link of a loop that ended stays until the process ends, since no poll of
+ * that loop takes its close's acknowledgement (doc 33, "First User:
+ * fs-manager"). Requests that wait -- for the open, or for the read buffer --
+ * are on the waiting list, in order. */
 typedef struct fs_link {
     struct fs_link* next;
     wasmos_sys_event_loop_t* loop;
@@ -52,7 +57,8 @@ typedef struct fs_link {
     wasmos_sys_wasm_fs_request_t* wait_head;
     wasmos_sys_wasm_fs_request_t* wait_tail;
     fs_io_t io[2];
-    uint8_t retired; /* no longer its loop's link; freed by its close */
+    uint8_t retired; /* no longer its loop's link; freed once its channel ends */
+    uint8_t replaced; /* retired for another fs-manager endpoint: the old one ended */
 } fs_link_t;
 
 static fs_link_t* g_fs_links;
@@ -78,27 +84,60 @@ static void fs_link_unlist(fs_link_t* l) {
     }
 }
 
-/* Give back both I/O buffers: undo their attachments (the channel's client
- * and fs-manager endpoint stay set in every channel state) and release them. */
-static void fs_link_release_io(fs_link_t* l) {
-    for (uint32_t i = 0; i < 2u; ++i) {
-        if (l->io[i].id) {
-            (void)wasmos_sys_chan_detach_now(&l->chan, l->io[i].id);
-            (void)wasmos_xfer_buffer_release((int32_t)l->io[i].id);
-            l->io[i].id = 0;
-            l->io[i].size = 0;
-        }
+/* An I/O buffer's attachment is undone (wasmos_sys_chan_detach_cb): nothing
+ * of fs-manager's reaches it any more, so it is released. `user` is its id. */
+static void fs_io_detached(void* user, int32_t status) {
+    (void)status;
+    (void)wasmos_xfer_buffer_release((int32_t)(uintptr_t)user);
+}
+
+/* Give back I/O buffer `which`, held by no request: undo its attachment (the
+ * channel's client and fs-manager endpoint stay set in every channel state)
+ * and release it once the unborrow goes through -- at once, or, when the
+ * kernel refuses it while fs-manager's side is DMA mapped, at the client poll
+ * that retries it. */
+static void fs_io_drop(fs_link_t* l, uint32_t which) {
+    fs_io_t* io = &l->io[which];
+    if (!io->id) {
+        return;
     }
+    if (wasmos_sys_chan_detach_cb(&l->chan, io->id, fs_io_detached, (void*)(uintptr_t)io->id) !=
+        0) {
+        (void)wasmos_xfer_buffer_release((int32_t)io->id);
+    }
+    io->id = 0;
+    io->size = 0;
+}
+
+static void fs_link_release_io(fs_link_t* l) {
+    fs_io_drop(l, FS_IO_READ);
+    fs_io_drop(l, FS_IO_WRITE);
+}
+
+static void fs_link_free(fs_link_t* l) {
+    fs_link_release_io(l);
+    fs_link_unlist(l);
+    free(l);
 }
 
 /* A retired link's close ended: every request on it has ended, so its buffers
  * and its memory go. */
 static void fs_link_closed(void* user, int32_t status) {
-    fs_link_t* l = user;
     (void)status;
-    fs_link_release_io(l);
-    fs_link_unlist(l);
-    free(l);
+    fs_link_free(user);
+}
+
+/* Every request on the link has ended and its channel will run no callback:
+ * the link may go. */
+static int fs_link_ended(const fs_link_t* l) {
+    return l->chan.state == WASMOS_SYS_CHAN_CLOSED && !l->chan.admitted && !l->wait_head;
+}
+
+/* The status a request of `l` ends with for the channel's `status`: a close
+ * of a link retired for another fs-manager endpoint is that fs-manager's end,
+ * WASMOS_PEER_GONE. */
+static int32_t fs_link_status(const fs_link_t* l, int32_t status) {
+    return l->replaced && status == WASMOS_ERR_CHAN_CLOSED ? WASMOS_PEER_GONE : status;
 }
 
 static void fs_wait_push(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r) {
@@ -124,12 +163,7 @@ static int32_t fs_io_ensure(fs_link_t* l, uint32_t which, uint32_t n, uint32_t r
     while (want < n) {
         want <<= 1;
     }
-    if (io->id) {
-        (void)wasmos_sys_chan_detach_now(&l->chan, io->id);
-        (void)wasmos_xfer_buffer_release((int32_t)io->id);
-        io->id = 0;
-        io->size = 0;
-    }
+    fs_io_drop(l, which);
     int32_t bid = wasmos_xfer_buffer_acquire((int32_t)want);
     if (bid < 0) {
         return bid;
@@ -153,7 +187,7 @@ static void fs_done(void* user, wasmos_sys_chan_op_t* op) {
     wasmos_sys_wasm_fs_request_t* r = user;
     fs_link_t* l = r->link;
     const uint32_t holds = r->holds;
-    int32_t status = op->status;
+    int32_t status = fs_link_status(l, op->status);
     if (status == 0) {
         r->reply = (wasmos_ipc_message_t){.type = FS_IPC_RESP,
                                           .arg0 = (int32_t)op->reply[0],
@@ -195,10 +229,14 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
     wasmos_sys_chan_t* chan = &l->chan;
     int32_t rc;
     if (chan->state != WASMOS_SYS_CHAN_OPEN) {
-        fs_settle(r, chan->status < 0 ? chan->status : WASMOS_ERR_CHAN_CLOSED);
+        fs_settle(r, fs_link_status(l, chan->status < 0 ? chan->status : WASMOS_ERR_CHAN_CLOSED));
         return 1;
     }
-    (void)wasmos_sys_chan_loop_bind(chan);
+    rc = wasmos_sys_chan_loop_bind(chan);
+    if (rc != 0) {
+        fs_settle(r, rc);
+        return 1;
+    }
     if (r->opcode == FS_IPC_WRITE_REQ) {
         uint32_t n = r->length;
         if (n > WASMOS_SYS_FS_WRITE_INLINE_MAX &&
@@ -251,7 +289,12 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
     } else if (!l->io[FS_IO_READ].held) {
         uint32_t n = r->result_max < WASMOS_SYS_FS_IO_MAX ? r->result_max : WASMOS_SYS_FS_IO_MAX;
         rc = fs_io_ensure(l, FS_IO_READ, n, WASMOS_SYS_CHAN_WRITE);
-        if (rc == 0) {
+        if (rc != 0 && r->may_shorten) {
+            /* No read buffer to be had: what a slice holds. */
+            r->result_max = WASMOS_SYS_FS_SLICE_MAX;
+            rc = wasmos_sys_chan_submit_cb(
+                chan, 0, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, r);
+        } else if (rc == 0) {
             const wasmos_sys_chan_target_t target = {.buffer_id = l->io[FS_IO_READ].id,
                                                      .offset = 0,
                                                      .capacity = n,
@@ -315,10 +358,27 @@ static void fs_link_pump(fs_link_t* l) {
     }
 }
 
+/* Close the channel of a link retired while it was OPEN; the link goes when
+ * the close ends. */
+static void fs_link_close(fs_link_t* l) {
+    if (wasmos_sys_chan_close_cb(&l->chan, 0, fs_link_closed, l) != 0) {
+        fs_link_free(l);
+    }
+}
+
 /* The open's end: submit what waited for it, or fail it with the open's code
- * (the channel is CLOSED, and the loop's next request opens another). */
+ * (the channel is CLOSED, and the loop's next request opens another). A link
+ * retired during the open is closed, or freed. */
 static void fs_link_opened(void* user, int32_t status) {
     fs_link_t* l = user;
+    if (l->retired) {
+        if (status == 0) {
+            fs_link_close(l);
+        } else {
+            fs_link_free(l);
+        }
+        return;
+    }
     if (status == 0) {
         fs_link_pump(l);
         return;
@@ -334,33 +394,67 @@ static void fs_link_opened(void* user, int32_t status) {
     }
 }
 
+/* Retire `l`, no longer its loop's link: settle what waits on it with
+ * `status`, release its idle I/O buffers, and close its channel when OPEN (an
+ * OPENING one is closed by fs_link_opened). An ended link is freed at once;
+ * any other goes when its channel ends (fs_link_closed, or the sweep in
+ * fs_link_for). */
+static void fs_link_retire(fs_link_t* l, int32_t status) {
+    l->retired = 1;
+    l->loop = 0;
+    while (l->wait_head) {
+        wasmos_sys_wasm_fs_request_t* r = l->wait_head;
+        l->wait_head = r->next;
+        r->next = 0;
+        fs_settle(r, status);
+    }
+    l->wait_tail = 0;
+    for (uint32_t i = 0; i < 2u; ++i) {
+        if (!l->io[i].held) {
+            fs_io_drop(l, i);
+        }
+    }
+    if (fs_link_ended(l)) {
+        fs_link_free(l);
+    } else if (l->chan.state == WASMOS_SYS_CHAN_OPEN) {
+        fs_link_close(l);
+    }
+}
+
 /* The fs channel of `loop` to fs-manager at `endpoint`: the loop's live link,
- * or a new one whose open has started. A link of an earlier loop at this
- * address is left to that loop; one whose channel ended is dropped; one open
- * to another endpoint is closed and retired. Returns 0 with *out set, or
- * WASMOS_NOMEM or the open's code; an endpoint the kernel no longer has
- * (WASMOS_NOENT) is an fs-manager that ended, WASMOS_PEER_GONE. */
+ * or a new one whose open has started. Retired links whose channels ended are
+ * freed first. The loop's link is retired when the loop is a new one at the
+ * address (another receiver), when its client lost the loop
+ * (wasmos_sys_chan_loop_bind refuses), or when it is to another fs-manager
+ * endpoint (its waiting requests then reject WASMOS_PEER_GONE); one whose
+ * channel ended is dropped. Returns 0 with *out set, or WASMOS_NOMEM or the
+ * open's code; an endpoint the kernel no longer has (WASMOS_NOENT) is an
+ * fs-manager that ended, WASMOS_PEER_GONE. */
 static int32_t fs_link_for(wasmos_sys_event_loop_t* loop, uint32_t endpoint, fs_link_t** out) {
     fs_link_t* l = g_fs_links;
+    while (l) {
+        fs_link_t* next = l->next;
+        if (l->retired && fs_link_ended(l)) {
+            fs_link_free(l);
+        }
+        l = next;
+    }
+    l = g_fs_links;
     while (l && (l->loop != loop || l->retired)) {
         l = l->next;
     }
-    if (l && l->receiver != loop->receiver_endpoint) {
-        l->retired = 1;
-        l->loop = 0;
+    if (l && (l->receiver != loop->receiver_endpoint ||
+              (l->chan.state != WASMOS_SYS_CHAN_CLOSED && wasmos_sys_chan_loop_bind(&l->chan) != 0))) {
+        fs_link_retire(l, WASMOS_ERR_CHAN_CLOSED);
         l = 0;
     }
-    if (l && l->chan.state == WASMOS_SYS_CHAN_CLOSED && !l->wait_head) {
-        fs_link_release_io(l);
-        fs_link_unlist(l);
-        free(l);
+    if (l && fs_link_ended(l)) {
+        fs_link_free(l);
         l = 0;
     }
-    if (l && l->chan.state == WASMOS_SYS_CHAN_OPEN && l->endpoint != endpoint) {
-        l->retired = 1;
-        if (wasmos_sys_chan_close_cb(&l->chan, 0, fs_link_closed, l) != 0) {
-            fs_link_closed(l, 0);
-        }
+    if (l && l->endpoint != endpoint) {
+        l->replaced = 1;
+        fs_link_retire(l, WASMOS_PEER_GONE);
         l = 0;
     }
     if (!l) {

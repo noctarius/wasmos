@@ -981,12 +981,24 @@ wasmos_future_t* wasmos_sys_native_chan_close(wasmos_sys_chan_t* chan,
                                               int32_t timeout_ms);
 wasmos_future_t* wasmos_sys_native_chan_detach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                                       wasmos_sys_native_chan_wait_t* wait);
+/* The callback core of wasmos_sys_native_chan_open: open `chan` on the client
+ * of `loop` (created by the loop's first open) and run on_open(user, status)
+ * when the open ends, from a later poll of the loop. Returns 0 once the open
+ * has started, else WASMOS_INVAL for a NULL loop or channel, WASMOS_NOMEM,
+ * the loop's refusal of the client's doorbell, or wasmos_sys_chan_open_cb's
+ * code; on_open does not run then. wasmos_sys_chan_open_loop_cb's contract
+ * (wasmos/libsys.h) on the native loop. */
 int32_t wasmos_sys_native_chan_open_loop_cb(wasmos_sys_native_event_loop_t* loop,
                                             wasmos_sys_chan_t* chan, uint32_t service_endpoint,
                                             uint32_t protocol,
                                             const wasmos_sys_chan_params_t* params,
                                             int32_t timeout_ms, wasmos_sys_chan_status_cb on_open,
                                             void* user);
+/* Bind the loop-form client of `chan` to its native loop again if the loop
+ * was re-initialised since, as every loop-form call does first; a caller
+ * driving a loop-form channel through the callback cores calls it before
+ * each. Returns 0, WASMOS_INVAL for a channel of no loop-form client, or
+ * WASMOS_ERR_CHAN_CLOSED for one whose loop has gone. */
 int32_t wasmos_sys_native_chan_loop_bind(wasmos_sys_chan_t* chan);
 int32_t wasmos_sys_native_chan_serve(wasmos_sys_native_event_loop_t* loop,
                                      wasmos_sys_chan_service_t* svc,

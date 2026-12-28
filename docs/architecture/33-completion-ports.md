@@ -1760,6 +1760,22 @@ no IPC queue. This is the traffic the design exists for:
   libc's synchronous fs client, run on libc's private loop and so use its
   channel; an application's asynchronous file calls use the channel of its
   own loop.
+- **A loop's channel is retired** when the loop is a new one at the same
+  address (another receiver endpoint), when the channel's client lost the
+  loop, or when the call names another fs-manager endpoint (a restart; the
+  old channel's requests then end `WASMOS_PEER_GONE`). The retired channel is
+  closed at once, so fs-manager drops its side and its slot of
+  `limit_channels`, and its idle I/O buffers are released; the layer frees
+  the rest when the channel has ended. A channel retired because its loop
+  ended never sees its close acknowledged -- no poll of that loop's client
+  runs again (§"Futures and the Library", a client's binding) -- so its rings
+  (the reservation of `sq_bytes`, the CQ, the result buffer and the open
+  descriptor), any I/O buffer a request of that loop still held, and the
+  layer's record stay allocated until the process ends: one channel's worth
+  of memory for every loop re-initialised over a new receiver after it made
+  a file call. A loop-form channel an application opened itself on such a
+  loop costs the same unless the application closes it (the close is
+  published at once, so fs-manager drops its side all the same).
 - The fs protocol's requests become SQ payloads, under the same `FS_IPC_*`
   opcodes, in the records of §"Request payloads".
 - **Inline:** stat results, readdir entries and small reads (up to
@@ -1772,8 +1788,13 @@ no IPC queue. This is the traffic the design exists for:
   The backend writes the result there itself, a disk DMAs straight into it
   where the disk path allows (§"Zero copy: the client's target, reborrowed"),
   and the layer copies it into the read's destination at the completion. One
-  request holds the buffer at a time: a READ or READDIR that finds it held
-  takes at most a slice, and any other request waits for it.
+  request holds the buffer at a time: a READ or READDIR that finds it held,
+  or finds none to be had (the acquire or the attachment refused), takes at
+  most a slice; any other request waits for it, and fails with the refusal's
+  code when it cannot be had. A buffer given back is released only once
+  fs-manager's borrow of it is undone: an unborrow the kernel refuses while
+  the buffer is DMA mapped is retried at the client's later polls, and the
+  buffer is released then.
 - **Write data** travels in the payload up to `max_request` less the 16-byte
   record, and beyond that from the loop's write buffer, attached once with
   READ, which the layer fills from the write's source; the backend reads it

@@ -72,6 +72,52 @@ static int32_t ep(void) {
     return (int32_t)fsh_endpoint();
 }
 
+/* The id of the process's newest live buffer of `size` bytes; 0 for none. */
+static uint32_t newest_buf(uint32_t size) {
+    for (int i = g_sim.nbufs - 1; i >= 0; --i) {
+        const sbuf_t* b = &g_sim.bufs[i];
+        if (b->live && b->owner == HOST_PROC_CTX && b->size == size) {
+            return BUF_BASE + (uint32_t)i;
+        }
+    }
+    return 0;
+}
+
+/* The live borrow through which the process lent buffer `id`, or NULL. */
+static sborrow_t* lent(uint32_t id) {
+    for (int i = 0; i < g_sim.nborrows; ++i) {
+        sborrow_t* b = &g_sim.borrows[i];
+        if (b->live && b->buffer == id && b->lender == HOST_PROC_CTX) {
+            return b;
+        }
+    }
+    return NULL;
+}
+
+/* Poll `loop` `n` times. */
+static void spin(wasmos_sys_event_loop_t* loop, int n) {
+    for (int i = 0; i < n; ++i) {
+        (void)wasmos_sys_event_loop_poll(loop, 1);
+    }
+}
+
+/* Open `path` on `loop` and return the fd. */
+static int32_t open_on(wasmos_sys_event_loop_t* loop, const char* path, int32_t flags) {
+    wasmos_sys_wasm_fs_request_t r;
+    wasmos_sys_wasm_fs_request_init(&r);
+    wasmos_future_t* f = wasmos_sys_wasm_fs_open_async(loop, &r, ep(), path, flags);
+    CHECK(settle(loop, f), "the open settles");
+    return wasmos_sys_wasm_fs_request_result(&r, NULL);
+}
+
+/* A path request record: a wasmos_fs_path_req_t, then `path`. */
+static uint32_t path_record(uint8_t* out, const char* path) {
+    const wasmos_fs_path_req_t p = {.path_len = (uint32_t)strlen(path), .flags = 0};
+    memcpy(out, &p, sizeof(p));
+    memcpy(out + sizeof(p), path, p.path_len);
+    return (uint32_t)sizeof(p) + p.path_len;
+}
+
 /* A request resolves with its completion's reply words, and the result is
  * the reply's arg0; before it settles the result is WASMOS_AGAIN, and a
  * record in flight takes no second request. */
@@ -248,6 +294,319 @@ static void test_a_large_write_lands(void) {
           "the file holds them");
 }
 
+/* Two large writes at once on one loop: the first goes from the loop's write
+ * buffer, the second, finding it held, carries what fits in its request, and
+ * both land. */
+static void test_two_large_writes_at_once_both_land(void) {
+    static uint8_t content[100 * 1024];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t ra;
+    wasmos_sys_wasm_fs_request_t rb;
+    for (uint32_t i = 0; i < sizeof(content); ++i) {
+        content[i] = (uint8_t)(i * 7u + (i >> 11));
+    }
+    fsh_reset();
+    loop_new(&loop);
+    const int32_t fa = open_on(&loop, "/a", O_WRONLY | O_CREAT | O_TRUNC);
+    const int32_t fb = open_on(&loop, "/b", O_WRONLY | O_CREAT | O_TRUNC);
+    wasmos_sys_wasm_fs_request_init(&ra);
+    wasmos_sys_wasm_fs_request_init(&rb);
+    wasmos_future_t* wa =
+        wasmos_sys_wasm_fs_write_async(&loop, &ra, ep(), fa, content, (int32_t)sizeof(content));
+    wasmos_future_t* wb =
+        wasmos_sys_wasm_fs_write_async(&loop, &rb, ep(), fb, content, (int32_t)sizeof(content));
+    CHECK(settle(&loop, wa) && settle(&loop, wb), "both writes settle");
+    const int32_t na = wasmos_sys_wasm_fs_request_result(&ra, NULL);
+    const int32_t nb = wasmos_sys_wasm_fs_request_result(&rb, NULL);
+    CHECK(na == (int32_t)sizeof(content), "the first writes every byte");
+    CHECK(nb == (int32_t)WASMOS_SYS_FS_WRITE_INLINE_MAX, "the second goes short");
+    const fsh_file_t* a = fsh_file("/a");
+    const fsh_file_t* b = fsh_file("/b");
+    CHECK(a && a->size == (uint32_t)na && memcmp(a->data, content, (size_t)na) == 0,
+          "the first file holds its bytes");
+    CHECK(b && b->size == (uint32_t)nb && memcmp(b->data, content, (size_t)nb) == 0,
+          "the second file holds its bytes");
+}
+
+/* A READ_PATH, a READLINK and a CHDIR whose results need the read buffer wait
+ * while a stream READ holds it, and go in turn once it is free. */
+static void test_requests_waiting_for_the_read_buffer_go_in_turn(void) {
+    static uint8_t got_text[64 * 1024];
+    static uint8_t got_link[8192];
+    static uint8_t got_cwd[8192];
+    static uint8_t got_tty[64 * 1024];
+    uint8_t rec[128];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t tty;
+    wasmos_sys_wasm_fs_request_t text;
+    wasmos_sys_wasm_fs_request_t link;
+    wasmos_sys_wasm_fs_request_t cwd;
+    int32_t status = 0;
+    uintptr_t value = 0;
+    fsh_reset();
+    fsh_file_stream("/tty");
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/tty", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&tty);
+    wasmos_sys_wasm_fs_request_init(&text);
+    wasmos_sys_wasm_fs_request_init(&link);
+    wasmos_sys_wasm_fs_request_init(&cwd);
+    wasmos_future_t* ft =
+        wasmos_sys_wasm_fs_read_async(&loop, &tty, ep(), fd, got_tty, (int32_t)sizeof(got_tty));
+    spin(&loop, 4);
+    uint32_t n = path_record(rec, "/etc/text");
+    wasmos_future_t* fx = wasmos_sys_wasm_fs_request_send(
+        &loop, &text, ep(), FS_IPC_READ_PATH_REQ, rec, n, got_text, sizeof(got_text));
+    n = path_record(rec, "/link");
+    wasmos_future_t* fl = wasmos_sys_wasm_fs_request_send(
+        &loop, &link, ep(), FS_IPC_READLINK_REQ, rec, n, got_link, sizeof(got_link));
+    n = path_record(rec, "/dir");
+    wasmos_future_t* fc = wasmos_sys_wasm_fs_request_send(
+        &loop, &cwd, ep(), FS_IPC_CHDIR_REQ, rec, n, got_cwd, sizeof(got_cwd));
+    const int requests = g_fsh_requests;
+    spin(&loop, 8);
+    CHECK(g_fsh_requests == requests, "nothing goes while the read buffer is held");
+    CHECK(!wasmos_future_poll(fx, &status, &value) && !wasmos_future_poll(fl, &status, &value) &&
+              !wasmos_future_poll(fc, &status, &value),
+          "all three wait");
+    fsh_answer_next(5, 0, 0, 0, "hello", 5);
+    fsh_answer_next(6, 0, 0, 0, "/files", 6);
+    fsh_answer_next(4, 0, 0, 0, "/dir", 4);
+    fsh_type("/tty", "k", 1);
+    CHECK(settle(&loop, ft) && wasmos_sys_wasm_fs_request_result(&tty, NULL) == 1,
+          "the stream READ takes its byte");
+    CHECK(settle(&loop, fx) && settle(&loop, fl) && settle(&loop, fc), "all three settle");
+    CHECK(wasmos_sys_wasm_fs_request_result(&text, NULL) == 5 && memcmp(got_text, "hello", 5) == 0,
+          "the READ_PATH gets its answer");
+    CHECK(wasmos_sys_wasm_fs_request_result(&link, NULL) == 6 && memcmp(got_link, "/files", 6) == 0,
+          "the READLINK gets its answer");
+    CHECK(wasmos_sys_wasm_fs_request_result(&cwd, NULL) == 4 && memcmp(got_cwd, "/dir", 4) == 0,
+          "the CHDIR gets its answer");
+}
+
+/* fs-manager's end while a stream READ holds the read buffer and a READ_PATH
+ * waits for it: both reject WASMOS_PEER_GONE. */
+static void test_a_hangup_ends_the_waiting_requests_peer_gone(void) {
+    static uint8_t got_text[64 * 1024];
+    static uint8_t got_tty[64 * 1024];
+    uint8_t rec[64];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t tty;
+    wasmos_sys_wasm_fs_request_t text;
+    fsh_reset();
+    fsh_file_stream("/tty");
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/tty", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&tty);
+    wasmos_sys_wasm_fs_request_init(&text);
+    wasmos_future_t* ft =
+        wasmos_sys_wasm_fs_read_async(&loop, &tty, ep(), fd, got_tty, (int32_t)sizeof(got_tty));
+    spin(&loop, 4);
+    const uint32_t n = path_record(rec, "/etc/text");
+    wasmos_future_t* fx = wasmos_sys_wasm_fs_request_send(
+        &loop, &text, ep(), FS_IPC_READ_PATH_REQ, rec, n, got_text, sizeof(got_text));
+    fsh_end();
+    CHECK(settle(&loop, ft) && settle(&loop, fx), "both settle");
+    CHECK(wasmos_sys_wasm_fs_request_result(&tty, NULL) == WASMOS_PEER_GONE,
+          "the stream READ is PEER_GONE");
+    CHECK(wasmos_sys_wasm_fs_request_result(&text, NULL) == WASMOS_PEER_GONE,
+          "the waiting READ_PATH is PEER_GONE");
+}
+
+/* A second READ of a stream while one waits is refused FS_BUSY, final: one
+ * submission. */
+static void test_a_second_stream_read_is_busy(void) {
+    uint8_t a[16];
+    uint8_t b[16];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t ra;
+    wasmos_sys_wasm_fs_request_t rb;
+    fsh_reset();
+    fsh_file_stream("/tty");
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/tty", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&ra);
+    wasmos_sys_wasm_fs_request_init(&rb);
+    wasmos_future_t* fa = wasmos_sys_wasm_fs_read_async(&loop, &ra, ep(), fd, a, sizeof(a));
+    spin(&loop, 4);
+    const int requests = g_fsh_requests;
+    wasmos_future_t* fb = wasmos_sys_wasm_fs_read_async(&loop, &rb, ep(), fd, b, sizeof(b));
+    CHECK(settle(&loop, fb), "the second READ settles");
+    CHECK(wasmos_sys_wasm_fs_request_result(&rb, NULL) == WASMOS_ERR_FS_BUSY, "it is BUSY");
+    CHECK(g_fsh_requests == requests + 1, "submitted once");
+    fsh_type("/tty", "x", 1);
+    CHECK(settle(&loop, fa) && wasmos_sys_wasm_fs_request_result(&ra, NULL) == 1 && a[0] == 'x',
+          "the first READ takes the byte");
+}
+
+/* A loop initialised again over another receiver is a new loop: the old
+ * loop's fs channel is closed, so fs-manager drops it, and its idle read
+ * buffer is released. */
+static void test_a_new_loop_at_the_address_closes_the_old_channel(void) {
+    static uint8_t content[64 * 1024];
+    static uint8_t got[sizeof(content)];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t r;
+    fsh_reset();
+    fsh_file_set("/big", content, sizeof(content));
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/big", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&r);
+    wasmos_future_t* f =
+        wasmos_sys_wasm_fs_read_async(&loop, &r, ep(), fd, got, (int32_t)sizeof(got));
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == (int32_t)sizeof(got),
+          "the large read completes");
+    const uint32_t io = newest_buf(WASMOS_SYS_FS_IO_MIN);
+    CHECK(io != 0u && lent(io) != NULL, "through a read buffer lent to fs-manager");
+    loop_new(&loop);
+    f = wasmos_sys_wasm_fs_stat_async(&loop, &r, ep(), "/big", 0);
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == (int32_t)sizeof(got),
+          "the new loop's stat completes");
+    spin(&loop, 4);
+    CHECK(g_fsh_opens == 2, "over a second channel");
+    CHECK(g_fsh_drops == 1, "fs-manager dropped the old loop's channel");
+    CHECK(sim_buf(&g_sim, io) == NULL, "the old read buffer is released");
+}
+
+/* fs-manager restarted while a stream READ holds the read buffer and a
+ * READ_PATH waits for it: a request naming the new endpoint closes the old
+ * channel, both old requests reject WASMOS_PEER_GONE, and the old read buffer
+ * is released once the old channel has ended. */
+static void test_a_replaced_fs_manager_ends_the_old_requests_peer_gone(void) {
+    static uint8_t got_text[64 * 1024];
+    static uint8_t got_tty[64 * 1024];
+    uint8_t rec[64];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t tty;
+    wasmos_sys_wasm_fs_request_t text;
+    wasmos_sys_wasm_fs_request_t r;
+    fsh_reset();
+    fsh_file_stream("/tty");
+    fsh_file_set("/file", "abcd", 4);
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/tty", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&tty);
+    wasmos_sys_wasm_fs_request_init(&text);
+    wasmos_sys_wasm_fs_request_init(&r);
+    wasmos_future_t* ft =
+        wasmos_sys_wasm_fs_read_async(&loop, &tty, ep(), fd, got_tty, (int32_t)sizeof(got_tty));
+    spin(&loop, 4);
+    const uint32_t io = newest_buf(WASMOS_SYS_FS_IO_MIN);
+    const uint32_t n = path_record(rec, "/etc/text");
+    wasmos_future_t* fx = wasmos_sys_wasm_fs_request_send(
+        &loop, &text, ep(), FS_IPC_READ_PATH_REQ, rec, n, got_text, sizeof(got_text));
+    fsh_restart();
+    wasmos_future_t* f = wasmos_sys_wasm_fs_stat_async(&loop, &r, ep(), "/file", 0);
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == 4,
+          "the stat to the new fs-manager completes");
+    CHECK(settle(&loop, ft) && settle(&loop, fx), "both old requests settle");
+    CHECK(wasmos_sys_wasm_fs_request_result(&tty, NULL) == WASMOS_PEER_GONE,
+          "the stream READ is PEER_GONE");
+    CHECK(wasmos_sys_wasm_fs_request_result(&text, NULL) == WASMOS_PEER_GONE,
+          "the waiting READ_PATH is PEER_GONE");
+    spin(&loop, 4);
+    CHECK(io != 0u && sim_buf(&g_sim, io) == NULL, "the old read buffer is released");
+}
+
+/* A loop whose fs channel's client lost the loop (another receiver's client
+ * took the loop's place, then the loop came back over the first receiver):
+ * the next request opens a new channel rather than one whose completions no
+ * poll would take. */
+static void test_a_channel_whose_client_lost_its_loop_is_replaced(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t r;
+    wasmos_sys_chan_t other;
+    wasmos_sys_chan_wait_t wait;
+    fsh_reset();
+    fsh_file_set("/file", "abcd", 4);
+    const int32_t first = wasmos_ipc_create_endpoint();
+    wasmos_sys_event_loop_init(&loop, first, 100);
+    wasmos_sys_wasm_fs_request_init(&r);
+    wasmos_future_t* f = wasmos_sys_wasm_fs_stat_async(&loop, &r, ep(), "/file", 0);
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == 4,
+          "the first stat completes");
+    loop_new(&loop);
+    memset(&other, 0, sizeof(other));
+    const wasmos_sys_chan_params_t params = {.sq_bytes = 4096u,
+                                             .cq_entries = 8u,
+                                             .inline_bytes = 64u,
+                                             .max_request = 1024u,
+                                             .result_bytes = 4096u};
+    f = wasmos_sys_chan_open(&loop, &other, &wait, ep(), CHAN_PROTOCOL_FS, &params, 0);
+    CHECK(settle(&loop, f), "another channel opens on the loop over another receiver");
+    wasmos_sys_event_loop_init(&loop, first, 100);
+    f = wasmos_sys_wasm_fs_stat_async(&loop, &r, ep(), "/file", 0);
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == 4,
+          "a stat on the loop over the first receiver completes");
+    CHECK(g_fsh_opens == 3, "over a new fs channel");
+}
+
+/* A READ finding no read buffer to be had (the acquire refused) asks for
+ * what a slice holds; a request that cannot go short rejects with the
+ * acquire's code. */
+static void test_a_read_without_a_read_buffer_goes_short(void) {
+    static uint8_t content[64 * 1024];
+    static uint8_t got[sizeof(content)];
+    uint8_t rec[64];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t r;
+    for (uint32_t i = 0; i < sizeof(content); ++i) {
+        content[i] = (uint8_t)(i * 11u + (i >> 8));
+    }
+    fsh_reset();
+    fsh_file_set("/big", content, sizeof(content));
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/big", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&r);
+    g_fsh_acquire_fail = WASMOS_NOMEM;
+    wasmos_future_t* f =
+        wasmos_sys_wasm_fs_read_async(&loop, &r, ep(), fd, got, (int32_t)sizeof(got));
+    CHECK(settle(&loop, f), "the read settles");
+    const int32_t n = wasmos_sys_wasm_fs_request_result(&r, NULL);
+    CHECK(n == (int32_t)WASMOS_SYS_FS_SLICE_MAX, "it goes short");
+    CHECK(n > 0 && memcmp(got, content, (size_t)n) == 0, "with the file's bytes");
+    g_fsh_acquire_fail = WASMOS_NOMEM;
+    const uint32_t len = path_record(rec, "/big");
+    f = wasmos_sys_wasm_fs_request_send(
+        &loop, &r, ep(), FS_IPC_READ_PATH_REQ, rec, len, got, sizeof(got));
+    CHECK(settle(&loop, f), "the READ_PATH settles");
+    CHECK(wasmos_sys_wasm_fs_request_result(&r, NULL) == WASMOS_NOMEM,
+          "it rejects with the acquire's code");
+}
+
+/* Growing the read buffer while fs-manager's side of the old one is DMA
+ * mapped: the old buffer is kept until its unborrow goes through at a later
+ * client poll, then released. */
+static void test_a_dma_mapped_read_buffer_is_kept_until_unborrowed(void) {
+    static uint8_t content[192 * 1024];
+    static uint8_t got[sizeof(content)];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t r;
+    fsh_reset();
+    fsh_file_set("/big", content, sizeof(content));
+    loop_new(&loop);
+    const int32_t fd = open_on(&loop, "/big", O_RDONLY);
+    wasmos_sys_wasm_fs_request_init(&r);
+    wasmos_future_t* f = wasmos_sys_wasm_fs_read_async(&loop, &r, ep(), fd, got, 64 * 1024);
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == 64 * 1024,
+          "a 64 KiB read completes");
+    const uint32_t io = newest_buf(WASMOS_SYS_FS_IO_MIN);
+    sborrow_t* b = io ? lent(io) : NULL;
+    CHECK(b != NULL, "through a lent read buffer");
+    if (!b) {
+        return;
+    }
+    b->dma_mapped = 1;
+    f = wasmos_sys_wasm_fs_read_async(&loop, &r, ep(), fd, got, 128 * 1024);
+    CHECK(settle(&loop, f) && wasmos_sys_wasm_fs_request_result(&r, NULL) == 128 * 1024,
+          "a 128 KiB read completes through a larger buffer");
+    CHECK(sim_buf(&g_sim, io) != NULL, "the mapped buffer is not released");
+    b->dma_mapped = 0;
+    f = wasmos_sys_wasm_fs_stat_async(&loop, &r, ep(), "/big", 0);
+    CHECK(settle(&loop, f), "a later request settles");
+    CHECK(sim_buf(&g_sim, io) == NULL, "the client poll it ran unborrowed and released it");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(NULL);
     int pid = fork();
@@ -278,6 +637,15 @@ int main(void) {
     failed += RUN(test_each_loop_has_its_own_channel);
     failed += RUN(test_a_read_finding_the_buffer_held_goes_short);
     failed += RUN(test_a_large_write_lands);
+    failed += RUN(test_two_large_writes_at_once_both_land);
+    failed += RUN(test_requests_waiting_for_the_read_buffer_go_in_turn);
+    failed += RUN(test_a_hangup_ends_the_waiting_requests_peer_gone);
+    failed += RUN(test_a_second_stream_read_is_busy);
+    failed += RUN(test_a_new_loop_at_the_address_closes_the_old_channel);
+    failed += RUN(test_a_replaced_fs_manager_ends_the_old_requests_peer_gone);
+    failed += RUN(test_a_channel_whose_client_lost_its_loop_is_replaced);
+    failed += RUN(test_a_read_without_a_read_buffer_goes_short);
+    failed += RUN(test_a_dma_mapped_read_buffer_is_kept_until_unborrowed);
     printf("test_libsys_fs: %s\n", failed ? "FAILED" : "ok");
     return failed ? 1 : 0;
 }

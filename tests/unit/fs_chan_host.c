@@ -57,6 +57,8 @@ static struct {
 } g_fsh;
 
 int g_fsh_plain_accepted;
+int g_fsh_drops;
+int32_t g_fsh_acquire_fail;
 
 static fsh_file_t* fsh_find(const char* name, uint32_t len) {
     for (int i = 0; i < FSH_FILES; ++i) {
@@ -182,6 +184,12 @@ static void fsh_read(const wasmos_sys_chan_req_t* req) {
     fsh_file_t* f = &g_fsh.files[g_fsh.fds[fd].file];
     uint32_t pos = g_fsh.fds[fd].pos;
     uint32_t n = pos < f->size ? f->size - pos : 0u;
+    if (n == 0u && g_fsh.stream[g_fsh.fds[fd].file] && g_fsh.wait.live &&
+        g_fsh.fds[g_fsh.wait.fd].file == g_fsh.fds[fd].file) {
+        /* One READ waits per stream, as sysfs keeps it (fs_sysfs.zig). */
+        fsh_done(req, WASMOS_ERR_FS_BUSY, 0, 0, 0, 0);
+        return;
+    }
     if (n == 0u && g_fsh.stream[g_fsh.fds[fd].file] && !g_fsh.wait.live) {
         g_fsh.wait.live = 1;
         g_fsh.wait.ref = req->ref;
@@ -404,6 +412,7 @@ static void fsh_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
     (void)chan;
     (void)context;
     (void)user;
+    g_fsh_drops++;
 }
 
 static const wasmos_sys_chan_service_ops_t g_fsh_ops = {
@@ -563,6 +572,8 @@ void fsh_reset(void) {
     }
     g_fsh_plain_sends = 0;
     g_fsh_plain_accepted = 0;
+    g_fsh_drops = 0;
+    g_fsh_acquire_fail = 0;
     g_fsh_yields = 0;
     g_fsh_opens = 0;
     memset(g_fsh_served, 0, sizeof(g_fsh_served));
@@ -617,6 +628,11 @@ int32_t wasmos_xfer_buffer_acquire(int32_t size) {
     void* base = 0;
     if (size <= 0) {
         return WASMOS_INVAL;
+    }
+    if (g_fsh_acquire_fail) {
+        const int32_t rc = g_fsh_acquire_fail;
+        g_fsh_acquire_fail = 0;
+        return rc;
     }
     int32_t rc = k_acquire(&g_host_proc, (uint32_t)size, &id, &base, &real);
     return rc < 0 ? rc : (int32_t)id;

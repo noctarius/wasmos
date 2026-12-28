@@ -252,7 +252,12 @@ typedef struct {
  * READDIR finding the read buffer held, or a WRITE finding the write buffer
  * held, asks for less (a READ or READDIR at most WASMOS_SYS_FS_SLICE_MAX
  * bytes, a WRITE at most WASMOS_SYS_FS_WRITE_INLINE_MAX), so its answer is a
- * short count; any other request needing the read buffer waits for it. No
+ * short count, and so does one whose buffer cannot be had (the acquire or the
+ * attachment refused); any other request needing the read buffer waits for
+ * it, and rejects with the acquire's or the attachment's code when it cannot
+ * be had. A buffer given back is released once fs-manager's borrow of it is
+ * undone (an unborrow the kernel refuses while it is DMA mapped is retried at
+ * later polls of the loop's channel client). No
  * request carries a deadline: one ends by its completion, by the fd's CLOSE,
  * or by fs-manager's end (doc 33 "No deadline on fd I/O"). */
 #define WASMOS_SYS_FS_CHAN_SQ_BYTES 4096u

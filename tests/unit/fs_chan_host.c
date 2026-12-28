@@ -179,7 +179,13 @@ static void fsh_write(const wasmos_sys_chan_req_t* req) {
     fsh_file_t* f = &g_fsh.files[g_fsh.fds[fd].file];
     uint32_t pos = g_fsh.fds[fd].pos;
     if (pos + w.length > f->size) {
-        f->data = realloc(f->data, pos + w.length);
+        uint8_t* grown = realloc(f->data, pos + w.length);
+        if (!grown) {
+            free(bytes);
+            fsh_done(req, WASMOS_NOMEM, 0, 0, 0, 0);
+            return;
+        }
+        f->data = grown;
         f->size = pos + w.length;
     }
     memcpy(f->data + pos, bytes, w.length);

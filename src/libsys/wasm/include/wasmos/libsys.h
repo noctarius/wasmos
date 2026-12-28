@@ -234,7 +234,7 @@ typedef struct {
  * other than the process manager at 16 requests in flight, and that code is
  * the one retryable fs code (docs/architecture/33-completion-ports.md, "Plain
  * IPC"). WASMOS_ERR_FS_BUSY is final and never retried. The synchronous
- * fsRequest twins of the AssemblyScript and Zig ports share the bound;
+ * fsRequest twin of the AssemblyScript port shares the bound;
  * the libsys fs layer below speaks the fs channel and never sees the code. */
 #define WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT 256
 

@@ -9,7 +9,6 @@ pub const coroutine = @import("coroutine.zig");
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;
-const FS_IPC_WRITE_REQ: i32 = 0x406;
 const FS_IPC_CLOSE_REQ: i32 = 0x402;
 const FS_IPC_STAT_REQ: i32 = 0x403;
 const FS_IPC_SEEK_REQ: i32 = 0x405;
@@ -19,8 +18,6 @@ const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 const FS_IPC_READLINK_REQ: i32 = 0x417;
-const FS_IPC_RESP: i32 = 0x480;
-const FS_IPC_ERROR: i32 = 0x4FF;
 /// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
@@ -78,16 +75,16 @@ extern "wasmos" fn ipc_recv_messages(endpoint: i32, out: [*]ipc.Reply, len: i32)
 extern "wasmos" fn ipc_try_recv_messages(endpoint: i32, out: [*]ipc.Reply, len: i32) callconv(.c) i32;
 extern "wasmos" fn ipc_peer_await(waiter: i32, awaited: i32) callconv(.c) i32;
 extern "wasmos" fn fs_endpoint() callconv(.c) i32;
-extern "wasmos" fn xfer_buffer_size() callconv(.c) i32;
-// Object/owner/borrow xfer ABI (owner-push): read/write name the object by
-// buffer_id; acquire owns; borrow grants a named endpoint's context rights.
-extern "wasmos" fn xfer_buffer_write(buffer_id: i32, ptr: i32, len: i32, offset: i32) callconv(.c) i32;
+/// The libsys fs layer's synchronous fs client (wasmos/libsys.h, "The
+/// synchronous fs client"), C symbols of the layer: from libc.wlp, or
+/// compiled into the module (libsys_sources.wasm_runtime and wasm_fs, with
+/// c_alloc_shim.c and driver.zig).
+extern fn wasmos_sys_wasm_fs_call(opcode: u32, payload: ?*const anyopaque, length: u32, dst: ?*anyopaque, result_max: u32, out_reply: *ipc.Reply) callconv(.c) i32;
+extern fn wasmos_sys_wasm_fs_call_write(fd: i32, src: ?*const anyopaque, len: u32, out_reply: *ipc.Reply) callconv(.c) i32;
+
+// The spawn-info transfer buffer is read by buffer_id (owner-push xfer ABI).
 extern "wasmos" fn xfer_buffer_read(buffer_id: i32, ptr: i32, len: i32, offset: i32) callconv(.c) i32;
-extern "wasmos" fn xfer_buffer_acquire(minimum_size: i32) callconv(.c) i32;
-extern "wasmos" fn xfer_buffer_borrow(grantee_endpoint: i32, buffer_id: i32, flags: i32) callconv(.c) i32;
-extern "wasmos" fn xfer_buffer_release(buffer_id: i32) callconv(.c) i32;
 extern "wasmos" fn spawn_info_buffer() callconv(.c) i32;
-const XFER_GRANT_RW: i32 = 0x3;
 
 // Startup contract (mirrors wasmos_spawn_info_t in wasmos_spawn_info.h).
 const SPAWN_INFO_MAGIC: u32 = 0x57535049; // 'WSPI'
@@ -126,46 +123,42 @@ extern "wasmos" fn mutex_unlock(ptr: i32) callconv(.c) i32;
 /// each domain's codes as a Zig error set.
 pub const status = @import("wasmos_status.zig");
 
-/// How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before
-/// it reports CLIENT_INFLIGHT, as the C binding does
-/// (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, libsys.h).
-const FS_INFLIGHT_RETRY_LIMIT: u32 = 256;
-
-/// Failure modes of this module. A request the filesystem refuses fails with
-/// the `status.DomainError` its packed code names -- `FsNotFound`, `FsNotDir`,
-/// or a backend's own, such as a sysfs file's `HrngNotReady` -- and
-/// `status.domainErrorCode` gives the code back; the rest are this module's own.
+/// Failure modes of this module. A filesystem request that fails returns the
+/// `status.DomainError` its packed code names -- `FsNotFound`, `FsNotDir`, a
+/// backend's own such as a sysfs file's `HrngNotReady`, or the fs layer's own
+/// `FsNotReady` when there is no fs-manager -- and `status.domainErrorCode`
+/// gives the code back; the rest are this module's own.
 pub const Error = error{
     /// A reply arrived but did not match the request: an unexpected message
     /// type, an error reply carrying no filesystem code, or a field out of the
     /// range the protocol allows.
     BadResponse,
     /// The value does not fit the destination: a formatted line longer than
-    /// stdlib.print's 256-byte buffer, or a path longer than the transfer
-    /// buffer the FS manager reads it from.
+    /// stdlib.print's 256-byte buffer.
     BufferTooSmall,
-    /// A host call refused the operation (console write, transfer-buffer
-    /// read/write/borrow, or IPC send/receive).
+    /// A host call refused the operation (console write, transfer-buffer read,
+    /// IPC send/receive, or an fs request the event loop could not submit).
     HostCallFailed,
-    /// A caller-supplied argument is unusable: an empty path, or a readline
-    /// buffer with no room for a byte plus the NUL terminator.
+    /// A caller-supplied argument is unusable: an empty path or link target,
+    /// an empty readLink or readDir buffer, or a readline buffer with no room
+    /// for a byte plus the NUL terminator.
     InvalidArgument,
-    /// The path plus its NUL exceeds the 256-byte staging buffer.
+    /// The path (with a SYMLINK's target) does not fit the fs request record:
+    /// 4064 bytes with its 16-byte header (WASMOS_SYS_FS_CHAN_MAX_REQUEST).
     NameTooLong,
     /// A prerequisite of the call does not exist yet: no FS service has
-    /// registered, no endpoint could be created, or no transfer buffer could be
-    /// acquired.
+    /// registered, no endpoint could be created, or the fs layer could not
+    /// allocate what a request needs.
     NotAvailable,
     /// The server of an IPC call has no owner, or its owner ended before
-    /// answering (ipc.call).
+    /// answering (ipc.call); fs-manager ended with a filesystem request
+    /// outstanding.
     PeerGone,
     /// Declared for parity with the other language ports; no function in this
     /// module returns it.
     Unsupported,
 } || status.DomainError;
 
-var g_fs_reply_endpoint: i32 = -1;
-var g_fs_request_id: i32 = 1;
 var g_ipc_reply_endpoint: i32 = -1;
 var g_ipc_request_id: i32 = 1;
 var g_startup_args = [4]i32{ 0, 0, 0, 0 };
@@ -358,74 +351,6 @@ fn nextIpcRequestId() i32 {
         g_ipc_request_id = 1;
     }
     return id;
-}
-
-fn ensureFsReplyEndpoint() Error!i32 {
-    if (g_fs_reply_endpoint >= 0) {
-        return g_fs_reply_endpoint;
-    }
-
-    const endpoint = ipc_create_endpoint();
-    if (endpoint < 0) {
-        return Error.NotAvailable;
-    }
-    g_fs_reply_endpoint = endpoint;
-    return endpoint;
-}
-
-fn nextFsRequestId() i32 {
-    const request_id = g_fs_request_id;
-    g_fs_request_id +%= 1;
-    if (g_fs_request_id < 1) {
-        g_fs_request_id = 1;
-    }
-    return request_id;
-}
-
-/// TODO(#139): a synchronous exchange: the call blocks in a receive on the
-/// reply endpoint until fs-manager answers, so a caller with an event loop of
-/// its own stops serving it meanwhile, and an fs-manager that ends with the
-/// request outstanding leaves the call waiting (the endpoint does not await it).
-/// libc's file calls and the AssemblyScript binding wait on a loop instead.
-fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!struct { arg0: i32, arg1: i32, arg2: i32, arg3: i32 } {
-    const endpoint = fs_endpoint();
-    if (endpoint < 0) {
-        return Error.NotAvailable;
-    }
-
-    const reply_endpoint = try ensureFsReplyEndpoint();
-    var inflight_tries: u32 = 0;
-    while (true) {
-        const request_id = nextFsRequestId();
-        if (ipc_send(endpoint, reply_endpoint, msg_type, request_id, arg0, arg1, arg2, arg3) != 0) {
-            return Error.HostCallFailed;
-        }
-        // A reply carrying another request's id is a leftover from a call that
-        // already returned; it is dropped and the wait goes on.
-        var answer: ipc.Reply = undefined;
-        while (true) {
-            answer = ipc.recv(reply_endpoint) catch return Error.HostCallFailed;
-            if (answer.request_id == request_id) break;
-        }
-        const code = answer.arg0;
-        if (answer.type == FS_IPC_RESP) {
-            return .{ .arg0 = code, .arg1 = answer.arg1, .arg2 = answer.arg2, .arg3 = answer.arg3 };
-        }
-        if (answer.type != FS_IPC_ERROR) {
-            return Error.BadResponse;
-        }
-        // CLIENT_INFLIGHT says nothing about the request: this context already
-        // has 16 plain-IPC requests in flight at fs-manager
-        // (docs/architecture/33-completion-ports.md, "Plain IPC"). The process
-        // yields so one of them can be answered, and the request goes again.
-        // It is the one retryable fs code; WASMOS_ERR_FS_BUSY is final.
-        inflight_tries += 1;
-        if (code == status.WASMOS_ERR_FS_CLIENT_INFLIGHT and inflight_tries < FS_INFLIGHT_RETRY_LIMIT) {
-            _ = thread_yield();
-            continue;
-        }
-        return status.domainErrorFromCode(code) orelse Error.BadResponse;
-    }
 }
 
 /// Console output and line input. Everything here writes to the process's
@@ -633,16 +558,93 @@ pub const ipc = struct {
     }
 };
 
-/// Synchronous filesystem access over the FS manager's IPC protocol. Every call
-/// stages its payload through an owned transfer buffer, sends one request, and
-/// parks until the reply arrives.
+/// Synchronous filesystem access: every call is one request of the libsys fs
+/// layer's synchronous fs client (wasmos/libsys.h, "The synchronous fs
+/// client"), waited for before the call returns. Each request goes over the fs
+/// channel of libc's private loop (docs/architecture/33-completion-ports.md,
+/// "First User: fs-manager"), so nothing reaches fs-manager's message queue
+/// and nothing is sent twice. Results land straight in the caller's buffer. A
+/// refusal is the error its packed code names (`FsBusy` is final); fs-manager's
+/// end is `PeerGone`, no fs-manager `FsNotReady`.
+///
+/// A module that calls these compiles the layer itself
+/// (`libsys_sources.wasm_runtime` and `wasm_fs` with `c_alloc_shim.c` and
+/// `driver.zig`), or takes it from libc.wlp.
 pub const fs = struct {
+    /// The largest request record (WASMOS_SYS_FS_CHAN_MAX_REQUEST), the most
+    /// one READ or WRITE moves (WASMOS_SYS_FS_IO_MAX), and fs-manager's longest
+    /// path (FSMGR_PATH_MAX), which a link target read in full fits.
+    const CHAN_MAX_REQUEST: usize = 4064;
+    const IO_MAX: usize = 2 * 1024 * 1024;
+    const PATH_MAX: usize = 1024;
+
+    /// wasmos_fs_path_req_t, wasmos_fs_fd_req_t and wasmos_fs_readdir_req_t
+    /// (wasmos_driver_abi.h; doc 33 "Request payloads").
+    const PathReq = extern struct { path_len: u32, flags: u32, second_len: u32, opener_context: u32 = 0 };
+    const FdReq = extern struct { fd: u32, arg1: u32 = 0, arg2: u32 = 0, reserved: u32 = 0 };
+    const ReaddirReq = extern struct { cursor: u32, path_len: u32 = 0 };
+
+    /// The one synchronous request's record and link-target buffer, module
+    /// storage: a shadow stack of 8 KiB does not hold the largest record, and
+    /// the client takes one request at a time.
+    var record: [CHAN_MAX_REQUEST]u8 = undefined;
+    var target: [PATH_MAX]u8 = undefined;
+
     /// Result of `stat` and `lstat`. `size` is the file length in bytes, or a
     /// link's target length; `mode` carries only the S_IFMT type bits.
     pub const Stat = struct {
         size: u32,
         mode: u32,
     };
+
+    /// The error a code of the synchronous fs client names: fs-manager's end
+    /// is `PeerGone`, an allocation the client could not make `NotAvailable`,
+    /// and a packed code the `status.DomainError` it names.
+    fn fsCodeError(rc: i32) Error {
+        if (rc == status.WASMOS_PEER_GONE) return Error.PeerGone;
+        if (rc == status.WASMOS_NOMEM) return Error.NotAvailable;
+        return status.domainErrorFromCode(rc) orelse Error.BadResponse;
+    }
+
+    /// One request of `opcode` with `payload`, its result of at most
+    /// `dst.len` bytes into `dst`: the completion's reply, or the error its
+    /// packed code names.
+    fn call(opcode: i32, payload: []const u8, dst: ?[]u8) Error!ipc.Reply {
+        var reply: ipc.Reply = .{};
+        const dst_ptr: ?*anyopaque = if (dst) |d| @ptrCast(d.ptr) else null;
+        const dst_len: u32 = if (dst) |d| @intCast(d.len) else 0;
+        const rc = wasmos_sys_wasm_fs_call(@bitCast(opcode), @ptrCast(payload.ptr), @intCast(payload.len), dst_ptr, dst_len, &reply);
+        if (rc != 0) return fsCodeError(rc);
+        return reply;
+    }
+
+    fn fdCall(opcode: i32, fd: i32, arg1: i32, arg2: i32, dst: ?[]u8) Error!ipc.Reply {
+        const r = FdReq{ .fd = @bitCast(fd), .arg1 = @bitCast(arg1), .arg2 = @bitCast(arg2) };
+        return call(opcode, std.mem.asBytes(&r), dst);
+    }
+
+    /// A path request: `flags`, then `path`, then for SYMLINK a NUL and
+    /// `second` (the link's target). An empty path or second is
+    /// `InvalidArgument`, one the record cannot carry `NameTooLong`.
+    fn pathCall(opcode: i32, path: []const u8, second: ?[]const u8, flags: i32, dst: ?[]u8) Error!ipc.Reply {
+        if (path.len == 0) return Error.InvalidArgument;
+        if (second) |s| if (s.len == 0) return Error.InvalidArgument;
+        const header = @sizeOf(PathReq);
+        const total = header + path.len + if (second) |s| 1 + s.len else 0;
+        if (total > CHAN_MAX_REQUEST) return Error.NameTooLong;
+        const fields = PathReq{
+            .path_len = @intCast(path.len),
+            .flags = @bitCast(flags),
+            .second_len = if (second) |s| @intCast(s.len) else 0,
+        };
+        @memcpy(record[0..header], std.mem.asBytes(&fields));
+        @memcpy(record[header .. header + path.len], path);
+        if (second) |s| {
+            record[header + path.len] = 0;
+            @memcpy(record[header + path.len + 1 .. total], s);
+        }
+        return call(opcode, record[0..total], dst);
+    }
 
     /// An open file. `fd` is the FS manager's client-side descriptor; it is
     /// valid until `close`, and closing twice fails at the manager rather than
@@ -653,112 +655,54 @@ pub const fs = struct {
         /// Reads up to `buffer.len` bytes at the file's current offset,
         /// returning how many were stored.
         ///
-        /// Loops over transfer-buffer-sized chunks, so a short reply ends the
-        /// read: the return is 0 at end of file and may be less than requested
-        /// without being an error. An empty `buffer` is a 0-byte success that
-        /// issues no request. The buffer acquired for the transfer is released
-        /// on every path, which also revokes the FS manager's borrow.
+        /// Requests of at most 2 MiB go in turn while each fills all it asked
+        /// for, so a short count ends the read: the return is 0 at end of file
+        /// and may be less than requested without being an error. An empty
+        /// `buffer` is a 0-byte success that issues no request. A failure after
+        /// some bytes were read returns those bytes.
         pub fn read(self: File, buffer: []u8) Error!usize {
-            if (buffer.len == 0) {
-                return 0;
-            }
-            const max_buffer = xfer_buffer_size();
-            if (max_buffer <= 0) {
-                return Error.NotAvailable;
-            }
-
-            // Own one buffer and grant the FS manager once; reuse both across the
-            // whole call (a per-chunk re-grant would fail ALREADY_BORROWED). defer
-            // release cascade-revokes the grant on every path.
-            const bid = xfer_buffer_acquire(max_buffer);
-            if (bid < 0) {
-                return Error.NotAvailable;
-            }
-            defer _ = xfer_buffer_release(bid);
-            const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-            if (b1 < 0) {
-                return Error.HostCallFailed;
-            }
-
             var done: usize = 0;
             while (done < buffer.len) {
-                const remaining = buffer.len - done;
-                const chunk_len: usize = if (remaining > @as(usize, @intCast(max_buffer)))
-                    @intCast(max_buffer)
-                else
-                    remaining;
-                const response = try fsRequest(FS_IPC_READ_REQ, self.fd, @intCast(chunk_len), bid, b1);
-                const chunk_read = response.arg0;
-                if (chunk_read < 0) {
-                    return Error.BadResponse;
-                }
-                if (chunk_read == 0) {
+                const chunk = @min(buffer.len - done, IO_MAX);
+                const r = fdCall(FS_IPC_READ_REQ, self.fd, 0, 0, buffer[done .. done + chunk]) catch |e| {
+                    if (done == 0) return e;
                     break;
-                }
-                if (chunk_read > max_buffer or @as(usize, @intCast(chunk_read)) > chunk_len) {
-                    return Error.BadResponse;
-                }
-                if (xfer_buffer_read(bid, @intCast(@intFromPtr(buffer.ptr + done)), chunk_read, 0) != 0) {
-                    return Error.HostCallFailed;
-                }
-                done += @intCast(chunk_read);
-                if (chunk_read < chunk_len) {
-                    break;
-                }
+                };
+                if (r.arg0 < 0 or @as(usize, @intCast(r.arg0)) > chunk) return Error.BadResponse;
+                done += @intCast(r.arg0);
+                if (@as(usize, @intCast(r.arg0)) != chunk) break;
             }
             return done;
         }
 
         /// Releases the descriptor at the FS manager. A refusal fails with the
-        /// error its code names; the status word of a successful response is
-        /// ignored.
+        /// error its code names.
         pub fn close(self: File) Error!void {
-            _ = try fsRequest(FS_IPC_CLOSE_REQ, self.fd, 0, 0, 0);
+            _ = try fdCall(FS_IPC_CLOSE_REQ, self.fd, 0, 0, null);
         }
 
         /// Writes `buffer` at the file's current offset and returns how many
         /// bytes the FS manager accepted.
         ///
-        /// Chunked like `read`: a chunk the manager only partially accepts ends
-        /// the loop, so a short return is a real short write and not an error.
-        /// An empty `buffer` is a 0-byte success that issues no request.
+        /// Requests go in turn until all of `buffer` is written or one writes
+        /// nothing; a request may write less than it carries (one that finds
+        /// the loop's write buffer held carries at most what fits in its
+        /// record), and the next goes on from there. An empty `buffer` is a
+        /// 0-byte success that issues no request. A failure after some bytes
+        /// were written returns those bytes.
         pub fn write(self: File, buffer: []const u8) Error!usize {
-            if (buffer.len == 0) {
-                return 0;
-            }
-            const max_buffer = xfer_buffer_size();
-            if (max_buffer <= 0) {
-                return Error.NotAvailable;
-            }
-
-            const bid = xfer_buffer_acquire(max_buffer);
-            if (bid < 0) {
-                return Error.NotAvailable;
-            }
-            defer _ = xfer_buffer_release(bid);
-            const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-            if (b1 < 0) {
-                return Error.HostCallFailed;
-            }
-
             var done: usize = 0;
             while (done < buffer.len) {
-                const remaining = buffer.len - done;
-                const chunk_len: usize = if (remaining > @as(usize, @intCast(max_buffer)))
-                    @intCast(max_buffer)
-                else
-                    remaining;
-                if (xfer_buffer_write(bid, @intCast(@intFromPtr(buffer.ptr + done)), @intCast(chunk_len), 0) != 0) {
-                    return Error.HostCallFailed;
-                }
-                const response = try fsRequest(FS_IPC_WRITE_REQ, self.fd, @intCast(chunk_len), bid, b1);
-                if (response.arg0 < 0 or @as(usize, @intCast(response.arg0)) > chunk_len) {
-                    return Error.BadResponse;
-                }
-                done += @intCast(response.arg0);
-                if (response.arg0 == 0 or @as(usize, @intCast(response.arg0)) != chunk_len) {
+                const chunk = @min(buffer.len - done, IO_MAX);
+                var reply: ipc.Reply = .{};
+                const rc = wasmos_sys_wasm_fs_call_write(self.fd, @ptrCast(buffer.ptr + done), @intCast(chunk), &reply);
+                if (rc != 0) {
+                    if (done == 0) return fsCodeError(rc);
                     break;
                 }
+                if (reply.arg0 < 0 or @as(usize, @intCast(reply.arg0)) > chunk) return Error.BadResponse;
+                if (reply.arg0 == 0) break;
+                done += @intCast(reply.arg0);
             }
             return done;
         }
@@ -768,79 +712,32 @@ pub const fs = struct {
         /// outside [0, size] is refused by the backend (`FsRange`); seeking
         /// past the end does not extend the file.
         pub fn seek(self: File, offset: i32, whence: i32) Error!i32 {
-            const response = try fsRequest(FS_IPC_SEEK_REQ, self.fd, offset, whence, 0);
-            if (response.arg0 < 0) {
-                return Error.BadResponse;
-            }
-            return response.arg0;
+            const r = try fdCall(FS_IPC_SEEK_REQ, self.fd, offset, whence, null);
+            if (r.arg0 < 0) return Error.BadResponse;
+            return r.arg0;
         }
     };
 
-    /// Submits one filesystem protocol request without blocking. Synchronous
-    /// File APIs remain unchanged. request and any transfer buffer named by
-    /// args[2]/args[3] stay caller-owned until the future settles.
-    pub fn requestAsync(loop: *coroutine.EventLoop, request: *coroutine.FsRequest, reply_endpoint: i32, msg_type: i32, args: [4]i32, request_id: *i32) Error!?*coroutine.Future {
+    /// Submits one filesystem request of `opcode` on `loop`'s fs channel
+    /// without blocking (`FsRequest.send`): `payload` is its request record
+    /// (doc 33 "Request payloads"), copied before the call returns; the result
+    /// lands in `dst`. `request` and `dst` stay caller-owned until the future
+    /// settles.
+    pub fn requestAsync(loop: *coroutine.EventLoop, request: *coroutine.FsRequest, opcode: u32, payload: []const u8, dst: ?[]u8) Error!*coroutine.Future {
         const endpoint = fs_endpoint();
-        if (endpoint < 0 or reply_endpoint < 0) return Error.NotAvailable;
-        request.init();
-        return request.send(loop, endpoint, reply_endpoint, msg_type, args, request_id);
-    }
-
-    // Owner-push staging: own a buffer holding the NUL-terminated path, grant the
-    // FS manager R|W over it, and return the handles + path length (excluding
-    // NUL). The caller passes path_len (arg0), bid (arg2) and b1 (arg3) to
-    // fsRequest and releases bid afterward (cascade-revokes b1).
-    const StagedPath = struct { bid: i32, b1: i32, path_len: usize };
-
-    fn stagePath(path: []const u8) Error!StagedPath {
-        var path_buf: [256]u8 = undefined;
-        const max_buffer = xfer_buffer_size();
-
-        if (path.len == 0) {
-            return Error.InvalidArgument;
-        }
-        if (max_buffer <= 0) {
-            return Error.NotAvailable;
-        }
-        if (path.len + 1 > path_buf.len) {
-            return Error.NameTooLong;
-        }
-        if (path.len + 1 > @as(usize, @intCast(max_buffer))) {
-            return Error.BufferTooSmall;
-        }
-
-        @memcpy(path_buf[0..path.len], path);
-        path_buf[path.len] = 0;
-
-        const bid = xfer_buffer_acquire(@intCast(path.len + 1));
-        if (bid < 0) {
-            return Error.NotAvailable;
-        }
-        if (xfer_buffer_write(bid, @intCast(@intFromPtr(&path_buf[0])), @intCast(path.len + 1), 0) != 0) {
-            _ = xfer_buffer_release(bid);
-            return Error.HostCallFailed;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) {
-            _ = xfer_buffer_release(bid);
-            return Error.HostCallFailed;
-        }
-        return StagedPath{ .bid = bid, .b1 = b1, .path_len = path.len };
+        if (endpoint < 0) return Error.NotAvailable;
+        return request.send(loop, endpoint, opcode, payload, dst) orelse Error.HostCallFailed;
     }
 
     fn openWithFlags(path: []const u8, flags: i32) Error!File {
-        const s = try stagePath(path);
-        defer _ = xfer_buffer_release(s.bid);
-        const response = try fsRequest(FS_IPC_OPEN_REQ, @intCast(s.path_len), flags, s.bid, s.b1);
-        if (response.arg0 < 0) {
-            return Error.BadResponse;
-        }
-        return File{ .fd = response.arg0 };
+        const r = try pathCall(FS_IPC_OPEN_REQ, path, null, flags, null);
+        if (r.arg0 < 0) return Error.BadResponse;
+        return File{ .fd = r.arg0 };
     }
 
     /// Opens an existing file for reading. `path` is borrowed for the call and
-    /// must be non-empty and shorter than 256 bytes including its NUL. A
-    /// missing file is `FsNotFound`.
+    /// must be non-empty (`InvalidArgument`) and fit the request record
+    /// (`NameTooLong`). A missing file is `FsNotFound`.
     pub fn openRead(path: []const u8) Error!File {
         return openWithFlags(path, O_RDONLY);
     }
@@ -875,133 +772,74 @@ pub const fs = struct {
     }
 
     fn statFlags(path: []const u8, flags: i32) Error!Stat {
-        const s = try stagePath(path);
-        defer _ = xfer_buffer_release(s.bid);
-        const response = try fsRequest(FS_IPC_STAT_REQ, @intCast(s.path_len), flags, s.bid, s.b1);
-        if (response.arg0 < 0) {
-            return Error.BadResponse;
-        }
+        const r = try pathCall(FS_IPC_STAT_REQ, path, null, flags, null);
+        if (r.arg0 < 0) return Error.BadResponse;
         return Stat{
-            .size = @intCast(response.arg0),
-            .mode = @as(u32, @intCast(response.arg1)) & S_IFMT,
+            .size = @intCast(r.arg0),
+            .mode = @as(u32, @bitCast(r.arg1)) & S_IFMT,
         };
     }
 
-    /// Creates a symbolic link at `link_path` holding `target` verbatim. The
-    /// target need not exist. An existing entry at `link_path` is `FsExists`;
-    /// a filesystem with no links (FAT) is `FsUnsupported`.
-    pub fn symlink(target: []const u8, link_path: []const u8) Error!void {
-        if (target.len == 0 or link_path.len == 0) return Error.InvalidArgument;
-        const max_buffer = xfer_buffer_size();
-        if (max_buffer <= 0) return Error.NotAvailable;
-        // The link path at 0 and the target at link_path.len + 1, each
-        // NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
-        const total = link_path.len + target.len + 2;
-        if (total > @as(usize, @intCast(max_buffer))) return Error.BufferTooSmall;
-        const bid = xfer_buffer_acquire(@intCast(total));
-        if (bid < 0) return Error.NotAvailable;
-        defer _ = xfer_buffer_release(bid);
-        const nul: [1]u8 = .{0};
-        const target_at: i32 = @intCast(link_path.len + 1);
-        if (xfer_buffer_write(bid, @intCast(@intFromPtr(link_path.ptr)), @intCast(link_path.len), 0) != 0 or
-            xfer_buffer_write(bid, @intCast(@intFromPtr(&nul[0])), 1, target_at - 1) != 0 or
-            xfer_buffer_write(bid, @intCast(@intFromPtr(target.ptr)), @intCast(target.len), target_at) != 0 or
-            xfer_buffer_write(bid, @intCast(@intFromPtr(&nul[0])), 1, @intCast(total - 1)) != 0)
-        {
-            return Error.HostCallFailed;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) return Error.HostCallFailed;
-        _ = try fsRequest(FS_IPC_SYMLINK_REQ, @intCast(link_path.len), @intCast(target.len), bid, b1);
+    /// Creates a symbolic link at `link_path` holding `target_path` verbatim.
+    /// The target need not exist. An existing entry at `link_path` is
+    /// `FsExists`; a filesystem with no links (FAT) is `FsUnsupported`.
+    pub fn symlink(target_path: []const u8, link_path: []const u8) Error!void {
+        _ = try pathCall(FS_IPC_SYMLINK_REQ, link_path, target_path, 0, null);
     }
 
     /// Copies the target of the symbolic link `path` into `buffer`, at most
     /// `buffer.len` bytes and with no NUL appended, and returns how many were
-    /// copied. A path whose last component is not a link is `FsNotSymlink`.
+    /// copied. The target is read whole, so a longer one is truncated rather
+    /// than refused. A path whose last component is not a link is
+    /// `FsNotSymlink`.
     pub fn readLink(path: []const u8, buffer: []u8) Error!usize {
-        if (path.len == 0 or buffer.len == 0) return Error.InvalidArgument;
-        const cap = xfer_buffer_size();
-        if (cap <= 0) return Error.NotAvailable;
-        if (path.len + 1 > @as(usize, @intCast(cap))) return Error.BufferTooSmall;
-        // One buffer of the full transfer size carries the path in and the
-        // target out, so every target fs-manager can resolve fits.
-        const bid = xfer_buffer_acquire(cap);
-        if (bid < 0) return Error.NotAvailable;
-        defer _ = xfer_buffer_release(bid);
-        const nul: [1]u8 = .{0};
-        if (xfer_buffer_write(bid, @intCast(@intFromPtr(path.ptr)), @intCast(path.len), 0) != 0 or
-            xfer_buffer_write(bid, @intCast(@intFromPtr(&nul[0])), 1, @intCast(path.len)) != 0)
-        {
-            return Error.HostCallFailed;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) return Error.HostCallFailed;
-        const r = try fsRequest(FS_IPC_READLINK_REQ, @intCast(path.len), cap, bid, b1);
-        if (r.arg0 < 0 or r.arg0 > cap) return Error.BadResponse;
-        var take: usize = @intCast(r.arg0);
-        if (take > buffer.len) take = buffer.len;
-        if (take > 0 and xfer_buffer_read(bid, @intCast(@intFromPtr(buffer.ptr)), @intCast(take), 0) != 0) {
-            return Error.HostCallFailed;
-        }
+        if (buffer.len == 0) return Error.InvalidArgument;
+        const r = try pathCall(FS_IPC_READLINK_REQ, path, null, 0, target[0..]);
+        if (r.arg0 < 0 or @as(usize, @intCast(r.arg0)) > target.len) return Error.BadResponse;
+        const take = @min(@as(usize, @intCast(r.arg0)), buffer.len);
+        @memcpy(buffer[0..take], target[0..take]);
         return take;
     }
 
     /// Removes a file. A refusal by the backend (missing file, directory,
-    /// read-only mount) fails with the error its code names; the status word
-    /// of a successful response is not inspected.
+    /// read-only mount) fails with the error its code names.
     pub fn unlink(path: []const u8) Error!void {
-        const s = try stagePath(path);
-        defer _ = xfer_buffer_release(s.bid);
-        _ = try fsRequest(FS_IPC_UNLINK_REQ, @intCast(s.path_len), 0, s.bid, s.b1);
+        _ = try pathCall(FS_IPC_UNLINK_REQ, path, null, 0, null);
     }
 
     /// Creates a directory. Reports failure the same way as `unlink`.
     pub fn mkdir(path: []const u8) Error!void {
-        const s = try stagePath(path);
-        defer _ = xfer_buffer_release(s.bid);
-        _ = try fsRequest(FS_IPC_MKDIR_REQ, @intCast(s.path_len), 0, s.bid, s.b1);
+        _ = try pathCall(FS_IPC_MKDIR_REQ, path, null, 0, null);
     }
 
     /// Removes a directory. Reports failure the same way as `unlink`.
     pub fn rmdir(path: []const u8) Error!void {
-        const s = try stagePath(path);
-        defer _ = xfer_buffer_release(s.bid);
-        _ = try fsRequest(FS_IPC_RMDIR_REQ, @intCast(s.path_len), 0, s.bid, s.b1);
+        _ = try pathCall(FS_IPC_RMDIR_REQ, path, null, 0, null);
     }
 
     /// Lists the current directory into `buffer` as a NUL-terminated text blob
     /// -- one line per entry, a directory's with a trailing '/' and a symbolic
-    /// link's with a trailing "/@" -- and returns
-    /// its length excluding the terminator.
+    /// link's with a trailing "/@" -- and returns its length excluding the
+    /// terminator.
     ///
-    /// The listing is fetched chunk by chunk through one transfer buffer lent
-    /// to the FS manager (FS_IPC_READDIR_REQ). A `buffer` too small to hold it
-    /// is filled, terminated, and returned truncated, possibly mid-line; the
-    /// rest is not asked for.
+    /// Each READDIR writes whole lines straight into the rest of `buffer` and
+    /// names the cursor the next starts at. A `buffer` too small holds the
+    /// lines that fit, terminated; the rest is not asked for. An empty
+    /// `buffer` is `InvalidArgument`.
     pub fn readDir(buffer: []u8) Error!usize {
-        if (buffer.len == 0) return Error.NotAvailable;
-        const chunk_max = xfer_buffer_size();
-        if (chunk_max <= 0) return Error.NotAvailable;
-        const bid = xfer_buffer_acquire(chunk_max);
-        if (bid < 0) return Error.NotAvailable;
-        defer _ = xfer_buffer_release(bid);
-        const grant = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (grant < 0) return Error.HostCallFailed;
-
+        if (buffer.len == 0) return Error.InvalidArgument;
         var done: usize = 0;
-        var cursor: i32 = 0;
-        while (true) {
-            const r = try fsRequest(FS_IPC_READDIR_REQ, cursor, chunk_max, bid, grant);
-            if (r.arg1 < 0 or r.arg1 > chunk_max or r.arg3 < 0) return Error.BadResponse;
-            var take: usize = @intCast(r.arg1);
-            const room = buffer.len - 1 - done;
-            if (take > room) take = room;
-            if (take > 0 and xfer_buffer_read(bid, @intCast(@intFromPtr(&buffer[done])), @intCast(take), 0) != 0) {
-                return Error.HostCallFailed;
-            }
-            done += take;
-            if (r.arg3 == 0 or done == buffer.len - 1) break;
-            cursor = r.arg3;
+        var cursor: u32 = 0;
+        while (done < buffer.len - 1) {
+            const room = @min(buffer.len - 1 - done, IO_MAX);
+            const req = ReaddirReq{ .cursor = cursor };
+            const r = try call(FS_IPC_READDIR_REQ, std.mem.asBytes(&req), buffer[done .. done + room]);
+            if (r.arg1 < 0 or @as(usize, @intCast(r.arg1)) > room or r.arg3 < 0) return Error.BadResponse;
+            done += @intCast(r.arg1);
+            // Done when the backend says so; a chunk that brought nothing
+            // while the listing goes on means the next line does not fit.
+            if (r.arg3 == 0 or r.arg1 == 0) break;
+            cursor = @intCast(r.arg3);
         }
         buffer[done] = 0;
         return done;

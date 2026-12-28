@@ -10,6 +10,12 @@
 // error part way through ends the copy silently and still exits 0.
 const wasmos = @import("wasmos.zig");
 
+// driver.zig exports the allocator c_alloc_shim.c serves the fs layer's C
+// heap from.
+comptime {
+    _ = @import("driver.zig");
+}
+
 /// Program entry point; returns the process exit status.
 pub fn main() u8 {
     const args = wasmos.cliArgs();

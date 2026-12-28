@@ -1160,6 +1160,8 @@ def build(b):
         flags=[
             *C11,
             "-fno-builtin",
+            # Linked into the Rust and Zig test executables, which are PIE.
+            "-fPIC",
             "-I" + R("src/libc/include"),
             "-I" + R("src/libsys/wasm/include"),
             "-I" + R("src/drivers/include"),
@@ -1791,10 +1793,7 @@ def build(b):
             unit / "stubs_fs_backend_trust_zig.c",
             [clang, *C11, *[f for f in trust_c_flags if f not in ("-fPIC", "-lc")]],
         )
-        for label, root_test in (
-            ("ipc-call", "test_ipc_call.zig"),
-            ("fs-request", "test_fs_request.zig"),
-        ):
+        for label, root_test in (("ipc-call", "test_ipc_call.zig"),):
             steps.append(
                 zig_test(
                     b,
@@ -1809,6 +1808,19 @@ def build(b):
                     deps=["wasmos"],
                 )
             )
+        # The synchronous fs calls over the libsys fs layer and the stub
+        # fs-manager (unit_fs_layer.a), which allocate from the host libc.
+        steps.append(
+            zig_test(
+                b,
+                "fs-request",
+                {"wasmos": f"{libc_stage}/wasmos.zig"},
+                unit / "test_fs_request.zig",
+                c_sources=[FS_LAYER_LIB],
+                c_flags=["-fPIC", *([] if platform.system() == "Darwin" else ["-lc"])],
+                deps=["wasmos"],
+            )
+        )
         steps.append(
             zig_test(
                 b,

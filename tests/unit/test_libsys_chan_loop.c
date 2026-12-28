@@ -305,6 +305,64 @@ static void test_a_ring_before_the_poll_ends_the_park(void) {
 
 /* Loop-form clients live as long as their process, so each case runs in a
  * process of its own. */
+/* A loop re-initialised in place (wasmos_sys_event_loop_init clears its
+ * doorbell slots, timers and hooks) gets its client bound again: a channel
+ * opened before the re-init still settles its futures, and an open after it
+ * settles too. */
+static void test_a_reinitialised_loop_rebinds_its_client(void) {
+    setup();
+    wasmos_sys_event_loop_t a;
+    loop_new(&a, 1);
+    const int32_t ep = a.receiver_endpoint;
+    wasmos_sys_chan_t c1;
+    wasmos_sys_chan_wait_t w1;
+    memset(&c1, 0, sizeof(c1));
+    wasmos_future_t* f1 = wasmos_sys_chan_open(&a, &c1, &w1, g_svc[0].ep, PROTO, &g_params, 0);
+    run_until(&a, f1, 16);
+    CHECK(f1->state == WASMOS_FUTURE_READY, "the first open resolves");
+
+    wasmos_sys_event_loop_init(&a, ep, 1);
+    wasmos_sys_chan_t c2;
+    wasmos_sys_chan_wait_t w2;
+    memset(&c2, 0, sizeof(c2));
+    wasmos_future_t* f2 = wasmos_sys_chan_open(&a, &c2, &w2, g_svc[1].ep, PROTO, &g_params, 0);
+    run_until(&a, f2, 16);
+    CHECK(f2->state == WASMOS_FUTURE_READY, "an open after the re-init resolves");
+    CHECK(g_host_stalls == 0, "no park waits for a ring nothing watches");
+
+    wasmos_sys_chan_call_t q;
+    wasmos_future_t* r = wasmos_sys_chan_submit(&c1, &q, OP_ECHO, "x", 1, 16, 0, 0);
+    run_until(&a, r, 16);
+    CHECK(r->state == WASMOS_FUTURE_READY, "the channel opened before the re-init still settles");
+    CHECK(c1.cl == c2.cl, "on the same client: the loop keeps its receiver");
+}
+
+/* A loop memory re-initialised over another receiver endpoint (a new loop at
+ * the address of one that ended): its first open settles, on a client whose
+ * hangups arrive at the new receiver. */
+static void test_a_loop_at_a_reused_address_gets_a_working_client(void) {
+    setup();
+    wasmos_sys_event_loop_t a;
+    loop_new(&a, 1);
+    wasmos_sys_chan_t c1;
+    wasmos_sys_chan_wait_t w1;
+    memset(&c1, 0, sizeof(c1));
+    wasmos_future_t* f1 = wasmos_sys_chan_open(&a, &c1, &w1, g_svc[0].ep, PROTO, &g_params, 0);
+    run_until(&a, f1, 16);
+    CHECK(f1->state == WASMOS_FUTURE_READY, "the first open resolves");
+
+    loop_new(&a, 1);
+    wasmos_sys_chan_t c2;
+    wasmos_sys_chan_wait_t w2;
+    memset(&c2, 0, sizeof(c2));
+    wasmos_future_t* f2 = wasmos_sys_chan_open(&a, &c2, &w2, g_svc[0].ep, PROTO, &g_params, 0);
+    run_until(&a, f2, 16);
+    CHECK(f2->state == WASMOS_FUTURE_READY, "the new loop's open resolves");
+    CHECK(g_host_stalls == 0, "no park waits for a ring nothing watches");
+    CHECK(c2.cl && c2.cl->hangup_endpoint == (uint32_t)a.receiver_endpoint,
+          "its client's hangups go to the new receiver");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(stdout);
     pid_t pid = fork();
@@ -332,6 +390,10 @@ int main(void) {
         run_case("one_loops_deadline_leaves_the_other", test_one_loops_deadline_leaves_the_other);
     failed +=
         run_case("a_ring_before_the_poll_ends_the_park", test_a_ring_before_the_poll_ends_the_park);
+    failed += run_case("a_reinitialised_loop_rebinds_its_client",
+                       test_a_reinitialised_loop_rebinds_its_client);
+    failed += run_case("a_loop_at_a_reused_address_gets_a_working_client",
+                       test_a_loop_at_a_reused_address_gets_a_working_client);
     printf("  %d cases failed\n", failed);
     return failed ? 1 : 0;
 }

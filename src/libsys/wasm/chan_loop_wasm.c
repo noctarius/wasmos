@@ -28,8 +28,12 @@ static void cw_msg(wasmos_sys_chan_msg_t* out, const wasmos_ipc_message_t* msg) 
  * Clients live as long as the process: a select set has no removal, so the
  * doorbell stays in its loop's set for the loop's life (wasmos/libsys.h,
  * wasmos_sys_event_loop_add_doorbell). `bound` says the doorbell and both
- * hooks are on the loop; a client whose doorbell the loop refused stays
- * unbound, and the next open on that loop tries again with the same core. */
+ * hooks were put on the loop; a client whose doorbell the loop refused stays
+ * unbound, and the next call on that loop tries again with the same core.
+ * The loop's own tables are the truth of the binding: a loop re-initialised in
+ * place (wasmos_sys_event_loop_init clears its doorbell slots, timers and
+ * hooks) or a new loop at a freed loop's address no longer holds the doorbell,
+ * and cw_client_rebind finds that before the client is used. */
 typedef struct cw_client {
     struct cw_client* next;
     wasmos_sys_event_loop_t* loop;
@@ -108,13 +112,65 @@ static void cw_client_hangup(void* user, const wasmos_ipc_message_t* msg) {
     (void)wasmos_sys_chan_client_on_message((wasmos_sys_chan_client_t*)user, &m);
 }
 
-/* The client of `loop`, created on the loop's first open. Returns 0 with *out
- * set, WASMOS_NOMEM, or the code of the core's init or of the loop's doorbell
- * add. */
+/* Whether `c`'s doorbell is in one of its loop's doorbell slots with the
+ * client's callback: false once the loop was re-initialised. */
+static int cw_client_on_loop(const cw_client_t* c) {
+    const wasmos_sys_event_loop_t* loop = c->loop;
+    for (int32_t i = 0; i < loop->doorbell_count && i < WASMOS_SYS_LOOP_DOORBELLS; ++i) {
+        if (loop->doorbells[i].endpoint == (int32_t)c->cl.doorbell &&
+            loop->doorbells[i].on_ring == cw_client_poll && loop->doorbells[i].user == &c->cl) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Put `c`'s doorbell, hooks and deadline timer on its loop again if the loop
+ * no longer holds them. Returns 0, or the doorbell add's code (the client
+ * stays unbound and the next call tries again). */
+static int32_t cw_client_rebind(cw_client_t* c) {
+    if (c->bound && cw_client_on_loop(c)) {
+        return 0;
+    }
+    int32_t rc = wasmos_sys_event_loop_add_doorbell(
+        c->loop, (int32_t)c->cl.doorbell, cw_client_poll, &c->cl);
+    if (rc != 0) {
+        c->bound = 0;
+        return rc;
+    }
+    c->hangup.on_hangup = cw_client_hangup;
+    c->hangup.user = &c->cl;
+    c->park.on_park = cw_client_flush;
+    c->park.user = &c->cl;
+    /* A re-initialised loop dropped both hook lists and its timers without
+     * telling the records; adding an unlinked record links it afresh. */
+    c->hangup.next = 0;
+    c->park.next = 0;
+    (void)wasmos_sys_event_loop_add_hangup_hook(c->loop, &c->hangup);
+    (void)wasmos_sys_event_loop_add_park_hook(c->loop, &c->park);
+    c->bound = 1;
+    c->deadline.armed = 0;
+    c->deadline.next = 0;
+    cw_client_arm(c);
+    return 0;
+}
+
+/* The client of `loop`, created on the loop's first open and bound again to a
+ * loop re-initialised since (cw_client_rebind). A loop that now receives on
+ * another endpoint than the client's hangup endpoint is a different loop at
+ * the same address: the old client is left to the channels it already has
+ * (whose loop has gone) and a new client serves this loop. Returns 0 with
+ * *out set, WASMOS_NOMEM, or the code of the core's init or of the loop's
+ * doorbell add. */
 static int32_t cw_client_for(wasmos_sys_event_loop_t* loop, cw_client_t** out) {
     cw_client_t* c = g_cw_clients;
     while (c && c->loop != loop) {
         c = c->next;
+    }
+    if (c && c->cl.hangup_endpoint != (uint32_t)loop->receiver_endpoint) {
+        c->loop = 0;
+        c->bound = 0;
+        c = 0;
     }
     if (!c) {
         c = calloc(1, sizeof(*c));
@@ -130,22 +186,27 @@ static int32_t cw_client_for(wasmos_sys_event_loop_t* loop, cw_client_t** out) {
         c->next = g_cw_clients;
         g_cw_clients = c;
     }
-    if (!c->bound) {
-        int32_t rc = wasmos_sys_event_loop_add_doorbell(
-            loop, (int32_t)c->cl.doorbell, cw_client_poll, &c->cl);
-        if (rc != 0) {
-            return rc;
-        }
-        c->hangup.on_hangup = cw_client_hangup;
-        c->hangup.user = &c->cl;
-        c->park.on_park = cw_client_flush;
-        c->park.user = &c->cl;
-        (void)wasmos_sys_event_loop_add_hangup_hook(loop, &c->hangup);
-        (void)wasmos_sys_event_loop_add_park_hook(loop, &c->park);
-        c->bound = 1;
+    int32_t rc = cw_client_rebind(c);
+    if (rc != 0) {
+        return rc;
     }
     *out = c;
     return 0;
+}
+
+/* The loop-form client of a channel's core, bound again to its loop if that
+ * loop was re-initialised in place; NULL for a loop-less core or a client
+ * whose loop has gone. */
+static cw_client_t* cw_client_live(const wasmos_sys_chan_client_t* cl) {
+    cw_client_t* c = cw_client_of(cl);
+    if (!c || !c->loop) {
+        return 0;
+    }
+    if (c->cl.hangup_endpoint != (uint32_t)c->loop->receiver_endpoint) {
+        return 0;
+    }
+    (void)cw_client_rebind(c);
+    return c;
 }
 
 static void cw_settle_status(void* user, int32_t status) {
@@ -200,6 +261,7 @@ wasmos_future_t* wasmos_sys_chan_submit(wasmos_sys_chan_t* chan, wasmos_sys_chan
         return 0;
     }
     wasmos_future_init(&call->future, &call->promise);
+    cw_client_t* c = chan ? cw_client_live(chan->cl) : 0;
     int32_t rc = wasmos_sys_chan_submit_cb(chan,
                                            &call->op,
                                            opcode,
@@ -213,7 +275,7 @@ wasmos_future_t* wasmos_sys_chan_submit(wasmos_sys_chan_t* chan, wasmos_sys_chan
     if (rc != 0) {
         (void)wasmos_promise_reject(&call->promise, rc);
     } else if (timeout_ms > 0) {
-        cw_client_arm(cw_client_of(chan->cl));
+        cw_client_arm(c);
     }
     return &call->future;
 }
@@ -226,12 +288,13 @@ wasmos_future_t* wasmos_sys_chan_submit_to(wasmos_sys_chan_t* chan, wasmos_sys_c
         return 0;
     }
     wasmos_future_init(&call->future, &call->promise);
+    cw_client_t* c = chan ? cw_client_live(chan->cl) : 0;
     int32_t rc = wasmos_sys_chan_submit_to_cb(
         chan, &call->op, opcode, payload, length, target, timeout_ms, flags, cw_settle_call, call);
     if (rc != 0) {
         (void)wasmos_promise_reject(&call->promise, rc);
     } else if (timeout_ms > 0) {
-        cw_client_arm(cw_client_of(chan->cl));
+        cw_client_arm(c);
     }
     return &call->future;
 }
@@ -242,11 +305,12 @@ wasmos_future_t* wasmos_sys_chan_close(wasmos_sys_chan_t* chan, wasmos_sys_chan_
         return 0;
     }
     wasmos_future_t* future = cw_wait_start(wait);
+    cw_client_t* c = chan ? cw_client_live(chan->cl) : 0;
     int32_t rc = wasmos_sys_chan_close_cb(chan, timeout_ms, cw_settle_status, wait);
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);
     } else if (timeout_ms > 0) {
-        cw_client_arm(cw_client_of(chan->cl));
+        cw_client_arm(c);
     }
     return future;
 }
@@ -257,6 +321,7 @@ wasmos_future_t* wasmos_sys_chan_detach_buffer(wasmos_sys_chan_t* chan, uint32_t
         return 0;
     }
     wasmos_future_t* future = cw_wait_start(wait);
+    (void)(chan ? cw_client_live(chan->cl) : 0);
     int32_t rc = wasmos_sys_chan_detach_cb(chan, buffer_id, cw_settle_status, wait);
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);

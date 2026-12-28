@@ -1637,7 +1637,17 @@ typedef struct {
  * doorbell, so a ring that came before the park ends it at once), and a timer
  * of that loop runs at its earliest deadline. A channel belongs to the loop it
  * was opened on, and its futures settle only while that loop runs; another
- * loop's park, hangup or deadline never touches them. Each
+ * loop's park, hangup or deadline never touches them.
+ * Lifetime: a client is bound to its loop through the loop's own tables, and
+ * every loop-form call first checks that the loop still holds its doorbell.
+ * wasmos_sys_event_loop_init on a loop that has a client (re-initialising it in
+ * place, or initialising a new loop at the address of one that ended) clears
+ * the doorbell slots, timers and hooks; the next loop-form call puts the
+ * client's back. A loop re-initialised over the same receiver endpoint keeps
+ * its client and channels; over another receiver it is a new loop: the next
+ * open creates a new client, and the old client's channels, which belonged to
+ * the loop that ended, never settle again. A channel is not used after its
+ * loop's memory is freed. Each
  * call returns the caller's future (NULL only for a NULL record); a call
  * refused at once rejects it with the code the callback form returns, or, for
  * an open, WASMOS_NOMEM or the loop's refusal of the client's doorbell

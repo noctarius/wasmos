@@ -1295,6 +1295,17 @@ per channel, not the loop's 16 intents.
     `limit_channels` fs-manager accepts per context. A client lives as long
     as its process: a select set has no removal, so its doorbell stays in
     its loop's set.
+  - **A client's binding is the loop's own tables.** Every loop-form call
+    first checks that its loop's doorbell slots still hold the client's
+    doorbell. Initialising a loop (`wasmos_sys_event_loop_init`) clears its
+    doorbell slots, timers and hooks, whether it re-initialises a loop in
+    place or initialises a new loop at the address of one that ended; the
+    next loop-form call puts the client's doorbell, hooks and deadline timer
+    back. A loop initialised over the same receiver endpoint keeps its client
+    and channels. Over another receiver it is a new loop: its first open
+    creates a new client, and the old client's channels, which belonged to
+    the loop that ended, never settle again. A channel is never used after
+    its loop's memory is freed.
   - The loop form's futures settle into caller-owned records (a wait record
     for open, close and detach, a call record for a submission), which stay
     live until the future settles. The native loop's functions are

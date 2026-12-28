@@ -328,7 +328,10 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
   `realloc` forward to them when the main module exports all three. `libc.wlp`
   reaches them through `GOT.func` entries rather than function imports, so a
   link set without them leaves its AOT binary valid. Allocation failure then
-  traps instead of returning NULL. Like `libc.wlp`'s own heap, the runtimes'
+  traps instead of returning NULL. TinyGo's exports serve the Go heap's C
+  blocks, which `free` puts on per-size-class free lists for reuse
+  (`src/libc/go/heap.go`), so a library that allocates per call holds a
+  bounded amount of memory. Like `libc.wlp`'s own heap, the runtimes'
   heaps skip pages the kernel committed for a transfer-buffer mapping: TinyGo's
   through `src/libc/go/heap.go` (`-gc=custom`), AssemblyScript's because TLSF
   (`--runtime minimal`) adds each growth as a region of its own (#695 names

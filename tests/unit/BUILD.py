@@ -1507,6 +1507,57 @@ def build(b):
                 "test_fs_request_go",
             ],
         ]
+        # The synchronous fs calls over the real libsys fs layer, channel
+        # library and Go C heap, with the C host tests' simulated kernel and
+        # stub fs-manager in place of chan_wasm.c (go_sim_target.py).
+        layer_stage = "go_fs_layer_test_src"
+        steps += [
+            ["mkdir", "-p", layer_stage],
+            [
+                "cp",
+                libc / "go/coroutine.go",
+                libc / "go/wasmos.go",
+                libc / "go/heap.go",
+                ROOT / "abi/generated/go/wasmos_status.go",
+                unit / "test_fs_layer.go",
+                f"{layer_stage}/",
+            ],
+            [
+                b.tools["python"],
+                unit / "go/go_sim_target.py",
+                "wasmos-tinygo.json",
+                "wasmos-tinygo-fssim.json",
+                b.tools["tinygo"],
+                unit / "chan_sim.c",
+                unit / "chan_loop_host.c",
+                unit / "fs_chan_host.c",
+                unit / "go/fs_sim_libc.c",
+                f"-I{unit}",
+                f"-I{R('src/drivers/include')}",
+                f"-I{R('abi/generated/c')}",
+            ],
+            [
+                "env",
+                "GO111MODULE=off",
+                b.tools["tinygo"],
+                "build",
+                "-target=wasmos-tinygo-fssim.json",
+                "-opt=z",
+                "-no-debug",
+                "-panic=trap",
+                "-scheduler=none",
+                "-gc=custom",
+                "-o",
+                "test_fs_layer_go.wasm",
+                f"./{layer_stage}",
+            ],
+            [
+                "node",
+                unit / "go/run_go_test.mjs",
+                "test_fs_layer_go.wasm",
+                "test_fs_layer_go",
+            ],
+        ]
 
     if lang_available(b, "zig"):
         pm = drivers / "block/partition"

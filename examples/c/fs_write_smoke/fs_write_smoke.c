@@ -7,7 +7,10 @@
  * Covered: O_CREAT of a new empty file, a 1 KiB write that forces the file to
  * grow across clusters, a 12 KiB write and read in one call each on /user
  * (larger than a channel record, so fs-manager hands the backend the client's
- * buffer as an input target, docs/architecture/33-completion-ports.md), directory
+ * buffer as an input target, docs/architecture/33-completion-ports.md), a
+ * 4000-byte write and read in one call each on /user (within a channel record,
+ * so fs-manager carries the bytes in the record itself; Regression: #1180,
+ * where such a write overran fs-manager's record scratch), directory
  * create/remove including the requirement that
  * rmdir refuse a non-empty directory, stream write then "ab" append then
  * read-back, O_TRUNC replacing contents, O_APPEND extending them, and stat
@@ -38,6 +41,8 @@ int main(int argc, char** argv) {
     static char grow_pattern[1024];
     static char large[12288];
     static char large_back[sizeof(large)];
+    static char record[4000];
+    static char record_back[sizeof(record)];
     static const char stdio_initial[] = "STDIO-WRITE\n";
     static const char stdio_append[] = "APPEND\n";
     static const char stdio_expected[] = "STDIO-WRITE\nAPPEND\n";
@@ -160,6 +165,40 @@ int main(int argc, char** argv) {
     }
     if (unlink("/user/fws_large.bin") != 0) {
         puts("fs-write-smoke: large unlink failed");
+        return 1;
+    }
+    /* Regression: #1180. 16 + 4000 bytes fit one backend channel record
+     * (FSMGR_LINK_MAX_REQUEST, 4064), so fs-manager copies the bytes into the
+     * record rather than handing the backend this buffer. That copy overran a
+     * 2064-byte scratch and overwrote fs-manager's client table, so the
+     * requests after it failed. */
+    for (size_t i = 0; i < sizeof(record); ++i) {
+        record[i] = large_pattern(i + 7u);
+    }
+    fd = open("/user/fws_record.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        puts("fs-write-smoke: record open failed");
+        return 1;
+    }
+    rc = write(fd, record, sizeof(record));
+    close(fd);
+    if (rc != (ssize_t)sizeof(record)) {
+        puts("fs-write-smoke: record write failed");
+        return 1;
+    }
+    fd = open("/user/fws_record.bin", O_RDONLY);
+    if (fd < 0) {
+        puts("fs-write-smoke: record reopen failed");
+        return 1;
+    }
+    rc = read(fd, record_back, sizeof(record_back));
+    close(fd);
+    if (rc != (ssize_t)sizeof(record) || memcmp(record_back, record, sizeof(record)) != 0) {
+        puts("fs-write-smoke: record verify failed");
+        return 1;
+    }
+    if (unlink("/user/fws_record.bin") != 0) {
+        puts("fs-write-smoke: record unlink failed");
         return 1;
     }
     /* Clear anything a previous run left behind, so mkdir below is verifying

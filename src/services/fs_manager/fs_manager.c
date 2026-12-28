@@ -59,9 +59,13 @@ static char g_join[FSMGR_PATH_MAX];
 static char g_tail[FSMGR_PATH_MAX];
 static char g_tail2[FSMGR_PATH_MAX];
 static char g_target[FSMGR_PATH_MAX];
-/* One backend request's payload: a wasmos_fs_path_req_t and two paths, the
- * largest record fs-manager sends (doc 33, "Request payloads"). */
-static uint8_t g_payload[sizeof(wasmos_fs_path_req_t) + 2u * FSMGR_PATH_MAX];
+/* One backend request's payload, up to the backend channels' max_request
+ * (FSMGR_LINK_MAX_REQUEST): a path record, a wasmos_fs_path_req_t and two
+ * paths, or a WRITE whose bytes ride the record (doc 33, "Request
+ * payloads"). */
+static uint8_t g_payload[FSMGR_LINK_MAX_REQUEST];
+_Static_assert(sizeof(wasmos_fs_path_req_t) + 2u * FSMGR_PATH_MAX <= FSMGR_LINK_MAX_REQUEST,
+               "a path record fits the payload scratch");
 
 static int32_t g_proc_endpoint = -1;
 /* The context owning g_proc_endpoint: a request whose source endpoint this

@@ -913,7 +913,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_COMPRESS_TRUNCATED` | -0x00370004 | the input ended inside a stream, or a zip entry's compressed bytes ended first |
 | `WASMOS_ERR_COMPRESS_TRAILING` | -0x00370005 | a one-shot decompression found bytes after the last stream that begin no other |
 | `WASMOS_ERR_COMPRESS_NO_SPACE` | -0x00370006 | the caller's buffer is shorter than the result, an entry's declared size or its name |
-| `WASMOS_ERR_COMPRESS_TOO_LARGE` | -0x00370007 | the stream needs more memory to decode than its memory limit allows, refused before allocating |
+| `WASMOS_ERR_COMPRESS_TOO_LARGE` | -0x00370007 | the stream needs more memory to decode than its memory limit allows, refused before allocating; or a zip archive being written would pass 4 GiB |
 | `WASMOS_ERR_COMPRESS_FORMAT` | -0x00370008 | not a zip archive, or its central directory is corrupt, truncated or miscounted |
 | `WASMOS_ERR_COMPRESS_ENCRYPTED` | -0x00370009 | the zip entry is encrypted, which libcompress never decodes |
 | `WASMOS_ERR_COMPRESS_CRC` | -0x0037000A | the zip entry's data does not match its CRC-32 |

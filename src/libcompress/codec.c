@@ -161,8 +161,11 @@ int32_t wasmos_compress_detect(const uint8_t* buf, uint32_t len) {
         }
     }
     /* A zlib header (RFC 1950 2.2): CM 8 (deflate), CINFO at most 7 (a window
-     * of at most 32 KiB), and CMF * 256 + FLG a multiple of 31. No magic above
-     * begins with such a CMF byte. */
+     * of at most 32 KiB), and CMF * 256 + FLG a multiple of 31. zstd's first
+     * byte, 0x28, is such a CMF (CM 8, CINFO 2); a whole zstd magic is matched
+     * above first, and its first two bytes fail the check (0x28b5 % 31 = 5),
+     * so they stay a prefix of the zstd magic. gzip's, xz's and bzip2's first
+     * bytes have no CM 8. */
     if (len >= 1u && (buf[0] & 0x0fu) == 8u && (buf[0] >> 4) <= 7u) {
         if (len == 1u) {
             prefix = 1;
@@ -363,19 +366,11 @@ static int32_t lc_lzma_decode(lc_stream_t* s, const uint8_t* src, uint32_t len, 
     return rc;
 }
 
-/* A .lzma or zip-method-14 encoding step. The format has no flush;
- * FINISH covers its step's input as liblzma's LZMA_FINISH sequence requires
- * (lzma_code: the same avail_in on every call of it). */
+/* A .lzma or zip-method-14 encoding step, after lc_encode_step's checks
+ * (the format has no flush; FINISH covers its step's input, as liblzma's
+ * LZMA_FINISH sequence requires the same avail_in on every call of it). */
 static int32_t lc_lzma_encode(lc_stream_t* s, const uint8_t* src, uint32_t len, uint32_t* consumed,
-                              uint8_t* dst, uint32_t cap, uint32_t* produced, uint32_t mode) {
-    if (mode == WASMOS_COMPRESS_FLUSH ||
-        (s->finishing && (mode != WASMOS_COMPRESS_FINISH || len != s->finish_left))) {
-        return WASMOS_INVAL;
-    }
-    if (mode == WASMOS_COMPRESS_FINISH && !s->finishing) {
-        s->finishing = 1u;
-        s->finish_left = len;
-    }
+                              uint8_t* dst, uint32_t cap, uint32_t* produced) {
     uint32_t hdr_out = 0u;
     if (s->hdr_pos < s->hdr_len) {
         hdr_out = s->hdr_len - s->hdr_pos;
@@ -404,9 +399,6 @@ static int32_t lc_lzma_encode(lc_stream_t* s, const uint8_t* src, uint32_t len, 
     }
     *consumed = len - (uint32_t)s->lz.avail_in;
     *produced = cap - (uint32_t)s->lz.avail_out;
-    if (s->finishing) {
-        s->finish_left -= *consumed;
-    }
     return rc;
 }
 #endif /* HAVE_LZMA */
@@ -615,6 +607,99 @@ static int32_t lc_zstd_decode(lc_stream_t* s, const uint8_t* src, uint32_t len, 
 }
 #endif
 
+/* One encoding call of the codec below, `mode` as the codec takes it. */
+static int32_t lc_encode_codec(lc_stream_t* s, const uint8_t* in, uint32_t len, uint32_t* consumed,
+                               uint8_t* out, uint32_t cap, uint32_t* produced, uint32_t mode) {
+    switch (s->method) {
+    case WASMOS_COMPRESS_DEFLATE:
+    case WASMOS_COMPRESS_ZLIB:
+    case WASMOS_COMPRESS_GZIP:
+        return wasmos_z_step(s->codec, in, len, consumed, out, cap, produced, mode);
+#ifdef HAVE_ZSTD
+    case WASMOS_COMPRESS_ZSTD:
+        return wasmos_zstd_step(s->codec, in, len, consumed, out, cap, produced, mode);
+#endif
+#ifdef HAVE_BZIP2
+    case WASMOS_COMPRESS_BZIP2:
+        return wasmos_bz2_step(s->codec, in, len, consumed, out, cap, produced, mode);
+#endif
+#ifdef HAVE_LZMA
+    case WASMOS_COMPRESS_XZ:
+        return wasmos_lzma_step(s->codec, in, len, consumed, out, cap, produced, mode);
+    case WASMOS_COMPRESS_LZMA:
+    case LC_METHOD_ZIP_LZMA:
+        return lc_lzma_encode(s, in, len, consumed, out, cap, produced);
+#endif
+    default:
+        return WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD;
+    }
+}
+
+/* One encoding step under libcompress.h's sequencing rules, which it checks
+ * for every method before the codec sees the step, so that a step breaking
+ * them answers WASMOS_INVAL, moves nothing and leaves the stream usable:
+ * - after FINISH, every step passes FINISH and exactly the covered input
+ *   not yet consumed;
+ * - while a FLUSH is pending (its input not all consumed, or a step filled
+ *   `dst`), every step hands at least its covered input not yet consumed.
+ *   The codec then sees FLUSH over that covered input alone, whatever mode
+ *   the step passes; the step's further input follows once the flush is
+ *   written, in the step's own mode;
+ * - FINISH over a pending flush covers the flush's input too.
+ * .lzma has no flush. Sets *consumed and *produced. */
+static int32_t lc_encode_step(lc_stream_t* s, const uint8_t* in, uint32_t len, uint32_t* consumed,
+                              uint8_t* out, uint32_t cap, uint32_t* produced, uint32_t mode) {
+    *consumed = 0u;
+    *produced = 0u;
+    if ((mode == WASMOS_COMPRESS_FLUSH &&
+         (s->method == WASMOS_COMPRESS_LZMA || s->method == LC_METHOD_ZIP_LZMA)) ||
+        (s->finishing && (mode != WASMOS_COMPRESS_FINISH || len != s->finish_left)) ||
+        (s->flushing && len < s->covered)) {
+        return WASMOS_INVAL;
+    }
+    if (mode == WASMOS_COMPRESS_FINISH && !s->finishing) {
+        s->finishing = 1u;
+        s->finish_left = len;
+    }
+    uint32_t c = 0u, p = 0u;
+    int32_t rc = WASMOS_ERR_NONE;
+    if (s->flushing && !s->finishing) {
+        rc = lc_encode_codec(s, in, s->covered, &c, out, cap, &p, WASMOS_COMPRESS_FLUSH);
+        s->covered -= c;
+        if (rc != WASMOS_ERR_NONE || s->covered != 0u || p == cap) {
+            *consumed = c;
+            *produced = p;
+            return rc;
+        }
+    }
+    s->flushing = 0u;
+    if (!s->finishing && mode == WASMOS_COMPRESS_FLUSH) {
+        s->flushing = 1u;
+        s->covered = len - c;
+    }
+    uint32_t c2 = 0u, p2 = 0u;
+    rc = lc_encode_codec(s,
+                         c != 0u ? in + c : in,
+                         len - c,
+                         &c2,
+                         p != 0u ? out + p : out,
+                         cap - p,
+                         &p2,
+                         s->finishing ? WASMOS_COMPRESS_FINISH : mode);
+    if (s->flushing) {
+        s->covered -= c2;
+        if (rc == WASMOS_ERR_NONE && s->covered == 0u && p2 < cap - p) {
+            s->flushing = 0u;
+        }
+    }
+    *consumed = c + c2;
+    *produced = p + p2;
+    if (s->finishing) {
+        s->finish_left -= *consumed;
+    }
+    return rc;
+}
+
 /* One step of the codec below a decided stream; *consumed and *produced
  * count on from what they hold. */
 static int32_t lc_codec_step(lc_stream_t* s, const uint8_t* src, uint32_t len, uint32_t* consumed,
@@ -631,6 +716,12 @@ static int32_t lc_codec_step(lc_stream_t* s, const uint8_t* src, uint32_t len, u
     uint32_t out_cap = cap - *produced;
     uint32_t c = 0u, p = 0u;
     int32_t rc;
+    if (!s->decode) {
+        rc = lc_encode_step(s, in, in_len, &c, out, out_cap, &p, mode);
+        *consumed += c;
+        *produced += p;
+        return lc_from_codec(rc);
+    }
     switch (s->method) {
     case WASMOS_COMPRESS_DEFLATE:
     case WASMOS_COMPRESS_ZLIB:
@@ -639,11 +730,7 @@ static int32_t lc_codec_step(lc_stream_t* s, const uint8_t* src, uint32_t len, u
         break;
 #ifdef HAVE_ZSTD
     case WASMOS_COMPRESS_ZSTD:
-        if (s->decode) {
-            return lc_zstd_decode(s, src, len, consumed, dst, cap, produced, mode);
-        }
-        rc = wasmos_zstd_step(s->codec, in, in_len, &c, out, out_cap, &p, mode);
-        break;
+        return lc_zstd_decode(s, src, len, consumed, dst, cap, produced, mode);
 #endif
 #ifdef HAVE_BZIP2
     case WASMOS_COMPRESS_BZIP2:
@@ -656,9 +743,7 @@ static int32_t lc_codec_step(lc_stream_t* s, const uint8_t* src, uint32_t len, u
         break;
     case WASMOS_COMPRESS_LZMA:
     case LC_METHOD_ZIP_LZMA:
-        rc = s->decode ? lc_lzma_decode(
-                             s, in, in_len, &c, out, out_cap, &p, mode == WASMOS_COMPRESS_FINISH)
-                       : lc_lzma_encode(s, in, in_len, &c, out, out_cap, &p, mode);
+        rc = lc_lzma_decode(s, in, in_len, &c, out, out_cap, &p, mode == WASMOS_COMPRESS_FINISH);
         break;
 #endif
     default:

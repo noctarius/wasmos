@@ -32,6 +32,12 @@
 /* The first capacity of a memory archive being written; it doubles as it
  * fills. Also the growth step of minizip-ng's central directory buffer. */
 #define LC_MEM_FIRST (64u << 10)
+
+/* The largest archive written in memory: wasmos_compress_zip_data hands out
+ * a 32-bit length. A test build defines a smaller one. */
+#ifndef LC_ZIP_MEM_MAX
+#define LC_ZIP_MEM_MAX UINT32_MAX
+#endif
 /* The chunk an entry is extracted to a file in. */
 #define LC_EXTRACT_CHUNK (64u << 10)
 /* The largest entry name the zip format holds (a 16-bit length). */
@@ -54,6 +60,7 @@ typedef struct {
     uint64_t size;       /* the bytes in the archive */
     uint64_t cap;        /* writing: the buffer's size */
     uint64_t pos;        /* the stream's position, at most `size` */
+    uint8_t full;        /* writing: 1 once a write would pass LC_ZIP_MEM_MAX */
 } lc_mem_t;
 
 static int32_t lc_mem_open(void* stream, const char* path, int32_t mode) {
@@ -90,17 +97,18 @@ static int32_t lc_mem_write(void* stream, const void* buf, int32_t size) {
         return 0;
     }
     uint64_t end = m->pos + (uint64_t)size;
-    if (end > UINT32_MAX) {
-        /* wasmos_compress_zip_data hands out a 32-bit length. */
-        return MZ_MEM_ERROR;
+    if (end > LC_ZIP_MEM_MAX) {
+        /* lc_zip_error answers WASMOS_ERR_COMPRESS_TOO_LARGE for it. */
+        m->full = 1u;
+        return MZ_WRITE_ERROR;
     }
     if (end > m->cap) {
         uint64_t cap = m->cap != 0u ? m->cap : LC_MEM_FIRST;
         while (cap < end) {
             cap *= 2u;
         }
-        if (cap > UINT32_MAX) {
-            cap = UINT32_MAX;
+        if (cap > LC_ZIP_MEM_MAX) {
+            cap = LC_ZIP_MEM_MAX;
         }
         uint8_t* grown = realloc(m->owned, (size_t)cap);
         if (grown == NULL) {
@@ -325,10 +333,16 @@ struct wasmos_compress_zip {
 /* The packed code of an mz_zip.c answer: the codec streams' packed codes,
  * which it passes through, as they are. On a memory archive a seek or read
  * that fails can only be one outside the bytes, which the archive's
- * structure asked for. */
+ * structure asked for. A writing archive, assembled in memory whether it
+ * goes to a path or not, whose bytes would pass LC_ZIP_MEM_MAX answers
+ * WASMOS_ERR_COMPRESS_TOO_LARGE, whatever mz_zip.c made of the refused
+ * write. */
 static int32_t lc_zip_error(const wasmos_compress_zip_t* z, int32_t rc) {
     if (rc >= 0) {
         return WASMOS_ERR_NONE;
+    }
+    if (z->writing && ((const lc_mem_t*)z->stream)->full) {
+        return WASMOS_ERR_COMPRESS_TOO_LARGE;
     }
     if (rc < -0xffff) {
         return rc;
@@ -492,7 +506,7 @@ static int32_t lc_zip_open_stream(mz_stream* stream, uint8_t in_memory,
     }
     uint64_t declared = 0u;
     if (err != MZ_END_OF_LIST) {
-        rc = err == MZ_MEM_ERROR ? WASMOS_NOMEM : WASMOS_ERR_COMPRESS_FORMAT;
+        rc = lc_zip_error(z, err);
     } else if (mz_zip_get_number_entry(z->mz, &declared) != MZ_OK || declared != z->count) {
         /* A central directory that ends before the entries it counts. */
         rc = WASMOS_ERR_COMPRESS_FORMAT;

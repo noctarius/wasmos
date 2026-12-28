@@ -77,7 +77,10 @@
 /* What a stream step does with its input (a `mode` argument). */
 #define WASMOS_COMPRESS_RUN 0u /* move what fits; output may stay buffered */
 /* Compression: also emit everything the step's input makes, so that a
- * decoder handed the output so far yields all the data so far. Not for
+ * decoder handed the output so far yields all the data so far -- for bzip2,
+ * short of the bits of the flushed block's last partial byte, which the next
+ * block or the stream's end completes (libbzip2's BZ_FLUSH does not pad to a
+ * byte boundary, so that block decodes only then). Not for
  * WASMOS_COMPRESS_LZMA, whose format has no flush (WASMOS_INVAL). */
 #define WASMOS_COMPRESS_FLUSH 1u
 #define WASMOS_COMPRESS_FINISH 2u /* the input is the last: complete the stream */
@@ -325,10 +328,13 @@ int32_t wasmos_compress_zip_extract(wasmos_compress_zip_t* zip, uint32_t index, 
  * `level` (wasmos_compress_new's levels; zstd 1..22 only), modified at
  * `mtime` (seconds since 1970-01-01 UTC). A level of 0 stores the entry
  * whatever the method, as minizip-ng does. A name ending in '/' is a
- * directory and takes no data. Entries and archives beyond the classic
- * format's limits (4 GiB, 65535 entries) get ZIP64 records.
+ * directory and takes no data. An archive of more than 65535 entries gets
+ * ZIP64 records. The classic format's other limit, 4 GiB in an entry or an
+ * offset, is not reached: `len` is 32-bit and a writing archive, assembled
+ * in memory whether it goes to a path or not, ends below 4 GiB (#1186).
  * WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD for a method this build does not
- * carry; WASMOS_INVAL for a reading or finished archive, an empty name or one
+ * carry; WASMOS_ERR_COMPRESS_TOO_LARGE once the archive would pass 4 GiB;
+ * WASMOS_INVAL for a reading or finished archive, an empty name or one
  * longer than 65535 bytes. A failure part way spends the archive: every later
  * call answers it. */
 int32_t wasmos_compress_zip_add(wasmos_compress_zip_t* zip, const char* name, uint32_t name_len,
@@ -336,7 +342,10 @@ int32_t wasmos_compress_zip_add(wasmos_compress_zip_t* zip, const char* name, ui
                                 int64_t mtime);
 
 /* Completes a writing archive: writes its central directory and, for a path
- * archive, the file. No entry can be added after. */
+ * archive, the file. No entry can be added after.
+ * WASMOS_ERR_COMPRESS_TOO_LARGE when the central directory would take the
+ * archive past 4 GiB; WASMOS_ERR_COMPRESS_IO when the file cannot be
+ * written. */
 int32_t wasmos_compress_zip_finish(wasmos_compress_zip_t* zip);
 
 /* A finished memory archive's bytes: *data stays valid until the archive is

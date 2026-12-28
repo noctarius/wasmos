@@ -690,7 +690,7 @@ pub const WASMOS_ERR_COMPRESS_DATA: i32 = -0x00370003; // the compressed data is
 pub const WASMOS_ERR_COMPRESS_TRUNCATED: i32 = -0x00370004; // the input ended inside a stream, or a zip entry's compressed bytes ended first
 pub const WASMOS_ERR_COMPRESS_TRAILING: i32 = -0x00370005; // a one-shot decompression found bytes after the last stream that begin no other
 pub const WASMOS_ERR_COMPRESS_NO_SPACE: i32 = -0x00370006; // the caller's buffer is shorter than the result, an entry's declared size or its name
-pub const WASMOS_ERR_COMPRESS_TOO_LARGE: i32 = -0x00370007; // the stream needs more memory to decode than its memory limit allows, refused before allocating
+pub const WASMOS_ERR_COMPRESS_TOO_LARGE: i32 = -0x00370007; // the stream needs more memory to decode than its memory limit allows, refused before allocating; or a zip archive being written would pass 4 GiB
 pub const WASMOS_ERR_COMPRESS_FORMAT: i32 = -0x00370008; // not a zip archive, or its central directory is corrupt, truncated or miscounted
 pub const WASMOS_ERR_COMPRESS_ENCRYPTED: i32 = -0x00370009; // the zip entry is encrypted, which libcompress never decodes
 pub const WASMOS_ERR_COMPRESS_CRC: i32 = -0x0037000A; // the zip entry's data does not match its CRC-32
@@ -1409,7 +1409,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_COMPRESS_TRUNCATED => "the input ended inside a stream, or a zip entry's compressed bytes ended first",
         WASMOS_ERR_COMPRESS_TRAILING => "a one-shot decompression found bytes after the last stream that begin no other",
         WASMOS_ERR_COMPRESS_NO_SPACE => "the caller's buffer is shorter than the result, an entry's declared size or its name",
-        WASMOS_ERR_COMPRESS_TOO_LARGE => "the stream needs more memory to decode than its memory limit allows, refused before allocating",
+        WASMOS_ERR_COMPRESS_TOO_LARGE => "the stream needs more memory to decode than its memory limit allows, refused before allocating; or a zip archive being written would pass 4 GiB",
         WASMOS_ERR_COMPRESS_FORMAT => "not a zip archive, or its central directory is corrupt, truncated or miscounted",
         WASMOS_ERR_COMPRESS_ENCRYPTED => "the zip entry is encrypted, which libcompress never decodes",
         WASMOS_ERR_COMPRESS_CRC => "the zip entry's data does not match its CRC-32",

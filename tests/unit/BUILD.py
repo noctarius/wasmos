@@ -283,6 +283,9 @@ LIBCOMPRESS_HOOKS = ['-DLIBCOMPRESS_MALLOC=test_cmp_malloc', '-DLIBCOMPRESS_FREE
                      '-DLIBLZMA_MALLOC=test_cmp_malloc', '-DLIBLZMA_FREE=test_cmp_free']
 LIBCOMPRESS_ZLIB = ['-iquote', R('src/libcompress/include'), *minizip_sources.include(ROOT),
                     *minizip_sources.BASE_DEFINES, *LIBZ, '-DLIBCOMPRESS_TEST_ZLIB_ONLY',
+                    # A 16 MiB cap on archives written in memory, which
+                    # test_zip_mem_cap reaches; the classic 4 GiB is not.
+                    '-DLC_ZIP_MEM_MAX=16777216u',
                     *LIBCOMPRESS_HOOKS]
 LIBCOMPRESS = ['-iquote', R('src/libcompress/include'), *minizip_sources.include(ROOT),
                *minizip_sources.defines(), *LIBZ,

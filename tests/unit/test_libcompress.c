@@ -533,6 +533,204 @@ static int test_stream_rules(void) {
     return 0;
 }
 
+#ifdef LC_ZIP_MEM_MAX
+/* A writing archive that would pass the cap on archives assembled in memory
+ * (4 GiB; this build's LC_ZIP_MEM_MAX) answers TOO_LARGE -- nothing failed
+ * to allocate -- and is spent. */
+static int test_zip_mem_cap(void) {
+    static uint8_t chunk[1u << 20];
+    wasmos_compress_zip_t* zip = NULL;
+    if (wasmos_compress_zip_create(&zip) != WASMOS_ERR_NONE)
+        return __LINE__;
+    int32_t rc = WASMOS_ERR_NONE;
+    uint32_t added = 0u;
+    while (rc == WASMOS_ERR_NONE && added <= LC_ZIP_MEM_MAX / sizeof(chunk)) {
+        char name[16];
+        int n = snprintf(name, sizeof(name), "e%u", added);
+        rc = wasmos_compress_zip_add(
+            zip, name, (uint32_t)n, chunk, sizeof(chunk), WASMOS_COMPRESS_ZIP_STORE, 0, 0);
+        if (rc == WASMOS_ERR_NONE)
+            ++added;
+    }
+    if (rc != WASMOS_ERR_COMPRESS_TOO_LARGE || added != LC_ZIP_MEM_MAX / sizeof(chunk) - 1u)
+        return __LINE__;
+    if (wasmos_compress_zip_add(zip, "x", 1u, chunk, 1u, WASMOS_COMPRESS_ZIP_STORE, 0, 0) !=
+            WASMOS_ERR_COMPRESS_TOO_LARGE ||
+        wasmos_compress_zip_finish(zip) != WASMOS_ERR_COMPRESS_TOO_LARGE)
+        return __LINE__;
+    wasmos_compress_zip_free(zip);
+    return 0;
+}
+#endif
+
+/* The FLUSH and FINISH coverage rules of libcompress.h, for every encoder
+ * this build carries: a step that hands more than FINISH covers, or less
+ * than a pending FLUSH covers, or passes another mode after FINISH, answers
+ * WASMOS_INVAL, moves nothing and leaves the stream usable -- whatever the
+ * codec library below would make of it -- and the stream then compresses
+ * exactly the covered input. */
+#define SEQ_LEN (512u << 10)
+#define SEQ_EXTRA (448u << 10)
+static uint8_t g_seq[SEQ_LEN + SEQ_EXTRA];
+static uint8_t g_seq_z[SEQ_LEN + SEQ_EXTRA];
+static uint8_t g_seq_back[SEQ_LEN + SEQ_EXTRA + 1u];
+
+static void seq_fill(void) {
+    for (uint32_t i = 0; i < sizeof(g_seq); ++i)
+        g_seq[i] = g_data[i % DATA_LEN] ^ (uint8_t)(i / DATA_LEN);
+}
+
+/* Decodes g_seq_z[0, zlen) whole and compares it with g_seq[0, len). */
+static int seq_check(uint32_t method, uint32_t zlen, uint32_t len) {
+    uint32_t n = 0u;
+    return wasmos_compress_decompress(method, g_seq_z, zlen, g_seq_back, sizeof(g_seq_back), &n) ==
+               WASMOS_ERR_NONE &&
+           n == len && memcmp(g_seq_back, g_seq, len) == 0;
+}
+
+/* FINISH over SEQ_LEN bytes into 16-byte outputs. */
+static int seq_finish(uint32_t method) {
+    wasmos_compress_stream_t* s = NULL;
+    if (wasmos_compress_new(method, WASMOS_COMPRESS_ENCODE, WASMOS_COMPRESS_LEVEL_DEFAULT, &s) !=
+        WASMOS_ERR_NONE)
+        return __LINE__;
+    uint32_t in = 0u, out = 0u, c = 0u, p = 0u;
+    int32_t rc =
+        wasmos_compress_step(s, g_seq, SEQ_LEN, &c, g_seq_z, 16u, &p, WASMOS_COMPRESS_FINISH);
+    in += c;
+    out += p;
+    if (rc != WASMOS_ERR_NONE)
+        return __LINE__;
+    /* More than the covered input, then less (when any is left), then RUN
+     * and FLUSH: each refused, nothing moved. */
+    if (wasmos_compress_step(s,
+                             g_seq + in,
+                             SEQ_LEN + SEQ_EXTRA - in,
+                             &c,
+                             g_seq_z + out,
+                             16u,
+                             &p,
+                             WASMOS_COMPRESS_FINISH) != WASMOS_INVAL ||
+        c != 0u || p != 0u)
+        return __LINE__;
+    if (in < SEQ_LEN && (wasmos_compress_step(s,
+                                              g_seq + in,
+                                              SEQ_LEN - in - 1u,
+                                              &c,
+                                              g_seq_z + out,
+                                              16u,
+                                              &p,
+                                              WASMOS_COMPRESS_FINISH) != WASMOS_INVAL ||
+                         c != 0u || p != 0u))
+        return __LINE__;
+    if (wasmos_compress_step(
+            s, g_seq + in, SEQ_LEN - in, &c, g_seq_z + out, 16u, &p, WASMOS_COMPRESS_RUN) !=
+            WASMOS_INVAL ||
+        c != 0u || p != 0u ||
+        wasmos_compress_step(
+            s, g_seq + in, SEQ_LEN - in, &c, g_seq_z + out, 16u, &p, WASMOS_COMPRESS_FLUSH) !=
+            WASMOS_INVAL ||
+        c != 0u || p != 0u)
+        return __LINE__;
+    while (rc != WASMOS_COMPRESS_END) {
+        uint32_t room = sizeof(g_seq_z) - out < 4096u ? sizeof(g_seq_z) - out : 4096u;
+        rc = wasmos_compress_step(
+            s, g_seq + in, SEQ_LEN - in, &c, g_seq_z + out, room, &p, WASMOS_COMPRESS_FINISH);
+        in += c;
+        out += p;
+        if (rc != WASMOS_ERR_NONE && rc != WASMOS_COMPRESS_END)
+            return __LINE__;
+    }
+    wasmos_compress_free(s);
+    if (in != SEQ_LEN || !seq_check(method, out, SEQ_LEN))
+        return __LINE__;
+    return 0;
+}
+
+/* FLUSH over SEQ_LEN bytes into 16-byte outputs, then FINISH. */
+static int seq_flush(uint32_t method) {
+    wasmos_compress_stream_t* s = NULL;
+    if (wasmos_compress_new(method, WASMOS_COMPRESS_ENCODE, WASMOS_COMPRESS_LEVEL_DEFAULT, &s) !=
+        WASMOS_ERR_NONE)
+        return __LINE__;
+    uint32_t in = 0u, out = 0u, c = 0u, p = 0u;
+    int32_t rc =
+        wasmos_compress_step(s, g_seq, SEQ_LEN, &c, g_seq_z, 16u, &p, WASMOS_COMPRESS_FLUSH);
+    in += c;
+    out += p;
+    if (method == WASMOS_COMPRESS_LZMA) {
+        /* .lzma has no flush. */
+        wasmos_compress_free(s);
+        return rc == WASMOS_INVAL && c == 0u && p == 0u ? 0 : __LINE__;
+    }
+    if (rc != WASMOS_ERR_NONE || p != 16u)
+        return __LINE__;
+    /* Less than the covered input, while any of it is left: refused. */
+    if (in < SEQ_LEN &&
+        (wasmos_compress_step(
+             s, g_seq + in, SEQ_LEN - in - 1u, &c, g_seq_z + out, 16u, &p, WASMOS_COMPRESS_RUN) !=
+             WASMOS_INVAL ||
+         c != 0u || p != 0u))
+        return __LINE__;
+    /* RUN steps that hand the covered input and more go on with the flush
+     * until all of it is consumed and a step leaves room in `dst`. */
+    for (;;) {
+        rc = wasmos_compress_step(s,
+                                  g_seq + in,
+                                  SEQ_LEN + SEQ_EXTRA - in,
+                                  &c,
+                                  g_seq_z + out,
+                                  4096u,
+                                  &p,
+                                  WASMOS_COMPRESS_RUN);
+        in += c;
+        out += p;
+        if (rc != WASMOS_ERR_NONE || out > sizeof(g_seq_z) - 4096u)
+            return __LINE__;
+        if (in >= SEQ_LEN && p < 4096u)
+            break;
+    }
+    /* The bytes written so far decode to at least the flushed input; bzip2's
+     * to all of it short of the block whose last partial byte is held. */
+    uint32_t n = 0u;
+    wasmos_compress_stream_t* d = NULL;
+    if (wasmos_compress_new(method, WASMOS_COMPRESS_DECODE, 0, &d) != WASMOS_ERR_NONE)
+        return __LINE__;
+    rc = wasmos_compress_step(
+        d, g_seq_z, out, &c, g_seq_back, sizeof(g_seq_back), &n, WASMOS_COMPRESS_RUN);
+    wasmos_compress_free(d);
+    if (rc != WASMOS_ERR_NONE || c != out || memcmp(g_seq_back, g_seq, n) != 0 ||
+        (n < SEQ_LEN && method != WASMOS_COMPRESS_BZIP2))
+        return __LINE__;
+    for (;;) {
+        rc = wasmos_compress_step(
+            s, NULL, 0u, &c, g_seq_z + out, sizeof(g_seq_z) - out, &p, WASMOS_COMPRESS_FINISH);
+        out += p;
+        if (rc == WASMOS_COMPRESS_END)
+            break;
+        if (rc != WASMOS_ERR_NONE)
+            return __LINE__;
+    }
+    wasmos_compress_free(s);
+    return seq_check(method, out, in) ? 0 : __LINE__;
+}
+
+static int test_encoder_sequencing(void) {
+    seq_fill();
+    for (uint32_t m = 0; m < METHOD_COUNT; ++m) {
+        if (!carried(k_methods[m]))
+            continue;
+        int line = seq_finish(k_methods[m]);
+        if (line == 0)
+            line = seq_flush(k_methods[m]);
+        if (line != 0) {
+            fprintf(stderr, "test_encoder_sequencing: method %u\n", k_methods[m]);
+            return line;
+        }
+    }
+    return 0;
+}
+
 /* ---- memory limits ---------------------------------------------------------- */
 
 /* A zstd frame of one raw byte whose header asks for a window of
@@ -1710,6 +1908,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_zip_path),
         WASMOS_TEST_CASE(test_zip_memory_limits),
         WASMOS_TEST_CASE(test_encoder_nomem),
+        WASMOS_TEST_CASE(test_encoder_sequencing),
+#ifdef LC_ZIP_MEM_MAX
+        WASMOS_TEST_CASE(test_zip_mem_cap),
+#endif
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

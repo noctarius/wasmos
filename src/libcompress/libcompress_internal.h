@@ -47,11 +47,16 @@ struct wasmos_compress_stream {
     uint8_t held[LC_MAGIC_MAX]; /* AUTO: the bytes its magic was decided by */
     uint8_t held_len;
     uint8_t held_pos; /* the held bytes already fed to the decoder */
-#ifdef HAVE_LZMA
-    lzma_stream lz;       /* WASMOS_COMPRESS_LZMA and LC_METHOD_ZIP_LZMA */
-    uint8_t lz_open;      /* 1 once lz is a coder */
-    uint8_t finishing;    /* encoding: 1 once a step passed WASMOS_COMPRESS_FINISH */
+    /* Encoding: the FLUSH and FINISH sequencing of libcompress.h, kept here
+     * for every method rather than left to the codec libraries, whose rules
+     * differ. */
+    uint8_t finishing;    /* 1 once a step passed WASMOS_COMPRESS_FINISH */
+    uint8_t flushing;     /* 1 while a FLUSH is not yet consumed and written */
     uint32_t finish_left; /* the input that FINISH still covers */
+    uint32_t covered;     /* the input the pending FLUSH still covers */
+#ifdef HAVE_LZMA
+    lzma_stream lz;  /* WASMOS_COMPRESS_LZMA and LC_METHOD_ZIP_LZMA */
+    uint8_t lz_open; /* 1 once lz is a coder */
     /* LC_METHOD_ZIP_LZMA: decoding, the zip header gathered and then the
      * .lzma header made of it, fed to the decoder ahead of the data;
      * encoding, the zip header made of the encoder's .lzma header, written

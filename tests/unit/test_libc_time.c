@@ -145,7 +145,7 @@ static int test_refusals(void) {
     time_t huge = (time_t)INT64_MAX;
     memset(&out, 0x55, sizeof(out));
     struct tm before = out;
-    if (libc_gmtime_r(&huge, &out) != NULL || memcmp(&out, &before, sizeof(out)) != 0)
+    if (libc_gmtime_r(&huge, &out) != NULL || !same_tm(&out, &before))
         return __LINE__;
     return 0;
 }

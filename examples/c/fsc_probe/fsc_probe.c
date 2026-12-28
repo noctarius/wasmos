@@ -108,9 +108,10 @@
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 
-#define FSC_LOOKUP_REQUEST 0x46534301
+/* The flood's STATs carry request ids from here up; g_loop's intents draw
+ * theirs from 1, far below. */
 #define FSC_IPC_REQUEST_BASE 0x46530000
-#define FSC_IPC_STOP_REQUEST (FSC_IPC_REQUEST_BASE - 1)
+#define FSC_LOOP_REQUEST_BASE 1
 #define FSC_TICK_MS 100
 #define FSC_DEADLINE_MS 10000
 #define FSC_INLINE 256u
@@ -1224,41 +1225,107 @@ static int copy_file(const char* src, const char* dst) {
     return 0;
 }
 
-/* The next message on g_endpoint with request id `id`; others are dropped. */
-static int next_answer(int32_t id, wasmos_ipc_message_t* m) {
-    do {
-        if (wasmos_ipc_recv_message(g_endpoint, m) < 0) {
-            return 0;
-        }
-    } while (m->request_id != id);
-    return 1;
+/* --- the plain-IPC modes and discovery: the event loop ------------------------ */
+
+/* g_loop takes g_endpoint's messages for discovery and the plain-IPC modes:
+ * each request is an IPC future of the loop (doc 32, "WASM Stackless C
+ * Baseline"), and the probe pumps the loop until the future settles. The
+ * flood's STATs outnumber the loop's intents, so they are plain sends whose
+ * answers the loop's default handler counts. */
+static wasmos_sys_event_loop_t g_loop;
+
+/* Pump g_loop until `f` settles; its status (0, or the rejection's code). */
+static int32_t loop_wait(wasmos_future_t* f) {
+    int32_t status = 0;
+    uintptr_t value = 0;
+    while (!wasmos_future_poll(f, &status, &value)) {
+        (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+    }
+    return status;
+}
+
+/* Send one request as an IPC future of g_loop from g_endpoint and wait for it:
+ * 0 with the reply in *out, or the rejection's code (WASMOS_PEER_GONE when
+ * `dest` ended, the send's refusal). */
+static int32_t ipc_request(int32_t dest, int32_t type, int32_t a0, int32_t a1, int32_t a2,
+                           int32_t a3, wasmos_ipc_message_t* out) {
+    wasmos_sys_wasm_ipc_future_t op;
+    wasmos_sys_wasm_ipc_future_init(&op, 0, 0);
+    wasmos_future_t* f =
+        wasmos_sys_wasm_ipc_future_send(&g_loop, &op, dest, g_endpoint, type, a0, a1, a2, a3, 0);
+    if (!f) {
+        return WASMOS_INVAL;
+    }
+    int32_t status = loop_wait(f);
+    if (status == 0) {
+        *out = *wasmos_sys_wasm_ipc_future_reply(&op);
+    }
+    return status;
 }
 
 /* A buffer holding `path` and its NUL, lent READ|WRITE to fs.vfs, as the
- * libsys fs layer lends a path (ipc_future_wasm.c). */
+ * libsys fs layer lends a path. Returns the buffer (the caller releases it)
+ * with the borrow in *out_borrow, or a negative code with nothing kept. */
 static int32_t ipc_path_buffer(const char* path, int32_t* out_borrow) {
     int32_t len = (int32_t)strlen(path);
     int32_t bid = wasmos_xfer_buffer_acquire(len + 1);
-    if (bid < 0 || wasmos_xfer_buffer_write(bid, path, len + 1, 0) != 0) {
-        return -1;
+    if (bid < 0) {
+        return bid;
     }
-    *out_borrow = wasmos_xfer_buffer_borrow((int32_t)g_vfs, bid, 3 /* GRANT_READ|GRANT_WRITE */);
-    return *out_borrow < 0 ? -1 : bid;
+    int32_t rc = wasmos_xfer_buffer_write(bid, path, len + 1, 0);
+    if (rc == 0) {
+        rc = wasmos_xfer_buffer_borrow(
+            (int32_t)g_vfs, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    }
+    if (rc < 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return rc;
+    }
+    *out_borrow = rc;
+    return bid;
 }
 
-static int ipc_flood(const char* path, uint32_t count, const char* tag, const char* stop) {
-    int32_t borrow = 0;
-    int32_t stop_borrow = 0;
-    const int32_t bid = ipc_path_buffer(path, &borrow);
-    const int32_t stop_bid = ipc_path_buffer(stop, &stop_borrow);
-    uint32_t rounds = 0, ok = 0, inflight = 0, other = 0;
-    wasmos_ipc_message_t m;
-    if (bid < 0 || stop_bid < 0 || count == 0u) {
-        printf("[fsc] ipcflood tag=%s no buffer\n", tag);
-        return 1;
+/* The flood's round: the STATs sent and the answers counted so far. */
+static uint32_t g_flood_count;
+static uint32_t g_flood_sent;
+static uint32_t g_flood_got;
+static uint32_t g_flood_ok;
+static uint32_t g_flood_inflight;
+static uint32_t g_flood_other;
+static int g_flood_gone;
+
+/* g_loop's default handler: an answer to one of the flood's STATs (matched by
+ * its request id), or fs.vfs's end. */
+static void flood_on_message(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    if (m->type == WASMOS_IPC_HANGUP) {
+        if ((uint32_t)m->arg0 == g_vfs) {
+            g_flood_gone = 1;
+        }
+        return;
     }
+    if (m->request_id < FSC_IPC_REQUEST_BASE ||
+        m->request_id >= FSC_IPC_REQUEST_BASE + (int32_t)g_flood_count) {
+        return;
+    }
+    g_flood_got++;
+    if (m->type == FS_IPC_RESP) {
+        g_flood_ok++;
+    } else if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
+        g_flood_inflight++;
+    } else {
+        g_flood_other++;
+    }
+}
+
+static int ipc_flood_run(const char* path, uint32_t count, const char* tag, const char* stop,
+                         int32_t bid, int32_t borrow, int32_t stop_bid, int32_t stop_borrow) {
+    uint32_t rounds = 0;
+    g_flood_count = count;
+    (void)wasmos_sys_event_set_default(&g_loop, flood_on_message, 0);
     for (;;) {
-        uint32_t sent = 0;
+        g_flood_sent = 0;
+        g_flood_got = 0;
         for (uint32_t i = 0; i < count; ++i) {
             if (wasmos_ipc_send((int32_t)g_vfs,
                                 g_endpoint,
@@ -1268,41 +1335,29 @@ static int ipc_flood(const char* path, uint32_t count, const char* tag, const ch
                                 0,
                                 bid,
                                 borrow) == 0) {
-                sent++;
+                g_flood_sent++;
             } else {
-                other++;
+                g_flood_other++;
             }
         }
-        for (uint32_t got = 0; got < sent;) {
-            if (wasmos_ipc_recv_message(g_endpoint, &m) < 0) {
-                printf("[fsc] ipcflood tag=%s receive failed\n", tag);
-                return 1;
-            }
-            if (m.request_id < FSC_IPC_REQUEST_BASE ||
-                m.request_id >= FSC_IPC_REQUEST_BASE + (int32_t)count) {
-                continue;
-            }
-            got++;
-            if (m.type == FS_IPC_RESP) {
-                ok++;
-            } else if (m.type == FS_IPC_ERROR && m.arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
-                inflight++;
-            } else {
-                other++;
-            }
+        while (g_flood_got < g_flood_sent && !g_flood_gone) {
+            (void)wasmos_sys_event_loop_poll(&g_loop, 1);
+        }
+        if (g_flood_gone) {
+            printf("[fsc] ipcflood tag=%s fs.vfs ended\n", tag);
+            return 1;
         }
         if (rounds++ == 0u) {
             printf("[fsc] ipcflood tag=%s running\n", tag);
         }
-        if (wasmos_ipc_send((int32_t)g_vfs,
-                            g_endpoint,
-                            FS_IPC_STAT_REQ,
-                            FSC_IPC_STOP_REQUEST,
-                            (int32_t)strlen(stop),
-                            0,
-                            stop_bid,
-                            stop_borrow) != 0 ||
-            !next_answer(FSC_IPC_STOP_REQUEST, &m)) {
+        wasmos_ipc_message_t m;
+        if (ipc_request((int32_t)g_vfs,
+                        FS_IPC_STAT_REQ,
+                        (int32_t)strlen(stop),
+                        0,
+                        stop_bid,
+                        stop_borrow,
+                        &m) != 0) {
             printf("[fsc] ipcflood tag=%s stop check failed\n", tag);
             return 1;
         }
@@ -1313,78 +1368,118 @@ static int ipc_flood(const char* path, uint32_t count, const char* tag, const ch
     printf("[fsc] ipcflood tag=%s done rounds=%u ok=%u inflight=%u other=%u\n",
            tag,
            (unsigned)rounds,
-           (unsigned)ok,
-           (unsigned)inflight,
-           (unsigned)other);
-    return other ? 1 : 0;
+           (unsigned)g_flood_ok,
+           (unsigned)g_flood_inflight,
+           (unsigned)g_flood_other);
+    return g_flood_other ? 1 : 0;
 }
 
-#define FSC_MOUNT_REQUEST (FSC_IPC_REQUEST_BASE - 2)
+static int ipc_flood(const char* path, uint32_t count, const char* tag, const char* stop) {
+    int32_t borrow = 0;
+    int32_t stop_borrow = 0;
+    const int32_t bid = ipc_path_buffer(path, &borrow);
+    const int32_t stop_bid = ipc_path_buffer(stop, &stop_borrow);
+    int rc = 1;
+    if (bid < 0 || stop_bid < 0 || count == 0u) {
+        printf("[fsc] ipcflood tag=%s no buffer\n", tag);
+    } else {
+        rc = ipc_flood_run(path, count, tag, stop, bid, borrow, stop_bid, stop_borrow);
+    }
+    /* Releasing a buffer revokes fs.vfs's borrow of it. */
+    if (bid >= 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+    }
+    if (stop_bid >= 0) {
+        (void)wasmos_xfer_buffer_release(stop_bid);
+    }
+    return rc;
+}
 
-/* Send FSMGR_IPC_MOUNT_REQ of a tmpfs at `dir` with request id `id`, the
- * descriptor in a buffer of this probe's lent READ to fs.vfs. Returns 0 or the
- * status the request was not sent for. */
-static int32_t mount_send(const char* dir, int32_t id) {
-    char desc[160];
-    int32_t len;
+/* One of mount2's MOUNTs: its descriptor buffer and its IPC future. */
+typedef struct {
     int32_t bid;
-    int32_t borrow;
+    int32_t status;
+    wasmos_sys_wasm_ipc_future_t op;
+    wasmos_future_t* f;
+} fsc_mount_t;
+
+/* Send FSMGR_IPC_MOUNT_REQ of a tmpfs at `dir` as an IPC future of g_loop, the
+ * descriptor in a buffer of this probe's lent READ to fs.vfs. On a failure
+ * before the send, m->status holds its code and m->f is NULL. */
+static void mount_send(fsc_mount_t* m, const char* dir) {
+    char desc[160];
     snprintf(desc, sizeof(desc), "type=tmpfs mount=%s", dir);
-    len = (int32_t)strlen(desc);
-    bid = wasmos_xfer_buffer_acquire(len);
-    if (bid < 0) {
-        return bid;
+    const int32_t len = (int32_t)strlen(desc);
+    m->f = 0;
+    m->bid = wasmos_xfer_buffer_acquire(len);
+    if (m->bid < 0) {
+        m->status = m->bid;
+        return;
     }
-    if (wasmos_xfer_buffer_write(bid, desc, len, 0) != 0) {
-        return WASMOS_ERR_FS_BUFFER;
+    if (wasmos_xfer_buffer_write(m->bid, desc, len, 0) != 0) {
+        m->status = WASMOS_ERR_FS_BUFFER;
+        return;
     }
-    borrow = wasmos_xfer_buffer_borrow((int32_t)g_vfs, bid, WASMOS_BUFFER_GRANT_READ);
+    const int32_t borrow =
+        wasmos_xfer_buffer_borrow((int32_t)g_vfs, m->bid, WASMOS_BUFFER_GRANT_READ);
     if (borrow < 0) {
-        return borrow;
+        m->status = borrow;
+        return;
     }
-    return wasmos_ipc_send(
-        (int32_t)g_vfs, g_endpoint, FSMGR_IPC_MOUNT_REQ, id, len, 0, bid, borrow);
+    wasmos_sys_wasm_ipc_future_init(&m->op, 0, 0);
+    m->f = wasmos_sys_wasm_ipc_future_send(&g_loop,
+                                           &m->op,
+                                           (int32_t)g_vfs,
+                                           g_endpoint,
+                                           FSMGR_IPC_MOUNT_REQ,
+                                           len,
+                                           0,
+                                           m->bid,
+                                           borrow,
+                                           0);
+    if (!m->f) {
+        m->status = WASMOS_INVAL;
+    }
 }
 
-static int mount_two(const char* a, const char* b) {
-    int32_t status[2] = {mount_send(a, FSC_MOUNT_REQUEST), mount_send(b, FSC_MOUNT_REQUEST + 1)};
-    int pending[2] = {status[0] == 0, status[1] == 0};
-    wasmos_ipc_message_t m;
-    while (pending[0] || pending[1]) {
-        if (wasmos_ipc_recv_message(g_endpoint, &m) < 0) {
-            printf("[fsc] mount2 receive failed\n");
-            return 1;
+/* Wait for one MOUNT's answer, set its status and release its buffer. */
+static void mount_settle(fsc_mount_t* m) {
+    if (m->f) {
+        m->status = loop_wait(m->f);
+        if (m->status == 0) {
+            const wasmos_ipc_message_t* r = wasmos_sys_wasm_ipc_future_reply(&m->op);
+            m->status = r->type == FSMGR_IPC_MOUNT_RESP ? r->arg0
+                        : r->arg0 < 0                   ? r->arg0
+                                                        : WASMOS_ERR_FS_BACKEND_IPC;
         }
-        if (m.request_id != FSC_MOUNT_REQUEST && m.request_id != FSC_MOUNT_REQUEST + 1) {
-            continue;
-        }
-        const int i = m.request_id - FSC_MOUNT_REQUEST;
-        pending[i] = 0;
-        status[i] = m.type == FSMGR_IPC_MOUNT_RESP ? m.arg0
-                    : m.arg0 < 0                   ? m.arg0
-                                                   : WASMOS_ERR_FS_BACKEND_IPC;
     }
-    printf("[fsc] mount2 first=%s second=%s\n", err_name(status[0]), err_name(status[1]));
+    if (m->bid >= 0) {
+        (void)wasmos_xfer_buffer_release(m->bid);
+    }
+}
+
+/* Both MOUNTs go out back to back, so the second reaches fs-manager while the
+ * first is being placed. */
+static int mount_two(const char* a, const char* b) {
+    static fsc_mount_t mounts[2];
+    mount_send(&mounts[0], a);
+    mount_send(&mounts[1], b);
+    mount_settle(&mounts[0]);
+    mount_settle(&mounts[1]);
+    printf("[fsc] mount2 first=%s second=%s\n",
+           err_name(mounts[0].status),
+           err_name(mounts[1].status));
     return 0;
 }
 
-/* --- discovery and the loop ------------------------------------------------- */
-
-/* Look fs.vfs up by name; the answer comes on g_endpoint before anything
- * else is sent from it. */
+/* Look fs.vfs up by name, as an IPC future of g_loop. */
 static int lookup_vfs(void) {
     int32_t name[4];
     wasmos_ipc_message_t m;
     wasmos_ipc_pack_name16("fs.vfs", name);
-    if (wasmos_ipc_send(g_proc_endpoint,
-                        g_endpoint,
-                        SVC_IPC_LOOKUP_REQ,
-                        FSC_LOOKUP_REQUEST,
-                        name[0],
-                        name[1],
-                        name[2],
-                        name[3]) != 0 ||
-        !next_answer(FSC_LOOKUP_REQUEST, &m) || m.type != SVC_IPC_LOOKUP_RESP || m.arg0 < 0) {
+    if (ipc_request(g_proc_endpoint, SVC_IPC_LOOKUP_REQ, name[0], name[1], name[2], name[3], &m) !=
+            0 ||
+        m.type != SVC_IPC_LOOKUP_RESP || m.arg0 < 0) {
         return 0;
     }
     g_vfs = (uint32_t)m.arg0;
@@ -1436,6 +1531,7 @@ int main(int argc, char** argv) {
         printf("[fsc] no endpoints\n");
         return 1;
     }
+    wasmos_sys_event_loop_init(&g_loop, g_endpoint, FSC_LOOP_REQUEST_BASE);
     if (!lookup_vfs()) {
         printf("[fsc] no fs.vfs\n");
         return 1;

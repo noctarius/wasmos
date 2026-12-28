@@ -52,7 +52,7 @@ void fsfake_answer(int32_t status, int32_t r0, int32_t r1, int32_t r2, int32_t r
 }
 
 #define FSFAKE_DIR_MAX 256u
-#define FSFAKE_READDIR 0x410u           /* FS_IPC_READDIR_REQ */
+#define FSFAKE_READDIR 0x410u          /* FS_IPC_READDIR_REQ */
 #define FSFAKE_SPAN_TOO_SMALL -0x4002C /* WASMOS_ERR_FS_SPAN_TOO_SMALL */
 
 static uint8_t g_dir[FSFAKE_DIR_MAX];

@@ -1011,12 +1011,11 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
              * for. */
             const wasmos_ipc_message_t* chunk = wasmos_sys_wasm_fs_request_reply(&kr->list);
             const int span = rc == WASMOS_ERR_FS_SPAN_TOO_SMALL;
-            const int step = rc != 0 && !span ? KEYRING_LISTING_BAD
-                                              : keyring_listing_chunk(span,
-                                                                      chunk->arg1,
-                                                                      chunk->arg3,
-                                                                      KEYRING_LISTING_MAX,
-                                                                      &kr->listing_len);
+            const int step =
+                rc != 0 && !span
+                    ? KEYRING_LISTING_BAD
+                    : keyring_listing_chunk(
+                          span, chunk->arg1, chunk->arg3, KEYRING_LISTING_MAX, &kr->listing_len);
             if (step == KEYRING_LISTING_BAD) {
                 keyring_no_keys(
                     kr, "cannot list " KEYRING_DIR, rc != 0 ? rc : WASMOS_ERR_FS_BUFFER);
@@ -1227,8 +1226,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             kr->state = KEYRING_REGISTERING;
             /* An FS_IPC_ERROR rejects the future with the code its reply
              * carries; an answer is the bundle's length. */
-            const int32_t len =
-                rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
+            const int32_t len = rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
             if (len < 0) {
                 keyring_no_ca("cannot read the bundle", len);
             } else if (len == 0) {

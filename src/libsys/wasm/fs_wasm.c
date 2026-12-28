@@ -60,7 +60,7 @@ typedef struct fs_link {
     wasmos_sys_wasm_fs_request_t* wait_head;
     wasmos_sys_wasm_fs_request_t* wait_tail;
     fs_io_t io[2];
-    uint8_t retired; /* no longer its loop's link; freed once its channel ends */
+    uint8_t retired;  /* no longer its loop's link; freed once its channel ends */
     uint8_t replaced; /* retired for another fs-manager endpoint: the old one ended */
 } fs_link_t;
 
@@ -446,8 +446,9 @@ static int32_t fs_link_for(wasmos_sys_event_loop_t* loop, uint32_t endpoint, fs_
     while (l && (l->loop != loop || l->retired)) {
         l = l->next;
     }
-    if (l && (l->receiver != loop->receiver_endpoint ||
-              (l->chan.state != WASMOS_SYS_CHAN_CLOSED && wasmos_sys_chan_loop_bind(&l->chan) != 0))) {
+    if (l &&
+        (l->receiver != loop->receiver_endpoint ||
+         (l->chan.state != WASMOS_SYS_CHAN_CLOSED && wasmos_sys_chan_loop_bind(&l->chan) != 0))) {
         fs_link_retire(l, WASMOS_ERR_CHAN_CLOSED);
         l = 0;
     }

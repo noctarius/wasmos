@@ -315,8 +315,7 @@ static void fsh_readdir(const wasmos_sys_chan_req_t* req) {
     fs_listing_init_inline(&l, sink, req->result_max, r.cursor);
     for (int i = 0; i < FSH_FILES; ++i) {
         const fsh_file_t* f = &g_fsh.files[i];
-        if (f->live &&
-            !fs_listing_add(&l, f->name, (uint32_t)strlen(f->name), FS_LISTING_FILE)) {
+        if (f->live && !fs_listing_add(&l, f->name, (uint32_t)strlen(f->name), FS_LISTING_FILE)) {
             break;
         }
     }

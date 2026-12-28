@@ -324,8 +324,9 @@ names one of them:
    still mapped below the grant, `xfer_buffer.c:864-884`) leaves the
    attachment recorded with no references: the next attach of that upstream
    borrow reuses it, and the library tries the unborrow again on every later
-   poll while such attachments remain (`wasmos_sys_chan_client_poll`, or the
-   loop's pre-park hook), because a channel that never closes (fs-manager's
+   poll while such attachments remain (`wasmos_sys_chan_client_poll`, which
+   the loop form runs on every ring of the client's doorbell and every expiry
+   of its deadline timer), because a channel that never closes (fs-manager's
    backend channels) would otherwise never retry. An attachment whose upstream
    borrow has ended (the client released its buffer, which revoked the
    reborrow by cascade) is forgotten when its retry finds it gone. A service
@@ -1226,9 +1227,14 @@ immediately before it parks, and at the start of a native `park` that is to
 wait. The park's bound is taken after the hooks ran, so a timer a hook arms
 bounds that park, and one already due means no park; the native park also
 builds its select set after them, so an endpoint or doorbell a hook adds is
-watched by that park. A hook may remove itself, never another hook. The channel library
-registers one per channel, to flush unflushed submissions on the client side
-and unpublished completions on the service side (§"Batched submission").
+watched by that park. A hook may remove itself, never another hook. The
+channel library's loop form registers one per client and one per service, to
+flush unflushed submissions on the client side and unpublished completions on
+the service side (§"Batched submission"). A hook settles no future and takes
+no doorbell: a hook that settled a future would still let the loop park with
+that future's waiter ready, and a hook that took a raised doorbell would leave
+the park nothing to end it. A doorbell raised before the park ends the park at
+once, and its slot's callback runs after it.
 
 The channel library's loop form re-arms its deadline timer after each open,
 submit, close and expiry, so its deadlines bound every park whether or not a

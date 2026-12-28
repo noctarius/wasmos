@@ -275,6 +275,34 @@ static void test_one_loops_deadline_leaves_the_other(void) {
     CHECK(b.timers == 0, "the other loop arms no timer for a deadline it does not have");
 }
 
+/* Regression: #1183 -- the pre-park hook polled the client, taking a
+ * doorbell the service had already raised and settling the request inside
+ * the hook, so the park that followed found nothing raised and waited for
+ * an event that never came. The hook flushes; the doorbell slot takes the
+ * doorbell after the park, which a raised doorbell ends at once. */
+static void test_a_ring_before_the_poll_ends_the_park(void) {
+    setup();
+    wasmos_sys_event_loop_t a;
+    loop_new(&a, 1);
+    wasmos_sys_chan_t ca;
+    wasmos_sys_chan_wait_t wa;
+    memset(&ca, 0, sizeof(ca));
+    wasmos_future_t* fa = wasmos_sys_chan_open(&a, &ca, &wa, g_svc[0].ep, PROTO, &g_params, 0);
+    step_services();
+    g_host_stalls = 0;
+    (void)wasmos_sys_event_loop_poll(&a, 8);
+    CHECK(fa->state == WASMOS_FUTURE_READY, "the open resolves in one poll");
+    CHECK(g_host_stalls == 0, "an open answered before the poll does not leave the park waiting");
+
+    wasmos_sys_chan_call_t qa;
+    wasmos_future_t* ra = wasmos_sys_chan_submit(&ca, &qa, OP_ECHO, "hi", 2, 16, 0, 0);
+    step_services();
+    g_host_stalls = 0;
+    (void)wasmos_sys_event_loop_poll(&a, 8);
+    CHECK(ra->state == WASMOS_FUTURE_READY, "the request resolves in one poll");
+    CHECK(g_host_stalls == 0, "a completion rung before the poll does not leave the park waiting");
+}
+
 /* Loop-form clients live as long as their process, so each case runs in a
  * process of its own. */
 static int run_case(const char* name, void (*fn)(void)) {
@@ -302,6 +330,8 @@ int main(void) {
     failed += run_case("one_loops_hangup_leaves_the_other", test_one_loops_hangup_leaves_the_other);
     failed +=
         run_case("one_loops_deadline_leaves_the_other", test_one_loops_deadline_leaves_the_other);
+    failed += run_case("a_ring_before_the_poll_ends_the_park",
+                       test_a_ring_before_the_poll_ends_the_park);
     printf("  %d cases failed\n", failed);
     return failed ? 1 : 0;
 }

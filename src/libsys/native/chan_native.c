@@ -227,6 +227,19 @@ static void cn_client_poll(void* user) {
     wasmos_sys_chan_client_poll((wasmos_sys_chan_client_t*)user);
 }
 
+/* The pre-park hook: publish every channel's stored submissions and consumed
+ * CQ reads, so nothing the client waits for is still unsent when it parks
+ * (docs/architecture/33-completion-ports.md, "Batched submission"). It never
+ * takes the doorbell: a ring that came before the park keeps the doorbell
+ * raised, which ends the park at once, and the doorbell slot's poll after the
+ * park consumes what it announced. */
+static void cn_client_flush(void* user) {
+    wasmos_sys_chan_client_t* cl = user;
+    for (wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
+        wasmos_sys_chan_flush(chan);
+    }
+}
+
 static void cn_deadline_expired(void* user);
 
 /* Keep `c`'s loop timer at its core's earliest deadline (open, close or
@@ -295,7 +308,7 @@ static int32_t cn_client_for(wasmos_sys_native_event_loop_t* loop, cn_client_t**
         }
         c->hangup.on_hangup = cn_client_hangup;
         c->hangup.user = &c->cl;
-        c->park.on_park = cn_client_poll;
+        c->park.on_park = cn_client_flush;
         c->park.user = &c->cl;
         (void)wasmos_sys_native_event_loop_add_hangup_hook(loop, &c->hangup);
         (void)wasmos_sys_native_event_loop_add_park_hook(loop, &c->park);

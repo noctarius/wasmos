@@ -23,8 +23,8 @@ static void cw_msg(wasmos_sys_chan_msg_t* out, const wasmos_ipc_message_t* msg) 
 /* A loop-form client: one per event loop that opens a channel, so each loop's
  * futures are settled only by its own client. Its doorbell takes a slot of its
  * loop, its hangups arrive through a hangup hook on that loop (the core's
- * hangup endpoint is the loop's receiver endpoint), a pre-park hook flushes
- * and admits, and a timer of the loop runs at the core's earliest deadline.
+ * hangup endpoint is the loop's receiver endpoint), a pre-park hook flushes,
+ * and a timer of the loop runs at the core's earliest deadline.
  * Clients live as long as the process: a select set has no removal, so the
  * doorbell stays in its loop's set for the loop's life (wasmos/libsys.h,
  * wasmos_sys_event_loop_add_doorbell). `bound` says the doorbell and both
@@ -54,6 +54,19 @@ static cw_client_t* cw_client_of(const wasmos_sys_chan_client_t* cl) {
 
 static void cw_client_poll(void* user) {
     wasmos_sys_chan_client_poll((wasmos_sys_chan_client_t*)user);
+}
+
+/* The pre-park hook: publish every channel's stored submissions and consumed
+ * CQ reads, so nothing the client waits for is still unsent when it parks
+ * (docs/architecture/33-completion-ports.md, "Batched submission"). It never
+ * takes the doorbell: a ring that came before the park keeps the doorbell
+ * raised, which ends the park at once, and the doorbell slot's poll after the
+ * park consumes what it announced. */
+static void cw_client_flush(void* user) {
+    wasmos_sys_chan_client_t* cl = user;
+    for (wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
+        wasmos_sys_chan_flush(chan);
+    }
 }
 
 static void cw_deadline_expired(void* user);
@@ -124,7 +137,7 @@ static int32_t cw_client_for(wasmos_sys_event_loop_t* loop, cw_client_t** out) {
         }
         c->hangup.on_hangup = cw_client_hangup;
         c->hangup.user = &c->cl;
-        c->park.on_park = cw_client_poll;
+        c->park.on_park = cw_client_flush;
         c->park.user = &c->cl;
         (void)wasmos_sys_event_loop_add_hangup_hook(loop, &c->hangup);
         (void)wasmos_sys_event_loop_add_park_hook(loop, &c->park);

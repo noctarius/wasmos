@@ -1632,10 +1632,12 @@ typedef struct {
 /* The loop form of the client (src/libsys/wasm/chan_loop_wasm.c). Each event
  * loop that opens a channel has a client of its own, created by its first
  * open: its doorbell takes a slot of that loop, a hangup hook on that loop
- * takes the service's end, a pre-park hook flushes and admits before every
- * park, and a timer of that loop runs at its earliest deadline. A channel
- * belongs to the loop it was opened on, and its futures settle only while that
- * loop runs; another loop's park, hangup or deadline never touches them. Each
+ * takes the service's end, a pre-park hook publishes every channel's stored
+ * submissions before every park (the doorbell slot, not the hook, takes the
+ * doorbell, so a ring that came before the park ends it at once), and a timer
+ * of that loop runs at its earliest deadline. A channel belongs to the loop it
+ * was opened on, and its futures settle only while that loop runs; another
+ * loop's park, hangup or deadline never touches them. Each
  * call returns the caller's future (NULL only for a NULL record); a call
  * refused at once rejects it with the code the callback form returns, or, for
  * an open, WASMOS_NOMEM or the loop's refusal of the client's doorbell

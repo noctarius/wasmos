@@ -111,6 +111,12 @@ func heapExtend(start *uintptr, size uintptr) bool {
 func heapInit() {
 	heapStart = uintptr(heapRound(uint64(uintptr(unsafe.Pointer(&heapBaseSymbol)))))
 	heapCursor = heapStart
+	// The cursor starts over, so a C block freed before this (a link-set
+	// constructor's, TODO(#695)) is the runtime's memory now: no free list
+	// may hand it out again.
+	for i := range cFree {
+		cFree[i] = 0
+	}
 	heapLimit = uintptr(heapMemorySize(0)) * heapPage
 	if heapLimit < heapCursor {
 		heapLimit = heapCursor

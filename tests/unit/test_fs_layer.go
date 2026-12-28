@@ -134,10 +134,37 @@ func testTheCHeapAlignsAndReuses() int32 {
 	return 0
 }
 
+// heapInit forgets C blocks freed before it (a link-set constructor's malloc
+// and free, TODO(#695)): the cursor it resets hands that memory to the Go
+// runtime, so a free list still naming it would give it a second owner. The
+// cursor and limit are put back at once, with nothing allocated in between,
+// so the objects live in this run stay where they are.
+func testHeapInitForgetsFreedCBlocks() int32 {
+	p := cBlockAlloc(48, 16)
+	if p == nil {
+		return 401
+	}
+	cBlockFree(p)
+	cursor, limit := heapCursor, heapLimit
+	heapInit()
+	left := uintptr(0)
+	for i := range cFree {
+		left |= cFree[i]
+	}
+	heapCursor, heapLimit = cursor, limit
+	if left != 0 {
+		return 402
+	}
+	return 0
+}
+
 //go:wasmexport runTests
 func runTests() int32 {
 	fshReset()
 	if rc := testTheCHeapAlignsAndReuses(); rc != 0 {
+		return rc
+	}
+	if rc := testHeapInitForgetsFreedCBlocks(); rc != 0 {
 		return rc
 	}
 	if rc := testAHeapSliceTakesARead(); rc != 0 {

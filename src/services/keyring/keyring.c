@@ -20,10 +20,10 @@
  * buffer the requesting process owns and lends WRITE for the request
  * (libtls.wlp's system trust load, docs/architecture/41-dynamic-libraries.md),
  * so each process holds its own copy and nothing is shared between them. The
- * bundle is read once, with no retry: a failed read leaves no store. The
- * store is loaded once: a bundle changed later is read at
- * the next start. A bundle that is absent or holds no root that decodes leaves
- * no store, and the request answers WASMOS_ERR_KEYRING_NO_CA_ROOTS.
+ * bundle is read once per start, with no retry, so a bundle changed later is
+ * read at the next start. A failed read, an absent bundle, or one that holds
+ * no root that decodes leaves no store, and the request answers
+ * WASMOS_ERR_KEYRING_NO_CA_ROOTS.
  *
  * Once ready it serves the KEYRING_IPC_* requests of the trust utility. LIST
  * describes what the keyring holds, from its own table of what it registered,

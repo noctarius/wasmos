@@ -184,8 +184,8 @@ static void setup(void) {
     l.channels = FSMGR_CHAN_LIMIT_CHANNELS;
     CHECK(wasmos_sys_chan_client_init_ops(&g_client.cl, &g_kops, &g_client.kp, g_client.ep) == 0,
           "client init");
-    CHECK(wasmos_sys_chan_service_init_ops(
-              &g_service.svc, &g_kops, &g_service.kp, &l, &g_ops, 0) == 0,
+    CHECK(wasmos_sys_chan_service_init_ops(&g_service.svc, &g_kops, &g_service.kp, &l, &g_ops, 0) ==
+              0,
           "service init");
 }
 
@@ -199,8 +199,8 @@ static int32_t open_one_failing(wasmos_sys_chan_t* chan, int fail_service_grant)
     p.sq_bytes = 4096;
     p.cq_entries = 32;
     p.inline_bytes = 256;
-    if (wasmos_sys_chan_open_cb(&g_client.cl, chan, g_service.ep, CHAN_PROTOCOL_FS, &p, 0, st_cb,
-                                &st) != 0) {
+    if (wasmos_sys_chan_open_cb(
+            &g_client.cl, chan, g_service.ep, CHAN_PROTOCOL_FS, &p, 0, st_cb, &st) != 0) {
         return WASMOS_INVAL;
     }
     g_sim.fail_grant_full = fail_service_grant;
@@ -236,7 +236,8 @@ static void test_budget_as_service_callbacks(void) {
     CHECK(g_budget.used == 20u * 1024u, "its share is given back");
 
     static wasmos_sys_chan_t ungranted;
-    CHECK(open_one_failing(&ungranted, 1) == WASMOS_NOMEM, "a doorbell grant past its quota is NOMEM");
+    CHECK(open_one_failing(&ungranted, 1) == WASMOS_NOMEM,
+          "a doorbell grant past its quota is NOMEM");
     CHECK(g_drops == 2, "the ungranted open is reported dropped");
     CHECK(g_budget.used == 20u * 1024u, "and its share is given back");
 

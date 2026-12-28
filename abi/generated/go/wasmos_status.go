@@ -193,7 +193,7 @@ const (
 	WASMOS_ERR_FS_EXISTS int32 = -0x00040008 // create target already exists (fail-if-exists)
 	WASMOS_ERR_FS_NOT_EMPTY int32 = -0x00040009 // rmdir target directory is not empty
 	WASMOS_ERR_FS_NO_FD int32 = -0x0004000A // open-file table is full
-	WASMOS_ERR_FS_BUSY int32 = -0x0004000B // backend has no free op-context slot (retryable)
+	WASMOS_ERR_FS_BUSY int32 = -0x0004000B // the object is in use; final
 	WASMOS_ERR_FS_NO_IMAGE int32 = -0x0004000C // the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one
 	WASMOS_ERR_FS_IO int32 = -0x0004000D // block-device I/O error
 	WASMOS_ERR_FS_NOT_READY int32 = -0x0004000E // mount/backend not ready
@@ -209,7 +209,7 @@ const (
 	WASMOS_ERR_FS_NOT_ABSOLUTE int32 = -0x00040018 // path must be absolute (does not start with '/')
 	WASMOS_ERR_FS_NO_BACKEND int32 = -0x00040019 // no registered backend serves the requested mount
 	WASMOS_ERR_FS_REBORROW int32 = -0x0004001A // reborrowing the client's xfer-buffer grant to the backend failed
-	WASMOS_ERR_FS_BACKEND_IPC int32 = -0x0004001B // request could not be delivered to the backend, or no reply arrived
+	WASMOS_ERR_FS_BACKEND_IPC int32 = -0x0004001B // the backend ended or left its class before it completed
 	WASMOS_ERR_FS_BAD_FD int32 = -0x0004001C // fd is not present in this client's fd table
 	WASMOS_ERR_FS_REPLY_SEND int32 = -0x0004001D // the reply could not be delivered to the client
 	WASMOS_ERR_FS_BAD_MAGIC int32 = -0x0004001E // not a volume of this filesystem type
@@ -235,7 +235,7 @@ const (
 	WASMOS_ERR_FS_SYMLINK_REDIRECT int32 = -0x00040032 // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
 	WASMOS_ERR_FS_CLIENT_INFLIGHT int32 = -0x00040033 // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
 	WASMOS_ERR_FS_STREAM_LIMIT int32 = -0x00040034 // the client already holds as many waiting stream reads at fs-manager as one client may; final
-	WASMOS_ERR_FS_MOUNT_PENDING int32 = -0x00040035 // fs-manager is placing another mount (retryable once that mount completes)
+	WASMOS_ERR_FS_MOUNT_PENDING int32 = -0x00040035 // a MOUNT refused while fs-manager places another; a later MOUNT may succeed
 	WASMOS_ERR_NET_WOULD_BLOCK int32 = -0x00050001 // operation is deferred; completion arrives as a later event (retryable)
 	WASMOS_ERR_NET_INVALID int32 = -0x00050002 // invalid request arguments (socket, address, or length)
 	WASMOS_ERR_NET_NOT_READY int32 = -0x00050003 // interface or socket is not in a state that permits the operation
@@ -1088,7 +1088,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_NO_FD:
 		return "open-file table is full"
 	case WASMOS_ERR_FS_BUSY:
-		return "backend has no free op-context slot (retryable)"
+		return "the object is in use; final"
 	case WASMOS_ERR_FS_NO_IMAGE:
 		return "the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one"
 	case WASMOS_ERR_FS_IO:
@@ -1120,7 +1120,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_REBORROW:
 		return "reborrowing the client's xfer-buffer grant to the backend failed"
 	case WASMOS_ERR_FS_BACKEND_IPC:
-		return "request could not be delivered to the backend, or no reply arrived"
+		return "the backend ended or left its class before it completed"
 	case WASMOS_ERR_FS_BAD_FD:
 		return "fd is not present in this client's fd table"
 	case WASMOS_ERR_FS_REPLY_SEND:
@@ -1172,7 +1172,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_STREAM_LIMIT:
 		return "the client already holds as many waiting stream reads at fs-manager as one client may; final"
 	case WASMOS_ERR_FS_MOUNT_PENDING:
-		return "fs-manager is placing another mount (retryable once that mount completes)"
+		return "a MOUNT refused while fs-manager places another; a later MOUNT may succeed"
 	case WASMOS_ERR_NET_WOULD_BLOCK:
 		return "operation is deferred; completion arrives as a later event (retryable)"
 	case WASMOS_ERR_NET_INVALID:

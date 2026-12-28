@@ -126,29 +126,15 @@ pub const StreamRequest = extern struct {
     len: u32 = 0,
     reserved: u32 = 0,
 };
-/// wasmos_fs_open_desc_t: the record fs-manager puts after the path of an
-/// OPEN it forwards, naming the context the open is for.
-pub const OpenDesc = extern struct {
-    version: u32,
-    opener_context: u32,
-};
 comptime {
     if (@sizeOf(RegisterHeader) != 8) @compileError("RegisterHeader is part of the SYSFS_REGISTER_REQ ABI");
     if (@sizeOf(EntryHeader) != 24) @compileError("EntryHeader is part of the SYSFS_REGISTER_REQ ABI");
     if (@sizeOf(Request) != 32) @compileError("Request is part of the SYSFS_RENDER_REQ ABI");
     if (@sizeOf(StreamRequest) != 40) @compileError("StreamRequest is part of the SYSFS_STREAM_*_REQ ABI");
-    if (@sizeOf(OpenDesc) != 8) @compileError("OpenDesc is part of the FS_IPC_OPEN_REQ ABI");
 }
 pub const REGISTER_VERSION: u32 = 1;
 pub const REQUEST_VERSION: u32 = 1;
 pub const STREAM_REQUEST_VERSION: u32 = 1;
-pub const OPEN_DESC_VERSION: u32 = 1;
-
-/// Where an OPEN's OpenDesc starts after a `path_len`-byte path: past the
-/// path's NUL, at the next multiple of 4 (FS_OPEN_DESC_OFFSET).
-pub fn openDescOffset(path_len: u32) u32 {
-    return (path_len + 1 + 3) & ~@as(u32, 3);
-}
 
 /// One entry, its strings borrowed from the descriptor bytes.
 pub const Entry = struct {

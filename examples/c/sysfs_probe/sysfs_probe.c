@@ -425,22 +425,20 @@ static void serve_stream(const wasmos_ipc_message_t* msg) {
         }
         /* Nothing queued: the READ waits for the next WRITE, with no
          * deadline, behind the READs already waiting. */
-        {
-            echo_wait_t* w = calloc(1, sizeof(*w));
-            if (!w) {
-                answer(msg, WASMOS_NOMEM, 0, 0, 0);
-                return;
-            }
-            w->stream = req.stream;
-            w->msg = *msg;
-            w->buffer = req.data_buffer;
-            w->len = req.len;
-            echo_wait_t** tail = &g_echo_waits;
-            while (*tail) {
-                tail = &(*tail)->next;
-            }
-            *tail = w;
+        echo_wait_t* w = calloc(1, sizeof(*w));
+        if (!w) {
+            answer(msg, WASMOS_NOMEM, 0, 0, 0);
+            return;
         }
+        w->stream = req.stream;
+        w->msg = *msg;
+        w->buffer = req.data_buffer;
+        w->len = req.len;
+        echo_wait_t** tail = &g_echo_waits;
+        while (*tail) {
+            tail = &(*tail)->next;
+        }
+        *tail = w;
         return;
     default:
         answer(msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);

@@ -100,12 +100,14 @@ int32_t fsmgr_unit_spec(const char* name, const char* module_path, const char* a
                         uint32_t cap);
 
 /* Claim a free slot for unit `name` at `mount`, SUBMITTING, with no client,
- * request or buffer. Returns NULL when the table is full, or when a unit of that
- * name OR at that mount is already held: a held unit's backend may be restarting
- * or still ending, and a second filesystem at its path would serve it alongside
- * the first once that backend registers. */
+ * request or buffer. Returns NULL, with the reason in *out_status when
+ * `out_status` is not NULL: WASMOS_ERR_FS_BUSY when a unit of that name OR at
+ * that mount is already held -- its backend may be restarting or still
+ * ending, and a second filesystem at its path would serve it alongside the
+ * first once that backend registers; WASMOS_NOMEM when the table is full;
+ * WASMOS_ERR_FS_BAD_ARGS for a name or mount that does not fit a slot. */
 fsmgr_unit_t* fsmgr_unit_claim(fsmgr_unit_t* table, uint32_t cap, const char* name,
-                               const char* mount);
+                               const char* mount, int32_t* out_status);
 
 /* The held unit (any state but FREE) serving `mount`, or NULL. */
 fsmgr_unit_t* fsmgr_unit_by_mount(fsmgr_unit_t* table, uint32_t cap, const char* mount);

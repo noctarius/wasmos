@@ -1,8 +1,8 @@
 /* fs_init.c - Initramfs (init-FS) WASM filesystem driver.
  * Serves files from a flat WASMOS initfs image embedded in the boot modules.
  * Used as the early-boot filesystem before the FAT driver finds the ATA disk;
- * exposes the same FS_IPC_OPEN_REQ / FS_IPC_READ_REQ interface as fs_fat, as
- * plain IPC and as the backend protocol on completion channels
+ * serves the same FS_IPC_OPEN_REQ / FS_IPC_READ_REQ requests as fs_fat, as the
+ * backend protocol on completion channels only
  * (docs/architecture/33-completion-ports.md, "The backend protocol"), whose
  * clients it admits by the trust rule of fs_backend_trust.h. */
 #include <stdint.h>
@@ -74,27 +74,6 @@ static int32_t initfs_write_mount_name(int32_t buffer_id) {
         return 0;
     }
     return len;
-}
-
-/* Returns WASMOS_ERR_NONE, or the packed reason the path could not be read. */
-static wasmos_error_code_t copy_path_from_xfer_buffer(int32_t buffer_id, int32_t path_len,
-                                                      char* out, uint32_t out_len) {
-    if (!out || out_len == 0 || path_len <= 0 || buffer_id <= 0) {
-        return WASMOS_ERR_FS_BAD_ARGS;
-    }
-    if (path_len >= (int32_t)out_len) {
-        return WASMOS_ERR_FS_PATH_TOO_LONG;
-    }
-    /* Owner-push: the client owns buffer_id and granted this backend READ (via
-     * fs-manager's reborrow); read the path directly by buffer_id. */
-    if (wasmos_xfer_buffer_read(buffer_id, out, path_len, 0) != 0) {
-        return WASMOS_ERR_FS_BUFFER;
-    }
-    if (wasmos_sync_user_read(addr_cast(int32_t, out), path_len) != 0) {
-        return WASMOS_ERR_FS_BUFFER;
-    }
-    out[path_len] = '\0';
-    return WASMOS_ERR_NONE;
 }
 
 static int initfs_has_init_prefix(const char* s) {
@@ -382,7 +361,7 @@ static wasmos_error_code_t resolve_dir_path(int32_t* out_dir, const char* path) 
     return WASMOS_ERR_NONE;
 }
 
-/* --- requests, served alike on IPC and on a channel ---------------------- */
+/* --- requests ------------------------------------------------------------- */
 
 /* STAT `path`: its size (>= 0) and, in *out_mode, a POSIX-shaped mode, or the
  * packed reason it names nothing.
@@ -483,13 +462,6 @@ static int32_t initfs_read(int32_t fd_num, int32_t max, initfs_sink_fn sink, voi
 
 /* --- plain IPC -------------------------------------------------------------- */
 
-static int32_t initfs_ipc_sink(void* ctx, uint32_t at, const void* src, uint32_t n) {
-    int32_t buffer_id = *(const int32_t*)ctx;
-    return wasmos_xfer_buffer_write(buffer_id, src, (int32_t)n, (int32_t)at) == 0
-               ? 0
-               : WASMOS_ERR_FS_BUFFER;
-}
-
 /* Answer the IPC BACKEND_INFO `m`: kind=PSEUDO, fs_type=INITFS and this
  * driver's mount name, written into the buffer fs-manager supplied (arg0):
  * fs-manager is the CLIENT of this exchange and owns any buffer it carries
@@ -511,80 +483,18 @@ static void initfs_answer_ipc_info(const wasmos_ipc_message_t* m) {
                           0);
 }
 
-/* Serve one request message and answer it; a request type this backend does
- * not serve is answered WASMOS_ERR_FS_UNSUPPORTED. A message only the kernel
- * sends (abi/opcodes.yaml `sender: kernel`: a hangup, an offer) is no request
- * and is never answered. */
-static void initfs_serve_ipc(const wasmos_ipc_message_t* m) {
-    int32_t type = m->type;
-    if (wasmos_opcode_kernel_only((uint32_t)type)) {
+/* Answer a request message once: this backend serves fs requests only on the
+ * channels fs-manager opens (doc 33, "The backend link"), so an FS_IPC_* or
+ * any other request arriving as IPC is refused WASMOS_ERR_FS_UNSUPPORTED, in
+ * one send that is not retried. A message only the kernel sends
+ * (abi/opcodes.yaml `sender: kernel`: a hangup, an offer) is no request and
+ * is never answered. */
+static void initfs_refuse_ipc(const wasmos_ipc_message_t* m) {
+    if (wasmos_opcode_kernel_only((uint32_t)m->type)) {
         return;
     }
-    /* `status` is the reply code arg: a datum (>= 0) or a packed reason. It
-     * defaults to UNSUPPORTED so an unmatched request type says so.
-     * `resp_arg1..3` are the reply's further values. */
-    int32_t status = WASMOS_ERR_FS_UNSUPPORTED;
-    int32_t resp_arg1 = 0;
-    int32_t resp_arg2 = 0;
-    int32_t resp_arg3 = 0;
-
-    if (type == FS_IPC_STAT_REQ || type == FS_IPC_OPEN_REQ) {
-        /* The path is in the client's buffer: arg2 = buffer_id, arg0 =
-         * path_len. */
-        char path[INITFS_PATH_MAX];
-        wasmos_error_code_t path_err =
-            copy_path_from_xfer_buffer(m->arg2, m->arg0, path, sizeof(path));
-        if (path_err != WASMOS_ERR_NONE) {
-            status = path_err;
-        } else if (type == FS_IPC_STAT_REQ) {
-            status = initfs_stat(path, &resp_arg1);
-        } else {
-            status = initfs_open(path);
-        }
-    } else if (type == FS_IPC_READ_REQ) {
-        int32_t buffer_id = m->arg2;
-        status = initfs_read(m->arg0, m->arg1, initfs_ipc_sink, &buffer_id);
-    } else if (type == FS_IPC_CLOSE_REQ) {
-        status = initfs_close(m->arg0);
-    } else if (type == FS_IPC_READDIR_REQ) {
-        /* READDIR carries a descriptor and the directory to list in the
-         * sender's buffer (arg0 = their size, arg2 = buffer id), and the
-         * listing goes into the client's buffer it names
-         * (wasmos/fs_listing.h). Resolved per request: this driver keeps no
-         * working directory, so nothing has to precede the listing to make it
-         * name the right place. */
-        fs_listing_t listing;
-        char name[INITFS_PATH_MAX];
-        uint32_t name_len = 0;
-        int32_t dir = 0;
-        status = fs_listing_begin(&listing,
-                                  m->arg2,
-                                  m->arg0,
-                                  wasmos_ipc_endpoint_owner(m->source),
-                                  name,
-                                  (uint32_t)sizeof(name),
-                                  &name_len);
-        if (status == (int32_t)WASMOS_ERR_NONE) {
-            status = resolve_dir_path(&dir, name);
-        }
-        if (status == (int32_t)WASMOS_ERR_NONE) {
-            offer_init_listing(&listing, dir);
-            status = fs_listing_status(&listing);
-        }
-        if (status == (int32_t)WASMOS_ERR_NONE) {
-            fs_listing_reply(&listing, &resp_arg1, &resp_arg2, &resp_arg3);
-        }
-    } else if (type == FS_IPC_READY_REQ) {
-        status = 0;
-    }
-    (void)wasmos_ipc_send(m->source,
-                          g_fs_endpoint,
-                          status >= 0 ? FS_IPC_RESP : FS_IPC_ERROR,
-                          m->request_id,
-                          status,
-                          resp_arg1,
-                          resp_arg2,
-                          resp_arg3);
+    (void)wasmos_ipc_send(
+        m->source, g_fs_endpoint, FS_IPC_ERROR, m->request_id, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
 }
 
 /* --- the channel -------------------------------------------------------- */
@@ -835,7 +745,7 @@ static const fsbt_ops_t k_trust_ops = {initfs_answer_info, initfs_ready};
 
 /* One message from the service endpoint: an offer or a hangup to the channel
  * service (and a hangup to the trust rule), a BACKEND_INFO to the trust rule,
- * a request served at once. */
+ * any other request refused. */
 static void initfs_on_service_message(const wasmos_ipc_message_t* m) {
     wasmos_sys_chan_msg_t cm;
     cm.type = (uint32_t)m->type;
@@ -860,12 +770,13 @@ static void initfs_on_service_message(const wasmos_ipc_message_t* m) {
         (void)fsbt_backend_info(&g_trust, &info);
         return;
     }
-    initfs_serve_ipc(m);
+    initfs_refuse_ipc(m);
 }
 
 /* Service entry point: index the kernel's built-in initfs image, register under
- * the fs.backend class, and serve FS_IPC_* requests against it forever, on
- * plain IPC and on completion channels (doc 33, "How each backend serves").
+ * the fs.backend class, and serve FS_IPC_* requests against it forever on
+ * completion channels (doc 33, "How each backend serves"); a request arriving
+ * as IPC is refused.
  *
  * All four parameters are ignored; proc_endpoint is overwritten from the
  * spawn-info contract, because every entry argument is passed as zero at spawn.

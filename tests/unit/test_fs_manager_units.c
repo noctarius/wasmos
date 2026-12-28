@@ -83,7 +83,7 @@ static void test_spec_past_the_supervisor_ceiling_is_refused(void) {
 static void test_claim_records_a_submitting_unit(void) {
     fsmgr_unit_t table[4];
     memset(table, 0, sizeof(table));
-    fsmgr_unit_t* unit = fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs");
+    fsmgr_unit_t* unit = fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs", NULL);
     assert(unit != NULL);
     assert(unit->state == FSMGR_UNIT_SUBMITTING);
     assert(strcmp(unit->name, "fs_wfs@/wfs") == 0);
@@ -98,27 +98,32 @@ static void test_claim_records_a_submitting_unit(void) {
 static void test_a_name_already_held_is_not_claimed_twice(void) {
     fsmgr_unit_t table[4];
     memset(table, 0, sizeof(table));
-    assert(fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs") != NULL);
-    assert(fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs") == NULL);
+    int32_t why = 0;
+    assert(fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs", NULL) != NULL);
+    assert(fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs", &why) == NULL);
+    assert(why == WASMOS_ERR_FS_BUSY);
 }
 
 static void test_a_full_table_refuses_and_a_release_frees_a_slot(void) {
     fsmgr_unit_t table[2];
     memset(table, 0, sizeof(table));
-    fsmgr_unit_t* a = fsmgr_unit_claim(table, 2, "fs_tmpfs@/a", "/a");
+    int32_t why = 0;
+    fsmgr_unit_t* a = fsmgr_unit_claim(table, 2, "fs_tmpfs@/a", "/a", NULL);
     assert(a != NULL);
-    assert(fsmgr_unit_claim(table, 2, "fs_tmpfs@/b", "/b") != NULL);
-    assert(fsmgr_unit_claim(table, 2, "fs_tmpfs@/c", "/c") == NULL);
+    assert(fsmgr_unit_claim(table, 2, "fs_tmpfs@/b", "/b", NULL) != NULL);
+    /* Full is a shortage of memory, not a held mount: NOMEM, not BUSY. */
+    assert(fsmgr_unit_claim(table, 2, "fs_tmpfs@/c", "/c", &why) == NULL);
+    assert(why == WASMOS_NOMEM);
     fsmgr_unit_release(a);
     assert(a->state == FSMGR_UNIT_FREE);
     assert(fsmgr_unit_by_mount(table, 2, "/a") == NULL);
-    assert(fsmgr_unit_claim(table, 2, "fs_tmpfs@/c", "/c") != NULL);
+    assert(fsmgr_unit_claim(table, 2, "fs_tmpfs@/c", "/c", NULL) != NULL);
 }
 
 static void test_by_request_finds_only_an_outstanding_request(void) {
     fsmgr_unit_t table[4];
     memset(table, 0, sizeof(table));
-    fsmgr_unit_t* unit = fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs");
+    fsmgr_unit_t* unit = fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs", NULL);
     unit->request_id = 77;
     assert(fsmgr_unit_by_request(table, 4, 77) == unit);
     assert(fsmgr_unit_by_request(table, 4, 78) == NULL);
@@ -143,8 +148,8 @@ static void test_deadline_holds_across_the_wrap(void) {
 static void test_a_mount_path_already_held_is_not_claimed_by_another_type(void) {
     fsmgr_unit_t table[4];
     memset(table, 0, sizeof(table));
-    assert(fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs") != NULL);
-    assert(fsmgr_unit_claim(table, 4, "fs_tmpfs@/wfs", "/wfs") == NULL);
+    assert(fsmgr_unit_claim(table, 4, "fs_wfs@/wfs", "/wfs", NULL) != NULL);
+    assert(fsmgr_unit_claim(table, 4, "fs_tmpfs@/wfs", "/wfs", NULL) == NULL);
 }
 
 static fsmgr_unit_t retiring_unit(int32_t quiesced, uint32_t deadline) {

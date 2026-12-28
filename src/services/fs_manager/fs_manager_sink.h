@@ -35,10 +35,10 @@
 #define FSMGR_SINK_CHAN 2u
 
 typedef struct {
-    uint8_t kind;     /* FSMGR_SINK_* */
-    uint8_t orphaned; /* the client ended: deliver nothing */
-    int32_t context;  /* the client's context, for both kinds; -1 for NONE */
-    int32_t endpoint; /* IPC: the requester's endpoint */
+    uint8_t kind;                  /* FSMGR_SINK_* */
+    uint8_t orphaned;              /* the client ended: deliver nothing */
+    int32_t context;               /* the client's context, for both kinds; -1 for NONE */
+    int32_t endpoint;              /* IPC: the requester's endpoint */
     int32_t request_id;            /* IPC: echoed */
     wasmos_sys_chan_req_ref_t req; /* CHAN: the request handle */
 } fsmgr_reply_sink_t;

@@ -69,6 +69,13 @@
  *     other=O", I counting the answers WASMOS_ERR_FS_CLIENT_INFLIGHT.
  *     "[fsc] ipcflood tag=<tag> running" follows the first round.
  *
+ *   fsc_probe mount2 <dirA> <dirB>
+ *     No channel: sends fs.vfs two plain-IPC FSMGR_IPC_MOUNT_REQs back to
+ *     back, a tmpfs at <dirA> and one at <dirB>, collects both answers and
+ *     prints "[fsc] mount2 first=<status> second=<status>": fs-manager places
+ *     one mount at a time, so the second is refused while the first's backend
+ *     comes up.
+ *
  *   fsc_probe exit <file>
  *     Opens <file> 8 times, then submits 3 READs on each descriptor and 8
  *     more OPENs of <file>, prints "[fsc] exit submitted 32" and exits with
@@ -406,8 +413,8 @@ static void proto_advance(void) {
             }
             const wasmos_fs_write_req_t w = {
                 (uint32_t)g_fd, FSC_BIG, (uint32_t)g_att, FSC_ATT_WRITE_AT};
-            if (wasmos_xfer_buffer_write(
-                    g_att, big, (int32_t)FSC_BIG, (int32_t)FSC_ATT_WRITE_AT) != 0) {
+            if (wasmos_xfer_buffer_write(g_att, big, (int32_t)FSC_BIG, (int32_t)FSC_ATT_WRITE_AT) !=
+                0) {
                 printf("[fsc] attached buffer not writable\n");
                 finish(1);
                 return;
@@ -451,11 +458,13 @@ static void proto_advance(void) {
                    g_status == 0 && g_reply[0] == 1000u && g_result_len == 1000u &&
                        file_matches(g_result, (uint32_t)sizeof(k_small) - 1u, 1000u),
                    detail);
-            {
-                const wasmos_fs_fd_req_t r = {(uint32_t)g_fd, 0, 0, 0};
-                (void)submit_to(
-                    FS_IPC_READ_REQ, &r, (uint32_t)sizeof(r), 4096u, 4000u, WASMOS_SYS_CHAN_WRITE);
-            }
+            const wasmos_fs_fd_req_t r_att = {(uint32_t)g_fd, 0, 0, 0};
+            (void)submit_to(FS_IPC_READ_REQ,
+                            &r_att,
+                            (uint32_t)sizeof(r_att),
+                            4096u,
+                            4000u,
+                            WASMOS_SYS_CHAN_WRITE);
             return;
         case 8: {
             static uint8_t back[4000];
@@ -525,8 +534,8 @@ static void proto_advance(void) {
                 g_pc--;
                 return;
             }
-            int matched = g_many_status[0] == 0 && g_many_status[1] == 0 &&
-                          g_many_status[2] == 0 && g_many_status[3] == 0 && g_many_len[0] == 13u &&
+            int matched = g_many_status[0] == 0 && g_many_status[1] == 0 && g_many_status[2] == 0 &&
+                          g_many_status[3] == 0 && g_many_len[0] == 13u &&
                           file_matches(g_many[0], 0, 13u) && g_many_len[1] == 13u &&
                           file_matches(g_many[1], 13u, 13u) && g_many_reply0[2] == 0u &&
                           g_many_len[3] == 13u && file_matches(g_many[3], 0, 13u);
@@ -608,10 +617,8 @@ static void proto_advance(void) {
             report("chdirbig",
                    g_chdir_refused && g_status == 0,
                    g_chdir_refused ? "cwd-moved" : "not-refused");
-            {
-                const wasmos_fs_readdir_req_t r = {0u, 0u};
-                (void)submit(FS_IPC_READDIR_REQ, &r, (uint32_t)sizeof(r), FSC_INLINE);
-            }
+            const wasmos_fs_readdir_req_t r_list = {0u, 0u};
+            (void)submit(FS_IPC_READDIR_REQ, &r_list, (uint32_t)sizeof(r_list), FSC_INLINE);
             return;
         case 23: {
             g_result[g_result_len < sizeof(g_result) ? g_result_len : sizeof(g_result) - 1u] = 0;
@@ -630,10 +637,8 @@ static void proto_advance(void) {
         }
         case 24:
             g_many_status[1] = g_status;
-            {
-                const wasmos_fs_readdir_req_t r = {0u, 0u};
-                (void)submit(FS_IPC_READDIR_REQ, &r, (uint32_t)sizeof(r), 300u);
-            }
+            const wasmos_fs_readdir_req_t r_slice = {0u, 0u};
+            (void)submit(FS_IPC_READDIR_REQ, &r_slice, (uint32_t)sizeof(r_slice), 300u);
             return;
         case 25:
             /* The first slice's end, kept across the READDIR from its cursor. */
@@ -642,10 +647,8 @@ static void proto_advance(void) {
             g_many_len[0] = g_status == 0 && g_result_len > 0u && g_reply[1] == g_result_len &&
                             g_reply[1] <= 300u && g_reply[1] > FSC_INLINE / 2u &&
                             g_reply[3] != 0u && g_result[g_result_len - 1u] == '\n';
-            {
-                const wasmos_fs_readdir_req_t r = {g_reply[3], 0u};
-                (void)submit(FS_IPC_READDIR_REQ, &r, (uint32_t)sizeof(r), 300u);
-            }
+            const wasmos_fs_readdir_req_t r_next = {g_reply[3], 0u};
+            (void)submit(FS_IPC_READDIR_REQ, &r_next, (uint32_t)sizeof(r_next), 300u);
             return;
         case 26:
             snprintf(detail,
@@ -1029,8 +1032,13 @@ static void flood_advance(void) {
             }
             if (g_mode == FSC_EXIT) {
                 for (uint32_t d = 0; d < FSC_FLOOD_FDS; ++d) {
-                    if (submit_path_cb(
-                            FS_IPC_OPEN_REQ, g_dir, O_RDONLY, 0, 0, on_flood, (void*)(uintptr_t)d)) {
+                    if (submit_path_cb(FS_IPC_OPEN_REQ,
+                                       g_dir,
+                                       O_RDONLY,
+                                       0,
+                                       0,
+                                       on_flood,
+                                       (void*)(uintptr_t)d)) {
                         g_flood_outstanding++;
                     }
                 }
@@ -1136,30 +1144,28 @@ static void closeread_advance(void) {
             return;
         }
         g_fd = (int32_t)g_reply[0];
-        {
-            const wasmos_fs_fd_req_t r = {(uint32_t)g_fd, 0, 0, 0};
-            wasmos_sys_chan_target_t t;
-            memset(&t, 0, sizeof(t));
-            t.buffer_id = (uint32_t)g_att;
-            t.capacity = FSC_CLOSEREAD_BYTES;
-            t.rights = WASMOS_SYS_CHAN_WRITE;
-            int32_t rc = wasmos_sys_chan_submit_to_cb(&g_chan,
-                                                      0,
-                                                      FS_IPC_READ_REQ,
-                                                      &r,
-                                                      (uint32_t)sizeof(r),
-                                                      &t,
-                                                      FSC_DEADLINE_MS,
-                                                      0,
-                                                      on_closeread_read,
-                                                      0);
-            if (rc != 0) {
-                printf("[fsc] closeread submit refused: %s\n", err_name(rc));
-                finish(1);
-                return;
-            }
+        const wasmos_fs_fd_req_t r = {(uint32_t)g_fd, 0, 0, 0};
+        wasmos_sys_chan_target_t t;
+        memset(&t, 0, sizeof(t));
+        t.buffer_id = (uint32_t)g_att;
+        t.capacity = FSC_CLOSEREAD_BYTES;
+        t.rights = WASMOS_SYS_CHAN_WRITE;
+        int32_t rc = wasmos_sys_chan_submit_to_cb(&g_chan,
+                                                  0,
+                                                  FS_IPC_READ_REQ,
+                                                  &r,
+                                                  (uint32_t)sizeof(r),
+                                                  &t,
+                                                  FSC_DEADLINE_MS,
+                                                  0,
+                                                  on_closeread_read,
+                                                  0);
+        if (rc != 0) {
+            printf("[fsc] closeread submit refused: %s\n", err_name(rc));
+            finish(1);
+            return;
         }
-        int32_t rc = wasmos_sys_chan_close_cb(&g_chan, FSC_DEADLINE_MS, on_closeread_closed, 0);
+        rc = wasmos_sys_chan_close_cb(&g_chan, FSC_DEADLINE_MS, on_closeread_closed, 0);
         if (rc != 0) {
             printf("[fsc] closeread close refused: %s\n", err_name(rc));
             finish(1);
@@ -1313,6 +1319,55 @@ static int ipc_flood(const char* path, uint32_t count, const char* tag, const ch
     return other ? 1 : 0;
 }
 
+#define FSC_MOUNT_REQUEST (FSC_IPC_REQUEST_BASE - 2)
+
+/* Send FSMGR_IPC_MOUNT_REQ of a tmpfs at `dir` with request id `id`, the
+ * descriptor in a buffer of this probe's lent READ to fs.vfs. Returns 0 or the
+ * status the request was not sent for. */
+static int32_t mount_send(const char* dir, int32_t id) {
+    char desc[160];
+    int32_t len;
+    int32_t bid;
+    int32_t borrow;
+    snprintf(desc, sizeof(desc), "type=tmpfs mount=%s", dir);
+    len = (int32_t)strlen(desc);
+    bid = wasmos_xfer_buffer_acquire(len);
+    if (bid < 0) {
+        return bid;
+    }
+    if (wasmos_xfer_buffer_write(bid, desc, len, 0) != 0) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    borrow = wasmos_xfer_buffer_borrow((int32_t)g_vfs, bid, WASMOS_BUFFER_GRANT_READ);
+    if (borrow < 0) {
+        return borrow;
+    }
+    return wasmos_ipc_send(
+        (int32_t)g_vfs, g_endpoint, FSMGR_IPC_MOUNT_REQ, id, len, 0, bid, borrow);
+}
+
+static int mount_two(const char* a, const char* b) {
+    int32_t status[2] = {mount_send(a, FSC_MOUNT_REQUEST), mount_send(b, FSC_MOUNT_REQUEST + 1)};
+    int pending[2] = {status[0] == 0, status[1] == 0};
+    wasmos_ipc_message_t m;
+    while (pending[0] || pending[1]) {
+        if (wasmos_ipc_recv_message(g_endpoint, &m) < 0) {
+            printf("[fsc] mount2 receive failed\n");
+            return 1;
+        }
+        if (m.request_id != FSC_MOUNT_REQUEST && m.request_id != FSC_MOUNT_REQUEST + 1) {
+            continue;
+        }
+        const int i = m.request_id - FSC_MOUNT_REQUEST;
+        pending[i] = 0;
+        status[i] = m.type == FSMGR_IPC_MOUNT_RESP ? m.arg0
+                    : m.arg0 < 0                   ? m.arg0
+                                                   : WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    printf("[fsc] mount2 first=%s second=%s\n", err_name(status[0]), err_name(status[1]));
+    return 0;
+}
+
 /* --- discovery and the loop ------------------------------------------------- */
 
 /* Look fs.vfs up by name; the answer comes on g_endpoint before anything
@@ -1339,12 +1394,13 @@ static int lookup_vfs(void) {
 static int usage(void) {
     printf("usage: fsc_probe proto <dir> | stream | flood <file> <tag> <stopdir>\n"
            "       | ipcflood <path> <count> <tag> <stopdir> | exit <file>\n"
-           "       | closeread <file> | copy <src> <dst>\n");
+           "       | closeread <file> | copy <src> <dst> | mount2 <dirA> <dirB>\n");
     return 2;
 }
 
 int main(int argc, char** argv) {
     int ipcflood = 0;
+    int mount2 = 0;
     if (argc < 2) {
         return usage();
     }
@@ -1363,6 +1419,8 @@ int main(int argc, char** argv) {
         g_stop = argv[4];
     } else if (strcmp(argv[1], "ipcflood") == 0 && argc >= 6) {
         ipcflood = 1;
+    } else if (strcmp(argv[1], "mount2") == 0 && argc >= 4) {
+        mount2 = 1;
     } else if (strcmp(argv[1], "exit") == 0 && argc >= 3) {
         g_mode = FSC_EXIT;
         g_dir = argv[2];
@@ -1384,6 +1442,9 @@ int main(int argc, char** argv) {
     }
     if (ipcflood) {
         return ipc_flood(argv[2], (uint32_t)atoi(argv[3]), argv[4], argv[5]);
+    }
+    if (mount2) {
+        return mount_two(argv[2], argv[3]);
     }
     if (wasmos_sys_chan_client_init(&g_cl, (uint32_t)g_endpoint) != 0) {
         printf("[fsc] no channel client\n");

@@ -3997,7 +3997,7 @@ static void handle_query_message_fields(const wasmos_ipc_message_t* msg) {
  * so a filesystem that cannot be placed is retried a bounded number of times and
  * then dropped, instead of re-arming forever.
  *
- * TODO: a WASMOS_ERR_FS_BUSY refusal -- fs-manager already has a mount in flight
+ * TODO: a WASMOS_ERR_FS_MOUNT_PENDING refusal -- fs-manager already has a mount in flight
  * -- spends one of those retries even though nothing was attempted, and the
  * retries are immediate, so a run of them can exhaust the budget and drop the
  * mount within microseconds. Harmless today: only boot rules reach here, and they

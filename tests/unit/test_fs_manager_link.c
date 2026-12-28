@@ -601,8 +601,17 @@ static void test_a_stream_read_without_a_target_is_inline(void) {
     const wasmos_fs_fd_req_t req = {3, 0, 0, 0};
     int32_t rc = 0;
     for (uint32_t i = 0; i < 70u; ++i) {
-        CHECK(fsmgr_link_submit(link, FSMGR_LINK_STREAM, FS_IPC_READ_REQ, &req, sizeof(req), 64,
-                                0, 0, rec_cb, &r[i], &rc) != 0 &&
+        CHECK(fsmgr_link_submit(link,
+                                FSMGR_LINK_STREAM,
+                                FS_IPC_READ_REQ,
+                                &req,
+                                sizeof(req),
+                                64,
+                                0,
+                                0,
+                                rec_cb,
+                                &r[i],
+                                &rc) != 0 &&
                   rc == 0,
               "an inline stream read is taken");
     }
@@ -623,8 +632,17 @@ static void test_a_stream_read_without_a_target_is_inline(void) {
     }
     CHECK(ended == 70, "each read ended once with its inline result");
     rc = 0;
-    CHECK(fsmgr_link_submit(link, FSMGR_LINK_STREAM, FS_IPC_READ_REQ, &req, sizeof(req), 257u, 0,
-                            0, rec_cb, &r[0], &rc) == 0 &&
+    CHECK(fsmgr_link_submit(link,
+                            FSMGR_LINK_STREAM,
+                            FS_IPC_READ_REQ,
+                            &req,
+                            sizeof(req),
+                            257u,
+                            0,
+                            0,
+                            rec_cb,
+                            &r[0],
+                            &rc) == 0 &&
               rc == WASMOS_INVAL,
           "a result past a stream channel's inline bytes needs a target");
 }

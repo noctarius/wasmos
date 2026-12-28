@@ -203,7 +203,7 @@ enum {
     WASMOS_ERR_FS_EXISTS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 8), /* create target already exists (fail-if-exists) */
     WASMOS_ERR_FS_NOT_EMPTY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 9), /* rmdir target directory is not empty */
     WASMOS_ERR_FS_NO_FD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 10), /* open-file table is full */
-    WASMOS_ERR_FS_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 11), /* backend has no free op-context slot (retryable) */
+    WASMOS_ERR_FS_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 11), /* the object is in use; final */
     WASMOS_ERR_FS_NO_IMAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 12), /* the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one */
     WASMOS_ERR_FS_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 13), /* block-device I/O error */
     WASMOS_ERR_FS_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 14), /* mount/backend not ready */
@@ -219,7 +219,7 @@ enum {
     WASMOS_ERR_FS_NOT_ABSOLUTE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 24), /* path must be absolute (does not start with '/') */
     WASMOS_ERR_FS_NO_BACKEND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 25), /* no registered backend serves the requested mount */
     WASMOS_ERR_FS_REBORROW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 26), /* reborrowing the client's xfer-buffer grant to the backend failed */
-    WASMOS_ERR_FS_BACKEND_IPC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 27), /* request could not be delivered to the backend, or no reply arrived */
+    WASMOS_ERR_FS_BACKEND_IPC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 27), /* the backend ended or left its class before it completed */
     WASMOS_ERR_FS_BAD_FD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 28), /* fd is not present in this client's fd table */
     WASMOS_ERR_FS_REPLY_SEND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 29), /* the reply could not be delivered to the client */
     WASMOS_ERR_FS_BAD_MAGIC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 30), /* not a volume of this filesystem type */
@@ -245,7 +245,7 @@ enum {
     WASMOS_ERR_FS_SYMLINK_REDIRECT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 50), /* backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) */
     WASMOS_ERR_FS_CLIENT_INFLIGHT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 51), /* the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) */
     WASMOS_ERR_FS_STREAM_LIMIT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 52), /* the client already holds as many waiting stream reads at fs-manager as one client may; final */
-    WASMOS_ERR_FS_MOUNT_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 53), /* fs-manager is placing another mount (retryable once that mount completes) */
+    WASMOS_ERR_FS_MOUNT_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 53), /* a MOUNT refused while fs-manager places another; a later MOUNT may succeed */
     WASMOS_ERR_NET_WOULD_BLOCK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 1), /* operation is deferred; completion arrives as a later event (retryable) */
     WASMOS_ERR_NET_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 2), /* invalid request arguments (socket, address, or length) */
     WASMOS_ERR_NET_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 3), /* interface or socket is not in a state that permits the operation */
@@ -1563,7 +1563,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_EXISTS: return "create target already exists (fail-if-exists)";
     case WASMOS_ERR_FS_NOT_EMPTY: return "rmdir target directory is not empty";
     case WASMOS_ERR_FS_NO_FD: return "open-file table is full";
-    case WASMOS_ERR_FS_BUSY: return "backend has no free op-context slot (retryable)";
+    case WASMOS_ERR_FS_BUSY: return "the object is in use; final";
     case WASMOS_ERR_FS_NO_IMAGE: return "the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one";
     case WASMOS_ERR_FS_IO: return "block-device I/O error";
     case WASMOS_ERR_FS_NOT_READY: return "mount/backend not ready";
@@ -1579,7 +1579,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_NOT_ABSOLUTE: return "path must be absolute (does not start with '/')";
     case WASMOS_ERR_FS_NO_BACKEND: return "no registered backend serves the requested mount";
     case WASMOS_ERR_FS_REBORROW: return "reborrowing the client's xfer-buffer grant to the backend failed";
-    case WASMOS_ERR_FS_BACKEND_IPC: return "request could not be delivered to the backend, or no reply arrived";
+    case WASMOS_ERR_FS_BACKEND_IPC: return "the backend ended or left its class before it completed";
     case WASMOS_ERR_FS_BAD_FD: return "fd is not present in this client's fd table";
     case WASMOS_ERR_FS_REPLY_SEND: return "the reply could not be delivered to the client";
     case WASMOS_ERR_FS_BAD_MAGIC: return "not a volume of this filesystem type";
@@ -1605,7 +1605,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
     case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
     case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
-    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs-manager is placing another mount (retryable once that mount completes)";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "a MOUNT refused while fs-manager places another; a later MOUNT may succeed";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";

@@ -42,8 +42,8 @@ typedef struct {
 
 static rec_t g_rec;
 
-static int32_t stub_send(void* user, int32_t endpoint, int32_t type, int32_t request_id,
-                         int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
+static int32_t stub_send(void* user, int32_t endpoint, int32_t type, int32_t request_id, int32_t a0,
+                         int32_t a1, int32_t a2, int32_t a3) {
     rec_t* r = user;
     r->sends++;
     r->endpoint = endpoint;
@@ -168,8 +168,7 @@ static void test_a_relayed_fs_error_is_the_status(void) {
     reset();
     fsmgr_reply_sink_t i = fsmgr_sink_ipc(40, 9, 3);
     CHECK(fsmgr_sink_ok(&g_ops, &i, FS_IPC_ERROR, words, 0, 0) == 0, "error sends");
-    CHECK(g_rec.sends == 1 && g_rec.type == FS_IPC_ERROR &&
-              g_rec.a[0] == WASMOS_ERR_FS_NOT_FOUND,
+    CHECK(g_rec.sends == 1 && g_rec.type == FS_IPC_ERROR && g_rec.a[0] == WASMOS_ERR_FS_NOT_FOUND,
           "FS_IPC_ERROR with the code in arg0");
 }
 

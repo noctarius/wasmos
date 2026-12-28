@@ -59,8 +59,8 @@ static int32_t sink_deliver(const fsmgr_sink_ops_t* ops, fsmgr_reply_sink_t* sin
         if (!ops || !ops->complete) {
             return WASMOS_ERR_CHAN_CLOSED;
         }
-        return ops->complete(ops->user, s.req, status, r, status == 0 ? result : 0,
-                             status == 0 ? length : 0u);
+        return ops->complete(
+            ops->user, s.req, status, r, status == 0 ? result : 0, status == 0 ? length : 0u);
     }
     if (s.kind != FSMGR_SINK_IPC || s.orphaned || s.endpoint < 0 || !ops || !ops->send) {
         return WASMOS_ERR_CHAN_CLOSED;

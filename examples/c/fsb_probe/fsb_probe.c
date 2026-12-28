@@ -24,6 +24,11 @@
  *            BACKEND_INFO, while it may still be bringing itself up. Then
  *            as info, printed as "[fsb] early ...". Gives up after
  *            FSB_EARLY_WAIT_MS without that ADD.
+ *   ipcstat  no channel: sends the backend a plain-IPC FS_IPC_STAT_REQ of "/x"
+ *            (the path in a buffer lent to it) and prints "[fsb] ipcstat
+ *            type=0x<answer type> status=<code> answers=<n>", n the answers
+ *            to it within FSB_IPCSTAT_LISTEN_MS: a backend serves fs requests
+ *            on channels only and answers one arriving as IPC once, refused.
  *
  * `sum` is no channel case: it reads the file at <path> through fs-manager
  * with libc and prints "[fsb] sum tag=<tag> status=... bytes=<n>
@@ -54,6 +59,9 @@
 #define FSB_PROVIDERS 32
 #define FSB_LOOKUP_REQUEST 0x46534201
 #define FSB_SUBSCRIBE_REQUEST 0x46534202
+#define FSB_IPCSTAT_REQUEST 0x46534203
+/* How long the ipcstat case listens for further answers after the first. */
+#define FSB_IPCSTAT_LISTEN_MS 1000
 /* How long the early case waits for the backend's ADD. */
 #define FSB_EARLY_WAIT_MS 60000
 #define FSB_TICK_MS 100
@@ -70,6 +78,7 @@ typedef enum {
     FSB_CASE_POOL,
     FSB_CASE_REFUSE,
     FSB_CASE_EARLY,
+    FSB_CASE_IPCSTAT,
 } fsb_case_t;
 
 static fsb_case_t g_case;
@@ -100,6 +109,38 @@ static uint32_t g_other_opcode;
 static int32_t g_other_status;
 
 static void advance(void);
+static void finish(int code);
+
+/* The ipcstat case: its path buffer, the first answer and how many came. */
+static int32_t g_ipc_bid = -1;
+static int32_t g_ipc_type;
+static int32_t g_ipc_status;
+static uint32_t g_ipc_answers;
+static uint32_t g_ipc_listened_ms;
+
+/* Send the backend FS_IPC_STAT_REQ of "/x" as a message: arg0 the path's
+ * length, arg2 the buffer holding it, arg3 the backend's borrow of it. */
+static void ipcstat_send(void) {
+    static const char path[] = "/x";
+    int32_t borrow = -1;
+    g_ipc_bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(path));
+    if (g_ipc_bid >= 0 &&
+        wasmos_xfer_buffer_write(g_ipc_bid, path, (int32_t)sizeof(path), 0) == 0) {
+        borrow = wasmos_xfer_buffer_borrow(
+            (int32_t)g_backend, g_ipc_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    }
+    if (borrow < 0 || wasmos_ipc_send((int32_t)g_backend,
+                                      g_endpoint,
+                                      FS_IPC_STAT_REQ,
+                                      FSB_IPCSTAT_REQUEST,
+                                      (int32_t)sizeof(path) - 1,
+                                      0,
+                                      g_ipc_bid,
+                                      borrow) != 0) {
+        printf("[fsb] ipcstat not sent\n");
+        finish(1);
+    }
+}
 
 static void finish(int code) {
     g_exit = code;
@@ -194,6 +235,10 @@ static void advance(void) {
         }
         switch (g_pc++) {
         case 0:
+            if (g_case == FSB_CASE_IPCSTAT) {
+                ipcstat_send();
+                return;
+            }
             if (g_case == FSB_CASE_POOL) {
                 for (int32_t i = 0; i < 3; ++i) {
                     (void)open_chan(i);
@@ -401,6 +446,7 @@ int main(int argc, char** argv) {
         {"pool", FSB_CASE_POOL},
         {"refuse", FSB_CASE_REFUSE},
         {"early", FSB_CASE_EARLY},
+        {"ipcstat", FSB_CASE_IPCSTAT},
     };
     int known = 0;
     if (argc >= 4 && strcmp(argv[1], "sum") == 0) {
@@ -415,7 +461,7 @@ int main(int argc, char** argv) {
         }
     }
     if (!known) {
-        printf("usage: fsb_probe info|badreq|pool|refuse|early <instance-hex>\n"
+        printf("usage: fsb_probe info|badreq|pool|refuse|early|ipcstat <instance-hex>\n"
                "       fsb_probe sum <path> <tag>\n");
         return 2;
     }
@@ -458,6 +504,15 @@ int main(int argc, char** argv) {
         int32_t ready = wasmos_ipc_select_wait_timeout(sel, FSB_TICK_MS);
         if (ready != g_endpoint) {
             waited_ms += FSB_TICK_MS;
+            if (g_ipc_answers != 0u &&
+                (g_ipc_listened_ms += FSB_TICK_MS) >= FSB_IPCSTAT_LISTEN_MS) {
+                printf("[fsb] ipcstat type=0x%x status=%s answers=%u\n",
+                       (unsigned)g_ipc_type,
+                       err_name(g_ipc_status),
+                       (unsigned)g_ipc_answers);
+                (void)wasmos_xfer_buffer_release(g_ipc_bid);
+                return 0;
+            }
             continue;
         }
         wasmos_ipc_message_t m;
@@ -472,6 +527,11 @@ int main(int argc, char** argv) {
                                         (uint32_t)m.arg2,
                                         (uint32_t)m.arg3};
             (void)wasmos_sys_chan_client_on_message(&g_cl, &cm);
+        } else if (m.request_id == FSB_IPCSTAT_REQUEST) {
+            if (g_ipc_answers++ == 0u) {
+                g_ipc_type = m.type;
+                g_ipc_status = m.type == FS_IPC_ERROR ? m.arg0 : 0;
+            }
         } else if (m.request_id == FSB_SUBSCRIBE_REQUEST && bid >= 0) {
             (void)wasmos_xfer_buffer_release(bid);
             bid = -1;

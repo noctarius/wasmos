@@ -682,27 +682,26 @@ typedef struct fat_op_ctx {
     int cont;    /* op-level coroutine resume point (fat_co.h) */
     int32_t err; /* WASMOS_ERR_FS_* to report on FAT_R_ERR */
 
-    /* Request identity: the FS_IPC_* message, or a channel request in the same
-     * words (fs_fat.c, fat_chan_accept). */
+    /* Request identity: a channel request in the words of the FS_IPC_*
+     * message of its opcode (fs_fat.c, fat_chan_accept). A path, and RENAME's
+     * destination in rename_path, are copied in at accept, NUL-terminated,
+     * with arg0 (and RENAME's arg1) their lengths. */
     int32_t type;
     int32_t arg0, arg1, arg2, arg3;
+    /* The sender of a quiesce that came as IPC (the process manager's halt or
+     * reboot), which `source` and `request_id` answer. */
     int32_t source;
     /* The channel request this op answers (docs/architecture/33-completion-
-     * ports.md, "The backend protocol"); 0 for a plain IPC request, which
-     * `source` and `request_id` answer. */
+     * ports.md, "The backend protocol"); 0 only for that IPC quiesce and for
+     * bring-up. */
     uint8_t on_chan;
     wasmos_sys_chan_req_ref_t ref;
-    /* The path, and RENAME's destination in rename_path, were copied in at
-     * accept, NUL-terminated, with arg0 (and RENAME's arg1) their lengths; 0
-     * reads them from the client's buffer arg2. */
-    uint8_t paths_in;
     /* Where a READ's or WRITE's bytes go and come from. NULL `put` writes a
      * READ's bytes into buffer arg2 and NULL `get` reads a WRITE's from it, at
-     * data_base plus their offset in the request; a channel request's go to
-     * its result target and may come from its record. Each returns 0 or the
-     * packed reason. data_base is also where byte 0 of a direct read lands in
-     * buffer arg2: 0 for an IPC request, the result target's offset on a
-     * channel. */
+     * data_base plus their offset in the request; a channel READ's go to its
+     * result target and an inline WRITE's come from its record. Each returns 0
+     * or the packed reason. data_base is also where byte 0 of a direct read
+     * lands in buffer arg2: the result target's offset. */
     int32_t (*put)(struct fat_op_ctx* op, const void* src, uint32_t n, uint32_t at);
     int32_t (*get)(struct fat_op_ctx* op, void* dst, uint32_t n, uint32_t at);
     uint32_t data_base;

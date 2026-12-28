@@ -182,7 +182,7 @@ export const WASMOS_ERR_FS_NOT_DIR: i32 = -0x00040007; // a path component that 
 export const WASMOS_ERR_FS_EXISTS: i32 = -0x00040008; // create target already exists (fail-if-exists)
 export const WASMOS_ERR_FS_NOT_EMPTY: i32 = -0x00040009; // rmdir target directory is not empty
 export const WASMOS_ERR_FS_NO_FD: i32 = -0x0004000A; // open-file table is full
-export const WASMOS_ERR_FS_BUSY: i32 = -0x0004000B; // backend has no free op-context slot (retryable)
+export const WASMOS_ERR_FS_BUSY: i32 = -0x0004000B; // the object is in use; final
 export const WASMOS_ERR_FS_NO_IMAGE: i32 = -0x0004000C; // the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one
 export const WASMOS_ERR_FS_IO: i32 = -0x0004000D; // block-device I/O error
 export const WASMOS_ERR_FS_NOT_READY: i32 = -0x0004000E; // mount/backend not ready
@@ -198,7 +198,7 @@ export const WASMOS_ERR_FS_NO_CLIENT_SLOT: i32 = -0x00040017; // per-client stat
 export const WASMOS_ERR_FS_NOT_ABSOLUTE: i32 = -0x00040018; // path must be absolute (does not start with '/')
 export const WASMOS_ERR_FS_NO_BACKEND: i32 = -0x00040019; // no registered backend serves the requested mount
 export const WASMOS_ERR_FS_REBORROW: i32 = -0x0004001A; // reborrowing the client's xfer-buffer grant to the backend failed
-export const WASMOS_ERR_FS_BACKEND_IPC: i32 = -0x0004001B; // request could not be delivered to the backend, or no reply arrived
+export const WASMOS_ERR_FS_BACKEND_IPC: i32 = -0x0004001B; // the backend ended or left its class before it completed
 export const WASMOS_ERR_FS_BAD_FD: i32 = -0x0004001C; // fd is not present in this client's fd table
 export const WASMOS_ERR_FS_REPLY_SEND: i32 = -0x0004001D; // the reply could not be delivered to the client
 export const WASMOS_ERR_FS_BAD_MAGIC: i32 = -0x0004001E; // not a volume of this filesystem type
@@ -224,7 +224,7 @@ export const WASMOS_ERR_FS_INTERNAL: i32 = -0x00040031; // a backend invariant f
 export const WASMOS_ERR_FS_SYMLINK_REDIRECT: i32 = -0x00040032; // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
 export const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x00040033; // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
 export const WASMOS_ERR_FS_STREAM_LIMIT: i32 = -0x00040034; // the client already holds as many waiting stream reads at fs-manager as one client may; final
-export const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // fs-manager is placing another mount (retryable once that mount completes)
+export const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // a MOUNT refused while fs-manager places another; a later MOUNT may succeed
 export const WASMOS_ERR_NET_WOULD_BLOCK: i32 = -0x00050001; // operation is deferred; completion arrives as a later event (retryable)
 export const WASMOS_ERR_NET_INVALID: i32 = -0x00050002; // invalid request arguments (socket, address, or length)
 export const WASMOS_ERR_NET_NOT_READY: i32 = -0x00050003; // interface or socket is not in a state that permits the operation
@@ -894,7 +894,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_EXISTS: return "create target already exists (fail-if-exists)";
     case WASMOS_ERR_FS_NOT_EMPTY: return "rmdir target directory is not empty";
     case WASMOS_ERR_FS_NO_FD: return "open-file table is full";
-    case WASMOS_ERR_FS_BUSY: return "backend has no free op-context slot (retryable)";
+    case WASMOS_ERR_FS_BUSY: return "the object is in use; final";
     case WASMOS_ERR_FS_NO_IMAGE: return "the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one";
     case WASMOS_ERR_FS_IO: return "block-device I/O error";
     case WASMOS_ERR_FS_NOT_READY: return "mount/backend not ready";
@@ -910,7 +910,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_NOT_ABSOLUTE: return "path must be absolute (does not start with '/')";
     case WASMOS_ERR_FS_NO_BACKEND: return "no registered backend serves the requested mount";
     case WASMOS_ERR_FS_REBORROW: return "reborrowing the client's xfer-buffer grant to the backend failed";
-    case WASMOS_ERR_FS_BACKEND_IPC: return "request could not be delivered to the backend, or no reply arrived";
+    case WASMOS_ERR_FS_BACKEND_IPC: return "the backend ended or left its class before it completed";
     case WASMOS_ERR_FS_BAD_FD: return "fd is not present in this client's fd table";
     case WASMOS_ERR_FS_REPLY_SEND: return "the reply could not be delivered to the client";
     case WASMOS_ERR_FS_BAD_MAGIC: return "not a volume of this filesystem type";
@@ -936,7 +936,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
     case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
     case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
-    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs-manager is placing another mount (retryable once that mount completes)";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "a MOUNT refused while fs-manager places another; a later MOUNT may succeed";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";

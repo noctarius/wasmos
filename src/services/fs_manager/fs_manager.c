@@ -331,8 +331,8 @@ static void send_fs_error(int32_t source, int32_t request_id, wasmos_error_code_
 /* How a reply sink (fs_manager_sink.h) reaches a plain-IPC client -- the
  * retrying send of reply_to_client -- and a channel client: a completion on
  * fs-manager's service. */
-static int32_t sink_send(void* user, int32_t endpoint, int32_t type, int32_t request_id,
-                         int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
+static int32_t sink_send(void* user, int32_t endpoint, int32_t type, int32_t request_id, int32_t a0,
+                         int32_t a1, int32_t a2, int32_t a3) {
     (void)user;
     return reply_to_client(endpoint, type, request_id, a0, a1, a2, a3);
 }
@@ -548,8 +548,7 @@ static int32_t pending_submit(fsmgr_pending_t* entry, uint32_t opcode, const voi
  * before it reborrows it, with `rights` alone: the backend gets what this
  * request needs, never everything the client lent fs-manager. */
 static wasmos_sys_chan_target_t client_target(int32_t buffer_id, int32_t context, int32_t grant,
-                                              uint32_t offset, uint32_t capacity,
-                                              uint32_t rights) {
+                                              uint32_t offset, uint32_t capacity, uint32_t rights) {
     wasmos_sys_chan_target_t t;
     t.buffer_id = (uint32_t)buffer_id;
     t.upstream_borrow = (uint32_t)grant;
@@ -982,8 +981,8 @@ static int32_t client_path_join(const fs_client_state_t* state, const fsmgr_req_
     if (len <= 0) {
         return WASMOS_ERR_FS_BAD_ARGS;
     }
-    if (!in->bytes && (!state || !client_lent(state->context_id, in->buffer_id,
-                                              WASMOS_BUFFER_GRANT_READ))) {
+    if (!in->bytes &&
+        (!state || !client_lent(state->context_id, in->buffer_id, WASMOS_BUFFER_GRANT_READ))) {
         return WASMOS_ERR_FS_NOT_LENT;
     }
     if (len >= FSMGR_PATH_MAX) {
@@ -1862,10 +1861,9 @@ static const fsmgr_fstype_t* fsmgr_fstype_find(const char* type) {
 
 /* A mount request waiting on its backend.
  *
- * ONE at a time. A second request while this is occupied is answered with
- * WASMOS_ERR_FS_BUSY, which is what that code means: a transient shortage of a
- * single-slot resource that clears on its own, unlike MOUNT_EXISTS or
- * MOUNT_FSTYPE. */
+ * ONE at a time. A second MOUNT while this is occupied is refused
+ * WASMOS_ERR_FS_MOUNT_PENDING, final for that request: nothing retries it, and
+ * a later MOUNT may succeed (abi/errors.yaml). */
 typedef struct {
     int32_t in_use;
     int32_t client;
@@ -2163,7 +2161,11 @@ static int32_t fsmgr_next_deadline_ms(void) {
  * that blocked on any part of this would be the one service unable to answer.
  *
  * A unit already recorded for the path refuses the mount as BUSY: its backend is
- * restarting, or the previous mount there is still being retracted. */
+ * restarting, or the previous mount there is still being retracted. A full
+ * unit table refuses it WASMOS_NOMEM.
+ *
+ * TODO(#1181): the unit table is fixed at FSMGR_UNIT_CAP, so a MOUNT past it
+ * is refused NOMEM although nothing else stops it. */
 static void fsmgr_mount_submit(void) {
     static wasmos_supervisor_submit_desc_t desc;
     char name[SUPERVISOR_UNIT_NAME_MAX + 1];
@@ -2188,9 +2190,9 @@ static void fsmgr_mount_submit(void) {
         return;
     }
     desc.spec_len = (uint32_t)rc;
-    unit = fsmgr_unit_claim(g_units, FSMGR_UNIT_CAP, name, g_pending_mount.mount);
+    unit = fsmgr_unit_claim(g_units, FSMGR_UNIT_CAP, name, g_pending_mount.mount, &rc);
     if (!unit) {
-        fsmgr_mount_pending_fail(WASMOS_ERR_FS_BUSY);
+        fsmgr_mount_pending_fail((wasmos_error_code_t)rc);
         return;
     }
     rc = fsmgr_supervisor_send(unit, SUPERVISOR_IPC_SUBMIT_REQ, &desc, (int32_t)sizeof(desc));
@@ -2895,7 +2897,7 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
     int32_t has_source;
 
     if (g_pending_mount.in_use) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_BUSY);
+        send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_PENDING);
         return;
     }
     if (buffer_id <= 0 || desc_len <= 0 || desc_len >= (int32_t)sizeof(desc) ||
@@ -2999,7 +3001,7 @@ static void fsmgr_mount_resolved(fsmgr_pending_t* entry, int32_t found, int32_t 
 static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fstype_t* fstype,
                               const char* source_id, const char* mount) {
     if (g_pending_mount.in_use) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_BUSY);
+        send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_PENDING);
         return;
     }
     if (fsmgr_mount_exists(mount)) {
@@ -4111,8 +4113,8 @@ static int fsmgr_chan_opcode_ok(uint32_t opcode) {
 static void fsmgr_chan_serve(fs_client_state_t* state, fsmgr_reply_sink_t* sink,
                              const wasmos_sys_chan_req_t* req) {
     const int32_t type = (int32_t)req->opcode;
-    const int32_t result_max = req->result_max > (uint32_t)INT32_MAX ? INT32_MAX
-                                                                     : (int32_t)req->result_max;
+    const int32_t result_max =
+        req->result_max > (uint32_t)INT32_MAX ? INT32_MAX : (int32_t)req->result_max;
 
     if (type == FS_IPC_READ_REQ || type == FS_IPC_CLOSE_REQ || type == FS_IPC_SEEK_REQ) {
         wasmos_fs_fd_req_t r;
@@ -4255,7 +4257,8 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
                req->length >= (uint32_t)sizeof(uint32_t)) {
         uint32_t fd;
         memcpy(&fd, req->payload, sizeof(fd));
-        fsmgr_client_fd_t* fd_entry = fd < FSMGR_CLIENT_FD_CAP ? fsmgr_client_fd(state, (int32_t)fd) : 0;
+        fsmgr_client_fd_t* fd_entry =
+            fd < FSMGR_CLIENT_FD_CAP ? fsmgr_client_fd(state, (int32_t)fd) : 0;
         if (fd_entry && fsmgr_backend_is_sysfs(fd_entry->backend_endpoint)) {
             if (req->opcode == FS_IPC_READ_REQ) {
                 d.exempt = 1;
@@ -4392,19 +4395,17 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     fsmgr_links_init(&g_links, &g_cl, &g_link_ops, 0);
     (void)fsmgr_pending_init(&g_pending);
     fsmgr_dispatch_init(&g_dispatch);
-    {
-        const wasmos_sys_chan_limits_t limits = {CHAN_PROTOCOL_FS,
-                                                 FSMGR_CHAN_LIMIT_SQ_BYTES,
-                                                 FSMGR_CHAN_LIMIT_CQ_ENTRIES,
-                                                 FSMGR_CHAN_LIMIT_INLINE_BYTES,
-                                                 FSMGR_CHAN_LIMIT_MAX_REQUEST,
-                                                 FSMGR_CHAN_LIMIT_RESULT_BYTES,
-                                                 FSMGR_CHAN_LIMIT_CHANNELS,
-                                                 0};
-        if (wasmos_sys_chan_service_init(&g_svc, &limits, &g_chan_ops, 0) != 0) {
-            log_msg("[fs-manager] channel service init failed\n");
-            wasmos_sys_ipc_recv_loop();
-        }
+    const wasmos_sys_chan_limits_t limits = {CHAN_PROTOCOL_FS,
+                                             FSMGR_CHAN_LIMIT_SQ_BYTES,
+                                             FSMGR_CHAN_LIMIT_CQ_ENTRIES,
+                                             FSMGR_CHAN_LIMIT_INLINE_BYTES,
+                                             FSMGR_CHAN_LIMIT_MAX_REQUEST,
+                                             FSMGR_CHAN_LIMIT_RESULT_BYTES,
+                                             FSMGR_CHAN_LIMIT_CHANNELS,
+                                             0};
+    if (wasmos_sys_chan_service_init(&g_svc, &limits, &g_chan_ops, 0) != 0) {
+        log_msg("[fs-manager] channel service init failed\n");
+        wasmos_sys_ipc_recv_loop();
     }
     g_main_select = wasmos_ipc_select_create();
     if (g_main_select <= 0 || wasmos_ipc_select_add(g_main_select, g_fs_endpoint) != 0 ||

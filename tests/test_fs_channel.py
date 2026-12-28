@@ -22,6 +22,8 @@ modes are described in its header. One session, the methods run by name:
   served; no flood request fails;
 - e: a client exits with READs and OPENs in flight, and the next client's
   channel is not completed by their late answers;
+- f: a MOUNT sent while fs-manager places another is refused MOUNT_PENDING
+  (abi/errors.yaml), final, and the first is placed;
 - z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
   client was gone when it was answered.
 """
@@ -94,7 +96,9 @@ class FsChannelTest(unittest.TestCase):
         """Run a shell command and return what it printed up to the prompt."""
         start = self.session.send_command(cmd, timeout_s=timeout_s)
         if not self.session.expect_from(start, PROMPT, timeout_s=timeout_s):
-            self.fail(f"Prompt not found after '{cmd}'.\n--- tail ---\n{self.session.tail()}\n")
+            self.fail(
+                f"Prompt not found after '{cmd}'.\n--- tail ---\n{self.session.tail()}\n"
+            )
         return bytes(self.session.buf[start:])
 
     def _syslog_wait(self, pattern: str, count: int = 1, timeout_s: float = 60) -> str:
@@ -112,24 +116,36 @@ class FsChannelTest(unittest.TestCase):
 
     def _steps_ok(self, out: bytes, steps: list) -> None:
         for step in steps:
-            line = re.search(rb"\[fsc\] " + step.encode() + rb" status=\S+ (\S+)\r?\n", out)
-            self.assertIsNotNone(line, f"no line for step {step}\n{out.decode(errors='replace')}")
+            line = re.search(
+                rb"\[fsc\] " + step.encode() + rb" status=\S+ (\S+)\r?\n", out
+            )
+            self.assertIsNotNone(
+                line, f"no line for step {step}\n{out.decode(errors='replace')}"
+            )
             self.assertEqual(
-                line.group(1), b"ok", f"step {step}: {line.group(0).decode(errors='replace')}"
+                line.group(1),
+                b"ok",
+                f"step {step}: {line.group(0).decode(errors='replace')}",
             )
         self.assertIn(b"[fsc] done ok", out)
 
     def _proto(self) -> None:
         start = self.session.send_command(f"{PROBE} proto /home/user", timeout_s=60)
-        if not self.session.expect_from(start, re.compile(rb"\[fsc\] done \w+\r?\n"), timeout_s=90):
-            self.fail(f"the probe did not finish\n--- tail ---\n{self.session.tail()}\n")
+        if not self.session.expect_from(
+            start, re.compile(rb"\[fsc\] done \w+\r?\n"), timeout_s=90
+        ):
+            self.fail(
+                f"the probe did not finish\n--- tail ---\n{self.session.tail()}\n"
+            )
         self._steps_ok(bytes(self.session.buf[start:]), PROTO_STEPS)
 
     def test_a_the_channel_protocol_against_tmpfs(self):
         self._proto()
 
     def test_b_sysfs_streams(self):
-        trees = len(re.findall(r"\[sysfs-probe\] tree ok", self.session.syslog_tail(1 << 20)))
+        trees = len(
+            re.findall(r"\[sysfs-probe\] tree ok", self.session.syslog_tail(1 << 20))
+        )
         out = self._run(f"svc submit {SYSFS_UNIT} {SYSFS_PROBE} restart=never")
         self.assertIn(f"svc: {SYSFS_UNIT} accepted".encode(), out)
         self._syslog_wait(r"\[sysfs-probe\] tree ok", trees + 1)
@@ -138,7 +154,9 @@ class FsChannelTest(unittest.TestCase):
             if not self.session.expect_from(
                 start, re.compile(rb"\[fsc\] done \w+\r?\n"), timeout_s=60
             ):
-                self.fail(f"the stream mode did not finish\n--- tail ---\n{self.session.tail()}\n")
+                self.fail(
+                    f"the stream mode did not finish\n--- tail ---\n{self.session.tail()}\n"
+                )
             self._steps_ok(
                 bytes(self.session.buf[start:]), ["streambusy", "feed", "streamclose"]
             )
@@ -158,7 +176,9 @@ class FsChannelTest(unittest.TestCase):
 
     def test_d_floods_leave_spawns_and_other_clients_served(self):
         out = self._run(f"{PROBE} copy {PROBE_WAP} {USER_COPY}")
-        self.assertRegex(out, rb"\[fsc\] copy bytes=\d+ ok", out.decode(errors="replace"))
+        self.assertRegex(
+            out, rb"\[fsc\] copy bytes=\d+ ok", out.decode(errors="replace")
+        )
         log = self.session.syslog_tail(1 << 20)
         before = {
             tag: len(re.findall(rf"\[fsc\] (?:ipc)?flood tag={tag} running", log))
@@ -174,26 +194,35 @@ class FsChannelTest(unittest.TestCase):
             self.assertIn(f"svc: {unit} accepted".encode(), out)
         try:
             for tag in ("u", "b", "i"):
-                self._syslog_wait(rf"\[fsc\] (?:ipc)?flood tag={tag} running", before[tag] + 1)
+                self._syslog_wait(
+                    rf"\[fsc\] (?:ipc)?flood tag={tag} running", before[tag] + 1
+                )
             # Spawns by path from /boot and from /user while the floods run.
             self._proto()
             out = self._run(f"{USER_COPY} copy {PROBE_WAP} /home/user/fscb2.wap")
-            self.assertRegex(out, rb"\[fsc\] copy bytes=\d+ ok", out.decode(errors="replace"))
+            self.assertRegex(
+                out, rb"\[fsc\] copy bytes=\d+ ok", out.decode(errors="replace")
+            )
             log = self.session.syslog_tail(1 << 20)
             for tag in ("u", "b", "i"):
                 self.assertNotRegex(
-                    log, rf"\[fsc\] (?:ipc)?flood tag={tag} done", f"{tag} stopped early"
+                    log,
+                    rf"\[fsc\] (?:ipc)?flood tag={tag} done",
+                    f"{tag} stopped early",
                 )
         finally:
             self._run(f"mkdir {STOP}")
         for tag in ("u", "b"):
             log = self._syslog_wait(rf"\[fsc\] flood tag={tag} done", 1)
-            m = re.findall(rf"\[fsc\] flood tag={tag} done reads=(\d+) failed=(\d+)", log)[-1]
+            m = re.findall(
+                rf"\[fsc\] flood tag={tag} done reads=(\d+) failed=(\d+)", log
+            )[-1]
             self.assertGreater(int(m[0]), 0, f"flood {tag}: no reads")
             self.assertEqual(int(m[1]), 0, f"flood {tag}: {m[1]} requests failed")
         log = self._syslog_wait(r"\[fsc\] ipcflood tag=i done", 1)
         m = re.findall(
-            r"\[fsc\] ipcflood tag=i done rounds=(\d+) ok=(\d+) inflight=(\d+) other=(\d+)", log
+            r"\[fsc\] ipcflood tag=i done rounds=(\d+) ok=(\d+) inflight=(\d+) other=(\d+)",
+            log,
         )[-1]
         self.assertGreater(int(m[1]), 0, "ipcflood: nothing answered")
         self.assertEqual(int(m[3]), 0, f"ipcflood: {m[3]} other answers")
@@ -204,6 +233,24 @@ class FsChannelTest(unittest.TestCase):
         out = self._run(f"{PROBE} exit {PROBE_WAP}")
         self.assertIn(b"[fsc] exit submitted 32", out, out.decode(errors="replace"))
         self._proto()
+
+    def test_f_a_mount_while_another_is_placed_is_pending(self):
+        # fs-manager places one mount at a time: the second MOUNT, sent while
+        # the first's backend comes up, is refused MOUNT_PENDING and the first
+        # is placed.
+        out = self._run(
+            f"{PROBE} mount2 /home/user/fscm1 /home/user/fscm2", timeout_s=60
+        )
+        line = re.search(rb"\[fsc\] mount2 first=(\S+) second=(\S+)\r?\n", out)
+        self.assertIsNotNone(line, out.decode(errors="replace"))
+        self.assertEqual(line.group(1), b"ok", line.group(0).decode(errors="replace"))
+        self.assertEqual(
+            line.group(2), b"fs.MOUNT_PENDING", line.group(0).decode(errors="replace")
+        )
+        out = self._run("umount /home/user/fscm1", timeout_s=40)
+        self.assertIn(
+            b"umount: /home/user/fscm1 unmounted", out, out.decode(errors="replace")
+        )
 
     def test_z_user_unmounts_after_the_exited_clients(self):
         out = self._run(f"{PROBE} exit {USER_COPY}")

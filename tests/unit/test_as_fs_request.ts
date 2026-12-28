@@ -29,7 +29,7 @@ import {
     WASMOS_DENIED,
     WASMOS_ERR_CHAN_CLOSED,
     WASMOS_ERR_CHAN_PROTOCOL,
-    WASMOS_ERR_CHAN_RIGHTS_BUSY,
+    WASMOS_ERR_CHAN_WRONG_PROTOCOL,
     WASMOS_ERR_FS_BACKEND_IPC,
     WASMOS_ERR_FS_BAD_ARGS,
     WASMOS_ERR_FS_BUFFER,
@@ -163,6 +163,15 @@ declare function plant(
 @external("harness", "buffersAlive") declare function buffersAlive(): i32;
 
 
+@external("harness", "dmaMapLent") declare function dmaMapLent(on: i32): i32;
+
+
+@external("harness", "releasedMapped") declare function releasedMapped(): i32;
+
+
+@external("harness", "fsTargetRefusals") declare function fsTargetRefusals(): i32;
+
+
 @external("harness", "mutexScript") declare function mutexScript(busy: i32, rc: i32): i32;
 
 /* The fake's answers (FS_MODE_* in run_as_test.mjs). */
@@ -191,6 +200,7 @@ const FS_IPC_READLINK_REQ = 0x417;
 /* libc's fs layer bounds (WASMOS_SYS_FS_*). */
 const FS_WRITE_INLINE_MAX = 4048;
 const FS_IO_MIN = 65536;
+const FS_SLICE_MAX = 4096;
 
 /** A completion carrying a code fails the call with it, after one request on
  * a channel opened once, and never a plain-IPC send. */
@@ -404,9 +414,9 @@ function testARestartedServerGetsANewChannel(): i32 {
  * again. */
 function testARefusedOpenFailsWithItsCode(): i32 {
     reset();
-    fsOpenRefuse(WASMOS_ERR_CHAN_RIGHTS_BUSY);
+    fsOpenRefuse(WASMOS_ERR_CHAN_WRONG_PROTOCOL);
     if (new File(3).close()) return 1601;
-    if (fsLastError() != WASMOS_ERR_CHAN_RIGHTS_BUSY) return 1602;
+    if (fsLastError() != WASMOS_ERR_CHAN_WRONG_PROTOCOL) return 1602;
     if (fsSubmissions() != 0 || fsOffers(fsEp()) != 1) return 1603;
     fsOpenRefuse(0);
     if (!new File(3).close()) return 1604;
@@ -657,6 +667,58 @@ function testAClosingChannelIsNotOpenedAgain(): i32 {
     return 0;
 }
 
+/** A read finding no read buffer to be had (the acquire refused) asks for
+ * what a slice holds and returns that short count. */
+function testAReadWithoutAReadBufferGoesShort(): i32 {
+    reset();
+    fsFile(70000);
+    failAcquireAtLeast(FS_IO_MIN, WASMOS_ERR_XFER_BUFFER_NO_BACKING);
+    const a = new File(3).read(8000);
+    if (a === null) return 2901;
+    if (a.length != FS_SLICE_MAX || fsLast(LAST_TARGET) != CHAN_RESULT_SLICE) return 2902;
+    if (a[FS_SLICE_MAX - 1] != <u8>fsFileByte(FS_SLICE_MAX - 1)) return 2903;
+    return 0;
+}
+
+/** Growing the read buffer while fs-manager's borrow of the old one is DMA
+ * mapped: the old buffer is not released while mapped, and is released at
+ * the client poll after the mapping goes. */
+function testADmaMappedReadBufferIsKeptUntilUnborrowed(): i32 {
+    reset();
+    fsFile(300000);
+    const f = new File(3);
+    const a = f.read(5000);
+    if (a === null || a.length != 5000) return 3001;
+    const alive = buffersAlive();
+    if (dmaMapLent(1) == 0) return 3002;
+    const b = f.read(100000);
+    if (b === null || b.length != 100000) return 3003;
+    if (releasedMapped() != 0) return 3004;
+    if (buffersAlive() != alive + 1) return 3005;
+    dmaMapLent(0);
+    if (!f.close()) return 3006;
+    if (buffersAlive() != alive) return 3007;
+    if (fsTargetRefusals() != 0) return 3008;
+    return 0;
+}
+
+/** fs-manager restarted: the next call closes the old channel, and its read
+ * buffer and rings are given back with the close's acknowledgement, while
+ * the new channel takes rings of its own. */
+function testARetiredChannelGivesBackItsBuffers(): i32 {
+    reset();
+    fsFile(70000);
+    const a = new File(3).read(5000);
+    if (a === null || a.length != 5000) return 3101;
+    const alive = buffersAlive();
+    fsRestart();
+    if (!new File(3).close()) return 3102;
+    if (fsCloseAcks() != 1) return 3103;
+    if (buffersAlive() != alive - 1) return 3104;
+    if (releasedMapped() != 0 || fsTargetRefusals() != 0) return 3105;
+    return 0;
+}
+
 /** 0 if every case passed, else the failing case's marker. */
 export function runTests(): i32 {
     const cases: StaticArray<TestCase> = [
@@ -683,6 +745,9 @@ export function runTests(): i32 {
         testACloseEndsAtItsAcknowledgementOrDeadline,
         testAnUnknownTokenFailsTheChannel,
         testAClosingChannelIsNotOpenedAgain,
+        testAReadWithoutAReadBufferGoesShort,
+        testADmaMappedReadBufferIsKeptUntilUnborrowed,
+        testARetiredChannelGivesBackItsBuffers,
     ];
     return runShuffled(cases);
 }

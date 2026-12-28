@@ -586,32 +586,25 @@ class FsLink {
         this.onClosed.link = this;
     }
 
-    /* Give back both I/O buffers: undo their attachments and release them. */
+    /* Give back both I/O buffers: undo their attachments, and release each
+     * once fs-manager's borrow of it is undone (Channel.detachRelease). */
     releaseIo(): void {
-        if (this.readId != 0) {
-            this.chan.detachNow(this.readId);
-            xfer_buffer_release(<i32>this.readId);
-        }
-        if (this.writeId != 0) {
-            this.chan.detachNow(this.writeId);
-            xfer_buffer_release(<i32>this.writeId);
-        }
+        if (this.readId != 0) this.chan.detachRelease(this.readId);
+        if (this.writeId != 0) this.chan.detachRelease(this.writeId);
         this.readId = this.readSize = 0;
         this.writeId = this.writeSize = 0;
     }
 
     /* Make the read (`read`) or write I/O buffer hold at least `n` bytes
      * (n <= FS_IO_MAX), attached with `rights`. A buffer too small is
-     * detached and released first. 0, or the failing step's code. */
+     * given back first (released once its borrow is undone). 0, or the
+     * failing step's code. */
     ensureIo(read: bool, n: u32, rights: u32): i32 {
         if ((read ? this.readSize : this.writeSize) >= n) return 0;
         let want = FS_IO_MIN;
         while (want < n) want <<= 1;
         const old = read ? this.readId : this.writeId;
-        if (old != 0) {
-            this.chan.detachNow(old);
-            xfer_buffer_release(<i32>old);
-        }
+        if (old != 0) this.chan.detachRelease(old);
         if (read) this.readId = this.readSize = 0;
         else this.writeId = this.writeSize = 0;
         const bid = xfer_buffer_acquire(<i32>want);
@@ -794,7 +787,8 @@ function fsWait(link: FsLink, rc: i32): i32 {
  * at most `resultMax` bytes (a READ's count) to `dst` or, with dst 0, into
  * g_fsCall.result. Returns 0 with the reply in g_fsCall, or the packed code
  * (in g_fsLastError too): the completion's, WASMOS_PEER_GONE, the channel's
- * open's, WASMOS_ERR_FS_NOT_READY, or the read buffer's acquire or attach. */
+ * open's, WASMOS_ERR_FS_NOT_READY, or the read buffer's acquire or attach (a
+ * READ or READDIR then asks for at most FS_SLICE_MAX bytes instead). */
 function fsCall(opcode: u32, length: u32, resultMax: u32, dst: usize): i32 {
     const link = fsBegin();
     if (link === null) return g_fsLastError;
@@ -805,7 +799,12 @@ function fsCall(opcode: u32, length: u32, resultMax: u32, dst: usize): i32 {
     } else {
         const n = resultMax < <u32>FS_IO_MAX ? resultMax : <u32>FS_IO_MAX;
         rc = link.ensureIo(true, n, CHAN_WRITE);
-        if (rc == 0) {
+        if (rc != 0 && (opcode == <u32>FS_IPC_READ_REQ || opcode == <u32>FS_IPC_READDIR_REQ)) {
+            /* No read buffer to be had: a READ or READDIR asks for what a
+             * slice holds, and its short count is followed up. */
+            g_fsCall.resultMax = FS_SLICE_MAX;
+            rc = link.chan.submit(opcode, FS_RECORD, length, FS_SLICE_MAX, 0, 0, g_fsCall);
+        } else if (rc == 0) {
             g_fsCall.fromRead = true;
             g_fsCall.readId = link.readId;
             g_fsCall.resultMax = n;

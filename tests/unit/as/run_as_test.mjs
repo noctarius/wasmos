@@ -90,9 +90,13 @@ const WASMOS_TIMEOUT = -5;
  * Transfer buffers: xfer_buffer_acquire makes an object with a store of its
  * own; xfer_buffer_map places a window in pages grown for it at the end of the
  * guest memory (never part of the TLSF heap) and the object's bytes live there
- * from then on. Borrows, notification endpoints, grants and owner contexts are
- * tracked only as far as the tests observe them. Kernel objects persist
- * across reset(), as the guest's own records of them do.
+ * from then on. Each borrow keeps its buffer, grantee and rights; an unborrow
+ * ends it, or is refused WASMOS_ERR_XFER_BUFFER_DMA_MAPPED while dmaMapLent
+ * marks its buffer mapped, and a release of a buffer whose live borrow is
+ * marked mapped is counted (releasedMapped), as the kernel would refuse it.
+ * Notification endpoints, grants and owner contexts are tracked only as far
+ * as the tests observe them. Kernel objects persist across reset(), as the
+ * guest's own records of them do.
  *
  * fs-manager: every reset() names a fresh fs-manager endpoint (fsEp), so the
  * guest's fs client meets a new fs-manager in every case and opens a channel
@@ -102,8 +106,13 @@ const WASMOS_TIMEOUT = -5;
  * client's doorbell. A ring of a service doorbell drains that channel's SQ:
  * each request is answered by fsMode, its result written to the target the
  * record names (inline in the CQ slot, the slice in the result buffer, or the
- * attached buffer), and the client's doorbell is rung once per drain. The
- * close record is acknowledged unless fsNoCloseAck. */
+ * attached buffer), and the client's doorbell is rung once per drain. A
+ * record whose target the service library would refuse -- an unknown kind,
+ * an inline result above the slot's inline bytes, a buffer id on an inline or
+ * slice target, an attached range outside its buffer or in a buffer not lent
+ * to this fs-manager WRITE, a WRITE's data buffer not lent READ -- completes
+ * with that refusal and is counted (fsTargetRefusals). The close record is
+ * acknowledged unless fsNoCloseAck. */
 const FS_EP_BASE = 1000;
 const FS_REPLY_ENDPOINT = 12;
 const FS_OWNER_CONTEXT = 77;
@@ -124,6 +133,12 @@ const FS_IPC_READDIR_REQ = 0x410;
 const FS_IPC_SYMLINK_REQ = 0x416;
 const FS_IPC_READLINK_REQ = 0x417;
 const WASMOS_ERR_XFER_BUFFER_RANGE = -0x000b0015;
+const WASMOS_ERR_XFER_BUFFER_DMA_MAPPED = -0x000b0010;
+const WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW = -0x000b0014;
+const WASMOS_ERR_CHAN_NOT_LENT = -0x00360004;
+const WASMOS_ERR_CHAN_PROTOCOL = -0x00360007;
+const RIGHT_READ = 0x1;
+const RIGHT_WRITE = 0x2;
 const WASMOS_ERR_FS_SPAN_TOO_SMALL = -0x0004002c;
 const FS_MODE_OK = 0; /* answer every request */
 /* No answer: the request is held until the guest waits, then answered. */
@@ -179,6 +194,46 @@ let nextBufferId = 100;
 let nextBorrowId = 5000;
 let nextNotification = 200;
 let nextServiceBell = 300;
+/* Borrows by id: { buffer, grantee, flags, live }. */
+const borrowTable = new Map();
+/* Buffers whose borrows refuse their unborrow (dmaMapLent). */
+let dmaMapped = new Set();
+let releasedMapped = 0;
+let fsTargetRefusals = 0;
+
+/* Whether buffer `id` is lent to endpoint `ep` with `right`. */
+function lentTo(id, ep, right) {
+  for (const b of borrowTable.values()) {
+    if (b.live && b.buffer === id && b.grantee === ep && (b.flags & right) !== 0) return true;
+  }
+  return false;
+}
+
+/* The refusal the service library answers `req` with, or 0. */
+function targetRefusal(ch, req) {
+  if (req.target === CHAN_RESULT_ATTACHED) {
+    const b = buffers.get(req.resultBufferId);
+    if (!b || req.resultOffset + req.resultMax > b.size) return WASMOS_ERR_CHAN_NOT_LENT;
+    if (!lentTo(req.resultBufferId, ch.ep, RIGHT_WRITE)) return WASMOS_ERR_CHAN_NOT_LENT;
+  } else if (req.target === CHAN_RESULT_INLINE || req.target === CHAN_RESULT_SLICE) {
+    if (req.resultBufferId !== 0) return WASMOS_ERR_CHAN_PROTOCOL;
+    if (req.target === CHAN_RESULT_INLINE && req.resultMax > ch.inline) return WASMOS_ERR_CHAN_PROTOCOL;
+  } else {
+    return WASMOS_ERR_CHAN_PROTOCOL;
+  }
+  if (req.opcode === FS_IPC_WRITE_REQ && req.payload.length >= 16) {
+    const p = new DataView(req.payload.buffer, req.payload.byteOffset);
+    const length = p.getUint32(4, true);
+    const dataId = p.getUint32(8, true);
+    if (dataId !== 0) {
+      const b = buffers.get(dataId);
+      if (!b || p.getUint32(12, true) + length > b.size) return WASMOS_ERR_CHAN_NOT_LENT;
+      if (!lentTo(dataId, ch.ep, RIGHT_READ)) return WASMOS_ERR_CHAN_NOT_LENT;
+    }
+  }
+  return 0;
+}
+
 /* Acquires of at least this many bytes fail with acquireRc (0 = none). */
 let acquireFailAtLeast = 0;
 let acquireRc = 0;
@@ -411,6 +466,13 @@ function serve(ch) {
     fsLast.target = req.target;
     fsLast.resultMax = req.resultMax;
     fsLast.ep = ch.ep;
+    const refusal = targetRefusal(ch, req);
+    if (refusal !== 0) {
+      fsTargetRefusals++;
+      complete(ch, req, refusal, [], null);
+      answered = true;
+      continue;
+    }
     if (fsMode === FS_MODE_ON_WAIT || fsMode === FS_MODE_ENDS) {
       fsHeld.push([ch, req]);
       continue;
@@ -469,6 +531,12 @@ const chanImports = {
   },
   xfer_buffer_unmap: () => 0,
   xfer_buffer_release: (id) => {
+    for (const b of borrowTable.values()) {
+      if (b.live && b.buffer === id) {
+        if (dmaMapped.has(id)) releasedMapped++;
+        b.live = false;
+      }
+    }
     buffers.delete(id);
     return 0;
   },
@@ -478,10 +546,19 @@ const chanImports = {
     if (!b) return WASMOS_INVAL;
     b.borrows++;
     const borrow = nextBorrowId++;
+    borrowTable.set(borrow, { buffer: id, grantee, flags, live: true });
     if (flags & BORROW_OFFER) offerOpen(grantee, id);
     return borrow;
   },
-  xfer_buffer_unborrow: () => 0,
+  xfer_buffer_unborrow: (id) => {
+    const b = borrowTable.get(id);
+    if (!b || !b.live) return WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
+    if (dmaMapped.has(b.buffer)) return WASMOS_ERR_XFER_BUFFER_DMA_MAPPED;
+    b.live = false;
+    const buf = buffers.get(b.buffer);
+    if (buf) buf.borrows--;
+    return 0;
+  },
   xfer_buffer_read: (id, ptr, len, off) => {
     const bytes = bufferBytes(id);
     if (!bytes || off + len > bytes.length) return WASMOS_ERR_XFER_BUFFER_RANGE;
@@ -542,6 +619,9 @@ function fsReset() {
   acquireFailAtLeast = 0;
   acquireRc = 0;
   xferWriteRc = 0;
+  dmaMapped = new Set();
+  releasedMapped = 0;
+  fsTargetRefusals = 0;
 }
 
 /* The fake's controls, merged into the `harness` module. */
@@ -636,6 +716,23 @@ const chanHarness = {
   },
   /* Transfer buffers alive. */
   buffersAlive: () => buffers.size,
+  /* Every buffer lent to the current fs-manager is DMA mapped (on != 0) or
+     no longer (0): its unborrow is refused WASMOS_ERR_XFER_BUFFER_DMA_MAPPED
+     while mapped. */
+  dmaMapLent: (on) => {
+    if (!on) {
+      dmaMapped = new Set();
+      return 0;
+    }
+    for (const b of borrowTable.values()) {
+      if (b.live && b.grantee === fsEp && (b.flags & BORROW_OFFER) === 0) dmaMapped.add(b.buffer);
+    }
+    return dmaMapped.size;
+  },
+  /* Releases of a buffer while a borrow of it was mapped. */
+  releasedMapped: () => releasedMapped,
+  /* Records refused for their target (targetRefusal). */
+  fsTargetRefusals: () => fsTargetRefusals,
 };
 
 

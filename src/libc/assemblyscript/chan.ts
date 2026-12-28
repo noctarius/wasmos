@@ -18,10 +18,12 @@
 // buffer the caller holds as a borrower (attach_lent, upstream_borrow), the
 // futures form, cancel and asynchronous detach.
 //
-// Shared memory is read and written only through atomic loads and stores
-// (sequentially consistent in WASM; doc 33 "Memory Ordering (SMP)"), so every
-// module that imports this file is compiled with the threads feature
-// (asc --enable threads; scripts/sdk/wasmos-asc). Each record lives in linear
+// The words that publish shared memory -- the rings' read, write and
+// space-wanted indices and a ring's magic -- are read and written with atomic
+// loads and stores (sequentially consistent in WASM), and the record and slot
+// bytes they publish with plain accesses ordered by them (doc 33 "Memory
+// Ordering (SMP)"). Every module that imports this file is therefore compiled
+// with the threads feature (asc --enable threads; scripts/sdk/wasmos-asc). Each record lives in linear
 // memory at an address the caller passes; the field offsets are the C
 // header's, little-endian with no padding. Nothing here allocates per
 // request: ops are pooled per channel and reused, since the runtime never
@@ -424,8 +426,10 @@ export class ChanOp {
  * caller's attaches and every submission holding a range; the borrow is
  * undone with the last one. A last unborrow the kernel refuses with
  * WASMOS_ERR_XFER_BUFFER_DMA_MAPPED keeps the record with no references
- * (`retry`), and every client poll tries it again. `ranges` holds
- * rangeCount (offset, length) pairs of rangeCap. */
+ * (`retry`), and every client poll tries it again. With `release` the
+ * buffer is released when the record is forgotten -- the borrow undone, or
+ * the service ended (Channel.detachRelease). `ranges` holds rangeCount
+ * (offset, length) pairs of rangeCap. */
 class ChanAtt {
     next: ChanAtt | null = null;
     serviceEp: i32 = 0;
@@ -436,6 +440,7 @@ class ChanAtt {
     refs: u32 = 0;
     callerRefs: u32 = 0;
     retry: bool = false;
+    release: bool = false;
     ranges: usize = 0;
     rangeCount: u32 = 0;
     rangeCap: u32 = 0;
@@ -716,6 +721,9 @@ export class ChanClient {
             while (chan !== null) {
                 const gen = this.listGen;
                 const next: Channel | null = chan.next;
+                /* TODO(#1153): an open whose acceptance is already in the
+                 * descriptor expires here before checkOpen reads it, and the
+                 * service keeps a channel the client forgot. */
                 if (timed) chan.expire(now);
                 if (gen != this.listGen || chan.state == CHAN_CLOSED) {
                     /* expired; the list may have changed */
@@ -820,6 +828,10 @@ export class ChanClient {
         att.rangeCount = 0;
         att.rangeCap = 0;
         att.next = null;
+        if (att.release) {
+            att.release = false;
+            xfer_buffer_release(<i32>att.bufferId);
+        }
     }
 
     /* The last reference went: undo the borrow. A refusal with DMA_MAPPED
@@ -1999,6 +2011,7 @@ export class Channel {
                 att.retry = false;
                 cl.retryCount--;
             }
+            att.release = false;
             att.refs++;
             att.callerRefs++;
             return 0;
@@ -2029,6 +2042,27 @@ export class Channel {
         if (cl === null) return WASMOS_ERR_CHAN_NOT_ATTACHED;
         const att = cl.attFind(this.serviceEp, bufferId);
         if (att === null || att.callerRefs == 0) return WASMOS_ERR_CHAN_NOT_ATTACHED;
+        att.callerRefs--;
+        return cl.attUnref(att);
+    }
+
+    /**
+     * Drop the caller's reference on an attachment of an owned buffer and
+     * release the buffer once the attachment is forgotten: when the borrow is
+     * undone (at once, or at the client poll that retries an unborrow the
+     * kernel refused with WASMOS_ERR_XFER_BUFFER_DMA_MAPPED), or when the
+     * service ends. A buffer with no attachment here is released at once.
+     * Returns as detachNow.
+     */
+    detachRelease(bufferId: u32): i32 {
+        const cl = this.cl;
+        let att: ChanAtt | null = null;
+        if (cl !== null) att = cl.attFind(this.serviceEp, bufferId);
+        if (cl === null || att === null || att.callerRefs == 0) {
+            xfer_buffer_release(<i32>bufferId);
+            return WASMOS_ERR_CHAN_NOT_ATTACHED;
+        }
+        att.release = true;
         att.callerRefs--;
         return cl.attUnref(att);
     }

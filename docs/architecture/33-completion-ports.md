@@ -1429,9 +1429,12 @@ per channel, not the loop's 16 intents.
   loop-form client (`src/libc/assemblyscript/chan.ts`): one client per AS
   `EventLoop` with its doorbell slot, hangup hook, flush-only pre-park hook
   and deadline timer; open, inline and slice submissions, owned attached
-  buffers (result and input targets), deadlines, close and hangup. Its
-  rings are read and written with atomic loads and stores, so every AS
-  module is compiled with the threads feature (§"Memory Ordering (SMP)").
+  buffers (result and input targets), deadlines, close and hangup. The
+  words that publish its rings (the read, write and space-wanted indices and
+  a ring's magic) are read and written with atomic loads and stores, and the
+  records and slots they publish with plain accesses ordered by them, so
+  every AS module is compiled with the threads feature (§"Memory Ordering
+  (SMP)").
   Fixed chunks, lent attachments, the futures form and cancel are not
   ported; no AS client uses them.
 - **Zig services serve through the C library.** A WASM Zig guest already

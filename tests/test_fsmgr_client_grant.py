@@ -78,7 +78,7 @@ class FsmgrClientGrantTest(unittest.TestCase):
     def _verdict(self, mark: int, tag: str) -> bytes:
         assert self.session is not None
         pattern = re.compile(
-            rb"\[fgp\] lender " + tag.encode() + rb" (intact|altered[^\r\n]*)"
+            rb"\[fgp\] lender " + tag.encode() + rb" (intact|altered[^\r\n]*)\r?\n"
         )
         if not self.session.expect_from(
             mark, pattern, timeout_s=LENDER_MS // 1000 + 60

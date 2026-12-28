@@ -231,11 +231,14 @@ class FsBackendChannelTest(unittest.TestCase):
             )
             out = self._run(f"mount -t wfs /wfs {wfs_block_id()}")
             self.assertIn(b"mount: mounted", out, f"/wfs mounted again\n{out!r}")
+            # The whole line, through its end: its front can arrive before its
+            # fields.
+            line = re.compile(rb"\[fsb\] early (status=[^\r\n]*)\r?\n")
             self.assertTrue(
-                self.session.expect_from(start, b"[fsb] early status=", timeout_s=30),
+                self.session.expect_from(start, line, timeout_s=30),
                 f"no answer on the early channel\n--- tail ---\n{self.session.tail()}\n",
             )
-            m = re.search(rb"\[fsb\] early ([^\r\n]*)", bytes(self.session.buf[start:]))
+            m = line.search(bytes(self.session.buf[start:]))
             f = self._fields(m.group(1))
             self.assertEqual(f[b"status"], b"ok")
             self.assertEqual(int(f[b"kind"]), KIND_BLOCK)

@@ -106,16 +106,19 @@ class WfsMountReadTest(unittest.TestCase):
             )
         self.session.send_command(f"{PROBE} sum /wfs/docs/big.txt d", timeout_s=60)
         for tag in ("a", "b", "c", "d"):
-            needle = f"[fsb] sum tag={tag} status=".encode()
-            if not self.session.expect_from(start, needle, timeout_s=60):
+            # The whole line, through its end: the console drains serial a few
+            # bytes at a time, so the line's front can be in the buffer while
+            # its counts are still on the way.
+            line = re.compile(
+                rb"\[fsb\] sum tag=" + tag.encode() + rb" ([^\r\n]*)\r?\n"
+            )
+            if not self.session.expect_from(start, line, timeout_s=60):
                 self.fail(
                     f"reader {tag} never ended\n--- tail ---\n{self.session.tail()}\n"
                 )
-            m = re.search(
-                rb"\[fsb\] sum tag="
-                + tag.encode()
-                + rb" status=(\S+) (bytes=\d+ fnv=\w+)",
-                bytes(self.session.buf[start:]),
+            m = re.fullmatch(
+                rb"status=(\S+) (bytes=\d+ fnv=\w+)",
+                line.search(bytes(self.session.buf[start:])).group(1),
             )
             self.assertIsNotNone(m, f"reader {tag}'s line")
             self.assertEqual(m.group(1), b"ok", f"reader {tag}")

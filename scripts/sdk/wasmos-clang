@@ -361,10 +361,15 @@ fi
 # library and every module's data. A max_memory below the stacks and the
 # initial memory is refused here instead of at spawn; without a manifest of its
 # own a -pie module may grow to 16 MiB.
+if [ "$pie" = 1 ] && [ "$manifest" = "$default_manifest" ]; then
+    maxmem=16777216
+fi
+# The maximum the module links with: the declared max_memory, which states the
+# module's own need, plus the channel allowance, linear memory for the windows
+# libsys maps for its file calls (WASMOS_SDK_CHAN_MEMORY_ALLOWANCE,
+# scripts/sdk/BUILD.py; docs/toolchain.md).
+linkmax=$((maxmem + WASMOS_SDK_CHAN_MEMORY_ALLOWANCE))
 if [ "$pie" = 1 ]; then
-    if [ "$manifest" = "$default_manifest" ]; then
-        maxmem=16777216
-    fi
     stack_pages=$(manifest_get resources stack_pages "$manifest")
     [ -n "$stack_pages" ] || stack_pages=16
     libraries=1
@@ -405,7 +410,7 @@ if [ "$pie" = 1 ]; then
         -Wl,--export-dynamic -Wl,--unresolved-symbols=import-dynamic \
         -Wl,-z,stack-size="$stack" \
         -Wl,--initial-memory="$initmem" \
-        -Wl,--max-memory="$maxmem" \
+        -Wl,--max-memory="$linkmax" \
         -Wl,--export="$entry" \
         $crt \
         $args \
@@ -418,7 +423,7 @@ else
         -Wl,--no-entry -Wl,--strip-all \
         -Wl,-z,stack-size="$stack" \
         -Wl,--initial-memory="$initmem" \
-        -Wl,--max-memory="$maxmem" \
+        -Wl,--max-memory="$linkmax" \
         -Wl,--export="$entry" \
         $fixed_main \
         $crt \

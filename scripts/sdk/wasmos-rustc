@@ -120,6 +120,9 @@ initmem=$(manifest_get link initial_memory "$manifest")
 [ -n "$initmem" ] || initmem=65536
 maxmem=$(manifest_get link max_memory "$manifest")
 [ -n "$maxmem" ] || maxmem=65536
+# The module links with max_memory plus the channel allowance, linear memory
+# for the windows libsys maps for its file calls
+# (WASMOS_SDK_CHAN_MEMORY_ALLOWANCE, scripts/sdk/BUILD.py; docs/toolchain.md).
 # A main module that loads shared libraries (a fixed-layout main module,
 # docs/architecture/41-dynamic-libraries.md), laid out as wasmos-zig lays one
 # out: rustc links it stack-first, so its shadow stack is [0, stack size), the
@@ -239,7 +242,7 @@ done
     -C link-arg=-z \
     -C link-arg=stack-size="$WASMOS_SDK_ZIG_STACK_SIZE" \
     -C link-arg=--initial-memory="$initmem" \
-    -C link-arg=--max-memory="$maxmem" \
+    -C link-arg=--max-memory="$((maxmem + WASMOS_SDK_CHAN_MEMORY_ALLOWANCE))" \
     -C link-arg=-L"$libdir" \
     $libc_lib \
     $fixed_main \

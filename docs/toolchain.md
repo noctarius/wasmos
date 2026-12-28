@@ -645,6 +645,20 @@ pages is an error rather than a silent round. Each driver keeps its own defaults
 keys a manifest omits — the C one pins a maximum, the Zig and AssemblyScript ones
 leave the module without any — so only declared keys are checked.
 
+**The channel allowance.** A module's maximum is its `max_memory` plus a fixed
+channel allowance, `WASMOS_SDK_CHAN_MEMORY_ALLOWANCE` (192 KiB,
+`scripts/sdk/BUILD.py`, recorded in `wasmos-sdk.conf`): linear memory for the
+completion-channel rings libsys maps for the module's file calls, two fs channels
+at libc's sizes (docs/architecture/33-completion-ports.md, "Mapping cost"). The
+declared `max_memory` states the module's own need, and every driver that links a
+maximum adds the allowance on top of it: `wasmos-clang` and `wasmos-rustc` always
+(their default maximum included), `wasmos-zig` when the manifest declares one. A
+module linked without a maximum (AssemblyScript, a Zig module that declares none,
+TinyGo) has no ceiling to raise. The in-tree build and an SDK build get the same
+maximum, because `guest()` links through these drivers;
+`tests/test_link_memory_manifest.py` expects the declared `max_memory` plus the
+allowance.
+
 With no `--wasmos-manifest=`, the driver falls back to
 `share/wasmos/default-manifest.toml` and substitutes the output basename for the
 package name, leaving the substituted copy beside the output as

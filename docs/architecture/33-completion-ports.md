@@ -1492,6 +1492,20 @@ per channel, not the loop's 16 intents.
 - **Client:** it maps its SQ and CQ (`xfer_buffer_map`, in its arena when WASM).
   It reads results through a map of the result buffer, or with
   `xfer_buffer_read`.
+  - **Client windows count against `max_memory` too.** The library maps each
+    channel's SQ, CQ, result buffer and open descriptor (`cw_acquire`), and
+    a WASM client's windows raise its formal size as a service's do. Every
+    WASM module therefore links with a maximum above its manifest's
+    `[link] max_memory` by a fixed channel allowance,
+    `WASMOS_SDK_CHAN_MEMORY_ALLOWANCE` (`scripts/sdk/BUILD.py`), which the
+    SDK drivers add on top of the declared value (docs/toolchain.md,
+    "Linear memory"): two fs channels at libc's params (one for libc's
+    private loop, one for the application's loop), 40 KiB each, rounded up
+    to whole 64 KiB pages, plus the 64 KiB page the formal size rises to:
+    192 KiB. The declared `max_memory` states only the module's own need. A
+    client that opens further channels, or larger ones, declares their
+    windows itself. The fs layer's large I/O buffers are attached, never
+    mapped, and cost no window.
 
 ## The Process Manager
 

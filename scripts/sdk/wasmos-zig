@@ -259,7 +259,11 @@ fi
 initmem_flag=
 [ -n "$initmem" ] && initmem_flag="--initial-memory=$initmem"
 maxmem_flag=
-[ -n "$maxmem" ] && maxmem_flag="--max-memory=$maxmem"
+# A declared max_memory links with the channel allowance on top, linear memory
+# for the windows libsys maps for its file calls
+# (WASMOS_SDK_CHAN_MEMORY_ALLOWANCE, scripts/sdk/BUILD.py; docs/toolchain.md);
+# a module without one has no maximum to raise.
+[ -n "$maxmem" ] && maxmem_flag="--max-memory=$((maxmem + WASMOS_SDK_CHAN_MEMORY_ALLOWANCE))"
 
 # -mcpu generic+atomics matches wasmos-clang's -matomics, for the Zig code and
 # for the C cores compiled alongside it (vring publishes to devices with atomic

@@ -43,6 +43,7 @@ CONF_KEYS = [
     "ZIG",
     "ZIG_STACK_SIZE",
     "ZIG_VA_LIMIT",
+    "CHAN_MEMORY_ALLOWANCE",
     "ASC",
     "RUSTC",
     "TINYGO",

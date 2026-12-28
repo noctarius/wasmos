@@ -34,6 +34,21 @@ BUILD_DIR = os.environ.get(
 WASM_PAGE = 65536
 
 
+def chan_memory_allowance() -> int:
+    """The channel allowance the SDK drivers add to a declared max_memory
+    (WASMOS_SDK_CHAN_MEMORY_ALLOWANCE in the staged wasmos-sdk.conf,
+    scripts/sdk/BUILD.py), or 0 when the build tree has no staged SDK."""
+    conf = os.path.join(BUILD_DIR, "wasmos-sdk", "wasmos-sdk.conf")
+    if not os.path.isfile(conf):
+        return 0
+    with open(conf, encoding="utf-8") as f:
+        for line in f:
+            key, _, value = line.strip().partition("=")
+            if key == "WASMOS_SDK_CHAN_MEMORY_ALLOWANCE" and value:
+                return int(value)
+    return 0
+
+
 def read_leb128(data: bytes, pos: int) -> tuple[int, int]:
     result = shift = 0
     while True:
@@ -178,6 +193,11 @@ class LinkMemoryManifestTest(unittest.TestCase):
         self.assertTrue(self.manifests, "no linker.metadata files found")
 
     def test_declared_link_memory_reaches_the_module(self):
+        """A declared initial_memory reaches the module as it is; a declared
+        max_memory reaches it with the channel allowance on top, room for the
+        windows libsys maps for its file calls (docs/toolchain.md)."""
+        allowance = chan_memory_allowance()
+        self.assertGreater(allowance, 0, "the staged SDK names no channel allowance")
         checked = []
         for wap in self.waps:
             payload, name = wap_payload_and_name(wap)
@@ -194,6 +214,8 @@ class LinkMemoryManifestTest(unittest.TestCase):
             for key, want in link.items():
                 if key not in actual:
                     continue  # stack_size is not visible in the module's memory section
+                if key == "max_memory":
+                    want += allowance
                 self.assertEqual(
                     actual[key],
                     want,

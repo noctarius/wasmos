@@ -27,9 +27,12 @@ static int add3(int value) {
  * add3(4) and dylink_probe_scale(5) through pointers, its own function
  * (6 + 6 + 40) through a pointer this module hands back to it, and this module
  * calling that function (7 + 7 + 40) through the pointer itself; then
- * "dylink_probe: memory -1 4 4": the library's memory.grow refused past the
- * link set's maximum, this module's 4 pages (linker.metadata), and the
- * library's and this module's memory.size, which is the link set's. */
+ * "dylink_probe: memory -1 N N": the library grows the link set's memory one
+ * page at a time until a grow is refused, at the link set's maximum -- this
+ * module's as linked, its declared 4 pages (linker.metadata) plus the channel
+ * allowance the toolchain adds to every linked maximum (docs/toolchain.md) --
+ * then one more page past it is refused (-1), and the library's and this
+ * module's memory.size, which is the link set's, both read that maximum N. */
 int main(void) {
     int first = dlprobe_compute(1);
     int second = dlprobe_compute(1);
@@ -40,9 +43,13 @@ int main(void) {
     int lib = dlprobe_apply(lib_fn, 6);
     int direct = lib_fn(7);
     printf("dylink_probe: pointers %d %d %d %d\n", local, got, lib, direct);
-    int grown = dlprobe_grow(1);
+    /* A maximum is always declared, so the grows end; the bound only keeps
+     * a missing one from running through the 4 GiB address space. */
+    for (int pages = 0; pages < 65536 && dlprobe_grow(1) >= 0; ++pages) {
+    }
+    int refused = dlprobe_grow(1);
     printf("dylink_probe: memory %d %d %d\n",
-           grown,
+           refused,
            dlprobe_mem_size(),
            (int)__builtin_wasm_memory_size(0));
     return 0;

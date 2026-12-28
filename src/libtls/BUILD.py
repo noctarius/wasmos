@@ -20,11 +20,15 @@ SHARED = [
 ]
 
 # mbedTLS and Monocypher are vendored subtrees, compiled as they are.
+# -Wuninitialized-const-pointer: without MBEDTLS_HAVE_TIME_DATE (the library
+# reads no clock, libtls_mbedtls_config.h), x509_crt_verify_chain passes the
+# address of its unset `now` to callees that discard it unread.
 VENDOR_WARN = [
     "-Wno-error",
     "-Wno-unused-parameter",
     "-Wno-sign-compare",
     "-Wno-format",
+    "-Wno-uninitialized-const-pointer",
 ]
 
 

@@ -81,6 +81,7 @@ const (
 	WASMOS_ERR_DOMAIN_BZIP2 uint16 = 52
 	WASMOS_ERR_DOMAIN_LZMA uint16 = 53
 	WASMOS_ERR_DOMAIN_CHAN uint16 = 54
+	WASMOS_ERR_DOMAIN_COMPRESS uint16 = 55
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -694,6 +695,23 @@ const (
 	WASMOS_ERR_CHAN_RESULT_TOO_LARGE int32 = -0x0036000B // the service's completion status for a result larger than the request's declared result_max; nothing was written
 	WASMOS_ERR_CHAN_NOT_ATTACHED int32 = -0x0036000C // a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds
 	WASMOS_ERR_CHAN_RIGHTS_BUSY int32 = -0x0036000D // a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone
+	WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD int32 = -0x00370001 // a method this build does not carry: a codec whose library is switched off, or a zip method libcompress never decodes (PPMd, AES, any other)
+	WASMOS_ERR_COMPRESS_UNKNOWN_FORMAT int32 = -0x00370002 // detection found no known magic (gzip, zlib, zstd, bzip2, xz)
+	WASMOS_ERR_COMPRESS_DATA int32 = -0x00370003 // the compressed data is not valid in its method: a corrupt header, block or check value, or a dictionary or filter not decoded
+	WASMOS_ERR_COMPRESS_TRUNCATED int32 = -0x00370004 // the input ended inside a stream, or a zip entry's compressed bytes ended first
+	WASMOS_ERR_COMPRESS_TRAILING int32 = -0x00370005 // a one-shot decompression found bytes after the last stream that begin no other
+	WASMOS_ERR_COMPRESS_NO_SPACE int32 = -0x00370006 // the caller's buffer is shorter than the result, an entry's declared size or its name
+	WASMOS_ERR_COMPRESS_TOO_LARGE int32 = -0x00370007 // the stream needs more memory to decode than its memory limit allows, refused before allocating
+	WASMOS_ERR_COMPRESS_FORMAT int32 = -0x00370008 // not a zip archive, or its central directory is corrupt, truncated or miscounted
+	WASMOS_ERR_COMPRESS_ENCRYPTED int32 = -0x00370009 // the zip entry is encrypted, which libcompress never decodes
+	WASMOS_ERR_COMPRESS_CRC int32 = -0x0037000A // the zip entry's data does not match its CRC-32
+	WASMOS_ERR_COMPRESS_OVERSIZE int32 = -0x0037000B // the zip entry decodes to more bytes than it declares; decoding stops at the declared size
+	WASMOS_ERR_COMPRESS_SIZE_MISMATCH int32 = -0x0037000C // the zip entry's data ends short of its declared size
+	WASMOS_ERR_COMPRESS_UNSAFE_NAME int32 = -0x0037000D // extraction would leave the destination: an empty or absolute name, '..', a backslash, a drive prefix or a symbolic link
+	WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY int32 = -0x0037000E // the zip entry is a symbolic link, which extraction does not create
+	WASMOS_ERR_COMPRESS_NOT_FOUND int32 = -0x0037000F // no entry has the name asked for
+	WASMOS_ERR_COMPRESS_IO int32 = -0x00370010 // a file could not be opened, created, read, written or sought
+	WASMOS_ERR_COMPRESS_FAILED int32 = -0x00370011 // minizip-ng or a codec failed for a reason no other code names
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -848,6 +866,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "lzma"
 	case WASMOS_ERR_DOMAIN_CHAN:
 		return "chan"
+	case WASMOS_ERR_DOMAIN_COMPRESS:
+		return "compress"
 	default:
 		return "unknown"
 	}
@@ -2071,6 +2091,40 @@ func WasmosStrerror(c int32) string {
 		return "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds"
 	case WASMOS_ERR_CHAN_RIGHTS_BUSY:
 		return "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone"
+	case WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD:
+		return "a method this build does not carry: a codec whose library is switched off, or a zip method libcompress never decodes (PPMd, AES, any other)"
+	case WASMOS_ERR_COMPRESS_UNKNOWN_FORMAT:
+		return "detection found no known magic (gzip, zlib, zstd, bzip2, xz)"
+	case WASMOS_ERR_COMPRESS_DATA:
+		return "the compressed data is not valid in its method: a corrupt header, block or check value, or a dictionary or filter not decoded"
+	case WASMOS_ERR_COMPRESS_TRUNCATED:
+		return "the input ended inside a stream, or a zip entry's compressed bytes ended first"
+	case WASMOS_ERR_COMPRESS_TRAILING:
+		return "a one-shot decompression found bytes after the last stream that begin no other"
+	case WASMOS_ERR_COMPRESS_NO_SPACE:
+		return "the caller's buffer is shorter than the result, an entry's declared size or its name"
+	case WASMOS_ERR_COMPRESS_TOO_LARGE:
+		return "the stream needs more memory to decode than its memory limit allows, refused before allocating"
+	case WASMOS_ERR_COMPRESS_FORMAT:
+		return "not a zip archive, or its central directory is corrupt, truncated or miscounted"
+	case WASMOS_ERR_COMPRESS_ENCRYPTED:
+		return "the zip entry is encrypted, which libcompress never decodes"
+	case WASMOS_ERR_COMPRESS_CRC:
+		return "the zip entry's data does not match its CRC-32"
+	case WASMOS_ERR_COMPRESS_OVERSIZE:
+		return "the zip entry decodes to more bytes than it declares; decoding stops at the declared size"
+	case WASMOS_ERR_COMPRESS_SIZE_MISMATCH:
+		return "the zip entry's data ends short of its declared size"
+	case WASMOS_ERR_COMPRESS_UNSAFE_NAME:
+		return "extraction would leave the destination: an empty or absolute name, '..', a backslash, a drive prefix or a symbolic link"
+	case WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY:
+		return "the zip entry is a symbolic link, which extraction does not create"
+	case WASMOS_ERR_COMPRESS_NOT_FOUND:
+		return "no entry has the name asked for"
+	case WASMOS_ERR_COMPRESS_IO:
+		return "a file could not be opened, created, read, written or sought"
+	case WASMOS_ERR_COMPRESS_FAILED:
+		return "minizip-ng or a codec failed for a reason no other code names"
 	default:
 		return "unknown error"
 	}

@@ -1776,6 +1776,52 @@ linked feature documents for rationale and rollout plans.
   decoder's largest allocation under its memory limit (a header asking for a
   1.5 GiB dictionary at every step size, and the second stream of a
   sequence).
+- One compression API and zip archives are a system library (#1166, doc 41):
+  `libcompress.wlp` (`src/libcompress`, `wasmos/libcompress.h`; error domain
+  `compress`, id 55) puts deflate, zlib, gzip, zstd, bzip2, .xz and .lzma
+  behind one flat handle API -- one-shot calls, streams with
+  RUN/FLUSH/FINISH steps, AUTO detection by magic, `wasmos_compress_detect`,
+  and the `wasmos_compress_methods` mask -- and reads and writes zip archives
+  (ZIP64 included) over minizip-ng 4.2.2 (`libs/minizip-ng`, a subtree of
+  `github.com/zlib-ng/minizip-ng` at tag `4.2.2`, commit `7b2387161c`,
+  unmodified; `scripts/buildgen/minizip_sources.py`: `mz_zip.c`,
+  `mz_strm.c`, `mz_strm_mem.c` and `mz_crypt.c`, no CMake run, no
+  encryption, PPMd, OpenSSL, iconv or compat layer). minizip-ng's codec
+  streams (`mz_strm_zlib.c`, `_bzip.c`, `_lzma.c`, `_zstd.c`) are not
+  compiled: `src/libcompress/zip_codec.c` defines the
+  `mz_stream_<codec>_create` functions `mz_zip.c` calls over libcompress's
+  own streams, so a zip entry decodes through the same decoder and under the
+  same memory limit as a stream (`WASMOS_COMPRESS_LIMIT_DEFAULT` = 128 MiB:
+  the zstd window, the xz and LZMA memory limit, the bzip2 block size), and
+  an archive opened from or written to a path goes through stdio
+  (`src/libcompress/zip.c`). The zip reader refuses encrypted entries, stops
+  an entry at the first byte past its declared size (OVERSIZE), checks the
+  end of its data against the declared size and CRC-32, bounds every read by
+  the caller's buffer, and extraction refuses absolute names, `..`
+  components, backslashes, drive prefixes and paths through a symbolic link
+  (UNSAFE_NAME). The methods follow the codec libraries' switches:
+  `WASMOS_LIB_COMPRESS` (default y, `depends on WASMOS_LIB_ZLIB`) and each
+  of `WASMOS_LIB_ZSTD`, `_BZIP2`, `_LZMA` turns its method on and adds its
+  library to `libcompress.wlp`'s NEEDED; a method a build lacks is
+  `UNSUPPORTED_METHOD`. libc gained `<time.h>` (`time_t`, `struct tm`,
+  `timegm`, `mktime`, `gmtime_r`, `localtime_r`, with UTC as local time) for
+  `mz_zip.c`'s DOS dates. `tests/test_libcompress.py` runs
+  `examples/c/libcompress_probe` (C, `-lcompress`, two runs and AOT; an
+  archive extracted to and written under `/tmp`) and the `libcompress_*`
+  probe of every other language; `tests/unit/test_libcompress.c` (also under
+  ASan/UBSan, and built without zstd, bzip2 and xz) covers round trips of
+  every method one shot and in small steps, every magic and its prefixes,
+  every truncation, corrupt and trailing input, the memory limit through a
+  recording allocator (hostile zstd windows, xz and LZMA dictionaries, a
+  bzip2 block, in a stream and inside a zip), zip archives of mixed methods,
+  70 000 entries and hand-made ZIP64 records, encrypted and unsupported
+  entries, every truncation and miscounted central directory, CRC and size
+  mismatches, bombs in every method, zip slip through every name form and a
+  symbolic link, and path archives. Not done: path archives of 2 GiB and
+  more, and archives written in place rather than assembled in memory
+  (#1186); modification times and permissions on extraction (#1187). `ln`
+  and `mkdir` start with 128 KiB of memory, since `wasmos_strerror` links
+  every domain's descriptions (#1188).
 - A running WARP program loads libraries with `dlopen` (#713, doc 41,
   "dlopen"): the `dl_load` and `dl_sym` host calls append a member to the
   running link set, and libc's `dlfcn.h` reads the package, answers the

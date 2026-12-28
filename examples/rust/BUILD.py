@@ -89,3 +89,16 @@ def build(b):
             lang="rust",
         )
         install(c, "examples/liblzma_rust.wap", wap)
+    with b.component("WASMOS_PROBE_LIBCOMPRESS_RUST") as c:
+        # A fixed-layout main module that compresses and writes and reads a
+        # zip archive with libcompress.wlp, which brings the codec libraries
+        # it needs (docs/architecture/41-dynamic-libraries.md, "Consumers in
+        # Other Languages").
+        wap = guest(
+            c,
+            "libcompress_rust",
+            [c.src("libcompress_rust/libcompress_rust.rs")],
+            manifest=c.src("libcompress_rust/linker.metadata"),
+            lang="rust",
+        )
+        install(c, "examples/libcompress_rust.wap", wap)

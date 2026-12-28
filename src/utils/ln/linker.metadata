@@ -11,6 +11,13 @@ aot = true
 stack_pages = 16
 heap_pages = 16
 
+# TODO(#1188): wasmos_strerror's table holds every error domain's
+# descriptions (abi/generated/c/wasmos_status.h), which with the tool's own
+# data outgrows the default 64 KiB initial memory.
+[link]
+initial_memory = 131072
+max_memory = 131072
+
 # Only ipc.basic: a link is created by an FS_IPC_SYMLINK_REQ through libc, so
 # this tool reaches the filesystem as a client of fs-manager and touches nothing
 # else.

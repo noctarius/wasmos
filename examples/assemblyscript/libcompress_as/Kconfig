@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBCOMPRESS_AS
+    bool "libcompress_as (an AssemblyScript main module that compresses and reads zip archives with libcompress.wlp)"
+    default y
+    depends on AS_ENABLE
+    depends on WASMOS_LIB_COMPRESS

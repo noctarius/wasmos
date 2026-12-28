@@ -902,3 +902,25 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_CHAN_RESULT_TOO_LARGE` | -0x0036000B | the service's completion status for a result larger than the request's declared result_max; nothing was written |
 | `WASMOS_ERR_CHAN_NOT_ATTACHED` | -0x0036000C | a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds |
 | `WASMOS_ERR_CHAN_RIGHTS_BUSY` | -0x0036000D | a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone |
+
+### `compress` (domain 55) — libcompress.wlp (src/libcompress, wasmos/libcompress.h; docs/architecture/41-dynamic-libraries.md): one stream API over every compression method the build carries, format detection, and zip archives (minizip-ng), named without minizip-ng's MZ_* codes or the codec libraries' own domains. A NULL argument, an unknown method, direction, level or step mode, a memory limit below WASMOS_COMPRESS_LIMIT_MIN, an entry index out of range or a call in the wrong archive mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD` | -0x00370001 | a method this build does not carry: a codec whose library is switched off, or a zip method libcompress never decodes (PPMd, AES, any other) |
+| `WASMOS_ERR_COMPRESS_UNKNOWN_FORMAT` | -0x00370002 | detection found no known magic (gzip, zlib, zstd, bzip2, xz) |
+| `WASMOS_ERR_COMPRESS_DATA` | -0x00370003 | the compressed data is not valid in its method: a corrupt header, block or check value, or a dictionary or filter not decoded |
+| `WASMOS_ERR_COMPRESS_TRUNCATED` | -0x00370004 | the input ended inside a stream, or a zip entry's compressed bytes ended first |
+| `WASMOS_ERR_COMPRESS_TRAILING` | -0x00370005 | a one-shot decompression found bytes after the last stream that begin no other |
+| `WASMOS_ERR_COMPRESS_NO_SPACE` | -0x00370006 | the caller's buffer is shorter than the result, an entry's declared size or its name |
+| `WASMOS_ERR_COMPRESS_TOO_LARGE` | -0x00370007 | the stream needs more memory to decode than its memory limit allows, refused before allocating |
+| `WASMOS_ERR_COMPRESS_FORMAT` | -0x00370008 | not a zip archive, or its central directory is corrupt, truncated or miscounted |
+| `WASMOS_ERR_COMPRESS_ENCRYPTED` | -0x00370009 | the zip entry is encrypted, which libcompress never decodes |
+| `WASMOS_ERR_COMPRESS_CRC` | -0x0037000A | the zip entry's data does not match its CRC-32 |
+| `WASMOS_ERR_COMPRESS_OVERSIZE` | -0x0037000B | the zip entry decodes to more bytes than it declares; decoding stops at the declared size |
+| `WASMOS_ERR_COMPRESS_SIZE_MISMATCH` | -0x0037000C | the zip entry's data ends short of its declared size |
+| `WASMOS_ERR_COMPRESS_UNSAFE_NAME` | -0x0037000D | extraction would leave the destination: an empty or absolute name, '..', a backslash, a drive prefix or a symbolic link |
+| `WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY` | -0x0037000E | the zip entry is a symbolic link, which extraction does not create |
+| `WASMOS_ERR_COMPRESS_NOT_FOUND` | -0x0037000F | no entry has the name asked for |
+| `WASMOS_ERR_COMPRESS_IO` | -0x00370010 | a file could not be opened, created, read, written or sought |
+| `WASMOS_ERR_COMPRESS_FAILED` | -0x00370011 | minizip-ng or a codec failed for a reason no other code names |

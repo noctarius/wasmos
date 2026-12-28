@@ -98,3 +98,16 @@ def build(b):
             lang="as",
         )
         install(c, "examples/liblzma_as.wap", wap)
+    with b.component("WASMOS_PROBE_LIBCOMPRESS_AS") as c:
+        # A fixed-layout main module that compresses and writes and reads a
+        # zip archive with libcompress.wlp, which brings the codec libraries
+        # it needs (docs/architecture/41-dynamic-libraries.md, "Consumers in
+        # Other Languages").
+        wap = guest(
+            c,
+            "libcompress_as",
+            [c.src("libcompress_as/app.ts")],
+            manifest=c.src("libcompress_as/linker.metadata"),
+            lang="as",
+        )
+        install(c, "examples/libcompress_as.wap", wap)

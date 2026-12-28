@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBCOMPRESS_ZIG
+    bool "libcompress_zig (a Zig main module that compresses and reads zip archives with libcompress.wlp)"
+    default y
+    depends on ZIG_ENABLE
+    depends on WASMOS_LIB_COMPRESS

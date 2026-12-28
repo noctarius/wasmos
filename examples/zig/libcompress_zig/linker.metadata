@@ -1,0 +1,28 @@
+version = 1
+
+[package]
+name = "libcompress-zig"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# Above this module's shadow stack and below its data: the libraries' data and
+# 64 KiB shadow stacks -- libcompress.wlp brings libz.wlp and the codec
+# libraries the build carries (libzstd.wlp, libbz2.wlp, liblzma.wlp), each
+# with its own.
+library_region = 786432
+initial_memory = 2097152
+max_memory = 33554432
+
+[libraries]
+needed = ["libc.wlp", "libcompress.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

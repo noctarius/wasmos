@@ -19,6 +19,7 @@ def build(b):
         ("WASMOS_PROBE_LIBZSTD_ZIG", _libzstd_zig),
         ("WASMOS_PROBE_LIBBZ2_ZIG", _libbz2_zig),
         ("WASMOS_PROBE_LIBLZMA_ZIG", _liblzma_zig),
+        ("WASMOS_PROBE_LIBCOMPRESS_ZIG", _libcompress_zig),
     ):
         with b.component(symbol) as c:
             item(c)
@@ -205,3 +206,18 @@ def _liblzma_zig(b):
         lang="zig",
     )
     install(b, "examples/liblzma_zig.wap", wap)
+
+
+def _libcompress_zig(b):
+    # A fixed-layout main module that compresses and writes and reads a zip
+    # archive with libcompress.wlp, which brings the codec libraries it needs
+    # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+    # Languages").
+    wap = guest(
+        b,
+        "libcompress_zig",
+        [b.src("libcompress_zig/libcompress_zig.zig")],
+        manifest=b.src("libcompress_zig/linker.metadata"),
+        lang="zig",
+    )
+    install(b, "examples/libcompress_zig.wap", wap)

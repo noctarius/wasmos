@@ -1,0 +1,11 @@
+version = 1
+
+# libcompress.wlp, one API over the compression libraries and zip archives
+# over minizip-ng (wasmos/libcompress.h) as a shared library
+# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# NEEDS libc.wlp, libz.wlp and the codec libraries the build switches on.
+[package]
+name = "libcompress"
+kind = "library"
+native = false
+aot = true

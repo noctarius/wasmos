@@ -85,6 +85,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_BZIP2 = 52, /* libbz2.wlp (src/libbz2, wasmos/libbz2.h; docs/architecture/41-dynamic-libraries.md): bzip2 compression and decompression over libbzip2, named without libbzip2's own BZ_* codes. A NULL argument, a level outside 1..9, an unknown flag or step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_LZMA = 53, /* liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_CHAN = 54, /* completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code */
+    WASMOS_ERR_DOMAIN_COMPRESS = 55, /* libcompress.wlp (src/libcompress, wasmos/libcompress.h; docs/architecture/41-dynamic-libraries.md): one stream API over every compression method the build carries, format detection, and zip archives (minizip-ng), named without minizip-ng's MZ_* codes or the codec libraries' own domains. A NULL argument, an unknown method, direction, level or step mode, a memory limit below WASMOS_COMPRESS_LIMIT_MIN, an entry index out of range or a call in the wrong archive mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -704,6 +705,23 @@ enum {
     WASMOS_ERR_CHAN_RESULT_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 11), /* the service's completion status for a result larger than the request's declared result_max; nothing was written */
     WASMOS_ERR_CHAN_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 12), /* a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds */
     WASMOS_ERR_CHAN_RIGHTS_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 13), /* a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone */
+    WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 1), /* a method this build does not carry: a codec whose library is switched off, or a zip method libcompress never decodes (PPMd, AES, any other) */
+    WASMOS_ERR_COMPRESS_UNKNOWN_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 2), /* detection found no known magic (gzip, zlib, zstd, bzip2, xz) */
+    WASMOS_ERR_COMPRESS_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 3), /* the compressed data is not valid in its method: a corrupt header, block or check value, or a dictionary or filter not decoded */
+    WASMOS_ERR_COMPRESS_TRUNCATED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 4), /* the input ended inside a stream, or a zip entry's compressed bytes ended first */
+    WASMOS_ERR_COMPRESS_TRAILING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 5), /* a one-shot decompression found bytes after the last stream that begin no other */
+    WASMOS_ERR_COMPRESS_NO_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 6), /* the caller's buffer is shorter than the result, an entry's declared size or its name */
+    WASMOS_ERR_COMPRESS_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 7), /* the stream needs more memory to decode than its memory limit allows, refused before allocating */
+    WASMOS_ERR_COMPRESS_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 8), /* not a zip archive, or its central directory is corrupt, truncated or miscounted */
+    WASMOS_ERR_COMPRESS_ENCRYPTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 9), /* the zip entry is encrypted, which libcompress never decodes */
+    WASMOS_ERR_COMPRESS_CRC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 10), /* the zip entry's data does not match its CRC-32 */
+    WASMOS_ERR_COMPRESS_OVERSIZE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 11), /* the zip entry decodes to more bytes than it declares; decoding stops at the declared size */
+    WASMOS_ERR_COMPRESS_SIZE_MISMATCH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 12), /* the zip entry's data ends short of its declared size */
+    WASMOS_ERR_COMPRESS_UNSAFE_NAME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 13), /* extraction would leave the destination: an empty or absolute name, '..', a backslash, a drive prefix or a symbolic link */
+    WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 14), /* the zip entry is a symbolic link, which extraction does not create */
+    WASMOS_ERR_COMPRESS_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 15), /* no entry has the name asked for */
+    WASMOS_ERR_COMPRESS_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 16), /* a file could not be opened, created, read, written or sought */
+    WASMOS_ERR_COMPRESS_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 17), /* minizip-ng or a codec failed for a reason no other code names */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -799,6 +817,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
     case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
     case WASMOS_ERR_DOMAIN_CHAN: return "chan";
+    case WASMOS_ERR_DOMAIN_COMPRESS: return "compress";
     default: return "unknown";
     }
 }
@@ -1414,6 +1433,23 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "chan.RESULT_TOO_LARGE";
     case WASMOS_ERR_CHAN_NOT_ATTACHED: return "chan.NOT_ATTACHED";
     case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "chan.RIGHTS_BUSY";
+    case WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD: return "compress.UNSUPPORTED_METHOD";
+    case WASMOS_ERR_COMPRESS_UNKNOWN_FORMAT: return "compress.UNKNOWN_FORMAT";
+    case WASMOS_ERR_COMPRESS_DATA: return "compress.DATA";
+    case WASMOS_ERR_COMPRESS_TRUNCATED: return "compress.TRUNCATED";
+    case WASMOS_ERR_COMPRESS_TRAILING: return "compress.TRAILING";
+    case WASMOS_ERR_COMPRESS_NO_SPACE: return "compress.NO_SPACE";
+    case WASMOS_ERR_COMPRESS_TOO_LARGE: return "compress.TOO_LARGE";
+    case WASMOS_ERR_COMPRESS_FORMAT: return "compress.FORMAT";
+    case WASMOS_ERR_COMPRESS_ENCRYPTED: return "compress.ENCRYPTED";
+    case WASMOS_ERR_COMPRESS_CRC: return "compress.CRC";
+    case WASMOS_ERR_COMPRESS_OVERSIZE: return "compress.OVERSIZE";
+    case WASMOS_ERR_COMPRESS_SIZE_MISMATCH: return "compress.SIZE_MISMATCH";
+    case WASMOS_ERR_COMPRESS_UNSAFE_NAME: return "compress.UNSAFE_NAME";
+    case WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY: return "compress.UNSUPPORTED_ENTRY";
+    case WASMOS_ERR_COMPRESS_NOT_FOUND: return "compress.NOT_FOUND";
+    case WASMOS_ERR_COMPRESS_IO: return "compress.IO";
+    case WASMOS_ERR_COMPRESS_FAILED: return "compress.FAILED";
     default: return "unknown";
     }
 }
@@ -2029,6 +2065,23 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "the service's completion status for a result larger than the request's declared result_max; nothing was written";
     case WASMOS_ERR_CHAN_NOT_ATTACHED: return "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds";
     case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone";
+    case WASMOS_ERR_COMPRESS_UNSUPPORTED_METHOD: return "a method this build does not carry: a codec whose library is switched off, or a zip method libcompress never decodes (PPMd, AES, any other)";
+    case WASMOS_ERR_COMPRESS_UNKNOWN_FORMAT: return "detection found no known magic (gzip, zlib, zstd, bzip2, xz)";
+    case WASMOS_ERR_COMPRESS_DATA: return "the compressed data is not valid in its method: a corrupt header, block or check value, or a dictionary or filter not decoded";
+    case WASMOS_ERR_COMPRESS_TRUNCATED: return "the input ended inside a stream, or a zip entry's compressed bytes ended first";
+    case WASMOS_ERR_COMPRESS_TRAILING: return "a one-shot decompression found bytes after the last stream that begin no other";
+    case WASMOS_ERR_COMPRESS_NO_SPACE: return "the caller's buffer is shorter than the result, an entry's declared size or its name";
+    case WASMOS_ERR_COMPRESS_TOO_LARGE: return "the stream needs more memory to decode than its memory limit allows, refused before allocating";
+    case WASMOS_ERR_COMPRESS_FORMAT: return "not a zip archive, or its central directory is corrupt, truncated or miscounted";
+    case WASMOS_ERR_COMPRESS_ENCRYPTED: return "the zip entry is encrypted, which libcompress never decodes";
+    case WASMOS_ERR_COMPRESS_CRC: return "the zip entry's data does not match its CRC-32";
+    case WASMOS_ERR_COMPRESS_OVERSIZE: return "the zip entry decodes to more bytes than it declares; decoding stops at the declared size";
+    case WASMOS_ERR_COMPRESS_SIZE_MISMATCH: return "the zip entry's data ends short of its declared size";
+    case WASMOS_ERR_COMPRESS_UNSAFE_NAME: return "extraction would leave the destination: an empty or absolute name, '..', a backslash, a drive prefix or a symbolic link";
+    case WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY: return "the zip entry is a symbolic link, which extraction does not create";
+    case WASMOS_ERR_COMPRESS_NOT_FOUND: return "no entry has the name asked for";
+    case WASMOS_ERR_COMPRESS_IO: return "a file could not be opened, created, read, written or sought";
+    case WASMOS_ERR_COMPRESS_FAILED: return "minizip-ng or a codec failed for a reason no other code names";
     default: return "unknown error";
     }
 }

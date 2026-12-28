@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBCOMPRESS_PROBE
+    bool "libcompress_probe (compression and zip checks of libcompress.wlp)"
+    default y
+    depends on WASMOS_LIB_COMPRESS

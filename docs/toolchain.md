@@ -133,7 +133,8 @@ out/<dir>/wasmos-sdk/
 │   │               zstd_errors.h (no zdict.h: no dictionary builder);
 │   │               with WASMOS_LIB_BZIP2, wasmos/libbz2.h and bzlib.h;
 │   │               with WASMOS_LIB_LZMA, wasmos/liblzma.h, lzma.h and
-│   │               lzma/*.h
+│   │               lzma/*.h; with WASMOS_LIB_COMPRESS,
+│   │               wasmos/libcompress.h
 │   └── lib/wasm32-unknown-wasmos/  crt1.o, libc.a, libui.a,
 │                   libcbor.a, libvg.a, libtinycbor.a, libnanosvg.a,
 │                   libtinyvg.a, libmonocypher.a; libc.wlp,
@@ -141,7 +142,8 @@ out/<dir>/wasmos-sdk/
 │                   libz.wlp with WASMOS_LIB_ZLIB; libzstd.a and
 │                   libzstd.wlp with WASMOS_LIB_ZSTD; libbz2.a and
 │                   libbz2.wlp with WASMOS_LIB_BZIP2; liblzma.a and
-│                   liblzma.wlp with WASMOS_LIB_LZMA; and pic/
+│                   liblzma.wlp with WASMOS_LIB_LZMA; libcompress.a and
+│                   libcompress.wlp with WASMOS_LIB_COMPRESS; and pic/
 │                   (position-independent crt1.o, libm.a, libtinycbor.a,
 │                   libnanosvg.a, libtinyvg.a, libmonocypher.a)
 ├── share/
@@ -448,19 +450,20 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | Library | Contents |
 |---|---|
 | `crt1.o` | the `wasmos_main` export and the bridge to `main()` |
-| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math` (openlibm), `unistd`, `args`, `dlfcn`, `spawn_info`, `ipc_managed`, `script`; and the service runtime of `src/libsys/wasm`: coroutines, IPC futures, the service runtime, service-class watches, the sysfs owner helper |
+| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math` (openlibm), `time` (calendar conversions, UTC as local time, no clock), `unistd`, `args`, `dlfcn`, `spawn_info`, `ipc_managed`, `script`; and the service runtime of `src/libsys/wasm`: coroutines, IPC futures, the service runtime, service-class watches, the sysfs owner helper |
 | `libui.a` | the widget toolkit (`wasmos/libui.h`); not linked by default, an app that includes `libui.h` adds `-lui` |
 | `libcbor.a`, `libvg.a` | CBOR (`wasmos/libcbor.h`, on TinyCBOR, with the package and app-manifest reader of `wasmos/wap_meta.h`) and vector images (`wasmos/libvg.h`, on nanosvg and TinyVG); not linked by default |
 | `libz.a` | deflate, zlib and gzip (`wasmos/libz.h`, and zlib's own `zlib.h` API, over zlib-ng in zlib-compat mode); not linked by default, an app adds `-lz`. Staged only when the tree builds it (`WASMOS_LIB_ZLIB`), as are its headers and its Zig, Rust, Go and AssemblyScript bindings |
 | `libzstd.a` | Zstandard (`wasmos/libzstd.h`, and zstd's own `zstd.h` API); not linked by default, an app adds `-lzstd`. Staged only when the tree builds it (`WASMOS_LIB_ZSTD`), as are its headers and bindings |
 | `libbz2.a` | bzip2 (`wasmos/libbz2.h`, and libbzip2's own `bzlib.h` API, without its BZFILE functions, #1174); not linked by default, an app adds `-lbz2`. Staged only when the tree builds it (`WASMOS_LIB_BZIP2`), as are its headers and bindings |
 | `liblzma.a` | LZMA/XZ (`wasmos/liblzma.h`, and liblzma's own `lzma.h` API, without the multi-threaded coders); not linked by default, an app adds `-llzma`. Staged only when the tree builds it (`WASMOS_LIB_LZMA`), as are its headers and bindings |
+| `libcompress.a` | one API over every compression method the tree carries, format detection and zip archives (`wasmos/libcompress.h`, over minizip-ng); not linked by default, an app adds `-lcompress` and the codec archives after it (`-lz`, and `-lzstd`, `-lbz2`, `-llzma` as the tree builds them). Staged only when the tree builds it (`WASMOS_LIB_COMPRESS`), as are its header and bindings |
 | `libtinycbor.a`, `libnanosvg.a`, `libtinyvg.a` | the third-party cores on their own, for a module that calls them directly; not linked by default |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
 
 ### Shared system libraries (`-pie`)
 
-`libc.wlp`, `libui.wlp`, `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp`, `libbz2.wlp` and `liblzma.wlp` are the same libraries built as
+`libc.wlp`, `libui.wlp`, `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp`, `libbz2.wlp`, `liblzma.wlp` and `libcompress.wlp` are the same libraries built as
 `dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
 they are staged on the ESP under `system/lib`. Linking statically stays the
 default. A C or C++ program opts into the shared libraries by compiling with

@@ -12,6 +12,7 @@ from wasmos_rules import NATIVE_RING3_CFLAGS
 # The service runtime and the manifest reader, built by src/libc/BUILD.py and
 # src/libcbor/BUILD.py.
 ARCHIVED = [
+    "chan_loop_wasm.c",
     "chan_wasm.c",
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",

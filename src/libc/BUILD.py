@@ -48,10 +48,11 @@ def build(b):
     libdir = b.exports["sdk.libdir"]
     sources = [b.src("src/" + s) for s in SOURCES]
     sources += libsys_sources.wasm_runtime(b.root)
-    # The completion-channel core, shared with native libsys, and its WASM
-    # glue.
+    # The completion-channel core, shared with native libsys, its WASM glue
+    # and its loop form.
     sources.append(b.root / "src/libsys/common/chan.c")
     sources.append(b.root / "src/libsys/wasm/chan_wasm.c")
+    sources.append(b.root / "src/libsys/wasm/chan_loop_wasm.c")
     # The define selects the runtime coroutines_core.c and the shared libsys
     # sources are built for; no other source reads it.
     runtime = [coroutines_sources.WASM_DEFINE]

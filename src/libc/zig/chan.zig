@@ -4,9 +4,9 @@
 //! them; then the library's service side, its loop form and result helpers.
 //! The library itself is the C core (src/libsys/common/chan.c), which a Zig
 //! guest links rather than ports, so the validation that guards against a
-//! hostile peer exists once: a guest lists src/libsys/common/chan.c and
-//! src/libsys/wasm/chan_wasm.c among its sources, as it lists
-//! ringbuf_shim.c for ringbuf.zig.
+//! hostile peer exists once: a guest lists src/libsys/common/chan.c,
+//! src/libsys/wasm/chan_wasm.c and src/libsys/wasm/chan_loop_wasm.c among its
+//! sources, as it lists ringbuf_shim.c for ringbuf.zig.
 
 const coroutine = @import("coroutine.zig");
 

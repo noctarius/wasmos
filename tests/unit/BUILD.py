@@ -763,6 +763,11 @@ TESTS = [
     (RUN, 'test_libsys_chan', []),
     (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
     (RUN, 'test_libsys_chan_asan', []),
+    # The WASM loop form of the channel client over the simulated kernel.
+    (CC, 'test_libsys_chan_loop', [*C11, '-fno-builtin', "-I" + R('tests/unit'), '-idirafter', R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_chan_loop.c'), R('tests/unit/chan_loop_host.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/libsys/wasm/chan_loop_wasm.c'), *LOOP_WASM, *CORO_WASM]),
+    (RUN, 'test_libsys_chan_loop', []),
+    (SAN, 'test_libsys_chan_loop_asan', ['-std=c11', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), '-idirafter', R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_chan_loop.c'), R('tests/unit/chan_loop_host.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/libsys/wasm/chan_loop_wasm.c'), *LOOP_WASM, *CORO_WASM]),
+    (RUN, 'test_libsys_chan_loop_asan', []),
     # What an fs backend believes, and from whom (doc 33): the trust unit over
     # the real channel library and chan_sim's kernel, with a scripted process
     # manager.

@@ -171,7 +171,7 @@ if [ "$loads_libc" = 1 ]; then
             */shared/libsys/svc_watch.c | */libsys/wasm/ipc_future_wasm.c | \
             */libsys/wasm/service_runtime_wasm.c | */shared/libsys/sysfs_owner.c | \
             */shared/libsys/event_loop.c | */libsys/common/chan.c | \
-            */libsys/wasm/chan_wasm.c)
+            */libsys/wasm/chan_wasm.c | */libsys/wasm/chan_loop_wasm.c)
             echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
                  "runtime; the module must not compile it as well" >&2
             exit 1
@@ -199,7 +199,8 @@ mkdir -p "$stage"
 cp "$source" "$stage/$name.zig"
 cp "$zigdir/wasmos.zig" "$zigdir/coroutine.zig" "$zigdir/wasmos_io.zig" "$zigdir/wasmos_status.zig" "$stage/"
 # The completion-channel binding, beside the coroutine.zig it imports; a module
-# that uses it compiles chan.c and chan_wasm.c (src/libsys) as extra sources.
+# that uses it compiles chan.c, chan_wasm.c and chan_loop_wasm.c (src/libsys) as
+# extra sources.
 cp "$zigdir/chan.zig" "$stage/"
 # The bindings of the system libraries the SDK carries (libcbor.wlp,
 # libvg.wlp, libtls.wlp and every switched-on library such as libz.wlp):

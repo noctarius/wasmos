@@ -1596,7 +1596,7 @@ static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply
  *
  * The loop-less cores of wasmos/chan.h over the wasmos host calls
  * (src/libsys/common/chan.c, glue src/libsys/wasm/chan_wasm.c), and the loop
- * form on this event loop. */
+ * form on this event loop (src/libsys/wasm/chan_loop_wasm.c). */
 
 /* The kernel ops over the host calls, for the *_init_ops cores. */
 extern const wasmos_sys_chan_kops_t wasmos_sys_chan_kops_wasm;
@@ -1629,12 +1629,17 @@ typedef struct {
     wasmos_promise_t promise;
 } wasmos_sys_chan_call_t;
 
-/* The loop form of the client. A process has one loop-form client, bound to
- * the loop of its first open: its doorbell takes a slot of that loop, a hangup
- * hook takes the service's end, and a pre-park hook flushes and admits before
- * every park. Each call returns the caller's future (NULL only for a NULL
- * record); a call refused at once rejects it with the code the callback form
- * returns, WASMOS_INVAL for a loop other than the bound one. */
+/* The loop form of the client (src/libsys/wasm/chan_loop_wasm.c). Each event
+ * loop that opens a channel has a client of its own, created by its first
+ * open: its doorbell takes a slot of that loop, a hangup hook on that loop
+ * takes the service's end, a pre-park hook flushes and admits before every
+ * park, and a timer of that loop runs at its earliest deadline. A channel
+ * belongs to the loop it was opened on, and its futures settle only while that
+ * loop runs; another loop's park, hangup or deadline never touches them. Each
+ * call returns the caller's future (NULL only for a NULL record); a call
+ * refused at once rejects it with the code the callback form returns, or, for
+ * an open, WASMOS_NOMEM or the loop's refusal of the client's doorbell
+ * (wasmos_sys_event_loop_add_doorbell). */
 wasmos_future_t* wasmos_sys_chan_open(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_t* chan,
                                       wasmos_sys_chan_wait_t* wait, uint32_t service_endpoint,
                                       uint32_t protocol, const wasmos_sys_chan_params_t* params,

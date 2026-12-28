@@ -1006,8 +1006,9 @@ typedef struct {
 
 **Client, in order:**
 
-1. Create its doorbell endpoint (once per process) and grant the service a ring
-   (`ipc_notify_grant(doorbell, service_endpoint)`).
+1. Create its doorbell endpoint (once per client core; the loop form has one
+   core per event loop, §"Futures and the Library") and grant the service a
+   ring (`ipc_notify_grant(doorbell, service_endpoint)`).
 2. Acquire the SQ, CQ and result buffers, initialise both rings, and lend all
    three.
 3. Register `ipc_peer_await(loop_endpoint, service_endpoint)`, so the service's
@@ -1236,9 +1237,10 @@ from a hook (§"How each backend serves").
 
 All four exist in both loops and in every language mirror.
 
-**#1085 (growable limits) is not needed by this change.** A process has one
-client doorbell for all its channels, and one service doorbell if it serves
-any. A loop needs at most two doorbell slots and two select-set entries. The
+**#1085 (growable limits) is not needed by this change.** A loop has one
+client doorbell for all the channels opened on it, and one service doorbell if
+it serves any. A loop needs at most two doorbell slots and two select-set
+entries. The
 doorbells share the select set's 8 entries (`IPC_SELECT_EPS_MAX`) with the
 receiver and the extra endpoints, so both fit only while a loop has at most
 five extra endpoints. With six, a second doorbell does not fit; with seven,
@@ -1275,6 +1277,18 @@ per channel, not the loop's 16 intents.
     application buffers, counted per service (§"Result targets"). Detach
     returns a future; the loop-less forms are `wasmos_sys_chan_detach_cb`
     (a callback once no range is held) and `wasmos_sys_chan_detach_now`.
+  - **One client per event loop.** Each event loop that opens a channel has
+    a loop-form client of its own, created by its first open: its doorbell
+    in a slot of that loop, a hangup hook on that loop (the core's hangup
+    endpoint is the loop's receiver endpoint), a pre-park hook and a
+    deadline timer of that loop. A channel belongs to the loop it was opened
+    on, and only that loop's client settles its futures: another loop's
+    park, hangup or deadline never touches them. A process whose libc file
+    calls (libc's private loop, doc 14 "libc File Calls") and whose own
+    loop both use files therefore holds two fs channels, two of the
+    `limit_channels` fs-manager accepts per context. A client lives as long
+    as its process: a select set has no removal, so its doorbell stays in
+    its loop's set.
   - The loop form's futures settle into caller-owned records (a wait record
     for open, close and detach, a call record for a submission), which stay
     live until the future settles. The native loop's functions are
@@ -1413,7 +1427,8 @@ per channel, not the loop's 16 intents.
     passing silently. Native Zig services (font_service) have
     `heap_native.c`.
   - **In-tree modules, not libc.wlp consumers.** `wasmos-zig` refuses
-    `chan.c` and `chan_wasm.c` in a module whose link set loads `libc.wlp`,
+    `chan.c`, `chan_wasm.c` and `chan_loop_wasm.c` in a module whose link
+    set loads `libc.wlp`,
     which carries the service runtime and the channel library itself. Every
     Zig module this design touches (tmpfs, sysfs, player, midi) compiles the
     runtime sources itself and loads no `libc.wlp`, so none is affected; an
@@ -1688,9 +1703,12 @@ no IPC queue. This is the traffic the design exists for:
   (`WASMOS_SYS_FS_SEND_RETRY_LIMIT`, `cli_file_resend_full`, the ports' own
   resends) is deleted outright, not kept as a second path. No plain-IPC path
   remains in the libsys fs layer.
-- libc opens its fs channel at the process's first file call, with libc's
-  own params: `sq_bytes` 4096, `cq_entries` 32, `inline_bytes` 256,
-  `max_request` 4064, and a small variable-slice result buffer.
+- The libsys file layer opens an event loop's fs channel at that loop's
+  first file call (one channel per loop, §"Futures and the Library"), with
+  libc's own params: `sq_bytes` 4096, `cq_entries` 32, `inline_bytes` 256,
+  `max_request` 4064, and a small variable-slice result buffer. libc's
+  synchronous calls run on libc's private loop and so use its channel; an
+  application's asynchronous file calls use the channel of its own loop.
 - The fs protocol's requests become SQ payloads, under the same `FS_IPC_*`
   opcodes, in the records of §"Request payloads".
 - **Inline:** stat results, readdir entries and small reads (up to
@@ -2469,9 +2487,12 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
   `limit_sq_bytes` 16 KiB, `limit_cq_entries` 64, `limit_inline_bytes` 256,
   `limit_max_request` 4064, `limit_result_bytes` 16 MiB (a result buffer is
   written, never mapped) and `limit_channels` 4 per context: at most 40 KiB a
-  channel (614 channels), 20 KiB at libc's params. `on_open` refuses an open
-  that would pass the budget with `WASMOS_NOMEM`, and the libsys file layer
-  fails the call with `ENOMEM`; there is no second path.
+  channel (614 channels), 20 KiB at libc's params. A process holds one
+  channel per event loop that uses files (§"Futures and the Library"), so
+  libc's private loop and an application loop together cost 40 KiB.
+  `on_open` refuses an open that would pass the budget with `WASMOS_NOMEM`,
+  and the libsys file layer fails the call with `ENOMEM`; there is no second
+  path.
   - **The budget sums sizes, not the arena's span.** Windows are placed in
     linear memory at page granularity, and the formal size rises to the
     64 KiB page that holds the highest window's end
@@ -2485,7 +2506,9 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
     fs-manager's service doorbell (`IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX`, doc
     09 "Grant storage and quota"): the open of a 1025th context fails its
     grant (`IPC_ERR_FULL`) and is answered `WASMOS_NOMEM`, like the budget.
-    At libc's params 1024 contexts need 20 MiB, within the budget.
+    At libc's params 1024 contexts with one channel each need 20 MiB,
+    within the budget; contexts holding two channels each (libc's loop and
+    an application loop) fill it at about 600.
 - **Backend channel windows: 3 MiB.** fs-manager maps the SQ and CQ it owns
   for each backend channel: 40 KiB for control, ipc or data, 28 KiB for a
   stream channel; 16 backends (1.9 MiB) and a full stream pool (448 KiB) need

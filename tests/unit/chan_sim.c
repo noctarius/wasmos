@@ -7,6 +7,10 @@
 
 #include "wasmos_opcodes.h"
 
+/* C11's aligned_alloc, which the host's libc defines; declared for a suite
+ * built against WASMOS libc's <stdlib.h>, which does not (fs_chan_host.h). */
+void* aligned_alloc(size_t alignment, size_t size);
+
 sim_t g_sim;
 
 void sim_clear(void) {
@@ -452,6 +456,16 @@ int32_t k_peer_await(void* k, uint32_t waiter, uint32_t awaited) {
     sep_t* a = sim_ep(s, awaited);
     if (!a) {
         return WASMOS_NOENT;
+    }
+    /* One record per (waiter, awaited) pair, as the kernel keeps
+     * (ipc_peer_await). */
+    for (int i = 0; i < s->nawaits; ++i) {
+        if (s->awaits[i].waiter == waiter && s->awaits[i].awaited == awaited) {
+            return 0;
+        }
+    }
+    if (s->nawaits >= SIM_AWAITS) {
+        return WASMOS_FULL;
     }
     s->awaits[s->nawaits].waiter = waiter;
     s->awaits[s->nawaits].awaited = awaited;

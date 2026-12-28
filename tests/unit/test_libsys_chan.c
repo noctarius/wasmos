@@ -2905,6 +2905,55 @@ static void test_a_poll_reads_the_clock_once_for_every_channel(void) {
     CHECK(ended == N, "the one reading expires every channel's request");
 }
 
+/* A client none of whose channels, opens, closes or requests carries a
+ * deadline reads no clock: neither a poll nor the deadline query has anything
+ * to compare a reading with, and each reading is a host call on a path a
+ * client takes every turn of its loop (fs-manager's, every file call's). */
+static void test_no_deadline_reads_no_clock(void) {
+    enum { N = 4 };
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.inline_bytes = 16;
+    static wasmos_sys_chan_t chans[N];
+    rec_t recs[N];
+    memset(recs, 0, sizeof(recs));
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    for (int i = 0; i < N; ++i) {
+        st_t st = {0, 1};
+        CHECK(open_chan(c, &chans[i], s, PROTO, &p, &st) == 0, "open");
+        CHECK(wasmos_sys_chan_submit_cb(&chans[i], 0, 1, "a", 1, 8, 0, 0, rec_cb, &recs[i]) == 0,
+              "submit without a deadline");
+    }
+    pump();
+    CHECK(tsvc_of(s)->nheld == N, "every request admitted");
+    uint32_t before = g_sim.tick_reads;
+    wasmos_sys_chan_client_poll(&c->cl);
+    CHECK(g_sim.tick_reads == before, "a poll with no deadline reads no clock");
+    uint32_t tick = 0;
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 0, "no deadline");
+    CHECK(g_sim.tick_reads == before, "the deadline query with none reads no clock");
+    /* One deadline anywhere brings the reading back, once per pass. */
+    rec_t timed;
+    memset(&timed, 0, sizeof(timed));
+    CHECK(wasmos_sys_chan_submit_cb(&chans[0], 0, 1, "b", 1, 8, 100, 0, rec_cb, &timed) == 0,
+          "submit with a deadline");
+    pump();
+    before = g_sim.tick_reads;
+    wasmos_sys_chan_client_poll(&c->cl);
+    CHECK(g_sim.tick_reads - before == 1u, "one reading once a deadline exists");
+    advance(ms_ticks(100));
+    pump();
+    CHECK(timed.calls == 1 && timed.status == WASMOS_TIMEOUT, "the deadline still fires");
+    int open = 0;
+    for (int i = 0; i < N; ++i) {
+        open += recs[i].calls == 0;
+    }
+    CHECK(open == N, "the requests without a deadline stay outstanding");
+}
+
 int main(void) {
     printf("test_libsys_chan\n");
     test_open_and_inline_round_trip();
@@ -2961,6 +3010,7 @@ int main(void) {
     test_deadline_close();
     test_deadline_close_acked();
     test_a_poll_reads_the_clock_once_for_every_channel();
+    test_no_deadline_reads_no_clock();
     sim_reset();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

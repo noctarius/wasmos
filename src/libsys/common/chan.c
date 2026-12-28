@@ -1585,6 +1585,27 @@ static void chan_deadline_min(uint32_t now, uint32_t tick, uint32_t* best, int* 
     }
 }
 
+/* Whether any channel of the client, or any of their requests, carries a
+ * deadline. A client with none reads no clock: a reading is a host call, and a
+ * client polls every turn of its loop. */
+static int chan_client_any_deadline(const wasmos_sys_chan_client_t* cl) {
+    for (const wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
+        if (chan->has_deadline) {
+            return 1;
+        }
+        const wasmos_sys_chan_op_t* const lists[3] = {
+            chan->admitted, chan->wait_head, chan->slice_head};
+        for (int i = 0; i < 3; ++i) {
+            for (const wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
+                if (op->has_deadline && !op->ended && !op->end_pending) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* End what has passed its deadline at `now`: the open, the close, and every
  * request (WASMOS_TIMEOUT). An op's callback may end the channel or change
  * the queues, so the scan starts over after each expiry. */
@@ -1638,11 +1659,13 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
     do {
         cl->repoll = 0;
         (void)cl->kops->take(cl->k, cl->doorbell);
-        /* One clock reading per pass, for every channel: a client holds many
-         * channels (fs-manager one set per backend) and polls every turn of
-         * its loop, and each reading is a host call. A deadline that passes
-         * during the pass expires at the next one. */
-        const uint32_t now = cl->kops->ticks(cl->k);
+        /* At most one clock reading per pass, for every channel: a client
+         * holds many channels (fs-manager one set per backend) and polls every
+         * turn of its loop, and each reading is a host call. A pass with no
+         * deadline anywhere reads none; a deadline that passes during the pass
+         * expires at the next one. */
+        const int timed = chan_client_any_deadline(cl);
+        const uint32_t now = timed ? cl->kops->ticks(cl->k) : 0u;
         wasmos_sys_chan_t* chan = cl->chans;
         while (chan) {
             uint32_t gen = cl->list_gen;
@@ -1650,7 +1673,9 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
             /* TODO(#1153): an open whose acceptance is already in the
              * descriptor expires here before chan_check_open reads it, and the
              * service keeps a channel the client forgot. */
-            chan_expire(chan, now);
+            if (timed) {
+                chan_expire(chan, now);
+            }
             if (gen != cl->list_gen || chan->state == WASMOS_SYS_CHAN_CLOSED) {
                 /* expired; the list may have changed */
             } else if (chan->state == WASMOS_SYS_CHAN_OPENING) {
@@ -1679,6 +1704,10 @@ int32_t wasmos_sys_chan_client_next_deadline(const wasmos_sys_chan_client_t* cl,
         return 0;
     }
     int found = 0;
+    if (!chan_client_any_deadline(cl)) {
+        *out_tick = 0;
+        return 0;
+    }
     uint32_t now = cl->kops->ticks(cl->k);
     uint32_t best = 0;
     for (const wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {

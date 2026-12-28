@@ -71,6 +71,7 @@ typedef struct {
     } watches[SIM_WATCHES];
     int nwatches;
     uint32_t ticks;
+    uint32_t tick_reads; /* k_ticks calls */
     int fail_map;        /* the next map_borrowed fails */
     int fail_grant_full; /* the next grant fails WASMOS_FULL */
     int reuse_buffer_id; /* the next acquire reuses this released id */

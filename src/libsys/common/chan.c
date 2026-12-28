@@ -1638,6 +1638,11 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
     do {
         cl->repoll = 0;
         (void)cl->kops->take(cl->k, cl->doorbell);
+        /* One clock reading per pass, for every channel: a client holds many
+         * channels (fs-manager one set per backend) and polls every turn of
+         * its loop, and each reading is a host call. A deadline that passes
+         * during the pass expires at the next one. */
+        const uint32_t now = cl->kops->ticks(cl->k);
         wasmos_sys_chan_t* chan = cl->chans;
         while (chan) {
             uint32_t gen = cl->list_gen;
@@ -1645,7 +1650,7 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
             /* TODO(#1153): an open whose acceptance is already in the
              * descriptor expires here before chan_check_open reads it, and the
              * service keeps a channel the client forgot. */
-            chan_expire(chan, cl->kops->ticks(cl->k));
+            chan_expire(chan, now);
             if (gen != cl->list_gen || chan->state == WASMOS_SYS_CHAN_CLOSED) {
                 /* expired; the list may have changed */
             } else if (chan->state == WASMOS_SYS_CHAN_OPENING) {

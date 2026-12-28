@@ -468,6 +468,7 @@ int32_t k_endpoint_owner(void* k, uint32_t ep) {
 
 uint32_t k_ticks(void* k) {
     kparty_t* p = k;
+    p->s->tick_reads++;
     return p->s->ticks;
 }
 

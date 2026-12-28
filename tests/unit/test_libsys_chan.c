@@ -2868,6 +2868,43 @@ static void test_deadline_close_acked(void) {
     CHECK(closed.calls == 1, "the deadline never fires");
 }
 
+/* A poll pass reads the clock once, however many channels the client holds,
+ * and that one reading expires every channel's due requests. fs-manager holds
+ * channels to every backend and polls each turn of its loop. */
+static void test_a_poll_reads_the_clock_once_for_every_channel(void) {
+    enum { N = 8 };
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.inline_bytes = 16;
+    static wasmos_sys_chan_t chans[N];
+    rec_t recs[N];
+    memset(recs, 0, sizeof(recs));
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    for (int i = 0; i < N; ++i) {
+        st_t st = {0, 1};
+        CHECK(open_chan(c, &chans[i], s, PROTO, &p, &st) == 0, "open");
+        CHECK(wasmos_sys_chan_submit_cb(&chans[i], 0, 1, "a", 1, 8, 100, 0, rec_cb, &recs[i]) == 0,
+              "submit");
+    }
+    pump();
+    CHECK(tsvc_of(s)->nheld == N, "every request admitted");
+    uint32_t before = g_sim.tick_reads;
+    wasmos_sys_chan_client_poll(&c->cl);
+    CHECK(g_sim.tick_reads - before == 1u, "one clock reading for the pass");
+    advance(ms_ticks(100));
+    before = g_sim.tick_reads;
+    wasmos_sys_chan_client_poll(&c->cl);
+    CHECK(g_sim.tick_reads - before == 1u, "one clock reading for the expiring pass");
+    int ended = 0;
+    for (int i = 0; i < N; ++i) {
+        ended += recs[i].calls == 1 && recs[i].status == WASMOS_TIMEOUT;
+    }
+    CHECK(ended == N, "the one reading expires every channel's request");
+}
+
 int main(void) {
     printf("test_libsys_chan\n");
     test_open_and_inline_round_trip();
@@ -2923,6 +2960,7 @@ int main(void) {
     test_deadline_open();
     test_deadline_close();
     test_deadline_close_acked();
+    test_a_poll_reads_the_clock_once_for_every_channel();
     sim_reset();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

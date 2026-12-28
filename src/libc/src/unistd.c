@@ -104,8 +104,13 @@ int open(const char* path, int flags, ...) {
 }
 
 /* read() and write() move at most WASMOS_SYS_FS_IO_MAX bytes per request and
- * go on with the next while each moves all it asked for: a short count is the
- * end of the file or of what a stream has. */
+ * go on with the next while each moves all it asked for. A request that moves
+ * less ends the call with the count so far, which is not the end of the file:
+ * it may be what a stream has, or a request the fs layer shortened (a READ asks
+ * for at most WASMOS_SYS_FS_SLICE_MAX bytes while the loop's read buffer is
+ * held or cannot be had, a WRITE carries at most
+ * WASMOS_SYS_FS_WRITE_INLINE_MAX). Only a read that returns 0 is the end of
+ * the file, so a caller after the whole file reads until 0. */
 ssize_t read(int fd, void* buf, size_t count) {
     uint8_t* dst = (uint8_t*)buf;
     size_t done = 0;

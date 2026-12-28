@@ -1101,9 +1101,12 @@ export class File {
      * failure, with fsLastError() naming its code (WASMOS_ERR_FS_BACKEND_IPC
      * for a count above what was asked for or delivered).
      *
-     * One request per call, so a short array is normal. `maxLen` bounds the
-     * request; 0 or a value above FS_IO_MAX means FS_IO_MAX. The whole file is
-     * read by fs.readFile, which loops over this.
+     * One request per call, so a short array is normal and is not the end of
+     * the file: the request asks for at most FS_SLICE_MAX bytes when the read
+     * buffer cannot be had, and a stream returns what it has. Only an empty
+     * array is the end. `maxLen` bounds the request; 0 or a value above
+     * FS_IO_MAX means FS_IO_MAX. The whole file is read by fs.readFile, which
+     * loops over this until an empty array.
      */
     read(maxLen: i32 = 0): Uint8Array | null {
         let requested = maxLen;
@@ -1540,9 +1543,9 @@ export namespace fs {
      * when the open or any read failed (the file is closed either way).
      *
      * Chunks are accumulated and then copied into one array, so the file is held
-     * twice in memory at the end of the call. The loop stops at the first chunk
-     * shorter than FS_IO_MAX, which is what marks the end of the file for this
-     * protocol.
+     * twice in memory at the end of the call. The loop reads until a read
+     * returns no byte: a shorter chunk is not the end, since a read asks for
+     * at most a slice when the read buffer cannot be had.
      */
     export function readFile(path: string): Uint8Array | null {
         const file = openRead(path);
@@ -1563,9 +1566,6 @@ export namespace fs {
             }
             chunks.push(chunk);
             total += chunk.length;
-            if (chunk.length < FS_IO_MAX) {
-                break;
-            }
         }
         file.close();
 

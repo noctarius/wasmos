@@ -60,7 +60,10 @@ extern "C" {
 int close(int fd);
 /* Read up to `count` bytes into `buf`, at most WASMOS_SYS_FS_IO_MAX per request.
  * `buf` is borrowed for the call. Returns the number of bytes read (0 at end of
- * file, and a short count when the file ends mid-request), or the packed
+ * file; a short count when the file ends mid-request, when a stream has no
+ * more yet, or when the fs layer shortened a request to a slice because the
+ * loop's read buffer is held or cannot be had -- so only 0 is the end), or the
+ * packed
  * reason for a NULL `buf`, a stdout/stderr descriptor, or a failure with
  * nothing read yet — a failure part-way through still reports the bytes
  * already delivered. count == 0 returns 0 without contacting the FS manager.

@@ -659,10 +659,13 @@ pub const fs = struct {
         /// returning how many were stored.
         ///
         /// Requests of at most 2 MiB go in turn while each fills all it asked
-        /// for, so a short count ends the read: the return is 0 at end of file
-        /// and may be less than requested without being an error. An empty
-        /// `buffer` is a 0-byte success that issues no request. A failure after
-        /// some bytes were read returns those bytes.
+        /// for; one that fills less ends the read with the count so far. That
+        /// count is not the end of the file -- it may be what a stream has, or
+        /// a request the fs layer shortened to a 4 KiB slice while the read
+        /// buffer is held or cannot be had -- and is not an error; only 0 is
+        /// the end of the file, so a caller after the whole file reads until
+        /// 0. An empty `buffer` is a 0-byte success that issues no request. A
+        /// failure after some bytes were read returns those bytes.
         pub fn read(self: File, buffer: []u8) Error!usize {
             var done: usize = 0;
             while (done < buffer.len) {

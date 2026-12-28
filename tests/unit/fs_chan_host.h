@@ -64,6 +64,13 @@ extern int g_fsh_drops;
 /* When nonzero, the next wasmos_xfer_buffer_acquire of the process fails with
  * this code (and clears it). */
 extern int32_t g_fsh_acquire_fail;
+/* When rc is nonzero, every wasmos_xfer_buffer_acquire of at least `size`
+ * bytes fails with rc, until fsh_reset. */
+typedef struct {
+    int32_t size;
+    int32_t rc;
+} fsh_acquire_fail_t;
+extern fsh_acquire_fail_t g_fsh_acquire_fail_at_least;
 /* Requests the stub received, answered or not. */
 extern int g_fsh_requests;
 /* What wasmos_xfer_buffer_size reports (the kernel's transfer chunk). */

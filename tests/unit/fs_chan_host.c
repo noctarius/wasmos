@@ -59,6 +59,7 @@ static struct {
 int g_fsh_plain_accepted;
 int g_fsh_drops;
 int32_t g_fsh_acquire_fail;
+fsh_acquire_fail_t g_fsh_acquire_fail_at_least;
 
 static fsh_file_t* fsh_find(const char* name, uint32_t len) {
     for (int i = 0; i < FSH_FILES; ++i) {
@@ -573,6 +574,7 @@ void fsh_reset(void) {
     g_fsh_plain_accepted = 0;
     g_fsh_drops = 0;
     g_fsh_acquire_fail = 0;
+    memset(&g_fsh_acquire_fail_at_least, 0, sizeof(g_fsh_acquire_fail_at_least));
     g_fsh_yields = 0;
     g_fsh_opens = 0;
     memset(g_fsh_served, 0, sizeof(g_fsh_served));
@@ -632,6 +634,9 @@ int32_t wasmos_xfer_buffer_acquire(int32_t size) {
         const int32_t rc = g_fsh_acquire_fail;
         g_fsh_acquire_fail = 0;
         return rc;
+    }
+    if (g_fsh_acquire_fail_at_least.rc && size >= g_fsh_acquire_fail_at_least.size) {
+        return g_fsh_acquire_fail_at_least.rc;
     }
     int32_t rc = k_acquire(&g_host_proc, (uint32_t)size, &id, &base, &real);
     return rc < 0 ? rc : (int32_t)id;

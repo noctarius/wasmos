@@ -951,9 +951,12 @@ pub mod fs {
         /// returns how many were stored.
         ///
         /// Requests of at most 2 MiB go in turn while each fills all it asked
-        /// for, so a short count ends the read: 0 means end of file, and a value
-        /// below `buffer.len()` is not an error. An empty `buffer` is a 0-byte
-        /// success that issues no request.
+        /// for; one that fills less ends the read with the count so far. That
+        /// count is not the end of the file -- it may be what a stream has, or
+        /// a request the fs layer shortened to a 4 KiB slice while the read
+        /// buffer is held or cannot be had -- and is not an error; only 0 is
+        /// the end of the file, so a caller after the whole file reads until
+        /// 0. An empty `buffer` is a 0-byte success that issues no request.
         pub fn read(&self, buffer: &mut [u8]) -> Result<usize, Error> {
             let mut done = 0usize;
             while done < buffer.len() {

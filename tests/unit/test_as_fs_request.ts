@@ -680,6 +680,19 @@ function testAReadWithoutAReadBufferGoesShort(): i32 {
     return 0;
 }
 
+/** readFile with no read buffer to be had: every read goes short (a slice),
+ * and the whole file still arrives, read until a 0-byte read. */
+function testAWholeFileWithoutAReadBufferArrives(): i32 {
+    reset();
+    fsFile(70000);
+    failAcquireAtLeast(FS_IO_MIN, WASMOS_ERR_XFER_BUFFER_NO_BACKING);
+    const whole = fs.readFile("/f");
+    if (whole === null) return 3201;
+    if (whole.length != 70000) return 3202;
+    if (whole[69999] != <u8>fsFileByte(69999) || whole[4096] != <u8>fsFileByte(4096)) return 3203;
+    return 0;
+}
+
 /** Growing the read buffer while fs-manager's borrow of the old one is DMA
  * mapped: the old buffer is not released while mapped, and is released at
  * the client poll after the mapping goes. */
@@ -746,6 +759,7 @@ export function runTests(): i32 {
         testAnUnknownTokenFailsTheChannel,
         testAClosingChannelIsNotOpenedAgain,
         testAReadWithoutAReadBufferGoesShort,
+        testAWholeFileWithoutAReadBufferArrives,
         testADmaMappedReadBufferIsKeptUntilUnborrowed,
         testARetiredChannelGivesBackItsBuffers,
     ];

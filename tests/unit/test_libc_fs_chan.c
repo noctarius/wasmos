@@ -94,6 +94,35 @@ static void test_a_large_read_completes(void) {
     read_case(200 * 1024);
 }
 
+/* With no read buffer to be had, every large read() goes short (a slice of
+ * the result buffer); a short count is not the end of the file, and reading
+ * until 0 brings the whole file. */
+static void test_a_file_read_without_a_read_buffer_arrives_whole(void) {
+    const uint32_t size = 64u * 1024u;
+    fsh_reset();
+    fill(size);
+    fsh_file_set("/data", g_content, size);
+    memset(g_got, 0, sizeof(g_got));
+    g_fsh_acquire_fail_at_least.size = (int32_t)WASMOS_SYS_FS_IO_MIN;
+    g_fsh_acquire_fail_at_least.rc = WASMOS_NOMEM;
+    int fd = libc_open("/data", O_RDONLY);
+    CHECK(fd > 0, "the open completes");
+    ssize_t first = libc_read(fd, g_got, size);
+    CHECK(first == (ssize_t)WASMOS_SYS_FS_SLICE_MAX, "a read goes short");
+    size_t done = first > 0 ? (size_t)first : 0u;
+    for (int i = 0; i < 64 && done < sizeof(g_got); ++i) {
+        ssize_t got = libc_read(fd, g_got + done, size);
+        if (got <= 0) {
+            CHECK(got == 0, "the reads end with the end of the file");
+            break;
+        }
+        done += (size_t)got;
+    }
+    CHECK(done == size, "reading until 0 brings every byte");
+    CHECK(memcmp(g_got, g_content, size) == 0, "the bytes are the file's");
+    CHECK(libc_close(fd) == 0, "the close completes");
+}
+
 /* Writes inline in the request and from libc's attached I/O buffer land in
  * the file in order. */
 static void test_writes_complete(void) {
@@ -174,6 +203,8 @@ int main(void) {
     failed += run_case("a_small_read_completes", test_a_small_read_completes);
     failed += run_case("a_medium_read_completes", test_a_medium_read_completes);
     failed += run_case("a_large_read_completes", test_a_large_read_completes);
+    failed += run_case("a_file_read_without_a_read_buffer_arrives_whole",
+                       test_a_file_read_without_a_read_buffer_arrives_whole);
     failed += run_case("writes_complete", test_writes_complete);
     failed += run_case("a_stat_completes", test_a_stat_completes);
     failed += run_case("a_listing_longer_than_the_buffer_keeps_what_fits",

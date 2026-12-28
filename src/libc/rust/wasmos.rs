@@ -135,13 +135,17 @@ pub enum Error {
     Fs(i32),
 }
 
-/// `WASMOS_ERR_FS_BUSY` (abi/errors.yaml): fs-manager had no record free for
-/// the request. It says nothing about the request itself, which goes again.
-const WASMOS_ERR_FS_BUSY: i32 = -0x0004_000B;
+/// `WASMOS_ERR_FS_CLIENT_INFLIGHT` (abi/errors.yaml): fs-manager refused the
+/// request because this context already has 16 plain-IPC requests in flight
+/// (docs/architecture/33-completion-ports.md, "Plain IPC"). It says nothing
+/// about the request itself, which goes again; it is the one retryable fs
+/// code, and `WASMOS_ERR_FS_BUSY` is final.
+const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x0004_0033;
 
-/// How many `WASMOS_ERR_FS_BUSY` answers one FS request takes before it reports
-/// BUSY, as the C binding does (`WASMOS_SYS_FS_BUSY_RETRY_LIMIT`, libsys.h).
-const FS_BUSY_RETRY_LIMIT: u32 = 256;
+/// How many `WASMOS_ERR_FS_CLIENT_INFLIGHT` answers one FS request takes before
+/// it reports CLIENT_INFLIGHT, as the C binding does
+/// (`WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT`, libsys.h).
+const FS_INFLIGHT_RETRY_LIMIT: u32 = 256;
 
 static mut G_FS_REPLY_ENDPOINT: i32 = -1;
 static mut G_FS_REQUEST_ID: i32 = 1;
@@ -483,7 +487,7 @@ fn fs_request_words(
     }
 
     let reply_endpoint = ensure_fs_reply_endpoint()?;
-    let mut busy_tries: u32 = 0;
+    let mut inflight_tries: u32 = 0;
     loop {
         let request_id = next_fs_request_id();
         if unsafe {
@@ -517,10 +521,11 @@ fn fs_request_words(
         if answer.r#type != FS_IPC_ERROR || code >= 0 {
             return Err(Error::BadResponse);
         }
-        // The backend is given a turn to retire a record, and the request goes
+        // Past fs-manager's cap on this context's requests in flight, the
+        // process yields so one of them can be answered, and the request goes
         // again.
-        busy_tries += 1;
-        if code == WASMOS_ERR_FS_BUSY && busy_tries < FS_BUSY_RETRY_LIMIT {
+        inflight_tries += 1;
+        if code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflight_tries < FS_INFLIGHT_RETRY_LIMIT {
             unsafe {
                 let _ = thread_yield();
             }
@@ -1352,4 +1357,137 @@ pub mod fs {
         buffer[done] = 0;
         Ok(done)
     }
+}
+
+/// The completion-channel records both sides read and write in shared memory,
+/// field for field as wasmos/chan.h declares them
+/// (docs/architecture/33-completion-ports.md, "Records"). Little-endian, no
+/// padding; the library itself is the C core (src/libsys/common/chan.c).
+pub mod chan {
+    /// The open descriptor's magic, 'CHAN' as a little-endian u32.
+    pub const OPEN_MAGIC: u32 = 0x4E41_4843;
+    pub const OPEN_VERSION: u16 = 1;
+    pub const OPEN_BYTES: u16 = 80;
+    /// The close record's and the close acknowledgement's opcode (token 0).
+    pub const CLOSE: u32 = 0xFFFF_FFFF;
+    /// `Request::result_target`.
+    pub const RESULT_INLINE: u32 = 0;
+    pub const RESULT_SLICE: u32 = 1;
+    pub const RESULT_ATTACHED: u32 = 2;
+
+    /// One submission record's header (`wasmos_chan_request_t`), followed in
+    /// its ring record by `length` payload bytes.
+    #[repr(C, packed)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Request {
+        pub token: u32,
+        pub opcode: u32,
+        pub length: u32,
+        pub result_target: u32,
+        pub result_max: u32,
+        pub result_buffer_id: u32,
+        pub result_offset: u32,
+    }
+
+    /// One completion slot's header (`wasmos_chan_completion_t`), followed in
+    /// the slot by the channel's inline result bytes.
+    #[repr(C, packed)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Completion {
+        pub token: u32,
+        pub opcode: u32,
+        pub status: i32,
+        pub result_length: u32,
+        pub reply: [u32; 4],
+    }
+
+    /// The open descriptor (`wasmos_chan_open_t`): the client fills the
+    /// request half, the service the response half, `status` last.
+    #[repr(C, packed)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Open {
+        pub magic: u32,
+        pub version: u16,
+        pub bytes: u16,
+        pub protocol: u32,
+        pub sq_buffer_id: u32,
+        pub cq_buffer_id: u32,
+        pub result_buffer_id: u32,
+        pub sq_bytes: u32,
+        pub cq_entries: u32,
+        pub inline_bytes: u32,
+        pub max_request: u32,
+        pub result_bytes: u32,
+        pub client_doorbell: u32,
+        pub status: i32,
+        pub service_doorbell: u32,
+        pub limit_sq_bytes: u32,
+        pub limit_cq_entries: u32,
+        pub limit_inline_bytes: u32,
+        pub limit_max_request: u32,
+        pub limit_result_bytes: u32,
+        pub limit_channels: u32,
+    }
+
+    const _: () = assert!(core::mem::size_of::<Request>() == 28);
+    const _: () = assert!(core::mem::size_of::<Completion>() == 32);
+    const _: () = assert!(core::mem::size_of::<Open>() == OPEN_BYTES as usize);
+
+    /// The fs requests' SQ payloads (`wasmos_driver_abi.h`; doc 33 §"Request
+    /// payloads"), one encoding for the client hop and the backend hop.
+    ///
+    /// OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME, SYMLINK, CHDIR, READLINK,
+    /// READ_PATH (`wasmos_fs_path_req_t`): followed by `path_len` path bytes;
+    /// RENAME and SYMLINK add a NUL and `second_len` bytes.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsPathReq {
+        /// 0 < path_len < FSMGR_PATH_MAX; CHDIR: 0 names the root.
+        pub path_len: u32,
+        /// OPEN: O_*; STAT: FS_PATH_NOFOLLOW; else 0.
+        pub flags: u32,
+        /// RENAME, SYMLINK; else 0.
+        pub second_len: u32,
+        /// Client hop: 0. Backend hop, OPEN: the client's context.
+        pub opener_context: u32,
+    }
+
+    /// READ, SEEK, CLOSE (`wasmos_fs_fd_req_t`). A READ's count is the
+    /// request's `result_max`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsFdReq {
+        pub fd: u32,
+        /// SEEK: FS_IPC_SEEK_REQ's arg1; else 0.
+        pub arg1: u32,
+        /// SEEK: FS_IPC_SEEK_REQ's arg2; else 0.
+        pub arg2: u32,
+        pub reserved: u32,
+    }
+
+    /// WRITE (`wasmos_fs_write_req_t`): followed by `length` bytes when
+    /// `data_buffer_id` is 0.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsWriteReq {
+        pub fd: u32,
+        pub length: u32,
+        /// 0: the bytes follow; else a buffer lent READ to the receiver.
+        pub data_buffer_id: u32,
+        pub data_offset: u32,
+    }
+
+    /// READDIR (`wasmos_fs_readdir_req_t`): client hop path_len 0 (the
+    /// working directory); backend hop followed by the mount-relative path.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsReaddirReq {
+        pub cursor: u32,
+        pub path_len: u32,
+    }
+
+    const _: () = assert!(core::mem::size_of::<FsPathReq>() == 16);
+    const _: () = assert!(core::mem::size_of::<FsFdReq>() == 16);
+    const _: () = assert!(core::mem::size_of::<FsWriteReq>() == 16);
+    const _: () = assert!(core::mem::size_of::<FsReaddirReq>() == 8);
 }

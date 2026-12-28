@@ -9,7 +9,6 @@
  * directory that needs no backend to name. */
 static void client_slot_claim(fs_client_state_t* slot, int32_t context_id) {
     slot->in_use = 1;
-    slot->releasing = 0;
     slot->context_id = context_id;
     slot->mount = FS_MOUNT_ROOT;
     slot->backend_endpoint = -1;
@@ -21,18 +20,8 @@ static void client_slot_claim(fs_client_state_t* slot, int32_t context_id) {
 static void client_slot_free(fs_client_state_t* slot) {
     fsmgr_client_reset_fds(slot);
     slot->in_use = 0;
-    slot->releasing = 0;
     slot->context_id = -1;
     slot->backend_endpoint = -1;
-}
-
-static int client_slot_has_open_fds(const fs_client_state_t* slot) {
-    for (uint32_t f = 0; f < FSMGR_CLIENT_FD_CAP; ++f) {
-        if (slot->fds[f].in_use) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 void fsmgr_client_reset_fds(fs_client_state_t* state) {
@@ -60,7 +49,6 @@ int fsmgr_client_fd_open(fs_client_state_t* state, int32_t backend_endpoint, int
             continue;
         }
         fd->in_use = 1;
-        fd->closing = 0;
         fd->backend_endpoint = backend_endpoint;
         fd->backend_fd = backend_fd;
         if (!fd->path) {
@@ -115,7 +103,7 @@ int fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, int an
          chunk = chunk->next, base += FS_CLIENT_CHUNK_CAP * FSMGR_CLIENT_FD_CAP) {
         for (uint32_t i = 0; i < chunk->used; ++i) {
             const fs_client_state_t* slot = &chunk->slots[i];
-            if (!slot->in_use || slot->releasing || (!any && slot->context_id != context_id)) {
+            if (!slot->in_use || (!any && slot->context_id != context_id)) {
                 continue;
             }
             for (uint32_t f = 0; f < FSMGR_CLIENT_FD_CAP; ++f) {
@@ -163,7 +151,7 @@ fs_client_state_t* fsmgr_client_lookup(fs_client_table_t* table, int32_t context
     while (chunk) {
         for (uint32_t i = 0; i < chunk->used; ++i) {
             fs_client_state_t* slot = &chunk->slots[i];
-            if (slot->in_use && !slot->releasing && slot->context_id == context_id) {
+            if (slot->in_use && slot->context_id == context_id) {
                 return slot;
             }
         }
@@ -180,8 +168,8 @@ fs_client_state_t* fsmgr_client_get(fs_client_table_t* table, int32_t context_id
         return state;
     }
     /* A released slot first: claiming past the high-water mark while one is free
-     * would cost a slot of the bump heap per process that ever touched the
-     * filesystem, since nothing on that heap is ever freed. */
+     * would grow the table by a slot per process that ever touched the
+     * filesystem, since a chunk is never freed. */
     for (chunk = table->chunks; chunk; chunk = chunk->next) {
         for (uint32_t i = 0; i < chunk->used; ++i) {
             if (!chunk->slots[i].in_use) {
@@ -215,94 +203,16 @@ fs_client_state_t* fsmgr_client_get(fs_client_table_t* table, int32_t context_id
     return &chunk->slots[0];
 }
 
-void fsmgr_client_release(fs_client_table_t* table, int32_t context_id) {
+void fsmgr_client_release(fs_client_table_t* table, int32_t context_id,
+                          fsmgr_client_close_fn close_fd, void* user) {
     fs_client_state_t* state = fsmgr_client_lookup(table, context_id);
     if (!state) {
         return;
     }
-    if (!client_slot_has_open_fds(state)) {
-        client_slot_free(state);
-        return;
-    }
-    state->releasing = 1;
-    state->context_id = -1;
-    state->mount = FS_MOUNT_ROOT;
-    state->backend_endpoint = -1;
-    state->cwd[0] = '\0';
-}
-
-fsmgr_client_fd_t* fsmgr_client_next_orphan(fs_client_table_t* table) {
-    for (fs_client_chunk_t* chunk = table->chunks; chunk; chunk = chunk->next) {
-        for (uint32_t i = 0; i < chunk->used; ++i) {
-            fs_client_state_t* slot = &chunk->slots[i];
-            if (!slot->in_use || !slot->releasing) {
-                continue;
-            }
-            if (!client_slot_has_open_fds(slot)) {
-                /* Every file confirmed closed, or forgotten with a backend that
-                 * went away (fsmgr_forget_backend_in_clients). */
-                client_slot_free(slot);
-                continue;
-            }
-            for (uint32_t f = 0; f < FSMGR_CLIENT_FD_CAP; ++f) {
-                fsmgr_client_fd_t* fd = &slot->fds[f];
-                if (fd->in_use && !fd->closing) {
-                    return fd;
-                }
-            }
+    for (uint32_t f = 0; f < FSMGR_CLIENT_FD_CAP; ++f) {
+        if (state->fds[f].in_use && close_fd) {
+            close_fd(user, state->fds[f].backend_endpoint, state->fds[f].backend_fd);
         }
     }
-    return 0;
-}
-
-void fsmgr_client_orphan_sent(fsmgr_client_fd_t* fd, int32_t request_id) {
-    fd->closing = 1;
-    fd->close_request_id = request_id;
-}
-
-int fsmgr_client_orphan_closed(fs_client_table_t* table, int32_t request_id, int retry) {
-    for (fs_client_chunk_t* chunk = table->chunks; chunk; chunk = chunk->next) {
-        for (uint32_t i = 0; i < chunk->used; ++i) {
-            fs_client_state_t* slot = &chunk->slots[i];
-            if (!slot->in_use || !slot->releasing) {
-                continue;
-            }
-            for (uint32_t f = 0; f < FSMGR_CLIENT_FD_CAP; ++f) {
-                fsmgr_client_fd_t* fd = &slot->fds[f];
-                if (!fd->in_use || !fd->closing || fd->close_request_id != request_id) {
-                    continue;
-                }
-                fd->closing = 0;
-                if (!retry) {
-                    fd->in_use = 0;
-                    fd->backend_endpoint = -1;
-                    fd->backend_fd = -1;
-                    if (fd->path) {
-                        fd->path[0] = '\0';
-                    }
-                    if (!client_slot_has_open_fds(slot)) {
-                        client_slot_free(slot);
-                    }
-                }
-                return 1;
-            }
-        }
-    }
-    return 0;
-}
-
-uint32_t fsmgr_client_orphans_in_flight(const fs_client_table_t* table) {
-    uint32_t n = 0;
-    for (const fs_client_chunk_t* chunk = table->chunks; chunk; chunk = chunk->next) {
-        for (uint32_t i = 0; i < chunk->used; ++i) {
-            const fs_client_state_t* slot = &chunk->slots[i];
-            if (!slot->in_use || !slot->releasing) {
-                continue;
-            }
-            for (uint32_t f = 0; f < FSMGR_CLIENT_FD_CAP; ++f) {
-                n += (slot->fds[f].in_use && slot->fds[f].closing) ? 1u : 0u;
-            }
-        }
-    }
-    return n;
+    client_slot_free(state);
 }

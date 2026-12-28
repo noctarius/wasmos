@@ -211,6 +211,11 @@ domains:
       - { name: SYMLINK_LOOP,   description: "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant" }
       - { name: IS_SYMLINK,     description: "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)" }
       - { name: NOT_SYMLINK,    description: "readlink named a path whose final component is not a symbolic link" }
+      - { name: INTERNAL,       description: "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried" }
+      - { name: SYMLINK_REDIRECT, description: "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)" }
+      - { name: CLIENT_INFLIGHT, description: "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)" }
+      - { name: STREAM_LIMIT,   description: "the client already holds as many waiting stream reads at fs-manager as one client may; final" }
+      - { name: MOUNT_PENDING,  description: "fs-manager is placing another mount (retryable once that mount completes)" }
 
   net:
     id: 5
@@ -425,6 +430,7 @@ domains:
       - { name: ALREADY_MAPPED,         description: "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id" }
       - { name: NOT_MAPPED,             description: "the context holds no mapping of that borrow, or owns no mapped object with that buffer id" }
       - { name: FRAME_REFS,             description: "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied" }
+      - { name: OFFER_TARGET,           description: "a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\")" }
 
   kernel:
     id: 19
@@ -748,6 +754,7 @@ domains:
       - { name: NOT_ENTITLED,   description: "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service" }
       - { name: OWNER_TIMEOUT,  description: "the node's owner did not answer a render, list or lookup before the deadline" }
       - { name: BAD_REQUEST,    description: "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name" }
+      - { name: SNAPSHOT_LIMIT, description: "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE" }
   dl:
     id: 40
     description: "loading a link set of dylink.0 modules: spawn-time linking and dl_load (docs/architecture/41-dynamic-libraries.md)"
@@ -932,3 +939,21 @@ domains:
       - { name: TOO_LARGE, description: "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it" }
       - { name: OPTIONS,   description: "the stream names a filter, filter option or integrity check type this build of liblzma does not support" }
       - { name: FAILED,    description: "liblzma failed for a reason none of the other codes names: an inconsistent stream state" }
+
+  chan:
+    id: 54
+    description: "completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code"
+    codes:
+      - { name: PENDING,          description: "the open descriptor's status before the service answers it; never returned by a call" }
+      - { name: BAD_OPEN,         description: "the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor" }
+      - { name: BAD_RING,         description: "a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states" }
+      - { name: NOT_LENT,         description: "a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required" }
+      - { name: WRONG_PROTOCOL,   description: "the service does not serve the protocol the descriptor names" }
+      - { name: BAD_REQUEST,      description: "the service's completion status for a submission record that failed validation but could still be answered" }
+      - { name: PROTOCOL,         description: "the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed" }
+      - { name: CLOSED,           description: "the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing" }
+      - { name: CANCELLED,        description: "the client cancelled the request" }
+      - { name: NO_CAPACITY,      description: "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent" }
+      - { name: RESULT_TOO_LARGE, description: "the service's completion status for a result larger than the request's declared result_max; nothing was written" }
+      - { name: NOT_ATTACHED,     description: "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds" }
+      - { name: RIGHTS_BUSY,      description: "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone" }

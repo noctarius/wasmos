@@ -10,6 +10,7 @@ device, the device manager, and fs-manager.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -20,12 +21,15 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 # Content of scripts/wfs/hello.txt, which mkfs_wfs placed in the volume. Small
 # enough that WFS stores it INLINE in the object record, so reading it exercises
 # the inline path rather than an extent.
 HELLO_TEXT = b"hello from the WFS volume"
+# scripts/wfs/docs/big.txt, the volume's multi-block file.
+BIG_TXT = os.path.join(ROOT, "scripts", "wfs", "docs", "big.txt")
+PROBE = "/boot/examples/fsb_probe"
 
 
 class WfsMountReadTest(unittest.TestCase):
@@ -78,6 +82,47 @@ class WfsMountReadTest(unittest.TestCase):
                     + (" — it reported 'fs failed'" if failed else "")
                     + f"\n--- tail ---\n{self.session.tail()}\n"
                 )
+
+    @requires_package("examples/fsb_probe.wap")
+    def test_readers_at_once_are_each_served_in_full(self):
+        """Four processes read big.txt at the same time.
+
+        The driver serves one request at a time; what arrives while one is in
+        service -- its block reads park it in the loop -- is held and served
+        after it, in arrival order. Every reader gets the whole file: a held
+        request dropped or answered out of turn leaves a reader short, wrong
+        or never answered.
+        """
+        with open(BIG_TXT, "rb") as f:
+            data = f.read()
+        h = 2166136261
+        for c in data:
+            h = ((h ^ c) * 16777619) & 0xFFFFFFFF
+        want = f"bytes={len(data)} fnv={h:08x}".encode()
+        start = self.session.send_command("cd /", timeout_s=25)
+        for tag in ("a", "b", "c"):
+            self.session.send_command(
+                f"spawn {PROBE} sum /wfs/docs/big.txt {tag}", timeout_s=25
+            )
+        self.session.send_command(f"{PROBE} sum /wfs/docs/big.txt d", timeout_s=60)
+        for tag in ("a", "b", "c", "d"):
+            # The whole line, through its end: the console drains serial a few
+            # bytes at a time, so the line's front can be in the buffer while
+            # its counts are still on the way.
+            line = re.compile(
+                rb"\[fsb\] sum tag=" + tag.encode() + rb" ([^\r\n]*)\r?\n"
+            )
+            if not self.session.expect_from(start, line, timeout_s=60):
+                self.fail(
+                    f"reader {tag} never ended\n--- tail ---\n{self.session.tail()}\n"
+                )
+            m = re.fullmatch(
+                rb"status=(\S+) (bytes=\d+ fnv=\w+)",
+                line.search(bytes(self.session.buf[start:])).group(1),
+            )
+            self.assertIsNotNone(m, f"reader {tag}'s line")
+            self.assertEqual(m.group(1), b"ok", f"reader {tag}")
+            self.assertEqual(m.group(2), want, f"reader {tag} read the whole file")
 
     def test_the_driver_mounted_the_volume(self):
         """The markers the driver prints on a validated volume.

@@ -2,7 +2,7 @@
 
 # WASMOS Native System Calls
 
-The calls a ring-3 native process raises with `int 0x80` (x86_64: number in RAX, arguments in RDI, RSI, RDX, RCX, R8, R9, results in RAX and RDX) or `svc #0` (aarch64: number in x8, arguments in x0..x5, results in x0 and x1), generated from `abi/syscalls.yaml`. The ABI tag of this table is `0x094C7D61` (`WASMOS_NATIVE_SYSCALL_ABI_TAG`).
+The calls a ring-3 native process raises with `int 0x80` (x86_64: number in RAX, arguments in RDI, RSI, RDX, RCX, R8, R9, results in RAX and RDX) or `svc #0` (aarch64: number in x8, arguments in x0..x5, results in x0 and x1), generated from `abi/syscalls.yaml`. The ABI tag of this table is `0x99BD1102` (`WASMOS_NATIVE_SYSCALL_ABI_TAG`).
 
 Arguments are listed in register order. `u32` and `i32` arguments are refused with `WASMOS_INVAL` when their 64-bit slot does not fit; an `out` range the caller may not write is refused with `WASMOS_ERR_KERNEL_BAD_POINTER` before the call acts; an `ignored` argument is never read. *Dispatch* says whether the kernel's case is generated from the IDL or hand-written in `src/kernel/syscall.c`.
 
@@ -68,6 +68,8 @@ Arguments are listed in register order. `u32` and `i32` arguments are refused wi
 | 57 | `WASMOS_SYSCALL_IPC_NOTIFY_GRANT` | `ctx` (ignored), `endpoint` (u32), `grantee_endpoint` (u32) | status | — | generated |
 | 58 | `WASMOS_SYSCALL_IPC_NOTIFY_REVOKE` | `ctx` (ignored), `endpoint` (u32), `grantee_context` (u32) | status | — | generated |
 | 59 | `WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE` | `ctx` (ignored), `endpoint` (u32) | value | — | generated |
+| 60 | `WASMOS_SYSCALL_XFER_BUFFER_BORROW_SIZE` | `borrow_id` (u32) | value | — | generated |
+| 61 | `WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW_CONTEXT` | `buffer_id` (u32), `lender_context` (u32), `flags` (u32) | value | — | generated |
 
 ## 0: `nop`
 
@@ -354,10 +356,16 @@ WASMOS_INVAL (`borrow_id` 0) or WASMOS_ERR_XFER_BUFFER_NOT_MAPPED.
 
 Lends the object `buffer_id`, which the calling process owns, to the
 process that owns `grantee_endpoint` with the rights `flags`
-(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE). Returns the borrow id (> 0)
-to send to the grantee, or WASMOS_INVAL (no or unknown flags),
-WASMOS_NOENT (the endpoint has no live owner, a kernel-owned one
-included) or a transfer-buffer code.
+(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, optionally with
+BUFFER_BORROW_OFFER: the grantee endpoint also receives the owed
+WASMOS_IPC_BORROW_OFFER notice, docs/architecture/33-completion-ports.md
+"Opening a channel"). Returns the borrow id (> 0) to send to the
+grantee, or WASMOS_INVAL (no or unknown flags), WASMOS_NOENT (the
+endpoint has no live owner, a kernel-owned one included) or a
+transfer-buffer code. An OFFER borrow also answers
+WASMOS_ERR_XFER_BUFFER_OFFER_TARGET (the grantee is not a live message
+endpoint), WASMOS_FULL (32 offers to that endpoint not received yet) or
+WASMOS_NOMEM.
 
 ## 40: `xfer_buffer_unborrow`
 
@@ -514,3 +522,22 @@ Reads and clears the counter of notification endpoint `endpoint`, which
 the calling process owns, without blocking. Returns how often it was
 raised since the last take, saturated at INT32_MAX (0 when it was not),
 or IPC_ERR_PERM, IPC_ERR_NOENT or IPC_ERR_UNSUPPORTED.
+
+## 60: `xfer_buffer_borrow_size`
+
+Returns the size in bytes of the object behind borrow `borrow_id`, which
+the calling process holds as borrower, mapped or not (unlike
+xfer_buffer_borrowed_size, which is keyed by mapping). Returns
+WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is not the
+caller's or has ended.
+
+## 61: `xfer_buffer_lent_borrow_context`
+
+xfer_buffer_lent_borrow keyed by the lender's CONTEXT rather than an
+endpoint of it: returns the id of the borrow through which context
+`lender_context` lent the calling process the object `buffer_id` with
+at least the rights `flags`. A completion channel is keyed by its
+client's context, whose endpoints may be gone while its borrows still
+stand (docs/architecture/33-completion-ports.md, "Result targets").
+Returns a transfer-buffer code (INVALID_CONTEXT, INVALID_FLAGS,
+NOT_FOUND, NO_ACCESS, NOT_LENDER, INSUFFICIENT_RIGHTS).

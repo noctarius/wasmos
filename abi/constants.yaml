@@ -203,6 +203,23 @@ groups:
       - { symbol: FS_TYPE_TMPFS, value: 4, doc: "tmpfs; a read-write filesystem held in its backend's own memory, which serves the VFS root so that a mount point is a real directory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser." }
       - { symbol: FS_TYPE_SYSFS, value: 5, doc: "sysfs; the system introspection filesystem at /sys, whose names its owners register and whose values they render when a file is opened (docs/architecture/40-sysfs.md). Pseudo-filesystem: self-reported by its backend, never returned by a recogniser." }
 
+  - name: chan_protocol
+    doc: |
+      The service protocol a completion channel carries, named in the open
+      descriptor's `protocol` field (wasmos_chan_open_t) and matched by the
+      service against its wasmos_sys_chan_limits_t.protocol; a mismatch is
+      refused WASMOS_ERR_CHAN_WRONG_PROTOCOL
+      (docs/architecture/33-completion-ports.md, "Opening a channel").
+
+      FS is the fs protocol on both hops: a client to fs-manager and fs-manager
+      to a filesystem backend. Its requests are the FS_IPC_* opcodes (and, on
+      the backend hop, FSMGR_IPC_BACKEND_INFO_REQ and the UNMOUNT
+      WASMOS_IPC_SHUTDOWN_REQ) with the payload records of wasmos_driver_abi.h
+      ("Completion-channel fs requests"), and each completion carries the reply
+      words of the request's IPC response (doc 33, "Completion encoding").
+    constants:
+      - { symbol: CHAN_PROTOCOL_FS, value: 0x46530001, doc: "The fs protocol (doc 33, \"First User: fs-manager\")." }
+
   - name: fs_path_flags
     bits: true
     doc: |

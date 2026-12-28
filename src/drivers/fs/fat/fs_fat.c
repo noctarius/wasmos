@@ -11,9 +11,19 @@
  * then the mount), and every request it makes of the process manager is sent
  * and its answer taken in that loop -- the `block` class subscription and
  * enumeration on the block layer's follow endpoint (fat_block_follow), the
- * `volume` class enumeration and the registration on the control endpoint
- * (docs/architecture/09-process-and-ipc.md, "Synchronous request/response
- * IPC").
+ * `volume` class enumeration, the registration and the `fs.vfs` resolution on
+ * the control endpoint (docs/architecture/09-process-and-ipc.md, "Synchronous
+ * request/response IPC").
+ *
+ * Two transports reach the same ops: plain IPC on the service endpoint and
+ * completion channels (docs/architecture/33-completion-ports.md, "How each
+ * backend serves"). The channel service's doorbell is in the select set and
+ * every turn polls it; a channel record that finds the op pool full is
+ * deferred, left in its submission queue, and taken again once an op frees, so
+ * a channel client is never answered a capacity FS_BUSY. Which context is
+ * fs-manager -- whose BACKEND_INFO names the mount owner, who alone may
+ * unmount, and who has channels reserved -- is the trust rule's
+ * (fs_backend_trust.h): the holder of the service name `fs.vfs`.
  *
  * The intricate FAT logic lives in fat_geom/fat_name/fat_alloc/fat_dir/fat_file;
  * this file is only the transport + scheduling glue. */
@@ -34,13 +44,19 @@
 #include "fat_geom.h"
 #include "fat_types.h"
 #include "fat_util.h"
+#include "fs_backend_trust.h"
 
 /* --- Driver singleton state (owned here; passed by pointer to the modules). --- */
 static int32_t g_proc_endpoint = -1;
 static int32_t g_fs_endpoint = -1; /* the fs.backend service endpoint (clients) */
-/* The endpoint that pulled this backend's info: fs-manager, which owns the
- * mount. Only it may end this process by unmounting. -1 until the first pull. */
-static int32_t g_mount_owner = -1;
+
+/* The channel service on the service endpoint, and the trust rule that admits
+ * its channels and names the mount owner (fs_backend_trust.h). */
+static wasmos_sys_chan_service_t g_svc;
+static fs_backend_trust_t g_trust;
+/* A channel record was deferred for want of an op context: the service is
+ * resumed when one frees (fat_op_free). */
+static uint8_t g_chan_deferred = 0;
 
 static fat_block_t g_blk;
 static fat_mount_t g_mnt;
@@ -106,7 +122,7 @@ static int32_t g_register_bid = -1;
 static uint8_t g_advertised = 0;    /* the registration has been sent */
 static uint8_t g_claim_settled = 0; /* the volume is claimed, or has no publisher */
 static uint8_t g_registered = 0;    /* the process manager accepted the registration */
-static uint8_t g_pulled = 0;        /* fs-manager has pulled this backend's identity */
+static uint8_t g_pulled = 0;        /* the `fs.vfs` holder has pulled this backend's identity */
 static uint8_t g_ready_sent = 0;
 
 /* The quiesce ops, one per kind of WASMOS_IPC_SHUTDOWN_REQ that ends in work:
@@ -314,19 +330,14 @@ static int32_t fat_send_reply(int32_t dest, int32_t type, uint32_t request_id, i
                                      (int32_t)FAT_REPLY_SEND_RETRIES);
 }
 
-/* Answer an fs-manager FSMGR_IPC_BACKEND_INFO_REQ pull: write this driver's
- * mount name into the buffer fs-manager supplied (arg0) and report its length.
- * The buffer belongs to fs-manager, which releases it; this driver only writes
- * into a grant it holds for the duration of the reply. */
+/* Answer an IPC FSMGR_IPC_BACKEND_INFO_REQ pull: write this driver's mount
+ * name into the buffer the puller supplied (arg0) and report its length. The
+ * buffer belongs to the puller, which releases it; this driver only writes
+ * into a grant it holds for the duration of the reply. Who the mount owner is
+ * the trust rule decides (fat_trust_answer). */
 static void fat_report_backend_info(int32_t dst, int32_t request_id, int32_t buffer_id) {
     int32_t name_len = 0;
     int32_t source_len = 0;
-    /* The mount's owner, learned rather than configured: fs-manager is the only
-     * thing that pulls backend info, and it does so before this driver reports
-     * ready. Recorded because an UNMOUNT ends this process, and the sender of a
-     * shutdown is otherwise unchecked -- IPC authenticates the SOURCE endpoint's
-     * owner, not its authority. */
-    g_mount_owner = dst;
     if (buffer_id > 0 && g_mount_len > 0 &&
         wasmos_xfer_buffer_write(buffer_id, g_mount_name, g_mount_len, 0) == 0) {
         name_len = g_mount_len;
@@ -371,8 +382,16 @@ static void fat_op_free(fat_op_ctx_t* op) {
         (void)wasmos_xfer_buffer_unborrow(op->zc_borrow);
     }
     op->zc_borrow = 0;
+    free(op->bytes);
+    op->bytes = 0;
     fat_block_release(&g_blk, op);
     op->in_use = 0;
+    /* A context is free: the channel record deferred for want of one is taken
+     * at the next poll. */
+    if (g_chan_deferred) {
+        g_chan_deferred = 0;
+        wasmos_sys_chan_service_resume(&g_svc);
+    }
 }
 
 static void fat_fifo_push(fat_op_ctx_t* op) {
@@ -521,8 +540,15 @@ static void fat_quiesce_done(fat_op_ctx_t* op, fat_r_t r) {
         (void)printf("[fat] flush failed mount=%s err=%d\n", g_mount_name, (int)op->err);
     }
     fat_volume_claim(0);
-    (void)fat_send_reply(
-        op->source, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)op->request_id, 0, 0, 0, 0);
+    if (op->on_chan) {
+        /* Published at once: an unmount ends the process before the next
+         * turn's flush. */
+        (void)wasmos_sys_chan_complete(&g_svc, op->ref, 0, 0, 0, 0);
+        wasmos_sys_chan_service_flush(&g_svc);
+    } else {
+        (void)fat_send_reply(
+            op->source, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)op->request_id, 0, 0, 0, 0);
+    }
     if (op->arg0 == WASMOS_SHUTDOWN_REASON_UNMOUNT) {
         fat_log("unmounted\n");
         g_unmounted = 1;
@@ -532,7 +558,8 @@ static void fat_quiesce_done(fat_op_ctx_t* op, fat_r_t r) {
 /* Tell the process manager this backend is ready, once everything a caller of
  * a ready backend relies on holds: the registration was accepted, the volume
  * is claimed (or has no publisher to claim at), and fs-manager, which owns the
- * mount, has pulled the backend's identity.
+ * mount, has pulled the backend's identity (the trust rule's ready: the first
+ * BACKEND_INFO answered to the `fs.vfs` holder).
  *
  * Not waited for: fs-manager may already be calling into this backend (mount
  * points), with the process manager waiting on fs-manager. See
@@ -627,7 +654,8 @@ static void fat_on_volume_providers(const wasmos_ipc_message_t* m) {
 }
 
 /* Take one message from the control endpoint: an answer from the process
- * manager, matched by request id to the request still waiting for it. Anything
+ * manager, matched by request id to the request still waiting for it, or the
+ * `fs.vfs` resolution's answer or event, which the trust rule takes. Anything
  * else there -- the volume manager's answer to a claim, a hangup -- has no
  * waiter and is dropped. */
 static void fat_on_control(void) {
@@ -636,6 +664,9 @@ static void fat_on_control(void) {
         return;
     }
     if (m.source != g_proc_endpoint) {
+        return;
+    }
+    if (fsbt_hand_on_message(&g_trust, &m)) {
         return;
     }
     if (m.request_id == FAT_CTL_VOLUME_ENUMERATE && g_volume_enum_bid >= 0) {
@@ -690,6 +721,49 @@ static void fat_bringup_done(fat_op_ctx_t* op, fat_r_t r) {
     fat_advertise();
 }
 
+/* Answer a channel request's op: its completion, with the IPC answer's words
+ * in reply[] (doc 33, "Completion encoding"). A READ's bytes are already in
+ * its result target, placed by result_write or by the disk; a READDIR's
+ * listing went into the target, or into the op's inline sink, which travels
+ * in the CQ slot. */
+static void fat_chan_respond(fat_op_ctx_t* op, fat_r_t r) {
+    uint32_t reply[4] = {0, 0, 0, 0};
+    /* The block server's grant on the target's buffer ends before the
+     * completion: a client that releases its buffer on the answer finds no
+     * grant of this backend's beneath it. */
+    if (op->zc_borrow > 0) {
+        (void)wasmos_xfer_buffer_unborrow(op->zc_borrow);
+    }
+    op->zc_borrow = 0;
+    if (r != FAT_R_DONE) {
+        (void)wasmos_sys_chan_complete(
+            &g_svc, op->ref, op->err ? op->err : WASMOS_ERR_FS_IO, 0, 0, 0);
+        return;
+    }
+    if (op->op == FAT_OP_READDIR) {
+        const int32_t status = fs_listing_status(&op->readdir.listing);
+        int32_t bytes = 0;
+        int32_t entries = 0;
+        int32_t next = 0;
+        if (status != WASMOS_ERR_NONE) {
+            (void)wasmos_sys_chan_complete(&g_svc, op->ref, status, 0, 0, 0);
+            return;
+        }
+        fs_listing_reply(&op->readdir.listing, &bytes, &entries, &next);
+        reply[1] = (uint32_t)bytes;
+        reply[2] = (uint32_t)entries;
+        reply[3] = (uint32_t)next;
+        (void)wasmos_sys_chan_complete(&g_svc, op->ref, 0, reply, op->bytes, (uint32_t)bytes);
+        return;
+    }
+    if (op->resp_override) {
+        reply[0] = (uint32_t)op->resp_arg0;
+        reply[1] = (uint32_t)op->resp_arg1;
+    }
+    (void)wasmos_sys_chan_complete(
+        &g_svc, op->ref, 0, reply, 0, op->op == FAT_OP_READ ? op->done : 0u);
+}
+
 static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
     if (op->op == FAT_OP_BRINGUP) {
         fat_bringup_done(op, r);
@@ -697,6 +771,10 @@ static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
     }
     if (op->op == FAT_OP_QUIESCE) {
         fat_quiesce_done(op, r);
+        return;
+    }
+    if (op->on_chan) {
+        fat_chan_respond(op, r);
         return;
     }
     if (r == FAT_R_DONE && op->op == FAT_OP_READDIR) {
@@ -770,11 +848,28 @@ static void fat_settle_block(fat_op_ctx_t* o, int ok) {
     g_active = 0;
 }
 
+/* The quiesce context of one kind, taken and ready to queue; 0 when that kind
+ * is already queued, whose quiesce commits everything a repeat could ask for,
+ * so the caller answers the repeat at once. */
+static fat_op_ctx_t* fat_quiesce_take(int unmount, int32_t reason) {
+    fat_op_ctx_t* op = &g_quiesce[unmount ? FAT_QUIESCE_UNMOUNT : FAT_QUIESCE_MACHINE];
+    if (op->in_use) {
+        return 0;
+    }
+    memset(op, 0, sizeof(*op));
+    op->in_use = 1;
+    op->op = FAT_OP_QUIESCE;
+    op->type = WASMOS_IPC_SHUTDOWN_REQ;
+    op->arg0 = reason;
+    return op;
+}
+
 /* WASMOS_IPC_SHUTDOWN_REQ (arg0 = WASMOS_SHUTDOWN_REASON_*): queue a quiesce
  * behind every request already accepted, answered by fat_quiesce_done.
  *
  * Each kind is accepted from the one sender entitled to it: an unmount from the
- * mount's OWNER (fs-manager), a halt or reboot from the process manager. IPC
+ * mount's OWNER (fs-manager, as the trust rule names it), a halt or reboot from
+ * the process manager. IPC
  * checks that a message came from the endpoint it claims, not that its sender is
  * entitled to what it asks, and any client that found this backend through the
  * `fs.backend` class can send this opcode. An unmount from anyone else would
@@ -789,27 +884,24 @@ static void fat_settle_block(fat_op_ctx_t* o, int ok) {
  * quiesce commits everything the repeat could ask for. */
 static void fat_accept_shutdown(int32_t src, int32_t request_id, int32_t reason) {
     const int unmount = reason == WASMOS_SHUTDOWN_REASON_UNMOUNT;
-    fat_op_ctx_t* op = &g_quiesce[unmount ? FAT_QUIESCE_UNMOUNT : FAT_QUIESCE_MACHINE];
+    const int entitled = unmount
+                             ? fsbt_may_unmount(&g_trust, (uint32_t)wasmos_ipc_endpoint_owner(src))
+                             : src == g_proc_endpoint;
+    fat_op_ctx_t* op;
 
-    const int32_t entitled = unmount ? g_mount_owner : g_proc_endpoint;
-
-    if (entitled < 0 || src != entitled) {
+    if (!entitled) {
         fat_log(unmount ? "ignoring an unmount from something that does not own this mount\n"
                         : "ignoring a shutdown that did not come from the process manager\n");
         (void)fat_send_reply(src, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)request_id, 0, 0, 0, 0);
         return;
     }
-    if (op->in_use) {
+    op = fat_quiesce_take(unmount, reason);
+    if (!op) {
         (void)fat_send_reply(src, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)request_id, 0, 0, 0, 0);
         return;
     }
-    memset(op, 0, sizeof(*op));
-    op->in_use = 1;
-    op->op = FAT_OP_QUIESCE;
-    op->type = WASMOS_IPC_SHUTDOWN_REQ;
     op->source = src;
     op->request_id = request_id;
-    op->arg0 = reason;
     fat_fifo_push(op);
 }
 
@@ -825,6 +917,360 @@ static void fat_activate_next(void) {
     }
 }
 
+/* --- channels (docs/architecture/33-completion-ports.md) --- */
+
+/* A channel READ's bytes at offset `at` of its result, bounded to the result
+ * target by the channel library. */
+static int32_t fat_chan_put(fat_op_ctx_t* op, const void* src, uint32_t n, uint32_t at) {
+    return wasmos_sys_chan_result_write(&g_svc, op->ref, at, src, n);
+}
+
+/* A channel WRITE's inline bytes, copied out of its record at accept. */
+static int32_t fat_chan_get_inline(fat_op_ctx_t* op, void* dst, uint32_t n, uint32_t at) {
+    if (at > op->bytes_len || n > op->bytes_len - at) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    memcpy(dst, op->bytes + at, n);
+    return 0;
+}
+
+/* A path request's record (wasmos_fs_path_req_t) and the path after it into
+ * op->path, and RENAME's destination, after a NUL, into op->rename_path; arg0
+ * and arg1 then say what an IPC request's would (the lengths and OPEN's or
+ * STAT's flags). Returns 0 or the packed reason. */
+static int32_t fat_chan_accept_paths(fat_op_ctx_t* op, const wasmos_sys_chan_req_t* req) {
+    wasmos_fs_path_req_t h;
+    uint32_t room;
+    if (req->length < (uint32_t)sizeof(h)) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    memcpy(&h, req->payload, sizeof(h));
+    room = req->length - (uint32_t)sizeof(h);
+    if (h.path_len == 0u || h.path_len > room) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (h.path_len >= sizeof(op->path)) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    memcpy(op->path, req->payload + sizeof(h), h.path_len);
+    op->path[h.path_len] = '\0';
+    op->arg0 = (int32_t)h.path_len;
+    op->arg1 = (int32_t)h.flags;
+    if (op->op == FAT_OP_RENAME) {
+        if (h.second_len == 0u || room - h.path_len < 1u || h.second_len > room - h.path_len - 1u) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        if (h.second_len >= sizeof(op->rename_path)) {
+            return WASMOS_ERR_FS_PATH_TOO_LONG;
+        }
+        memcpy(op->rename_path, req->payload + sizeof(h) + h.path_len + 1u, h.second_len);
+        op->rename_path[h.second_len] = '\0';
+        op->arg1 = (int32_t)h.second_len;
+    }
+    op->paths_in = 1;
+    return 0;
+}
+
+/* Fill `op` from channel request `req` so the op step runs it as the FS_IPC_*
+ * message of the same opcode (doc 33, "Request payloads"): the record's words
+ * in arg0..arg3, the paths copied in, a READ's result target as the
+ * destination (arg2 its buffer, arg3 this backend's borrow of it for a direct
+ * read, data_base its offset), a WRITE's data inline or from the buffer its
+ * client lent. Files belong to the channel's client context. Returns 0, or the
+ * packed reason the request completes with. */
+static int32_t fat_chan_accept(fat_op_ctx_t* op, const wasmos_sys_chan_req_t* req) {
+    wasmos_sys_chan_result_target_t target;
+    int32_t rc;
+    op->on_chan = 1;
+    op->ref = req->ref;
+    op->type = (int32_t)req->opcode;
+    op->op = fat_op_for_type(op->type);
+    op->owner = (int32_t)req->client_context;
+    switch (op->op) {
+    case FAT_OP_OPEN:
+    case FAT_OP_STAT:
+    case FAT_OP_UNLINK:
+    case FAT_OP_RENAME:
+    case FAT_OP_MKDIR:
+    case FAT_OP_RMDIR:
+        return fat_chan_accept_paths(op, req);
+    case FAT_OP_READ:
+    case FAT_OP_SEEK:
+    case FAT_OP_CLOSE: {
+        wasmos_fs_fd_req_t h;
+        if (req->length < (uint32_t)sizeof(h)) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        memcpy(&h, req->payload, sizeof(h));
+        op->arg0 = (int32_t)h.fd;
+        op->arg1 = (int32_t)h.arg1;
+        op->arg2 = (int32_t)h.arg2;
+        if (op->op != FAT_OP_READ) {
+            return 0;
+        }
+        /* A READ's count is the request's result_max. */
+        rc = wasmos_sys_chan_result_target(&g_svc, req->ref, &target);
+        if (rc != 0) {
+            return rc;
+        }
+        op->arg1 = req->result_max > (uint32_t)INT32_MAX ? INT32_MAX : (int32_t)req->result_max;
+        op->arg2 = (int32_t)target.buffer_id;
+        op->arg3 = (int32_t)target.borrow_id;
+        op->data_base = target.offset;
+        op->put = fat_chan_put;
+        return 0;
+    }
+    case FAT_OP_WRITE: {
+        wasmos_fs_write_req_t h;
+        if (req->length < (uint32_t)sizeof(h)) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        memcpy(&h, req->payload, sizeof(h));
+        if (h.length > (uint32_t)INT32_MAX) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        op->arg0 = (int32_t)h.fd;
+        op->arg1 = (int32_t)h.length;
+        if (h.data_buffer_id == 0u) {
+            if (h.length > req->length - (uint32_t)sizeof(h)) {
+                return WASMOS_ERR_FS_BAD_ARGS;
+            }
+            if (h.length > 0u) {
+                op->bytes = (uint8_t*)malloc(h.length);
+                if (!op->bytes) {
+                    return WASMOS_NOMEM;
+                }
+                memcpy(op->bytes, req->payload + sizeof(h), h.length);
+            }
+            op->bytes_len = h.length;
+            op->get = fat_chan_get_inline;
+            return 0;
+        }
+        /* A named buffer is read only when the channel's client lent it READ
+         * (fs-manager's reborrow on the backend hop). */
+        if (wasmos_xfer_buffer_lent_by((int32_t)h.data_buffer_id,
+                                       (int32_t)req->client_context,
+                                       WASMOS_BUFFER_GRANT_READ) != 0) {
+            return WASMOS_ERR_FS_NOT_LENT;
+        }
+        if ((uint64_t)h.data_offset + h.length > (uint64_t)INT32_MAX) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        op->arg2 = (int32_t)h.data_buffer_id;
+        op->data_base = h.data_offset;
+        return 0;
+    }
+    case FAT_OP_READDIR: {
+        /* The mount-relative directory after the record; empty is refused, as
+         * on IPC, rather than read as the mount root. */
+        wasmos_fs_readdir_req_t h;
+        if (req->length < (uint32_t)sizeof(h)) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        memcpy(&h, req->payload, sizeof(h));
+        if (h.path_len == 0u || h.path_len > req->length - (uint32_t)sizeof(h)) {
+            return WASMOS_ERR_FS_BAD_ARGS;
+        }
+        if (h.path_len >= sizeof(op->dir_name)) {
+            return WASMOS_ERR_FS_PATH_TOO_LONG;
+        }
+        memcpy(op->dir_name, req->payload + sizeof(h), h.path_len);
+        op->dir_name[h.path_len] = '\0';
+        rc = wasmos_sys_chan_result_target(&g_svc, req->ref, &target);
+        if (rc != 0) {
+            return rc;
+        }
+        if (target.kind == WASMOS_CHAN_RESULT_INLINE) {
+            /* The listing outlives this call (the op yields on the disk), so
+             * the inline sink is the op's. */
+            op->bytes_len = target.capacity;
+            op->bytes = (uint8_t*)malloc(target.capacity > 0u ? target.capacity : 1u);
+            if (!op->bytes) {
+                return WASMOS_NOMEM;
+            }
+            fs_listing_init_inline(
+                &op->readdir.listing, op->bytes, target.capacity, (int32_t)h.cursor);
+        } else {
+            fs_listing_init_buffer(&op->readdir.listing,
+                                   (int32_t)target.buffer_id,
+                                   target.offset,
+                                   target.capacity,
+                                   (int32_t)h.cursor);
+        }
+        return 0;
+    }
+    default:
+        return WASMOS_ERR_FS_UNSUPPORTED;
+    }
+}
+
+/* SHUTDOWN on a channel: {uint32_t reason}, and only the UNMOUNT travels on a
+ * channel (halt and reboot come from the process manager as plain IPC). It
+ * queues the unmount quiesce when the channel's context is the mount owner,
+ * and completes FS_NOT_AUTHORIZED, changing nothing, from any other. */
+static void fat_chan_shutdown(const wasmos_sys_chan_req_t* req) {
+    uint32_t reason = 0;
+    fat_op_ctx_t* op;
+    if (req->length >= (uint32_t)sizeof(reason)) {
+        memcpy(&reason, req->payload, sizeof(reason));
+    }
+    if (reason != (uint32_t)WASMOS_SHUTDOWN_REASON_UNMOUNT) {
+        (void)wasmos_sys_chan_complete(&g_svc, req->ref, WASMOS_ERR_CHAN_BAD_REQUEST, 0, 0, 0);
+        return;
+    }
+    if (!fsbt_may_unmount(&g_trust, req->client_context)) {
+        fat_log("ignoring an unmount from something that does not own this mount\n");
+        (void)wasmos_sys_chan_complete(&g_svc, req->ref, WASMOS_ERR_FS_NOT_AUTHORIZED, 0, 0, 0);
+        return;
+    }
+    op = fat_quiesce_take(1, (int32_t)reason);
+    if (!op) {
+        (void)wasmos_sys_chan_complete(&g_svc, req->ref, 0, 0, 0, 0);
+        return;
+    }
+    op->on_chan = 1;
+    op->ref = req->ref;
+    fat_fifo_push(op);
+}
+
+/* The service's on_request: one validated record. BACKEND_INFO goes to the
+ * trust rule, refused FS_NOT_READY before the volume is advertised as on IPC.
+ * An opcode outside the backend protocol completes CHAN_BAD_REQUEST, from
+ * anyone. Every other request is served only from the `fs.vfs` holder's
+ * context (fsbt_may_serve): it waits in its SQ while the name is unbound and
+ * completes FS_NOT_AUTHORIZED from any other context. A file request takes
+ * an op context and queues behind the active op, or is deferred (left in its
+ * SQ) while every context is in use. */
+static int32_t fat_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req,
+                              void* user) {
+    fat_op_ctx_t* op;
+    int32_t rc;
+    (void)user;
+    if (req->opcode == (uint32_t)FSMGR_IPC_BACKEND_INFO_REQ) {
+        fsbt_info_t info;
+        if (!g_advertised) {
+            (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_FS_NOT_READY, 0, 0, 0);
+            return 0;
+        }
+        memset(&info, 0, sizeof(info));
+        info.kind = FSBT_INFO_CHAN;
+        info.context = req->client_context;
+        info.ref = req->ref;
+        (void)fsbt_backend_info(&g_trust, &info);
+        return 0;
+    }
+    if (req->opcode != (uint32_t)WASMOS_IPC_SHUTDOWN_REQ &&
+        (req->opcode < (uint32_t)FS_IPC_OPEN_REQ ||
+         req->opcode >= (uint32_t)FSMGR_IPC_BACKEND_INFO_REQ)) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_CHAN_BAD_REQUEST, 0, 0, 0);
+        return 0;
+    }
+    rc = fsbt_may_serve(&g_trust, req->client_context);
+    if (rc == WASMOS_SYS_CHAN_DEFER) {
+        return rc;
+    }
+    if (rc != 0) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, rc, 0, 0, 0);
+        return 0;
+    }
+    if (req->opcode == (uint32_t)WASMOS_IPC_SHUTDOWN_REQ) {
+        fat_chan_shutdown(req);
+        return 0;
+    }
+    if (req->opcode == (uint32_t)FS_IPC_READY_REQ) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, 0, 0, 0, 0);
+        return 0;
+    }
+    if (fat_op_for_type((int32_t)req->opcode) == FAT_OP_NONE) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
+        return 0;
+    }
+    op = fat_op_alloc();
+    if (!op) {
+        g_chan_deferred = 1;
+        return WASMOS_SYS_CHAN_DEFER;
+    }
+    rc = fat_chan_accept(op, req);
+    if (rc != 0) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, rc, 0, 0, 0);
+        fat_op_free(op);
+        return 0;
+    }
+    fat_fifo_push(op);
+    return 0;
+}
+
+static int32_t fat_on_open(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                           uint32_t context, void* user) {
+    (void)svc;
+    (void)user;
+    return fsbt_on_open(&g_trust, chan, context);
+}
+
+static void fat_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                        uint32_t context, void* user) {
+    (void)svc;
+    (void)context;
+    (void)user;
+    fsbt_on_drop(&g_trust, chan);
+}
+
+static const wasmos_sys_chan_service_ops_t k_chan_ops = {
+    fat_on_open,
+    fat_on_request,
+    fat_on_drop,
+};
+
+/* Answer a BACKEND_INFO, IPC or channel; the trust rule has decided whether
+ * its sender is the mount owner. On a channel the result is the mount name
+ * followed by the source id, the reply words those of the IPC answer. */
+static void fat_trust_answer(void* user, const fsbt_info_t* info, int from_holder) {
+    (void)user;
+    (void)from_holder;
+    if (info->kind == FSBT_INFO_IPC) {
+        fat_report_backend_info(info->msg.source, info->msg.request_id, info->msg.arg0);
+        return;
+    }
+    uint8_t result[sizeof(g_mount_name) + BLOCK_DESCRIPTOR_ID_MAX];
+    const uint32_t name_len = (uint32_t)g_mount_len;
+    const uint32_t source_len = (uint32_t)strlen(g_source_id);
+    memcpy(result, g_mount_name, name_len);
+    memcpy(result + name_len, g_source_id, source_len);
+    const uint32_t reply[4] = {FSMGR_BACKEND_BLOCK, FS_TYPE_FAT, name_len, source_len};
+    (void)wasmos_sys_chan_complete(&g_svc, info->ref, 0, reply, result, name_len + source_len);
+}
+
+/* The holder's first BACKEND_INFO is answered: fs-manager has registered the
+ * mount. */
+static void fat_trust_ready(void* user) {
+    (void)user;
+    g_pulled = 1;
+    fat_report_ready();
+}
+
+static const fsbt_ops_t k_trust_ops = {fat_trust_answer, fat_trust_ready};
+
+/* One message from the service endpoint that is not a request: an offer to
+ * the channel service, a hangup to it and to the trust rule. Returns 1 when
+ * taken; neither is ever answered, and neither takes an op context. */
+static int fat_on_kernel_message(const wasmos_ipc_message_t* m) {
+    wasmos_sys_chan_msg_t cm;
+    cm.type = (uint32_t)m->type;
+    cm.source = (uint32_t)m->source;
+    cm.arg0 = (uint32_t)m->arg0;
+    cm.arg1 = (uint32_t)m->arg1;
+    cm.arg2 = (uint32_t)m->arg2;
+    cm.arg3 = (uint32_t)m->arg3;
+    if (wasmos_sys_chan_service_on_message(&g_svc, &cm)) {
+        return 1;
+    }
+    if (m->type == WASMOS_IPC_HANGUP) {
+        fsbt_on_hangup(&g_trust, (uint32_t)m->arg0, (uint32_t)m->arg1);
+        return 1;
+    }
+    return 0;
+}
+
 /* Driver entry point: create the endpoints, read the startup arguments, start
  * finding the disk's server, queue bring-up as the first op, and run the
  * reactor loop.
@@ -837,7 +1283,10 @@ static void fat_activate_next(void) {
  *
  * The order bring-up keeps: IDENTIFY, then the mount, then the claim and the
  * registration, then the ready notification. So the driver never advertises or
- * claims a volume it has not identified and parsed.
+ * claims a volume it has not identified and parsed. The `fs.vfs` resolution
+ * starts before all of them, so the holder is being resolved by the time
+ * fs-manager can know this backend; channels are served from the first turn,
+ * since an offer is a message the kernel sends once.
  *
  * This returns only after an unmount. Every bring-up failure calls
  * fat_stall() rather than returning, so a failed mount leaves the process
@@ -850,6 +1299,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     char mount_alias[32];
     int32_t mount_alias_len;
     fat_op_ctx_t* bringup;
+    wasmos_sys_chan_limits_t limits;
 
     g_proc_endpoint = wasmos_startup_proc_endpoint();
 
@@ -911,16 +1361,27 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     fat_open_pool_init(&g_pool);
 
+    fsbt_limits(&limits, FSBT_RESERVE_DEFAULT);
+    if (wasmos_sys_chan_service_init(&g_svc, &limits, &k_chan_ops, 0) != 0) {
+        fat_log("channel service init failed\n");
+        fat_stall();
+    }
+
     /* Reactor: select on the service endpoint, the block reply endpoint, the
-     * endpoint `block` class events arrive on, and the control endpoint. */
+     * endpoint `block` class events arrive on, the control endpoint and the
+     * channel service's doorbell. */
     sel = wasmos_ipc_select_create();
     if (sel < 0 || wasmos_ipc_select_add(sel, g_fs_endpoint) != 0 ||
         wasmos_ipc_select_add(sel, reply_endpoint) != 0 ||
         wasmos_ipc_select_add(sel, follow_endpoint) != 0 ||
-        wasmos_ipc_select_add(sel, g_ctl_endpoint) != 0) {
+        wasmos_ipc_select_add(sel, g_ctl_endpoint) != 0 ||
+        wasmos_ipc_select_add(sel, (int32_t)g_svc.doorbell) != 0) {
         fat_log("select setup failed\n");
         fat_stall();
     }
+
+    fsbt_init(&g_trust, &k_trust_ops, 0, &g_svc, FSBT_RESERVE_DEFAULT);
+    fsbt_hand_start(&g_trust, g_proc_endpoint, g_ctl_endpoint);
 
     /* Bring-up is the first op the reactor activates; every request that
      * arrives meanwhile queues behind it. It takes a context from the client
@@ -938,12 +1399,19 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         if (g_unmounted) {
             break;
         }
+        fsbt_hand_turn(&g_trust);
+        /* Take the doorbell and scan: records become queued ops, or stay in
+         * their SQ while every op context is in use. */
+        wasmos_sys_chan_service_poll(&g_svc);
         fat_activate_next();
         /* Again after activation: an unmount answered inside it must end the
          * process now, not after the next message wakes the wait below. */
         if (g_unmounted) {
             break;
         }
+        /* Completions made outside the poll's scan: ops that ended on a block
+         * answer or in the activation above. */
+        wasmos_sys_chan_service_flush(&g_svc);
         /* A request held for a server that ended has a deadline
          * (fat_block_expire), so the wait is bounded while one is held and
          * checked after every wake: traffic on the service endpoint must not
@@ -976,10 +1444,13 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
                 continue;
             }
+            if (fat_on_kernel_message(&m)) {
+                continue;
+            }
             type = m.type;
             if (type == FSMGR_IPC_BACKEND_INFO_REQ) {
-                /* A pull names the mount's owner (fat_report_backend_info),
-                 * and nobody was told of this endpoint before the volume was
+                /* A pull may name the mount's owner (the trust rule), and
+                 * nobody was told of this endpoint before the volume was
                  * advertised. One that arrives earlier is refused: there is
                  * no identified volume to describe, and its sender is not
                  * taken for the owner. */
@@ -993,9 +1464,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                                          0);
                     continue;
                 }
-                fat_report_backend_info(m.source, m.request_id, m.arg0);
-                g_pulled = 1;
-                fat_report_ready();
+                fsbt_info_t info;
+                memset(&info, 0, sizeof(info));
+                info.kind = FSBT_INFO_IPC;
+                info.context = (uint32_t)wasmos_ipc_endpoint_owner(m.source);
+                info.msg = m;
+                (void)fsbt_backend_info(&g_trust, &info);
                 continue;
             }
             if (type == WASMOS_IPC_SHUTDOWN_REQ) {

@@ -22,10 +22,10 @@ const (
 	fsIPCError     int32 = 0x4FF
 )
 
-// fsBusyRetryLimit is how many WASMOS_ERR_FS_BUSY answers one FS request takes
-// before it reports BUSY, as the C binding does (WASMOS_SYS_FS_BUSY_RETRY_LIMIT,
-// src/libsys/wasm/include/wasmos/libsys.h).
-const fsBusyRetryLimit = 256
+// fsInflightRetryLimit is how many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS
+// request takes before it reports CLIENT_INFLIGHT, as the C binding does
+// (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, src/libsys/wasm/include/wasmos/libsys.h).
+const fsInflightRetryLimit = 256
 
 const (
 	// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
@@ -719,8 +719,10 @@ func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (i
 }
 
 // fsExchange sends one request to fs-manager and returns its FS_IPC_RESP
-// whole. An FS_IPC_ERROR returns the packed code it carries; BUSY is retried
-// up to fsBusyRetryLimit times; any other reply is ErrBadResponse.
+// whole. An FS_IPC_ERROR returns the packed code it carries;
+// WASMOS_ERR_FS_CLIENT_INFLIGHT is retried up to fsInflightRetryLimit times
+// (docs/architecture/33-completion-ports.md, "Plain IPC") and every other code,
+// WASMOS_ERR_FS_BUSY included, is final; any other reply is ErrBadResponse.
 //
 // TODO(#139): a synchronous exchange: the call blocks in a receive on the
 // reply endpoint until fs-manager answers, so a caller with an event loop of
@@ -738,7 +740,7 @@ func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (
 		return IPCReply{}, err
 	}
 
-	for busyTries := 1; ; busyTries++ {
+	for inflightTries := 1; ; inflightTries++ {
 		requestID := nextFSRequestID()
 		if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
 			return IPCReply{}, ErrHostCallFailed
@@ -762,9 +764,10 @@ func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (
 		if reply.Type != fsIPCError || code >= 0 {
 			return IPCReply{}, ErrBadResponse
 		}
-		// BUSY says nothing about the request: fs-manager had no record free.
-		// The backend is given a turn to retire one, and the request goes again.
-		if code == WASMOS_ERR_FS_BUSY && busyTries < fsBusyRetryLimit {
+		// CLIENT_INFLIGHT says nothing about the request: this context already
+		// has 16 plain-IPC requests in flight at fs-manager. The process yields
+		// so one of them can be answered, and the request goes again.
+		if code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflightTries < fsInflightRetryLimit {
 			_ = threadYield()
 			continue
 		}
@@ -1211,3 +1214,120 @@ func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 	buffer[done] = 0
 	return done, ErrOK
 }
+
+// The completion-channel records both sides read and write in shared memory,
+// field for field as wasmos/chan.h declares them
+// (docs/architecture/33-completion-ports.md, "Records"). Every field is 4-byte
+// aligned at its natural offset, so the Go layout is the C one; the array
+// types below fail to compile if a size drifts. The library itself is the C
+// core (src/libsys/common/chan.c).
+const (
+	ChanOpenMagic      = 0x4E414843 // 'CHAN', little-endian
+	ChanOpenVersion    = 1
+	ChanOpenBytes      = 80
+	ChanClose          = 0xFFFFFFFF // the close record's and acknowledgement's opcode
+	ChanResultInline   = 0
+	ChanResultSlice    = 1
+	ChanResultAttached = 2
+)
+
+// ChanRequest is one submission record's header (wasmos_chan_request_t),
+// followed in its ring record by Length payload bytes.
+type ChanRequest struct {
+	Token          uint32
+	Opcode         uint32
+	Length         uint32
+	ResultTarget   uint32
+	ResultMax      uint32
+	ResultBufferID uint32
+	ResultOffset   uint32
+}
+
+// ChanCompletion is one completion slot's header (wasmos_chan_completion_t),
+// followed in the slot by the channel's inline result bytes.
+type ChanCompletion struct {
+	Token        uint32
+	Opcode       uint32
+	Status       int32
+	ResultLength uint32
+	Reply        [4]uint32
+}
+
+// ChanOpen is the open descriptor (wasmos_chan_open_t): the client fills the
+// request half, the service the response half, Status last.
+type ChanOpen struct {
+	Magic            uint32
+	Version          uint16
+	Bytes            uint16
+	Protocol         uint32
+	SQBufferID       uint32
+	CQBufferID       uint32
+	ResultBufferID   uint32
+	SQBytes          uint32
+	CQEntries        uint32
+	InlineBytes      uint32
+	MaxRequest       uint32
+	ResultBytes      uint32
+	ClientDoorbell   uint32
+	Status           int32
+	ServiceDoorbell  uint32
+	LimitSQBytes     uint32
+	LimitCQEntries   uint32
+	LimitInlineBytes uint32
+	LimitMaxRequest  uint32
+	LimitResultBytes uint32
+	LimitChannels    uint32
+}
+
+var _ [28 - unsafe.Sizeof(ChanRequest{})]byte
+var _ [unsafe.Sizeof(ChanRequest{}) - 28]byte
+var _ [32 - unsafe.Sizeof(ChanCompletion{})]byte
+var _ [unsafe.Sizeof(ChanCompletion{}) - 32]byte
+var _ [ChanOpenBytes - unsafe.Sizeof(ChanOpen{})]byte
+var _ [unsafe.Sizeof(ChanOpen{}) - ChanOpenBytes]byte
+
+// FsPathReq is the SQ payload of OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME,
+// SYMLINK, CHDIR, READLINK and READ_PATH on an fs channel
+// (wasmos_fs_path_req_t), followed by PathLen path bytes; RENAME and SYMLINK
+// add a NUL and SecondLen bytes.
+type FsPathReq struct {
+	PathLen       uint32 // 0 < PathLen < FSMGR_PATH_MAX; CHDIR: 0 names the root
+	Flags         uint32 // OPEN: O_*; STAT: FS_PATH_NOFOLLOW; else 0
+	SecondLen     uint32 // RENAME, SYMLINK; else 0
+	OpenerContext uint32 // client hop: 0; backend hop, OPEN: the client's context
+}
+
+// FsFdReq is the SQ payload of READ, SEEK and CLOSE (wasmos_fs_fd_req_t). A
+// READ's count is the request's result_max.
+type FsFdReq struct {
+	Fd       uint32
+	Arg1     uint32 // SEEK: FS_IPC_SEEK_REQ's arg1; else 0
+	Arg2     uint32 // SEEK: FS_IPC_SEEK_REQ's arg2; else 0
+	Reserved uint32
+}
+
+// FsWriteReq is the SQ payload of WRITE (wasmos_fs_write_req_t), followed by
+// Length bytes when DataBufferID is 0.
+type FsWriteReq struct {
+	Fd           uint32
+	Length       uint32
+	DataBufferID uint32 // 0: the bytes follow; else a buffer lent READ to the receiver
+	DataOffset   uint32
+}
+
+// FsReaddirReq is the SQ payload of READDIR (wasmos_fs_readdir_req_t): client
+// hop PathLen 0 (the working directory); backend hop followed by the
+// mount-relative path.
+type FsReaddirReq struct {
+	Cursor  uint32
+	PathLen uint32
+}
+
+var _ [16 - unsafe.Sizeof(FsPathReq{})]byte
+var _ [unsafe.Sizeof(FsPathReq{}) - 16]byte
+var _ [16 - unsafe.Sizeof(FsFdReq{})]byte
+var _ [unsafe.Sizeof(FsFdReq{}) - 16]byte
+var _ [16 - unsafe.Sizeof(FsWriteReq{})]byte
+var _ [unsafe.Sizeof(FsWriteReq{}) - 16]byte
+var _ [8 - unsafe.Sizeof(FsReaddirReq{})]byte
+var _ [unsafe.Sizeof(FsReaddirReq{}) - 8]byte

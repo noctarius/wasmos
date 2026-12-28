@@ -280,8 +280,9 @@ static void init_send_name_unsubscribe(process_t* process, init_state_t* state) 
 }
 
 /* FSMGR_IPC_MOUNT_WAIT_REQ for `path`, in a buffer init owns and lends READ to
- * fs-manager's context. The reply is deferred until the mount exists; init
- * releases the buffer then, which revokes the loan. */
+ * fs-manager's context. The request is an owed message (ipc_kernel_send_owed),
+ * which a full fs-manager queue never refuses. The reply is deferred until the
+ * mount exists; init releases the buffer then, which revokes the loan. */
 static int init_send_mount_wait(process_t* process, init_state_t* state, const char* path) {
     wasmos_fsmgr_mount_wait_desc_t* desc;
     xfer_buffer_borrow_t borrow;
@@ -305,6 +306,7 @@ static int init_send_mount_wait(process_t* process, init_state_t* state, const c
     memcpy(desc->path, path, len);
     msg.type = FSMGR_IPC_MOUNT_WAIT_REQ;
     msg.source = state->reply_endpoint;
+    msg.destination = state->fsmgr_endpoint;
     msg.request_id = state->request_id;
     msg.arg0 = state->mount_wait_buf.buffer.buffer_id;
     msg.arg1 = 0;
@@ -312,7 +314,7 @@ static int init_send_mount_wait(process_t* process, init_state_t* state, const c
     msg.arg3 = 0;
     if (xfer_buffer_borrow(&state->mount_wait_buf, fsmgr_context, BUFFER_BORROW_READ, &borrow) !=
             WASMOS_ERR_NONE ||
-        init_send(process, state->fsmgr_endpoint, &msg) != 0) {
+        ipc_kernel_send_owed(state->fsmgr_endpoint, &msg) != IPC_OK) {
         (void)xfer_buffer_release_owned(&state->mount_wait_buf);
         return -1;
     }

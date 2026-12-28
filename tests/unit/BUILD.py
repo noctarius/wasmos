@@ -385,6 +385,10 @@ TESTS = [
     (RUN, 'test_fs_manager_clients', []),
     (CC, 'test_fs_manager_pending', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c')]),
     (RUN, 'test_fs_manager_pending', []),
+    # ASan arm: a record's memory is the heap's once freed, and glibc (not the
+    # macOS allocator) aborts on a second free of it.
+    (SAN, 'test_fs_manager_pending_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c')]),
+    (RUN, 'test_fs_manager_pending_asan', []),
     (CC, 'test_fs_manager_units', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_units.c'), R('src/services/fs_manager/fs_manager_units.c')]),
     (RUN, 'test_fs_manager_units', []),
     (CC, 'test_cli_ls_order', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_ls_order.c'), R('src/services/cli/cli_ls_order.c')]),
@@ -413,7 +417,7 @@ TESTS = [
     # headers unless _POSIX_C_SOURCE asks for them. It is set here because the
     # forced include of wasmos_cast.h reaches a system header before the test's
     # own first line could.
-    (CC, 'test_fat_bringup', [*C11, '-ftrivial-auto-var-init=zero', '-D_FORTIFY_SOURCE=0', '-D_POSIX_C_SOURCE=200809L', "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_bringup.c'), R('src/drivers/fs/fat/fs_fat.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_fat_bringup', [*C11, '-ftrivial-auto-var-init=zero', '-D_FORTIFY_SOURCE=0', '-D_POSIX_C_SOURCE=200809L', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/drivers/fs/fat'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fat_bringup.c'), R('src/drivers/fs/fat/fs_fat.c'), R('src/drivers/fs/fat/fat_block.c'), R('src/drivers/fs/fat/fat_dir.c'), R('src/drivers/fs/fat/fat_geom.c'), R('src/drivers/fs/fat/fat_alloc.c'), R('src/drivers/fs/fat/fat_name.c'), R('src/drivers/fs/fat/fat_file.c'), R('src/drivers/fs/fat/fat_util.c'), R('src/libc/src/string.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('tests/unit/stubs_loop_unpolled_ipc.c'), *LOOP_WASM]),
     (RUN, 'test_fat_bringup', []),
     # Zero-initialised locals, as in the wasm build fs-fat runs as: a step that
     # reads a C local after a yield then sees what the driver sees (#676).
@@ -469,6 +473,8 @@ TESTS = [
     (RUN, 'test_msi_vectors', []),
     (CC, 'test_xfer_buffer_object', [*C11, '-DWASMOS_XFER_BUFFER_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_xfer_buffer/xfer_buffer.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_xfer_buffer_object', []),
+    (CC, 'test_xfer_buffer_offer', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_IPC_TEST_SEAMS=1', '-DWASMOS_IDTABLE_TEST_SEAMS=1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_xfer_buffer_offer.c'), R('src/kernel/xfer_buffer/xfer_buffer_offer.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
+    (RUN, 'test_xfer_buffer_offer', []),
     (CC, 'test_sched_runqueue_bias_on', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SCHED_CALLER_CPU_BIAS=1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_sched_runqueue.c'), R('src/kernel/sched_thread.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_sched_runqueue_bias_on', []),
     (CC, 'test_sched_runqueue_bias_off', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SCHED_CALLER_CPU_BIAS=0', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_sched_runqueue.c'), R('src/kernel/sched_thread.c'), R('tests/unit/stubs_spinlock.c')]),
@@ -563,6 +569,8 @@ TESTS = [
     (RUN, 'test_pm_shutdown', []),
     (CC, 'test_pm_fs_orphans', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), R('tests/unit/test_pm_fs_orphans.c'), R('src/kernel/pm_fs_orphans.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_pm_fs_orphans', []),
+    (CC, 'test_pm_fs_send_gate', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), R('tests/unit/test_pm_fs_send_gate.c'), R('src/kernel/pm_fs_send_gate.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c')]),
+    (RUN, 'test_pm_fs_send_gate', []),
     (CC, 'test_pm_sysfs_format', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_pm_sysfs_format.c'), R('src/kernel/pm_sysfs_format.c')]),
     (RUN, 'test_pm_sysfs_format', []),
     (CC, 'test_pm_caps', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), R('tests/unit/test_pm_caps.c'), R('src/kernel/process_manager_caps.c'), R('src/kernel/diag_doorbell.c')]),
@@ -707,6 +715,21 @@ TESTS = [
     (RUN, 'test_virtio_pci_caps', []),
     (CC, 'test_ringbuf', [*C11, '-pthread', "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_ringbuf.c')]),
     (RUN, 'test_ringbuf', []),
+    # The completion-channel library (wasmos/chan.h), both cores over a
+    # simulated multi-party kernel.
+    (CC, 'test_libsys_chan', [*C11, "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
+    (RUN, 'test_libsys_chan', []),
+    (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
+    (RUN, 'test_libsys_chan_asan', []),
+    # What an fs backend believes, and from whom (doc 33): the trust unit over
+    # the real channel library and chan_sim's kernel, with a scripted process
+    # manager.
+    (CC, 'test_fs_backend_trust', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_backend_trust.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('tests/unit/stubs_loop_unpolled_ipc.c'), *LOOP_WASM]),
+    (RUN, 'test_fs_backend_trust', []),
+    (CC, 'test_fs_init_chan', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/drivers/fs/common'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_init_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/drivers/fs/common/fs_backend_trust.c'), R('src/libc/src/string.c'), R('tests/unit/stubs_loop_unpolled_ipc.c'), *LOOP_WASM]),
+    (RUN, 'test_fs_init_chan', []),
+    (CC, 'test_fs_manager_link', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/services/fs_manager'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_manager_link.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_link.c')]),
+    (RUN, 'test_fs_manager_link', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
     (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES, *LOOP_WASM]),
@@ -1175,6 +1198,11 @@ def build(b):
         )
         steps += as_test(
             b,
+            "test_as_chan",
+            [as_lib / "chan.ts", shuffle, unit / "test_as_chan.ts"],
+        )
+        steps += as_test(
+            b,
             "test_as_coroutine_transform",
             [
                 as_lib / "coroutine.ts",
@@ -1494,6 +1522,116 @@ def build(b):
                 f"{libc_stage}/",
             ],
         ]
+        # chan.zig imports coroutine.zig by bare name, as the SDK stages them.
+        chan_stage = "zig_chan_test_src"
+        steps += [
+            ["mkdir", "-p", chan_stage],
+            ["cp", libc / "zig/chan.zig", libc / "zig/coroutine.zig", f"{chan_stage}/"],
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "chan-zig",
+                {"chan": f"{chan_stage}/chan.zig"},
+                unit / "test_chan_zig.zig",
+                c_sources=[
+                    ROOT / "src/libsys/common/chan.c",
+                    unit / "chan_sim.c",
+                    unit / "stubs_chan_zig.c",
+                ],
+                c_flags=[
+                    f"-I{drivers / 'include'}",
+                    f"-I{ROOT / 'abi/generated/c'}",
+                    f"-I{unit}",
+                    # chan.c allocates with the host libc, which a Linux `zig
+                    # test` links only when asked (macOS always links
+                    # libSystem, see zig_test).
+                    *([] if platform.system() == "Darwin" else ["-lc"]),
+                ],
+                deps=["chan"],
+            )
+        )
+        # zig test compiles the C side itself; index it with the same flags.
+        b.index(
+            unit / "stubs_chan_zig.c",
+            [
+                clang,
+                *C11,
+                f"-I{drivers / 'include'}",
+                f"-I{ROOT / 'abi/generated/c'}",
+                f"-I{unit}",
+            ],
+        )
+        # driver.zig imports the generated ABI modules by bare name, as a guest
+        # build stages them beside it.
+        driver_stage = "zig_driver_test_src"
+        steps += [
+            ["mkdir", "-p", driver_stage],
+            [
+                "cp",
+                libc / "zig/driver.zig",
+                ROOT / "abi/generated/zig/wasmos_imports.zig",
+                ROOT / "abi/generated/zig/wasmos_opcodes.zig",
+                ROOT / "abi/generated/zig/wasmos_status.zig",
+                f"{driver_stage}/",
+            ],
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "fs-chan-records",
+                {"driver": f"{driver_stage}/driver.zig"},
+                unit / "test_fs_chan_records.zig",
+                c_flags=["-fPIC"],
+                deps=["driver"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
+                "fs-listing",
+                {"driver": f"{driver_stage}/driver.zig"},
+                unit / "test_fs_listing.zig",
+                c_flags=["-fPIC"],
+                deps=["driver"],
+            )
+        )
+        # The trust unit's binding over the C unit, built from the same staged
+        # driver.zig.
+        trust_c_flags = [
+            "-fPIC",
+            "-D_FORTIFY_SOURCE=0",
+            # fs_backend_trust.c arms its retry timer on the WASM event loop.
+            coroutines_sources.WASM_DEFINE,
+            f"-I{ROOT / 'src/drivers/fs/common'}",
+            f"-I{libsys_wasm / 'include'}",
+            f"-I{drivers / 'include'}",
+            f"-I{ROOT / 'abi/generated/c'}",
+            f"-I{libc / 'include'}",
+            # The unit allocates with the host libc, which a Linux `zig test`
+            # links only when asked (macOS always links libSystem, see zig_test).
+            *([] if platform.system() == "Darwin" else ["-lc"]),
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "fs-backend-trust",
+                {"driver": f"{driver_stage}/driver.zig"},
+                unit / "test_fs_backend_trust.zig",
+                c_sources=[
+                    ROOT / "src/drivers/fs/common/fs_backend_trust.c",
+                    ROOT / "src/shared/libsys/event_loop.c",
+                    unit / "stubs_fs_backend_trust_zig.c",
+                    unit / "stubs_loop_unpolled_ipc.c",
+                ],
+                c_flags=trust_c_flags,
+                deps=["driver"],
+            )
+        )
+        b.index(
+            unit / "stubs_fs_backend_trust_zig.c",
+            [clang, *C11, *[f for f in trust_c_flags if f not in ("-fPIC", "-lc")]],
+        )
         for label, root_test in (
             ("ipc-call", "test_ipc_call.zig"),
             ("fs-request", "test_fs_request.zig"),

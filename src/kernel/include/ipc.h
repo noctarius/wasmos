@@ -162,7 +162,8 @@ int ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id);
  * watched: 1 when a select set watches it.
  * contact_count: destinations its teardown will send a hangup to.
  * refused_count: sends it refused because its queue was full.
- * pending_hangups: hangups owed to it that wait for room in its ring. */
+ * pending_hangups: owed messages (ipc_owed_t: hangups and the rest) that wait
+ * for room in its ring. */
 typedef struct {
     uint32_t id;
     uint32_t owner_context_id;
@@ -379,8 +380,9 @@ int ipc_peer_await(uint32_t caller_context, uint32_t waiter, uint32_t awaited);
 /* A kernel message reserved for one destination and delivered later with the
  * hangup guarantee: never refused by a full queue, never lost for want of
  * memory, and queued behind everything sent before it. The child lifecycle
- * events of a watched spawn (PROC_IPC_CHILD_READY / _EXITED) and the process
- * manager's replies (ipc_reply_reserve) travel this way. */
+ * events of a watched spawn (PROC_IPC_CHILD_READY / _EXITED), the process
+ * manager's replies (ipc_reply_reserve) and borrow offers (ipc_offer_reserve)
+ * travel this way. */
 typedef struct ipc_owed ipc_owed_t;
 /* Reserve a message of `type` from `source` to `destination`, recording the
  * context that owns `destination` now; delivery is dropped if it later belongs
@@ -395,10 +397,88 @@ int ipc_owed_reserve(uint32_t destination, uint32_t source, uint32_t type, ipc_o
  * fail; a destination that is gone or changed owner drops it. Call with no IPC
  * lock held. A NULL record is ignored. */
 void ipc_owed_post(ipc_owed_t* owed, uint32_t arg0, uint32_t arg1, uint32_t arg2, uint32_t arg3);
-/* Give up a reserved message or reply without delivering it. A cancelled reply
- * no longer counts toward its destination's IPC_REPLIES_OWED_MAX. A NULL record
- * is ignored. Call with no IPC lock held. */
+/* Give up a reserved message, reply or offer without delivering it. A cancelled
+ * reply no longer counts toward its destination's IPC_REPLIES_OWED_MAX, a
+ * cancelled offer no longer toward its lender's IPC_OFFERS_OWED_MAX. A NULL
+ * record is ignored. Call with no IPC lock held. */
 void ipc_owed_cancel(ipc_owed_t* owed);
+/* Send a copy of *message, request_id included, to `destination` as an owed
+ * message (docs/architecture/33-completion-ports.md, "The Process Manager"):
+ * the record is allocated here and delivered as a hangup is, into the ring --
+ * the slot past IPC_QUEUE_DEPTH included -- or onto the endpoint's pending
+ * list, behind everything queued before it. It is never refused for a full
+ * queue. The context that owns `destination` when it is sent is recorded, and
+ * delivery is dropped if the endpoint belongs to anyone else by then (released
+ * and its id issued again). message->source is not checked: the caller is
+ * kernel code naming an endpoint it speaks for, and the destination it sends
+ * to is remembered as that endpoint's contact as ipc_send_from remembers it.
+ *
+ * For the requests the kernel itself makes of a service: the process
+ * manager's fs-manager requests and kernel init's mount wait. Kernel-internal;
+ * no host call or system call reaches it, so a guest's sends stay bounded by
+ * IPC_QUEUE_DEPTH. The records outstanding are bounded by the caller's own
+ * outstanding requests (pm_fs_send_gate.h).
+ *
+ * Returns IPC_OK; IPC_ERR_INVALID for a NULL message or IPC_ENDPOINT_NONE;
+ * IPC_ERR_NOENT for a destination that does not exist; IPC_ERR_UNSUPPORTED for
+ * a notification endpoint; WASMOS_NOMEM when the record cannot be allocated.
+ * Every refusal leaves nothing allocated and nothing queued. Call with no IPC
+ * lock held. */
+int ipc_kernel_send_owed(uint32_t destination, const ipc_message_t* message);
+
+/* Borrow offers (docs/architecture/33-completion-ports.md, "Opening a
+ * channel"): the WASMOS_IPC_BORROW_OFFER notice a BUFFER_BORROW_OFFER borrow
+ * owes its grantee endpoint, an owed message like a hangup.
+ *
+ * Offers one lender context may have reserved toward one grantee endpoint that
+ * have not entered its ring. The count rises at reservation and falls when the
+ * offer enters the ring (delivered, or moved from the pending list), when it
+ * is cancelled, and with the endpoint; the 33rd is refused with WASMOS_FULL.
+ * Keyed by (lender, endpoint), not by endpoint, because an offer's destination
+ * is a service every client shares: a per-destination count would let one
+ * client block every other client's opens. */
+#define IPC_OFFERS_OWED_MAX 32u
+/* Reserve the offer notice `lender_context` owes `grantee_endpoint`, and ensure
+ * the context watch on (lender_context, grantee_endpoint) that tells the
+ * grantee of the lender's end (ipc_context_watch_once). *out_grantee_context
+ * receives the endpoint's owner, which the borrow names as its borrower, and
+ * which the notice must still reach at delivery (an endpoint that changed
+ * owner by then drops it). Post it with ipc_owed_post(offer, buffer_id,
+ * borrow_id, lender_context, rights), or give it up with ipc_offer_cancel.
+ * Call with no lock held; the count is taken under the endpoint's lock, so two
+ * CPUs reserving the 32nd serialise and exactly one passes.
+ *
+ * Returns IPC_OK with *out_offer set; IPC_ERR_INVALID for a NULL out pointer,
+ * context 0 or IPC_ENDPOINT_NONE; IPC_ERR_NOENT for a grantee endpoint that is
+ * gone (also when it went during the reservation) and IPC_ERR_UNSUPPORTED for
+ * a notification endpoint, the two cases a borrow answers
+ * WASMOS_ERR_XFER_BUFFER_OFFER_TARGET; WASMOS_FULL at IPC_OFFERS_OWED_MAX;
+ * WASMOS_NOMEM when the record, the count entry or the watch cannot be
+ * allocated; IPC_ERR_PEER_GONE when the lender owns no endpoint any more (its
+ * release has run, so the watch could never be delivered). On every refusal
+ * *out_offer is NULL and the count is as it was. Kernel-internal. */
+int ipc_offer_reserve(uint32_t grantee_endpoint, uint32_t lender_context,
+                      uint32_t* out_grantee_context, ipc_owed_t** out_offer);
+/* Give up a reserved offer without delivering it; it stops counting toward its
+ * lender's IPC_OFFERS_OWED_MAX. The same as ipc_owed_cancel. A NULL record is
+ * ignored. Call with no IPC lock held. */
+void ipc_offer_cancel(ipc_owed_t* offer);
+/* ipc_context_watch, deduplicated: owe `destination` one WASMOS_IPC_HANGUP for
+ * `context_id`, recording `destination_owner` as the context that must still
+ * own `destination` at delivery. A watch already held for the pair is kept and
+ * nothing is allocated. The check and the insertion run in one
+ * g_endpoint_table_lock section, which also checks that `destination` exists
+ * and that `context_id` still owns at least one endpoint:
+ * ipc_endpoints_release_owner frees a context's endpoints and takes its
+ * watches in one pass under that lock, so a watch is either inserted before
+ * that pass, which then delivers it, or refused after it. The release of
+ * `destination_owner` discards the watches recorded for it.
+ *
+ * Returns IPC_OK; IPC_ERR_INVALID for context 0 or IPC_ENDPOINT_NONE;
+ * IPC_ERR_NOENT when `destination` is gone; IPC_ERR_PEER_GONE when
+ * `context_id` owns no endpoint; IPC_ERR_FULL when the record cannot be
+ * allocated. Kernel-internal. */
+int ipc_context_watch_once(uint32_t context_id, uint32_t destination, uint32_t destination_owner);
 
 /* Reserved replies (docs/architecture/09-process-and-ipc.md, "Reserved
  * Replies"): a kernel-resident server reserves the reply to a request when it
@@ -554,6 +634,23 @@ extern void (*g_ipc_test_before_grant_insert)(uint32_t endpoint, uint32_t grante
 extern void (*g_ipc_test_after_grant_insert)(uint32_t endpoint, uint32_t grantee_endpoint);
 /* Grants `endpoint` holds; 0 for an unknown endpoint. */
 uint32_t ipc_test_grant_count(uint32_t endpoint);
+/* Offers `lender` has reserved toward `endpoint` that have not entered its
+ * ring; 0 for an unknown endpoint or an untracked lender. */
+uint32_t ipc_test_offers_in_flight(uint32_t endpoint, uint32_t lender);
+/* Lenders `endpoint` keeps an offer count for; 0 for an unknown endpoint. */
+uint32_t ipc_test_offer_lenders(uint32_t endpoint);
+/* Context watches held for (`context_id`, `destination`). */
+uint32_t ipc_test_context_watch_count(uint32_t context_id, uint32_t destination);
+/* Called by ipc_context_watch_once after it has allocated a record outside the
+ * table lock, before its second pass takes the lock again: the window in which
+ * the destination's or the watched context's release can run. NULL (the
+ * default) calls nothing. */
+extern void (*g_ipc_test_before_watch_insert)(uint32_t context_id, uint32_t destination);
+/* Called by ipc_kernel_send_owed after it has recorded the destination's owner
+ * and allocated the record, before it delivers it: the window in which the
+ * destination's owner can be released and its id issued again. NULL (the
+ * default) calls nothing. */
+extern void (*g_ipc_test_before_owed_deliver)(uint32_t destination);
 #endif
 
 #endif

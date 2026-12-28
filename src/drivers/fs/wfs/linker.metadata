@@ -11,14 +11,20 @@ native = false
 stack_pages = 16
 heap_pages = 16
 
-# Link-time memory in bytes (docs/toolchain.md). Larger than fs_fat's because a
-# WFS block is up to 16 KiB (against FAT's 512-byte sector) and the driver holds
-# one staged block plus a path-resolution context, a read staging buffer, and the
-# open-file table.
+# Link-time memory in bytes (docs/toolchain.md). The initial 512 KiB is larger
+# than fs_fat's because a WFS block is up to 16 KiB (against FAT's 512-byte
+# sector) and the driver holds one staged block plus a path-resolution context,
+# a read staging buffer, and the open-file table. Above it, room for the
+# channel windows of the `fs.vfs` holder's reserve of 4 plus the shared pool of
+# 2, at 40 KiB per channel and 64 KiB of formal-size rounding each, and 128 KiB
+# of heap for the channel library, held request messages and symlink targets
+# (docs/architecture/33-completion-ports.md, "Memory budget"):
+# 512 + 6 x 104 + 128 = 1264 KiB, declared 1280 KiB. The maximum is a ceiling,
+# committed as windows are placed.
 [link]
 stack_size = 16384
 initial_memory = 524288
-max_memory = 524288
+max_memory = 1310720
 
 # Which disk this instance serves is not known at build time: it is resolved at
 # run time from the `block` (or `volume`) service CLASS, at the instance encoding

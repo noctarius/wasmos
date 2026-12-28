@@ -704,6 +704,26 @@ static void test_transfer_buffer_calls(void) {
           "lent_borrow returns the borrow id");
     g_sn.core_value = 12288;
     CHECK(wasmos_sys_xfer_buffer_borrowed_size(4) == 12288, "borrowed_size");
+    CHECK(wasmos_sys_xfer_buffer_borrow(9, 3, BUFFER_BORROW_READ | BUFFER_BORROW_OFFER) ==
+                  0x80000001ll &&
+              g_sn.core_args[2] == (BUFFER_BORROW_READ | BUFFER_BORROW_OFFER),
+          "borrow hands OFFER to the core");
+    CHECK(wasmos_sys_xfer_buffer_lent_borrow_context(3, 0x1234u, BUFFER_BORROW_WRITE) ==
+                  0x80000001ll &&
+              g_sn.core_context == CALLER_CTX && g_sn.core_args[0] == 3 &&
+              g_sn.core_args[1] == 0x1234u && g_sn.core_args[2] == BUFFER_BORROW_WRITE,
+          "lent_borrow_context asks for the caller by the lender's context");
+    CHECK(wasmos_sys_xfer_buffer_borrow_size(4) == 12288 && g_sn.core_context == CALLER_CTX &&
+              g_sn.core_args[0] == 4,
+          "borrow_size answers for the caller's borrow");
+    g_sn.core_rc = WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
+    CHECK(wasmos_sys_xfer_buffer_borrow_size(4) == WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW,
+          "borrow_size refusal passes through");
+    g_sn.core_rc = WASMOS_ERR_XFER_BUFFER_NOT_LENDER;
+    CHECK(wasmos_sys_xfer_buffer_lent_borrow_context(3, 0x1234u, BUFFER_BORROW_READ) ==
+              WASMOS_ERR_XFER_BUFFER_NOT_LENDER,
+          "lent_borrow_context refusal passes through");
+    g_sn.core_rc = 0;
     g_sn.core_rc = WASMOS_ERR_XFER_BUFFER_NOT_MAPPED;
     CHECK(wasmos_sys_xfer_buffer_unmap_borrowed(4) == WASMOS_ERR_XFER_BUFFER_NOT_MAPPED,
           "unmap_borrowed refusal");

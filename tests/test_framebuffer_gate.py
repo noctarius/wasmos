@@ -44,7 +44,7 @@ NOT_AUTHORIZED = -((19 << 16) | 4)
 # answered its geometry probe, and mapping the framebuffer object failed.
 FB_SERVED = b"[gfx] fb geometry cols/rows ok"
 FB_MAP_FAILED = b"[gfx] framebuffer borrow failed"
-# The ring-0 table's refusal (wasmos_driver_api_t, native ABI 20; TODO(#583)).
+# The ring-0 table's refusal (wasmos_driver_api_t, native ABI 21; TODO(#583)).
 TABLE_REFUSAL = -1
 
 

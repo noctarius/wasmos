@@ -171,6 +171,11 @@ int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t 
     return 0;
 }
 
+int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    (void)borrow_id;
+    return 0;
+}
+
 int32_t wasmos_console_write(int32_t ptr, int32_t len) {
     (void)ptr;
     (void)len;
@@ -598,7 +603,7 @@ int main(int argc, char** argv) {
     op.source = 7;
     op.owner = 7;
     op.request_id = 1;
-    op.readdir.listing = (fs_listing_t){1, (uint32_t)XFER_CAP, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+    fs_listing_init_buffer(&op.readdir.listing, 1, 0u, (uint32_t)XFER_CAP, 0u);
     rc = fat_op_readdir(&op, &blk, &mnt);
     const uint32_t listed =
         op.readdir.listing.bytes < STREAM_CAP - 1u ? op.readdir.listing.bytes : STREAM_CAP - 1u;

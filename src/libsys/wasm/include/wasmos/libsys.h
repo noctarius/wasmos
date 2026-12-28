@@ -16,6 +16,7 @@ int printf(const char* format, ...);
 #include "wasmos/libsys_string.h"
 #include "wasmos/coroutine_wasm.h"
 #include "wasmos_driver_abi.h"
+#include "wasmos/chan.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -228,10 +229,14 @@ typedef struct {
     uint8_t active;
 } wasmos_sys_wasm_ipc_future_t;
 
-/* How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
- * BUSY. The FS bindings of every language share it (libc's file calls through
- * this record; the AS, Go, Zig and Rust fsRequest twins by value). */
-#define WASMOS_SYS_FS_BUSY_RETRY_LIMIT 256
+/* How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before
+ * it reports CLIENT_INFLIGHT: fs-manager caps a plain-IPC sender other than
+ * the process manager at 16 requests in flight, and that code is the one
+ * retryable fs code (docs/architecture/33-completion-ports.md, "Plain IPC").
+ * WASMOS_ERR_FS_BUSY is final and never retried. The FS bindings of every
+ * language share the bound (libc's file calls through this record; the AS, Go,
+ * Zig and Rust fsRequest twins by value). */
+#define WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT 256
 /* How many sends of one request libc's file calls make while fs-manager's
  * queue is full (WASMOS_FULL) before the call fails: WASMOS_IPC_SEND_RETRY_LIMIT,
  * the bound of wasmos_ipc_send_retry (src/libc/include/wasmos/ipc.h). The FS
@@ -246,10 +251,13 @@ typedef struct {
  * for protocols with their own response shape; this record resolves only on an
  * FS_IPC_RESP and rejects with the packed code an FS_IPC_ERROR reply carries.
  * libc's file calls are this record waited on by libc's own loop
- * (src/libc/src/unistd.c). A WASMOS_ERR_FS_BUSY answer is not a verdict on the
- * request: the record sends the same message again, up to
- * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message.
- * Each send -- the first and a BUSY resend -- is made once, and its failure
+ * (src/libc/src/unistd.c). A WASMOS_ERR_FS_CLIENT_INFLIGHT answer is not a
+ * verdict on the request: fs-manager refused it because this context already
+ * has 16 plain-IPC requests in flight (docs/architecture/33-completion-ports.md,
+ * "Plain IPC"), so the record sends the same message again, up to
+ * WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT tries, which is why it keeps the message.
+ * Every other FS_IPC_ERROR code, WASMOS_ERR_FS_BUSY included, is final.
+ * Each send -- the first and a CLIENT_INFLIGHT resend -- is made once, and its failure
  * rejects the request: WASMOS_FULL for a full fs-manager queue (no retry here:
  * a caller that wants one sends the request again on a later turn of its
  * loop), WASMOS_PEER_GONE when fs-manager's endpoint no longer exists, and
@@ -260,7 +268,7 @@ typedef struct {
     int32_t reply_endpoint;
     int32_t msg_type;
     int32_t args[4];
-    int32_t busy_tries;
+    int32_t inflight_tries;
 } wasmos_sys_wasm_fs_request_t;
 
 /* A typed asynchronous filesystem operation.  It owns the transfer buffer
@@ -856,14 +864,14 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation);
 
 /* ipc_future_init() with the FS reply predicate installed: an FS_IPC_RESP
  * resolves; an FS_IPC_ERROR rejects with the packed code its arg0 carries,
- * after retrying WASMOS_ERR_FS_BUSY; anything else, an error reply carrying no
+ * after retrying WASMOS_ERR_FS_CLIENT_INFLIGHT; anything else, an error reply carrying no
  * code included, rejects with WASMOS_ERR_FS_BACKEND_IPC. */
 void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request);
-/* ipc_future_send() for an FS request, recording the message for a BUSY
- * retry. Returns NULL when fs_endpoint or reply_endpoint is negative; a send
+/* ipc_future_send() for an FS request, recording the message for a
+ * CLIENT_INFLIGHT retry. Returns NULL when fs_endpoint or reply_endpoint is negative; a send
  * that fails rejects the future with WASMOS_ERR_FS_BACKEND_IPC.
- * *out_request_id names the first send only: a BUSY retry goes out under a new
- * id, so a caller cancels through the record (wasmos_sys_wasm_ipc_future_cancel
+ * *out_request_id names the first send only: a CLIENT_INFLIGHT retry goes out
+ * under a new id, so a caller cancels through the record (wasmos_sys_wasm_ipc_future_cancel
  * on request->ipc), which follows the live one. */
 wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  wasmos_sys_wasm_fs_request_t* request,
@@ -1583,6 +1591,77 @@ static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply
     out_text[read_len] = '\0';
     return read_len;
 }
+
+/* --- completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md) ---
+ *
+ * The loop-less cores of wasmos/chan.h over the wasmos host calls
+ * (src/libsys/common/chan.c, glue src/libsys/wasm/chan_wasm.c), and the loop
+ * form on this event loop. */
+
+/* The kernel ops over the host calls, for the *_init_ops cores. */
+extern const wasmos_sys_chan_kops_t wasmos_sys_chan_kops_wasm;
+
+/* wasmos_sys_chan_client_init_ops over the host calls: `hangup_endpoint` is a
+ * message endpoint the caller receives on, where a service's end arrives as a
+ * WASMOS_IPC_HANGUP for wasmos_sys_chan_client_on_message. */
+int32_t wasmos_sys_chan_client_init(wasmos_sys_chan_client_t* cl, uint32_t hangup_endpoint);
+/* wasmos_sys_chan_service_init_ops over the host calls. */
+int32_t wasmos_sys_chan_service_init(wasmos_sys_chan_service_t* svc,
+                                     const wasmos_sys_chan_limits_t* limits,
+                                     const wasmos_sys_chan_service_ops_t* ops, void* user);
+
+/* A caller-owned future for an open, a close or a detach: it resolves with 0
+ * or rejects with the negative status the callback form reports. */
+typedef struct {
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+} wasmos_sys_chan_wait_t;
+
+/* A caller-owned request record: `op` holds the result once the future
+ * resolves, with (uintptr_t)&op as its value; a request that ends without a
+ * completion, or whose completion carries a negative status, rejects it with
+ * that status. A resolved SLICE result stays readable until
+ * wasmos_sys_chan_release_result(chan, &call->op). The record stays live until
+ * the future settles. */
+typedef struct {
+    wasmos_sys_chan_op_t op;
+    wasmos_future_t future;
+    wasmos_promise_t promise;
+} wasmos_sys_chan_call_t;
+
+/* The loop form of the client. A process has one loop-form client, bound to
+ * the loop of its first open: its doorbell takes a slot of that loop, a hangup
+ * hook takes the service's end, and a pre-park hook flushes and admits before
+ * every park. Each call returns the caller's future (NULL only for a NULL
+ * record); a call refused at once rejects it with the code the callback form
+ * returns, WASMOS_INVAL for a loop other than the bound one. */
+wasmos_future_t* wasmos_sys_chan_open(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_t* chan,
+                                      wasmos_sys_chan_wait_t* wait, uint32_t service_endpoint,
+                                      uint32_t protocol, const wasmos_sys_chan_params_t* params,
+                                      int32_t timeout_ms);
+wasmos_future_t* wasmos_sys_chan_submit(wasmos_sys_chan_t* chan, wasmos_sys_chan_call_t* call,
+                                        uint32_t opcode, const void* payload, uint32_t length,
+                                        uint32_t result_max, int32_t timeout_ms, uint32_t flags);
+wasmos_future_t* wasmos_sys_chan_submit_to(wasmos_sys_chan_t* chan, wasmos_sys_chan_call_t* call,
+                                           uint32_t opcode, const void* payload, uint32_t length,
+                                           const wasmos_sys_chan_target_t* target,
+                                           int32_t timeout_ms, uint32_t flags);
+wasmos_future_t* wasmos_sys_chan_close(wasmos_sys_chan_t* chan, wasmos_sys_chan_wait_t* wait,
+                                       int32_t timeout_ms);
+/* Drop the caller's reference on an attachment; the future resolves once the
+ * last reference is gone and the borrow undone, with the unborrow's status. */
+wasmos_future_t* wasmos_sys_chan_detach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id,
+                                               wasmos_sys_chan_wait_t* wait);
+
+/* The loop form of the service: initialise `svc` and serve it on `loop` -- its
+ * doorbell in a slot, WASMOS_IPC_BORROW_OFFER through a type handler (which
+ * replaces any other handler of that type), its hangups through a hangup hook,
+ * and a pre-park hook that publishes completions made between scans. A process
+ * serves one loop-form service. Returns 0, WASMOS_INVAL, WASMOS_FULL for a
+ * second, or the failing step's code. */
+int32_t wasmos_sys_chan_serve(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_service_t* svc,
+                              const wasmos_sys_chan_limits_t* limits,
+                              const wasmos_sys_chan_service_ops_t* ops, void* user);
 
 #ifdef __cplusplus
 }

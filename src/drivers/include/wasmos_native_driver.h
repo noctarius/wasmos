@@ -386,6 +386,22 @@ typedef struct wasmos_driver_api {
     int (*ipc_notify_revoke)(uint32_t owner_context_id, uint32_t endpoint,
                              uint32_t grantee_context);
     int (*ipc_notification_take)(uint32_t owner_context_id, uint32_t endpoint);
+    /* Completion-channel service checks (v21;
+     * docs/architecture/33-completion-ports.md, "Validation" and "Result
+     * targets"):
+     *  - xfer_buffer_borrow_size: the size of the object behind the borrow
+     *    `borrow_id` this service holds as borrower, mapped or not (unlike
+     *    xfer_buffer_borrowed_size, keyed by mapping). Returns the size (> 0),
+     *    WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is not the
+     *    caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
+     *  - xfer_buffer_lent_borrow_context: xfer_buffer_lent_borrow keyed by the
+     *    lender's CONTEXT, the key a channel has, whose client's endpoints may
+     *    be gone while its borrows still stand. Returns the borrow id (> 0) or
+     *    the packed code xfer_buffer_check_lent answers.
+     * xfer_buffer_borrow also accepts ND_BUFFER_BORROW_OFFER from v21. */
+    int (*xfer_buffer_borrow_size)(uint32_t borrow_id);
+    int (*xfer_buffer_lent_borrow_context)(uint32_t buffer_id, uint32_t lender_context,
+                                           uint32_t flags);
 } wasmos_driver_api_t;
 
 /* `kind` argument to the xfer_buffer_* calls, naming what backs the object.
@@ -399,12 +415,16 @@ typedef struct wasmos_driver_api {
  * is accepted; a grantee mapping the object gets exactly these permissions. */
 #define ND_BUFFER_BORROW_READ 0x1u
 #define ND_BUFFER_BORROW_WRITE 0x2u
+/* Not a right: with it the grantee endpoint also receives the owed
+ * WASMOS_IPC_BORROW_OFFER notice, the open of a completion channel
+ * (docs/architecture/33-completion-ports.md, "Opening a channel"). */
+#define ND_BUFFER_BORROW_OFFER 0x4u
 
 /* Compatibility stamp in the api table's abi_magic/abi_version fields. A driver
  * checks both before using any function pointer; see those fields for what a
  * version bump obliges. */
 #define WASMOS_NATIVE_ABI_MAGIC 0x574E4150u /* 'WNAP' */
-#define WASMOS_NATIVE_ABI_VERSION 20u
+#define WASMOS_NATIVE_ABI_VERSION 21u
 
 /* Entry point that every native driver must provide via ELF e_entry.
  *

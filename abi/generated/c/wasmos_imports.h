@@ -472,7 +472,16 @@ extern int32_t wasmos_proc_info_ex(int32_t index, int32_t buf, int32_t buf_len, 
  */
 extern int32_t wasmos_proc_info_stats(int32_t index, int32_t buf, int32_t buf_len, int32_t parent, int32_t stats) WASMOS_WASM_IMPORT("wasmos", "proc_info_stats");
 /* OWNER assigns `flags` rights over `buffer_id` to the context that owns
- * `grantee_endpoint`; returns the grantee's borrow_id.
+ * `grantee_endpoint`; returns the grantee's borrow_id. `flags` is
+ * BUFFER_BORROW_READ | BUFFER_BORROW_WRITE (at least one), optionally with
+ * BUFFER_BORROW_OFFER (0x4): the kernel then also sends the grantee endpoint
+ * the owed WASMOS_IPC_BORROW_OFFER notice and watches the caller's end for
+ * it (docs/architecture/33-completion-ports.md, "Opening a channel"). An
+ * OFFER borrow is refused with WASMOS_ERR_XFER_BUFFER_OFFER_TARGET when the
+ * grantee is not a live message endpoint, WASMOS_FULL when 32 of the
+ * caller's offers to that endpoint are not received yet, WASMOS_NOMEM when
+ * the notice cannot be allocated, and WASMOS_NOENT when the caller's own
+ * end is already under way; nothing is created then.
  */
 extern int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_borrow");
 /* Owner-only release of transfer buffer `buffer_id`, dropping the owner's
@@ -691,6 +700,8 @@ extern int32_t wasmos_buffer_acquire(int32_t kind, int32_t minimum_size) WASMOS_
 extern int32_t wasmos_buffer_unborrow(int32_t borrow_id) WASMOS_WASM_IMPORT("wasmos", "buffer_unborrow");
 /* A grantee sub-grants its own `borrow_id` (rights ⊆ its own) to the context
  * that owns `grantee_endpoint`; returns the downstream borrow_id.
+ * BUFFER_BORROW_OFFER is refused with WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS:
+ * only an owner offers.
  */
 extern int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_reborrow");
 /* A current BORROWER sub-grants its own borrow `borrow_id` of `kind` to the
@@ -1294,6 +1305,15 @@ extern int32_t wasmos_ipc_notify_revoke(int32_t endpoint, int32_t grantee_contex
  * or WASMOS_INVAL for the endpoint.
  */
 extern int32_t wasmos_ipc_notification_take(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_notification_take");
+/* The size in bytes of the transfer object behind borrow `borrow_id`,
+ * which the caller holds as borrower, whether or not it is mapped: a
+ * completion-channel service checks a ring's object against the size the
+ * open descriptor states before it maps it
+ * (docs/architecture/33-completion-ports.md, "Validation"). Returns the
+ * size (> 0), WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is
+ * not the caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
+ */
+extern int32_t wasmos_xfer_buffer_borrow_size(int32_t borrow_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_borrow_size");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */

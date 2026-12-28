@@ -92,7 +92,7 @@ int32_t wfs_alloc_blocks_task(void* user, uintptr_t* out_value) {
             ctx->desc.group = ctx->group;
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->desc_task, wfs_group_task, &ctx->desc)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->desc_started = 1u;
         }
@@ -270,7 +270,7 @@ int32_t wfs_free_blocks_task(void* user, uintptr_t* out_value) {
             ctx->desc.group = ctx->group;
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->desc_task, wfs_group_task, &ctx->desc)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->desc_started = 1u;
         }
@@ -401,7 +401,7 @@ int32_t wfs_alloc_object_task(void* user, uintptr_t* out_value) {
             ctx->desc.group = ctx->group;
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->desc_task, wfs_group_task, &ctx->desc)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->desc_started = 1u;
         }
@@ -563,7 +563,7 @@ int32_t wfs_free_object_task(void* user, uintptr_t* out_value) {
         ctx->desc.vol = ctx->vol;
         ctx->desc.group = ctx->group;
         if (!wasmos_async_start(wfs_ops_runtime(), &ctx->desc_task, wfs_group_task, &ctx->desc)) {
-            WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+            WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
         }
         ctx->desc_started = 1u;
         ctx->pc = WFS_OBJFREE_PC_DESC_JOINED;

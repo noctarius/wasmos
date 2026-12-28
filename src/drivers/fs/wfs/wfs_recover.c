@@ -152,7 +152,7 @@ int32_t wfs_journal_replay_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->load_task);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->load_task, wfs_journal_load_task, &ctx->load)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->load_started = 1u;
         }

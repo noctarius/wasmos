@@ -81,7 +81,8 @@
 #define KEYRING_CA_TRIES 5u
 #define KEYRING_CA_RETRY_MS 50
 /* With WASMOS_KEYRING_CA_READ_FAULTS (a test build) the answers to this many
- * first reads of the bundle are replaced with fs.BUSY, so the retry runs. */
+ * first reads of the bundle are replaced with fs.CLIENT_INFLIGHT, so the retry
+ * runs. */
 #if KEYRING_CA_READ_FAULTS
 #define KEYRING_CA_FAULTS 2u
 #endif
@@ -630,14 +631,17 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
 }
 
 /* Whether a failure to read the bundle is for want of a resource -- a full
- * queue, a busy or not yet ready backend, a lost delivery -- that a later read
- * may have; any other is the bundle's own answer. fs-manager's end is not one:
+ * queue, fs-manager's cap on this process's plain-IPC requests in flight
+ * (WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code,
+ * docs/architecture/33-completion-ports.md, "Plain IPC"), a not yet ready
+ * backend, a lost delivery -- that a later read may have; any other is the
+ * bundle's own answer, WASMOS_ERR_FS_BUSY included. fs-manager's end is not one:
  * it is a critical unit of the supervisor's boot chain, whose end halts the
  * system (src/services/supervisor/supervisor.c), so it is never restarted
  * under a running keyring. */
 static int keyring_ca_transient(int32_t rc) {
     return rc == WASMOS_FULL || rc == WASMOS_AGAIN || rc == WASMOS_TIMEOUT ||
-           rc == WASMOS_ERR_FS_BUSY || rc == WASMOS_ERR_FS_NOT_READY ||
+           rc == WASMOS_ERR_FS_CLIENT_INFLIGHT || rc == WASMOS_ERR_FS_NOT_READY ||
            rc == WASMOS_ERR_FS_NO_CLIENT_SLOT || rc == WASMOS_ERR_FS_BACKEND_IPC ||
            rc == WASMOS_ERR_FS_REPLY_SEND || rc == WASMOS_ERR_KEYRING_STAGE;
 }
@@ -1366,7 +1370,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             int32_t len = rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
 #if KEYRING_CA_READ_FAULTS
             if (kr->ca_tries <= KEYRING_CA_FAULTS) {
-                len = WASMOS_ERR_FS_BUSY;
+                len = WASMOS_ERR_FS_CLIENT_INFLIGHT;
             }
 #endif
             if (len < 0) {

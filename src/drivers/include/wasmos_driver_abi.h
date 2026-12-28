@@ -844,6 +844,60 @@ _Static_assert(sizeof(wasmos_fs_open_desc_t) == 8u,
 /* Where an OPEN's wasmos_fs_open_desc_t starts after a `path_len`-byte path. */
 #define FS_OPEN_DESC_OFFSET(path_len) ((((uint32_t)(path_len)) + 1u + 3u) & ~3u)
 
+/* Completion-channel fs requests (docs/architecture/33-completion-ports.md,
+ * "Request payloads"): the SQ payload of every FS_IPC_* request on a channel,
+ * from a client to fs-manager and from fs-manager to a backend, one encoding
+ * for both hops. Little-endian, 4-byte aligned; each record is followed by the
+ * bytes it names. The completion carries the IPC response's words in reply[]
+ * and the bytes placed in the result target in result_length (the FS_IPC_*
+ * docs in abi/opcodes.yaml). */
+
+/* OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME, SYMLINK, CHDIR, READLINK,
+ * READ_PATH. Followed by path_len bytes of path; RENAME and SYMLINK add a NUL
+ * and second_len bytes (the destination, or the link's target). */
+typedef struct {
+    uint32_t path_len;       /* 0 < path_len < FSMGR_PATH_MAX; CHDIR: 0 = the root */
+    uint32_t flags;          /* OPEN: O_*; STAT: FS_PATH_NOFOLLOW; else 0 */
+    uint32_t second_len;     /* RENAME, SYMLINK; else 0 */
+    uint32_t opener_context; /* client hop: 0. Backend hop, OPEN: the client's
+                              * context, 0 for fs-manager's own opens */
+} wasmos_fs_path_req_t;
+_Static_assert(sizeof(wasmos_fs_path_req_t) == 16u,
+               "wasmos_fs_path_req_t is part of the fs channel ABI");
+
+/* READ, SEEK, CLOSE. A READ names no count: the request's result_max is the
+ * count. */
+typedef struct {
+    uint32_t fd;       /* client hop: the client's fd; backend hop: the backend's */
+    uint32_t arg1;     /* SEEK: FS_IPC_SEEK_REQ's arg1; else 0 */
+    uint32_t arg2;     /* SEEK: FS_IPC_SEEK_REQ's arg2; else 0 */
+    uint32_t reserved; /* 0 */
+} wasmos_fs_fd_req_t;
+_Static_assert(sizeof(wasmos_fs_fd_req_t) == 16u,
+               "wasmos_fs_fd_req_t is part of the fs channel ABI");
+
+/* WRITE. Followed by `length` bytes when data_buffer_id is 0; inline while
+ * 16 + length <= the channel's max_request. */
+typedef struct {
+    uint32_t fd;
+    uint32_t length;         /* bytes to write */
+    uint32_t data_buffer_id; /* 0: the bytes follow; else a buffer lent READ to
+                              * the receiver by its client (fs-manager's
+                              * reborrow on the backend hop) */
+    uint32_t data_offset;    /* where the bytes start in it */
+} wasmos_fs_write_req_t;
+_Static_assert(sizeof(wasmos_fs_write_req_t) == 16u,
+               "wasmos_fs_write_req_t is part of the fs channel ABI");
+
+/* READDIR. Client hop: path_len 0, the working directory is listed. Backend
+ * hop: followed by the mount-relative path. */
+typedef struct {
+    uint32_t cursor; /* 0 first, then the previous completion's reply[3] */
+    uint32_t path_len;
+} wasmos_fs_readdir_req_t;
+_Static_assert(sizeof(wasmos_fs_readdir_req_t) == 8u,
+               "wasmos_fs_readdir_req_t is part of the fs channel ABI");
+
 /* SYSFS_REGISTER_REQ descriptor (abi/opcodes.yaml; docs/architecture/40-sysfs.md,
  * "Registration"), in a transfer buffer the OWNER owns and lends READ to sysfs:
  * this header, then `count` entries. Each entry is a wasmos_sysfs_entry_t

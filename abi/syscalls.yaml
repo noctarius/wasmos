@@ -594,10 +594,16 @@ syscalls:
     doc: |
       Lends the object `buffer_id`, which the calling process owns, to the
       process that owns `grantee_endpoint` with the rights `flags`
-      (BUFFER_BORROW_READ | BUFFER_BORROW_WRITE). Returns the borrow id (> 0)
-      to send to the grantee, or WASMOS_INVAL (no or unknown flags),
-      WASMOS_NOENT (the endpoint has no live owner, a kernel-owned one
-      included) or a transfer-buffer code.
+      (BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, optionally with
+      BUFFER_BORROW_OFFER: the grantee endpoint also receives the owed
+      WASMOS_IPC_BORROW_OFFER notice, docs/architecture/33-completion-ports.md
+      "Opening a channel"). Returns the borrow id (> 0) to send to the
+      grantee, or WASMOS_INVAL (no or unknown flags), WASMOS_NOENT (the
+      endpoint has no live owner, a kernel-owned one included) or a
+      transfer-buffer code. An OFFER borrow also answers
+      WASMOS_ERR_XFER_BUFFER_OFFER_TARGET (the grantee is not a live message
+      endpoint), WASMOS_FULL (32 offers to that endpoint not received yet) or
+      WASMOS_NOMEM.
     params:
       - { name: grantee_endpoint, kind: handle }
       - { name: buffer_id, kind: handle }
@@ -867,3 +873,32 @@ syscalls:
     params:
       - { name: ctx, kind: ignored }
       - { name: endpoint, kind: handle }
+
+  - name: xfer_buffer_borrow_size
+    number: 60
+    returns: value
+    doc: |
+      Returns the size in bytes of the object behind borrow `borrow_id`, which
+      the calling process holds as borrower, mapped or not (unlike
+      xfer_buffer_borrowed_size, which is keyed by mapping). Returns
+      WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is not the
+      caller's or has ended.
+    params:
+      - { name: borrow_id, kind: handle }
+
+  - name: xfer_buffer_lent_borrow_context
+    number: 61
+    returns: value
+    doc: |
+      xfer_buffer_lent_borrow keyed by the lender's CONTEXT rather than an
+      endpoint of it: returns the id of the borrow through which context
+      `lender_context` lent the calling process the object `buffer_id` with
+      at least the rights `flags`. A completion channel is keyed by its
+      client's context, whose endpoints may be gone while its borrows still
+      stand (docs/architecture/33-completion-ports.md, "Result targets").
+      Returns a transfer-buffer code (INVALID_CONTEXT, INVALID_FLAGS,
+      NOT_FOUND, NO_ACCESS, NOT_LENDER, INSUFFICIENT_RIGHTS).
+    params:
+      - { name: buffer_id, kind: handle }
+      - { name: lender_context, kind: scalar }
+      - { name: flags, kind: scalar }

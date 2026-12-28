@@ -24,9 +24,41 @@
 //! in step (see `src/drivers/include/wasmos_driver_abi.h`, which is the
 //! authority for the descriptor layout).
 
+const std = @import("std");
 const abi = @import("wasmos_imports.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
+
+// --- the C heap ----------------------------------------------------------------
+
+/// The alignment of every block the C heap hands out: the largest any C type on
+/// wasm32 asks for (src/libc/zig/c_alloc_shim.c, C_ALLOC_ALIGN).
+const C_ALLOC_ALIGN = std.mem.Alignment.@"16";
+
+/// `n` bytes for the C heap of this module (src/libc/zig/c_alloc_shim.c, which
+/// serves malloc, free, realloc and calloc to the C cores a Zig module compiles,
+/// such as src/libsys/common/chan.c), from the Zig allocator, so C and Zig
+/// share one heap grown with memory.grow. Null when memory cannot grow.
+fn zigAlloc(n: usize) callconv(.c) ?[*]u8 {
+    const mem = std.heap.wasm_allocator.alignedAlloc(u8, C_ALLOC_ALIGN, n) catch return null;
+    return mem.ptr;
+}
+
+/// Give back `n` bytes zigAlloc handed out at `p`.
+fn zigFree(p: [*]u8, n: usize) callconv(.c) void {
+    const block: []align(16) u8 = @alignCast(p[0..n]);
+    std.heap.wasm_allocator.free(block);
+}
+
+// Every WASM module importing this file exports the two as wasmos_zig_alloc
+// and wasmos_zig_free, which is what lets the shim link; a host build (the
+// unit tests) has no wasm allocator and exports neither.
+comptime {
+    if (@import("builtin").cpu.arch.isWasm()) {
+        @export(&zigAlloc, .{ .name = "wasmos_zig_alloc" });
+        @export(&zigFree, .{ .name = "wasmos_zig_free" });
+    }
+}
 
 /// The one kernel IPC status the send helper acts on rather than propagates: a
 /// destination queue that was full and is worth retrying. Mirrors the kernel's
@@ -745,9 +777,175 @@ comptime {
     if (@sizeOf(FsReaddirDesc) != 24) @compileError("FsReaddirDesc is part of the FS_IPC_READDIR_REQ ABI");
 }
 
+/// The fs requests' SQ payloads on a completion channel, one encoding for the
+/// client hop and the backend hop (docs/architecture/33-completion-ports.md,
+/// "Request payloads"). Mirror wasmos_fs_path_req_t, wasmos_fs_fd_req_t,
+/// wasmos_fs_write_req_t and wasmos_fs_readdir_req_t in
+/// src/drivers/include/wasmos_driver_abi.h.
+///
+/// OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME, SYMLINK, CHDIR, READLINK,
+/// READ_PATH: followed by `path_len` path bytes; RENAME and SYMLINK add a NUL
+/// and `second_len` bytes. `path_len` 0 names the root for CHDIR only;
+/// `flags` is OPEN's O_* or STAT's FS_PATH_NOFOLLOW; `opener_context` is 0 on
+/// the client hop and, on the backend hop, the client an OPEN is for.
+pub const FsPathReq = extern struct {
+    path_len: u32,
+    flags: u32,
+    second_len: u32,
+    opener_context: u32,
+};
+/// READ, SEEK, CLOSE. A READ names no count: the request's result_max is the
+/// count. `arg1`/`arg2` are FS_IPC_SEEK_REQ's for a SEEK, else 0.
+pub const FsFdReq = extern struct {
+    fd: u32,
+    arg1: u32,
+    arg2: u32,
+    reserved: u32,
+};
+/// WRITE: followed by `length` bytes when `data_buffer_id` is 0; else the
+/// bytes start at `data_offset` of a buffer lent READ to the receiver.
+pub const FsWriteReq = extern struct {
+    fd: u32,
+    length: u32,
+    data_buffer_id: u32,
+    data_offset: u32,
+};
+/// READDIR: `path_len` 0 on the client hop (the working directory is listed);
+/// on the backend hop the mount-relative path follows.
+pub const FsReaddirReq = extern struct {
+    cursor: u32,
+    path_len: u32,
+};
+comptime {
+    if (@sizeOf(FsPathReq) != 16) @compileError("FsPathReq is part of the fs channel ABI");
+    if (@sizeOf(FsFdReq) != 16) @compileError("FsFdReq is part of the fs channel ABI");
+    if (@sizeOf(FsWriteReq) != 16) @compileError("FsWriteReq is part of the fs channel ABI");
+    if (@sizeOf(FsReaddirReq) != 8) @compileError("FsReaddirReq is part of the fs channel ABI");
+}
+
+/// What an fs backend believes, and from whom: the binding of the C unit
+/// src/drivers/fs/common/fs_backend_trust.{c,h}, which a Zig backend builds in
+/// as it builds chan.c (docs/architecture/33-completion-ports.md, "What a
+/// backend believes, and from whom"). One implementation serves C and Zig
+/// backends alike; the contract of every entry is the header's. A unit is
+/// created on the C heap (`create`), so its layout stays the C unit's own.
+pub const trust = struct {
+    pub const Trust = opaque {};
+
+    pub const RESERVE_DEFAULT: u32 = 4;
+    pub const RESERVE_SYSFS: u32 = 20;
+    pub const POOL: u32 = 2;
+
+    pub const INFO_IPC: u32 = 1;
+    pub const INFO_CHAN: u32 = 2;
+
+    /// A channel request's handle reference (wasmos_sys_chan_req_ref_t).
+    pub const ReqRef = extern struct {
+        index: u32,
+        generation: u32,
+    };
+
+    /// One BACKEND_INFO owed an answer (fsbt_info_t): the message as received
+    /// (`INFO_IPC`) or the request's reference (`INFO_CHAN`), and the asker's
+    /// context.
+    pub const Info = extern struct {
+        kind: u32,
+        context: u32,
+        msg: Message,
+        ref: ReqRef,
+    };
+
+    pub const AnswerFn = *const fn (user: ?*anyopaque, info: *const Info, from_holder: c_int) callconv(.c) void;
+    pub const ReadyFn = *const fn (user: ?*anyopaque) callconv(.c) void;
+
+    /// The backend's side (fsbt_ops_t).
+    pub const Ops = extern struct {
+        answer_info: ?AnswerFn,
+        ready: ?ReadyFn,
+    };
+
+    /// The channel sizes a backend accepts (FSBT_LIMIT_*).
+    pub const LIMIT_SQ_BYTES: u32 = 16384;
+    pub const LIMIT_CQ_ENTRIES: u32 = 64;
+    pub const LIMIT_INLINE_BYTES: u32 = 256;
+    pub const LIMIT_MAX_REQUEST: u32 = 4064;
+
+    pub extern fn fsbt_limits(out: *anyopaque, reserve: u32) void;
+    pub extern fn fsbt_create(ops: *const Ops, user: ?*anyopaque, svc: ?*anyopaque, reserve: u32) ?*Trust;
+    pub extern fn fsbt_watch_start_loop(t: *Trust, loop: *anyopaque, proc_endpoint: i32) i32;
+    pub extern fn fsbt_bind(t: *Trust, endpoint: i32) void;
+    pub extern fn fsbt_on_hangup(t: *Trust, arg0: u32, arg1: u32) void;
+    pub extern fn fsbt_bound(t: *const Trust) c_int;
+    pub extern fn fsbt_is_ready(t: *const Trust) c_int;
+    pub extern fn fsbt_on_open(t: *Trust, chan: *const anyopaque, context: u32) i32;
+    pub extern fn fsbt_on_drop(t: *Trust, chan: *const anyopaque) void;
+    pub extern fn fsbt_backend_info(t: *Trust, info: *const Info) i32;
+    pub extern fn fsbt_opener_of(t: *const Trust, context: u32, claimed: u32) u32;
+    pub extern fn fsbt_may_unmount(t: *const Trust, context: u32) c_int;
+
+    /// The limits a backend serves its channel with (fsbt_limits) into `out`,
+    /// a `chan.Limits`: the fs protocol, the LIMIT_* sizes, `reserve`
+    /// channels per context.
+    pub fn limits(out: *anyopaque, reserve: u32) void {
+        fsbt_limits(out, reserve);
+    }
+    /// A unit set up unbound; `svc` is the backend's channel service (a
+    /// `chan.Service`), whose deferred offers re-run at the bind. Null when
+    /// the C heap is exhausted.
+    pub fn create(ops: *const Ops, user: ?*anyopaque, svc: ?*anyopaque, reserve: u32) ?*Trust {
+        return fsbt_create(ops, user, svc, reserve);
+    }
+    /// Follow `fs.vfs` through the libsys service watch on `loop` (a
+    /// `coroutine.EventLoop` with no watch set of its own).
+    pub fn watchStart(t: *Trust, loop: *anyopaque, proc_endpoint: i32) i32 {
+        return fsbt_watch_start_loop(t, loop, proc_endpoint);
+    }
+    pub fn bind(t: *Trust, endpoint: i32) void {
+        fsbt_bind(t, endpoint);
+    }
+    /// A WASMOS_IPC_HANGUP the backend received, by its arguments.
+    pub fn onHangup(t: *Trust, arg0: u32, arg1: u32) void {
+        fsbt_on_hangup(t, arg0, arg1);
+    }
+    pub fn bound(t: *const Trust) bool {
+        return fsbt_bound(t) != 0;
+    }
+    pub fn ready(t: *const Trust) bool {
+        return fsbt_is_ready(t) != 0;
+    }
+    /// The channel service's on_open: 0, `chan.DEFER` or WASMOS_NOMEM.
+    pub fn onOpen(t: *Trust, chan: *const anyopaque, context: u32) i32 {
+        return fsbt_on_open(t, chan, context);
+    }
+    pub fn onDrop(t: *Trust, chan: *const anyopaque) void {
+        fsbt_on_drop(t, chan);
+    }
+    pub fn backendInfo(t: *Trust, info: *const Info) i32 {
+        return fsbt_backend_info(t, info);
+    }
+    pub fn openerOf(t: *const Trust, context: u32, claimed: u32) u32 {
+        return fsbt_opener_of(t, context, claimed);
+    }
+    pub fn mayUnmount(t: *const Trust, context: u32) bool {
+        return fsbt_may_unmount(t, context) != 0;
+    }
+
+    pub extern fn fsbt_may_serve(t: *const Trust, context: u32) i32;
+
+    /// Whether a channel request other than BACKEND_INFO from `context` is
+    /// served (fsbt_may_serve): 0 from the `fs.vfs` holder's context;
+    /// chan.DEFER while the name is unbound, which on_request returns so the
+    /// record waits in its SQ until the bind; WASMOS_ERR_FS_NOT_AUTHORIZED
+    /// from any other context, which the request completes with.
+    pub fn mayServe(t: *const Trust, context: u32) i32 {
+        return fsbt_may_serve(t, context);
+    }
+};
+
 /// A backend's side of FS_IPC_READDIR_REQ: the Zig form of
 /// src/drivers/include/wasmos/fs_listing.h, with the same contract. `begin`
-/// reads the request; the backend offers every entry in its own stable order to
+/// reads an IPC request (on a channel, `initBuffer` or `initInline` sets up
+/// the request's result target); the backend offers every entry in its own stable order to
 /// `add` until it returns false; then it answers `failure()` as an error, or
 /// FS_IPC_RESP with `reply()`'s bytes, entries and next cursor (0 once the
 /// directory has been listed to its end). A line is the name, "/" for a
@@ -761,7 +959,12 @@ pub const FsListing = struct {
     /// What an entry is, which decides the marker its line ends in.
     pub const Kind = enum { file, dir, link };
 
+    /// The buffer the lines go into, from offset `base`, when `sink` is null.
     buffer: i32 = -1,
+    base: u32 = 0,
+    /// Memory the lines go into instead (a channel's INLINE target), `cap`
+    /// bytes long.
+    sink: ?[*]u8 = null,
     cap: u32 = 0,
     cursor: u32 = 0,
     index: u32 = 0,
@@ -769,6 +972,20 @@ pub const FsListing = struct {
     entries: u32 = 0,
     full: bool = false,
     err: i32 = 0,
+
+    /// A chunk of at most `cap` bytes into `buffer` from offset `base`,
+    /// skipping the first `cursor` entries: a channel's ATTACHED or SLICE
+    /// target (chan.Service.resultTarget), whose buffer the library checked is
+    /// lent to this backend WRITE.
+    pub fn initBuffer(self: *FsListing, buffer: i32, base: u32, cap: u32, cursor: u32) void {
+        self.* = .{ .buffer = buffer, .base = base, .cap = cap, .cursor = cursor };
+    }
+
+    /// A chunk into `sink`, memory of the caller's whose bytes the completion
+    /// carries inline, skipping the first `cursor` entries.
+    pub fn initInline(self: *FsListing, sink: []u8, cursor: u32) void {
+        self.* = .{ .sink = sink.ptr, .cap = @intCast(sink.len), .cursor = cursor };
+    }
 
     /// Read the descriptor from `buffer` (`size` bytes) and the path after it
     /// into `path`. The client's buffer must have been lent to this backend
@@ -840,7 +1057,9 @@ pub const FsListing = struct {
             if (self.entries == 0) self.err = status.WASMOS_ERR_FS_SPAN_TOO_SMALL;
             return false;
         }
-        if (!bufferWrite(self.buffer, line[0..n], self.bytes)) {
+        if (self.sink) |sink| {
+            @memcpy(sink[self.bytes..][0..n], line[0..n]);
+        } else if (!bufferWrite(self.buffer, line[0..n], self.base + self.bytes)) {
             self.err = status.WASMOS_ERR_FS_BUFFER;
             return false;
         }
@@ -966,6 +1185,14 @@ pub fn bufferLentBy(buffer_id: i32, requester_endpoint: i32, flags: i32) bool {
     const ctx = endpointOwner(requester_endpoint);
     if (ctx <= 0) return false;
     return abi.xfer_buffer_lent_by(buffer_id, ctx, flags) == 0;
+}
+
+/// Whether context `lender` lent this process `buffer_id` with at least
+/// `flags`: bufferLentBy for a requester known by its context, such as a
+/// channel's client (wasmos/chan.h, `client_context`).
+pub fn bufferLentByContext(buffer_id: i32, lender: i32, flags: i32) bool {
+    if (lender <= 0) return false;
+    return abi.xfer_buffer_lent_by(buffer_id, lender, flags) == 0;
 }
 
 /// The borrow this process holds on `buffer_id` when the owner of

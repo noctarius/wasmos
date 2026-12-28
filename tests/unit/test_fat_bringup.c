@@ -16,6 +16,13 @@
  * request/reply: nothing arriving anywhere else can be handled while it lasts
  * (docs/architecture/09-process-and-ipc.md, "Synchronous request/response IPC").
  *
+ * Channels (docs/architecture/33-completion-ports.md) run on the simulated
+ * kernel of chan_sim.c: the driver's channel service is a party of it, its
+ * doorbell is a simulated notification the select set watches, and what the
+ * simulated kernel sends the driver's service endpoint (offers, hangups) is
+ * delivered to that endpoint here. fs-manager's side is a client party of
+ * the same kernel, driven by the real channel library.
+ *
  * The driver keeps file-scope state, so every case runs in a forked child.
  */
 #include <setjmp.h>
@@ -29,8 +36,11 @@
 #include "wasmos_driver_abi.h"
 #include "wasmos_status.h"
 
+#include "chan_sim.h"
+#include "fs_backend_trust.h"
 #include "fat_block.h"
 #include "fat_types.h"
+#include "wasmos_constants.h"
 
 /* The FAT headers bring wasmos/api.h (through wasmos/fs_listing.h), so the
  * stubs below are checked against the real host-call declarations. */
@@ -135,14 +145,82 @@ static int g_announce_before_enumeration;
 static int g_block_enumerations;
 static int g_volume_enumerations;
 
-/* The disk: sector 0 and nothing else. */
+/* The disk: sector 0, and with g_file_on_disk one file, BIG.BIN, of
+ * FILE_SECTORS sectors in clusters of g_spc sectors, its i-th cluster
+ * g_file_cluster[i] (build_file_on_disk); every other sector reads as zeros. */
 static uint8_t g_boot_sector[FAT_SECTOR_SIZE];
+static int g_file_on_disk;
+#define FILE_SECTORS 8u
+static uint32_t g_spc = 1u;
+static uint32_t g_file_cluster[FILE_SECTORS];
+#define FAT1_LBA 1u
+#define ROOT_LBA 161u /* 1 reserved + 2 FATs of 80 sectors */
+#define DATA_LBA 193u /* + 512 root entries, 32 sectors; cluster 2 */
+static uint8_t g_fat_sector[FAT_SECTOR_SIZE];
+static uint8_t g_root_sector[FAT_SECTOR_SIZE];
+
+/* Byte `at` of BIG.BIN, position-dependent so a sector landed at the wrong
+ * offset fails the comparison. */
+static uint8_t file_byte(uint32_t at) {
+    return (uint8_t)(0x31u + (at * 7u + at / FAT_SECTOR_SIZE) % 0xC3u);
+}
+
+/* Sector `lba` of the disk into `out`. */
+static void disk_sector(uint32_t lba, uint8_t* out) {
+    memset(out, 0, FAT_SECTOR_SIZE);
+    if (lba == 0u) {
+        memcpy(out, g_boot_sector, FAT_SECTOR_SIZE);
+    } else if (g_file_on_disk && lba == FAT1_LBA) {
+        memcpy(out, g_fat_sector, FAT_SECTOR_SIZE);
+    } else if (g_file_on_disk && lba == ROOT_LBA) {
+        memcpy(out, g_root_sector, FAT_SECTOR_SIZE);
+    } else if (g_file_on_disk) {
+        for (uint32_t f = 0; f < FILE_SECTORS; ++f) {
+            if (lba != DATA_LBA + (g_file_cluster[f / g_spc] - 2u) * g_spc + f % g_spc) {
+                continue;
+            }
+            for (uint32_t i = 0; i < FAT_SECTOR_SIZE; ++i) {
+                out[i] = file_byte(f * FAT_SECTOR_SIZE + i);
+            }
+        }
+    }
+}
+
+/* Reads the block server took, in order. */
+typedef struct {
+    uint32_t lba;
+    uint32_t count;
+    uint32_t dst_buffer;
+    uint32_t dst_borrow;
+    uint32_t dst_offset;
+    int direct; /* landed in a buffer the server holds a simulated reborrow of */
+} block_read_t;
+#define BLOCK_READS_MAX 64
+static block_read_t g_block_reads[BLOCK_READS_MAX];
+static int g_block_read_count;
+
+/* The block server's context in the simulated kernel, and its endpoint there:
+ * the grantee of the driver's reborrows of a channel's result target. */
+#define SERVER_CTX 30u
+static uint32_t g_server_sim_ep;
+/* The driver's reborrows of simulated borrows (wasmos_xfer_buffer_reborrow),
+ * and how many are live. */
+#define ZC_MAX 16
+static struct {
+    uint32_t id;
+    uint32_t upstream;
+    int live;
+} g_zc[ZC_MAX];
+static int g_zc_count;
+static int g_zc_live;
 
 /* The process manager's records. */
 static int32_t g_follow_endpoint = -1;
 static int g_registered;
 static svc_register_desc_t g_registration;
 static int g_ready_notified;
+static int g_name_subscriptions;
+static int g_name_lookups;
 
 /* Waits on one endpoint for an answer owed to it, by the request awaited. */
 static int32_t g_sync_waits[SYNC_WAIT_MAX];
@@ -282,6 +360,27 @@ static void pm_serve(const wasmos_ipc_message_t* req) {
         answer(req, SVC_IPC_REGISTER_RESP, 0, 0);
         break;
     }
+    case SVC_IPC_SUBSCRIBE_NAME_REQ: {
+        /* The trust rule's `fs.vfs` subscription; its events go to the
+         * descriptor's notify endpoint. */
+        buffer_t* b = buffer_of(req->arg0);
+        if (b) {
+            svc_name_subscribe_desc_t desc;
+            memcpy(&desc, b->bytes, sizeof(desc));
+            endpoint_t* notify = ep_of((int32_t)desc.notify_endpoint);
+            if (notify) {
+                notify->known = 1;
+            }
+        }
+        g_name_subscriptions++;
+        answer(req, SVC_IPC_SUBSCRIBE_NAME_RESP, 0, 0);
+        break;
+    }
+    case SVC_IPC_LOOKUP_REQ:
+        /* `fs.vfs` is fs-manager's endpoint, whose owner is its context. */
+        g_name_lookups++;
+        answer(req, SVC_IPC_LOOKUP_RESP, FSMGR_EP, 0);
+        break;
     case PROC_IPC_NOTIFY_READY:
         /* Its acknowledgement goes to an endpoint the driver never reads. */
         g_ready_notified = 1;
@@ -320,6 +419,36 @@ static int server_serve(const wasmos_ipc_message_t* req) {
             return 1;
         }
         memcpy(&desc, b->bytes, sizeof(desc));
+        if (g_block_read_count < BLOCK_READS_MAX) {
+            block_read_t* r = &g_block_reads[g_block_read_count++];
+            r->lba = (uint32_t)desc.lba;
+            r->count = desc.sector_count;
+            r->dst_buffer = desc.dst_buffer_id;
+            r->dst_borrow = desc.dst_borrow_id;
+            r->dst_offset = desc.dst_offset;
+            r->direct = desc.dst_borrow_id >= (int32_t)BORROW_BASE;
+        }
+        /* Into a simulated buffer (a channel's result target): only through a
+         * live reborrow made to this server, naming that buffer, with WRITE --
+         * as a device maps a client's buffer for DMA. */
+        if (desc.dst_kind == BLOCK_DST_XFER_BUFFER && desc.dst_borrow_id >= (int32_t)BORROW_BASE) {
+            sborrow_t* zb = sim_borrow(&g_sim, (uint32_t)desc.dst_borrow_id);
+            sbuf_t* zbuf = zb ? sim_buf(&g_sim, zb->buffer) : 0;
+            uint64_t end =
+                (uint64_t)desc.dst_offset + (uint64_t)desc.sector_count * FAT_SECTOR_SIZE;
+            if (!zb || !zbuf || zb->borrower != SERVER_CTX ||
+                zb->buffer != (uint32_t)desc.dst_buffer_id ||
+                (zb->rights & WASMOS_SYS_CHAN_WRITE) == 0u || end > zbuf->size) {
+                answer(req, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_NOT_LENT, 0);
+                return 1;
+            }
+            for (uint32_t k = 0; k < desc.sector_count; ++k) {
+                disk_sector((uint32_t)desc.lba + k,
+                            zbuf->mem + desc.dst_offset + k * FAT_SECTOR_SIZE);
+            }
+            answer(req, BLOCK_IPC_READ_RESP, 0, (int32_t)desc.sector_count);
+            return 1;
+        }
         /* A read lands in the transfer buffer the client lent WRITE; any other
          * destination is refused, as a real server refuses it. */
         buffer_t* dst = desc.dst_kind == BLOCK_DST_XFER_BUFFER ? buffer_of(desc.dst_buffer_id) : 0;
@@ -328,9 +457,7 @@ static int server_serve(const wasmos_ipc_message_t* req) {
             return 1;
         }
         memset(dst->bytes, 0, sizeof(dst->bytes));
-        if (desc.lba == 0u) {
-            memcpy(dst->bytes, g_boot_sector, sizeof(g_boot_sector));
-        }
+        disk_sector((uint32_t)desc.lba, dst->bytes);
         answer(req, BLOCK_IPC_READ_RESP, 0, 1);
         return 1;
     }
@@ -428,12 +555,223 @@ static void fsmgr_pulls_info(void) {
             0);
 }
 
-/* The driver waits and nothing is queued for it: run the peers, then the
- * script. Returns 0 once the script has nothing left. */
+/* --- the channel world ------------------------------------------------------- */
+
+/* The driver's context in the simulated kernel, and that kernel's name for the
+ * driver's service endpoint: what it sends there (offers, hangups) is
+ * delivered to the endpoint itself. */
+#define FAT_CTX 50u
+static kparty_t g_fat_party;
+static uint32_t g_fat_sim_ep;
+static int g_chan_service;
+
+/* A client of the simulated kernel with one channel to the driver. */
+typedef struct {
+    kparty_t kp;
+    uint32_t ep;
+    wasmos_sys_chan_client_t cl;
+    wasmos_sys_chan_t ch;
+    int live;
+    int open_calls;
+    int32_t open_status;
+} client_t;
+
+/* fs-manager, in context FSMGR_EP, the `fs.vfs` holder's (the process
+ * manager's lookup names FSMGR_EP, and an endpoint's owner here is the
+ * endpoint); and a stranger in a context of its own. */
+#define STRANGER_CTX 9u
+static client_t g_fsmgr;
+static client_t g_stranger;
+
+/* Callbacks the clients ran: opens' ends and requests' completions. */
+static int g_chan_events;
+
+#define RECS 16
+typedef struct {
+    int calls;
+    int32_t status;
+    uint32_t reply[4];
+} rec_t;
+static rec_t g_recs[RECS];
+
+int32_t wasmos_sys_chan_service_init(wasmos_sys_chan_service_t* svc,
+                                     const wasmos_sys_chan_limits_t* limits,
+                                     const wasmos_sys_chan_service_ops_t* ops, void* user) {
+    g_fat_party.s = &g_sim;
+    g_fat_party.ctx = FAT_CTX;
+    g_fat_sim_ep = sim_ep_create(&g_sim, FAT_CTX, 0);
+    g_chan_service = 1;
+    return wasmos_sys_chan_service_init_ops(svc, &g_kops, &g_fat_party, limits, ops, user);
+}
+
+/* The libsys service watch: the driver resolves `fs.vfs` by hand, on its
+ * control endpoint, so the watch is never started. */
+int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_svc_watch_t* watch,
+                                   const char* name, int32_t timeout_ms,
+                                   wasmos_sys_svc_bind_fn on_bind, wasmos_sys_svc_fail_fn on_fail,
+                                   void* user) {
+    (void)set, (void)watch, (void)name, (void)timeout_ms, (void)on_bind, (void)on_fail, (void)user;
+    expect(0, "the service watch is not used");
+    return WASMOS_ERR_PROC_PM_SVC_WATCH_SEND;
+}
+
+int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
+                                      wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
+    (void)set, (void)loop, (void)proc_endpoint;
+    return 0;
+}
+
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
+}
+
+/* Everything that moves in the simulated kernel: raises, queued messages, and
+ * the client's callbacks. A turn that changes none of it did nothing. */
+static uint64_t chan_mark(void) {
+    uint64_t mark = (uint64_t)g_chan_events;
+    for (int i = 0; i < g_sim.neps; ++i) {
+        mark += (uint64_t)g_sim.eps[i].notifies * 3u + (uint64_t)g_sim.eps[i].n * 7u +
+                (uint64_t)g_sim.eps[i].count;
+    }
+    return mark;
+}
+
+/* One turn of the channel world: deliver what the simulated kernel sent the
+ * driver's service endpoint, then let fs-manager's client run. Returns 1 when
+ * anything moved. */
+static int chan_turn(void) {
+    wasmos_sys_chan_msg_t m;
+    int moved = 0;
+    uint64_t before;
+    if (!g_chan_service) {
+        return 0;
+    }
+    before = chan_mark();
+    while (sim_take_msg(&g_sim, g_fat_sim_ep, &m)) {
+        deliver(DRIVER_EP_BASE,
+                (int32_t)m.type,
+                0,
+                (int32_t)m.source,
+                (int32_t)m.arg0,
+                (int32_t)m.arg1,
+                (int32_t)m.arg2,
+                (int32_t)m.arg3);
+        moved = 1;
+    }
+    client_t* clients[2] = {&g_fsmgr, &g_stranger};
+    for (int i = 0; i < 2; ++i) {
+        if (!clients[i]->live) {
+            continue;
+        }
+        while (sim_take_msg(&g_sim, clients[i]->ep, &m)) {
+            (void)wasmos_sys_chan_client_on_message(&clients[i]->cl, &m);
+        }
+        wasmos_sys_chan_client_poll(&clients[i]->cl);
+    }
+    return moved || chan_mark() != before;
+}
+
+static int select_doorbell(int32_t id) {
+    sep_t* e = sim_ep(&g_sim, (uint32_t)id);
+    return e && e->notif;
+}
+
+static void open_done(void* user, int32_t status) {
+    client_t* c = (client_t*)user;
+    c->open_calls++;
+    c->open_status = status;
+    g_chan_events++;
+}
+
+static void rec_done(void* user, wasmos_sys_chan_op_t* op) {
+    rec_t* r = (rec_t*)user;
+    r->calls++;
+    r->status = op->status;
+    memcpy(r->reply, op->reply, sizeof(r->reply));
+    g_chan_events++;
+}
+
+/* Client `c`, in context `ctx`, offers the driver a channel. */
+static void client_opens(client_t* c, uint32_t ctx) {
+    if (!c->live) {
+        c->kp.s = &g_sim;
+        c->kp.ctx = ctx;
+        c->ep = sim_ep_create(&g_sim, ctx, 0);
+        expect(wasmos_sys_chan_client_init_ops(&c->cl, &g_kops, &c->kp, c->ep) == 0,
+               "the client starts");
+        c->live = 1;
+    }
+    expect(wasmos_sys_chan_open_cb(
+               &c->cl, &c->ch, g_fat_sim_ep, CHAN_PROTOCOL_FS, 0, 0, open_done, c) == 0,
+           "a channel is offered");
+}
+
+static void fsmgr_opens(void) {
+    client_opens(&g_fsmgr, FSMGR_EP);
+}
+
+/* Client `c` submits `opcode` with no payload; record `i` gets the
+ * completion. */
+static void client_asks(client_t* c, int i, uint32_t opcode) {
+    expect(wasmos_sys_chan_submit_cb(&c->ch, 0, opcode, 0, 0, 128, 0, 0, rec_done, &g_recs[i]) == 0,
+           "a request is submitted");
+    wasmos_sys_chan_flush(&c->ch);
+}
+
+/* Client `c` submits a STAT of `path` on its channel; record `i` gets the
+ * completion. */
+static void client_stat(client_t* c, int i, const char* path) {
+    uint8_t payload[64];
+    wasmos_fs_path_req_t h;
+    const uint32_t len = (uint32_t)strlen(path);
+    memset(&h, 0, sizeof(h));
+    h.path_len = len;
+    memcpy(payload, &h, sizeof(h));
+    memcpy(payload + sizeof(h), path, len);
+    expect(wasmos_sys_chan_submit_cb(&c->ch,
+                                     0,
+                                     FS_IPC_STAT_REQ,
+                                     payload,
+                                     (uint32_t)sizeof(h) + len,
+                                     64,
+                                     0,
+                                     0,
+                                     rec_done,
+                                     &g_recs[i]) == 0,
+           "a STAT is submitted");
+}
+
+static void fsmgr_stat(int i, const char* path) {
+    client_stat(&g_fsmgr, i, path);
+}
+
+/* Completions that ran, and those that ran with `status`, among the first n. */
+static int recs_done(int n) {
+    int done = 0;
+    for (int i = 0; i < n; ++i) {
+        done += g_recs[i].calls;
+    }
+    return done;
+}
+
+static int recs_with(int n, int32_t status) {
+    int with = 0;
+    for (int i = 0; i < n; ++i) {
+        with += g_recs[i].calls > 0 && g_recs[i].status == status;
+    }
+    return with;
+}
+
+/* The driver waits and nothing is queued for it: run the peers and the
+ * channel world, then the script. Returns 0 once the script has nothing
+ * left. */
 static int world_turns(void) {
     const int before = g_work_count;
     peers_run();
     if (g_work_count != before) {
+        return 1;
+    }
+    if (chan_turn()) {
         return 1;
     }
     if (g_script && g_script(g_step)) {
@@ -527,7 +865,8 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
      * or a notification. */
     if (type == SVC_IPC_SUBSCRIBE_CLASS_REQ || type == SVC_IPC_LOOKUP_CLASS_REQ ||
         type == SVC_IPC_REGISTER_DESC_REQ || type == BLOCK_IPC_IDENTIFY_REQ ||
-        type == BLOCK_IPC_READ_REQ) {
+        type == BLOCK_IPC_READ_REQ || type == SVC_IPC_SUBSCRIBE_NAME_REQ ||
+        type == SVC_IPC_LOOKUP_REQ) {
         if (from) {
             from->owed++;
             from->owed_type = type;
@@ -587,16 +926,20 @@ int32_t wasmos_ipc_select_create(void) {
 }
 
 int32_t wasmos_ipc_select_add(int32_t sel, int32_t endpoint) {
-    if (sel != SELECT_ID || !ep_of(endpoint) || g_select_count >= DRIVER_EP_MAX) {
+    if (sel != SELECT_ID || (!ep_of(endpoint) && !select_doorbell(endpoint)) ||
+        g_select_count >= DRIVER_EP_MAX) {
         return WASMOS_INVAL;
     }
     g_select_eps[g_select_count++] = endpoint;
     return 0;
 }
 
+/* A ready member: an endpoint with a message queued, or the channel
+ * doorbell raised since its last take. */
 static int32_t select_ready(void) {
     for (int i = 0; i < g_select_count; ++i) {
-        if (ep_of(g_select_eps[i])->count > 0) {
+        endpoint_t* ep = ep_of(g_select_eps[i]);
+        if (ep ? ep->count > 0 : sim_ep(&g_sim, (uint32_t)g_select_eps[i])->count > 0u) {
             return g_select_eps[i];
         }
     }
@@ -687,6 +1030,16 @@ int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t fl
 }
 
 int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    if (borrow_id >= (int32_t)BORROW_BASE) {
+        /* One of the driver's reborrows in the simulated kernel. */
+        for (int i = 0; i < g_zc_count; ++i) {
+            if (g_zc[i].live && g_zc[i].id == (uint32_t)borrow_id) {
+                g_zc[i].live = 0;
+                g_zc_live--;
+            }
+        }
+        return k_unborrow(&g_fat_party, (uint32_t)borrow_id);
+    }
     if (borrow_id <= 0 || borrow_id > GRANT_MAX) {
         return WASMOS_INVAL;
     }
@@ -694,9 +1047,28 @@ int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
     return 0;
 }
 
+/* A reborrow of a borrow the driver holds in the simulated kernel (a channel's
+ * result target) to the live block server; anything else is refused. */
 int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t flags) {
-    (void)grantee, (void)borrow_id, (void)flags;
-    return WASMOS_INVAL;
+    int32_t id;
+    if (borrow_id < (int32_t)BORROW_BASE || grantee != g_live_server || g_zc_count >= ZC_MAX) {
+        return WASMOS_INVAL;
+    }
+    if (g_server_sim_ep == 0u) {
+        g_server_sim_ep = sim_ep_create(&g_sim, SERVER_CTX, 0);
+    }
+    id = k_reborrow(&g_fat_party,
+                    (uint32_t)borrow_id,
+                    g_server_sim_ep,
+                    (flags & WASMOS_BUFFER_GRANT_WRITE) ? WASMOS_SYS_CHAN_WRITE : 0u);
+    if (id > 0) {
+        g_zc[g_zc_count].id = (uint32_t)id;
+        g_zc[g_zc_count].upstream = (uint32_t)borrow_id;
+        g_zc[g_zc_count].live = 1;
+        g_zc_count++;
+        g_zc_live++;
+    }
+    return id;
 }
 
 int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
@@ -736,16 +1108,52 @@ static void build_boot_sector(void) {
     g_boot_sector[0] = 0xEB;
     g_boot_sector[11] = 0x00; /* bytes per sector = 512 */
     g_boot_sector[12] = 0x02;
-    g_boot_sector[13] = 1;    /* sectors per cluster */
-    g_boot_sector[14] = 1;    /* reserved sectors */
-    g_boot_sector[16] = 2;    /* FATs */
-    g_boot_sector[18] = 0x02; /* root entries = 512 */
-    g_boot_sector[19] = 0x20; /* total sectors = 20000 */
+    g_boot_sector[13] = (uint8_t)g_spc; /* sectors per cluster */
+    g_boot_sector[14] = 1;              /* reserved sectors */
+    g_boot_sector[16] = 2;              /* FATs */
+    g_boot_sector[18] = 0x02;           /* root entries = 512 */
+    g_boot_sector[19] = 0x20;           /* total sectors = 20000 */
     g_boot_sector[20] = 0x4E;
     g_boot_sector[21] = 0xF8; /* media */
     g_boot_sector[22] = 80;   /* sectors per FAT */
     g_boot_sector[510] = 0x55;
     g_boot_sector[511] = 0xAA;
+}
+
+/* BIG.BIN in the root directory: FILE_SECTORS sectors in clusters of g_spc
+ * sectors, from cluster 2 and chained in order -- or, with `gap_after`
+ * non-zero, the clusters after the first `gap_after` one cluster further on,
+ * so the chain skips a cluster there (FAT16 entries in the first FAT
+ * sector). */
+static void build_file_on_disk_gap(uint32_t gap_after) {
+    const uint32_t clusters = FILE_SECTORS / g_spc;
+    static const char name[11] = {'B', 'I', 'G', ' ', ' ', ' ', ' ', ' ', 'B', 'I', 'N'};
+    const uint32_t size = FILE_SECTORS * FAT_SECTOR_SIZE;
+    memset(g_fat_sector, 0, sizeof(g_fat_sector));
+    g_fat_sector[0] = 0xF8;
+    g_fat_sector[1] = 0xFF;
+    g_fat_sector[2] = 0xFF;
+    g_fat_sector[3] = 0xFF;
+    for (uint32_t f = 0; f < clusters; ++f) {
+        g_file_cluster[f] = 2u + f + (gap_after != 0u && f >= gap_after ? 1u : 0u);
+    }
+    for (uint32_t f = 0; f < clusters; ++f) {
+        uint32_t c = g_file_cluster[f];
+        uint32_t next = f + 1u < clusters ? g_file_cluster[f + 1u] : 0xFFFFu;
+        g_fat_sector[c * 2u] = (uint8_t)(next & 0xFFu);
+        g_fat_sector[c * 2u + 1u] = (uint8_t)(next >> 8);
+    }
+    memset(g_root_sector, 0, sizeof(g_root_sector));
+    memcpy(g_root_sector, name, sizeof(name));
+    g_root_sector[11] = 0x20; /* archive */
+    g_root_sector[26] = 2;    /* first cluster */
+    g_root_sector[28] = (uint8_t)(size & 0xFFu);
+    g_root_sector[29] = (uint8_t)((size >> 8) & 0xFFu);
+    g_file_on_disk = 1;
+}
+
+static void build_file_on_disk(void) {
+    build_file_on_disk_gap(0u);
 }
 
 static void fixture(void) {
@@ -1090,6 +1498,219 @@ static void test_an_unpublished_volume_is_mounted_unclaimed(void) {
     expect_brought_up();
 }
 
+/* --- channels ---------------------------------------------------------------- */
+
+/* Sends whose destination is `dest`. */
+static int sent_to(int32_t dest) {
+    int n = 0;
+    for (int i = 0; i < g_sent_count; ++i) {
+        n += (int32_t)g_sent[i].destination == dest;
+    }
+    return n;
+}
+
+#define MANY 10 /* more requests than FAT_MAX_INFLIGHT op contexts */
+static int g_done_while_held;
+
+static int script_many_on_one_channel(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2:
+        /* The first STAT's directory read is held at the disk, so every
+         * other request waits behind it. */
+        g_hold_reads = 1;
+        for (int i = 0; i < MANY; ++i) {
+            char path[8] = {'/', 'f', (char)('0' + i), 0};
+            fsmgr_stat(i, path);
+        }
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 3:
+        g_done_while_held = recs_done(MANY);
+        g_hold_reads = 0;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* More requests on one channel than FAT has op contexts: the records past the
+ * pool stay in the submission queue while the first is held at the disk, and
+ * are taken as contexts free. None is answered with a capacity FS_BUSY (doc
+ * 33, "How each backend serves"). */
+static void test_more_requests_than_op_contexts_all_complete_on_a_channel(void) {
+    fixture();
+    expect(run_driver(script_many_on_one_channel) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_fsmgr.open_calls == 1 && g_fsmgr.open_status == 0, "the channel opens");
+    expect(g_done_while_held == 0, "nothing completes while the first request is held");
+    expect(recs_done(MANY) == MANY, "every request completes once the disk answers");
+    expect(recs_with(MANY, WASMOS_ERR_FS_BUSY) == 0, "...none of them FS_BUSY");
+    expect(recs_with(MANY, WASMOS_ERR_FS_NOT_FOUND) == MANY,
+           "...each as a STAT of a name the empty root does not hold");
+}
+
+static int script_hangups_then_requests(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2:
+        g_hold_reads = 1;
+        fsmgr_stat(0, "/a");
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 3:
+        /* Hangups from the kernel, for an endpoint and a context the driver
+         * never served, while its only op waits at the disk. */
+        for (int i = 0; i < 8; ++i) {
+            deliver(DRIVER_EP_BASE, WASMOS_IPC_HANGUP, 0, 0, 90 + i, 0, 0, 0);
+        }
+        return 1;
+    case 4:
+        for (int i = 1; i < 8; ++i) {
+            char path[4] = {'/', (char)('a' + i), 0, 0};
+            fsmgr_stat(i, path);
+        }
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 5:
+        g_done_while_held = recs_done(8);
+        g_hold_reads = 0;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* A hangup on the service endpoint is the kernel's notice, never a request:
+ * it takes no op context and is never answered, so the seven requests that
+ * follow it fill the pool behind the held one. */
+static void test_a_hangup_takes_no_op_context_and_is_not_answered(void) {
+    fixture();
+    expect(run_driver(script_hangups_then_requests) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    expect(sent_to(0) == 0, "no hangup is answered");
+    expect(g_done_while_held == 0, "nothing completes while the first request is held");
+    expect(recs_done(8) == 8 && recs_with(8, WASMOS_ERR_FS_NOT_FOUND) == 8,
+           "the eight requests complete");
+}
+
+static int script_early_channel(int step) {
+    switch (step) {
+    case 0:
+        fsmgr_opens();
+        return 1;
+    case 1:
+        client_asks(&g_fsmgr, 0, FSMGR_IPC_BACKEND_INFO_REQ);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* An offer that reaches the driver before its volume is advertised is served
+ * there and then: the kernel sends it once. A BACKEND_INFO on that channel is
+ * refused as on IPC, since there is no identified volume to describe. */
+static void test_an_offer_before_the_volume_is_advertised_is_served(void) {
+    fixture();
+    g_hold_identify = 1;
+    expect(run_driver(script_early_channel) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect(g_fsmgr.open_calls == 1 && g_fsmgr.open_status == 0, "the channel opens");
+    expect(g_recs[0].calls == 1 && g_recs[0].status == WASMOS_ERR_FS_NOT_READY,
+           "BACKEND_INFO completes FS_NOT_READY");
+    expect(!g_registered && !g_ready_notified, "and nothing is advertised");
+}
+
+static int script_stranger(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        client_opens(&g_stranger, STRANGER_CTX);
+        return 1;
+    case 2:
+        client_stat(&g_stranger, 0, "/f0");
+        wasmos_sys_chan_flush(&g_stranger.ch);
+        return 1;
+    case 3: {
+        uint32_t reason = WASMOS_SHUTDOWN_REASON_UNMOUNT;
+        expect(wasmos_sys_chan_submit_cb(&g_stranger.ch,
+                                         0,
+                                         WASMOS_IPC_SHUTDOWN_REQ,
+                                         &reason,
+                                         sizeof(reason),
+                                         0,
+                                         0,
+                                         0,
+                                         rec_done,
+                                         &g_recs[1]) == 0,
+               "an UNMOUNT is submitted");
+        wasmos_sys_chan_flush(&g_stranger.ch);
+        return 1;
+    }
+    case 4:
+        client_asks(&g_stranger, 2, FSMGR_IPC_BACKEND_INFO_REQ);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Part of #690: a backend serves FS requests only to fs-manager. A channel
+ * from another context opens from the shared pool and its BACKEND_INFO is
+ * answered, naming nobody; a STAT and an UNMOUNT on it complete
+ * FS_NOT_AUTHORIZED, and nothing reaches the disk for them. */
+static void test_a_stranger_is_served_only_backend_info(void) {
+    int reads;
+    fixture();
+    expect(run_driver(script_stranger) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    reads = sent_count_of(BLOCK_IPC_READ_REQ);
+    expect(g_stranger.open_calls == 1 && g_stranger.open_status == 0, "the stranger's opens");
+    expect(g_recs[0].calls == 1 && g_recs[0].status == WASMOS_ERR_FS_NOT_AUTHORIZED,
+           "its STAT is FS_NOT_AUTHORIZED");
+    expect(g_recs[1].calls == 1 && g_recs[1].status == WASMOS_ERR_FS_NOT_AUTHORIZED,
+           "its UNMOUNT is FS_NOT_AUTHORIZED");
+    expect(g_recs[2].calls == 1 && g_recs[2].status == 0 &&
+               g_recs[2].reply[1] == (uint32_t)FS_TYPE_FAT,
+           "its BACKEND_INFO is answered");
+    expect(reads == 1, "only the boot sector was read");
+    expect(sent_count_of(VOLUME_IPC_CLAIM_REQ) == 1, "and the volume claim is not released");
+}
+
+/* The `fs.vfs` resolution goes out before the class registration, so the
+ * holder is being resolved by the time fs-manager can know this backend; and
+ * ready waits for the holder's BACKEND_INFO. */
+static void test_fs_vfs_is_resolved_before_the_registration(void) {
+    fixture();
+    expect(run_driver(script_pull) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect(g_name_subscriptions == 1 && g_name_lookups == 1, "fs.vfs is subscribed and looked up");
+    expect(sent_index(SVC_IPC_SUBSCRIBE_NAME_REQ, 0) < sent_index(SVC_IPC_REGISTER_DESC_REQ, 0),
+           "...before the registration");
+    expect(sent_index(FSMGR_IPC_BACKEND_INFO_RESP, 0) < sent_index(PROC_IPC_NOTIFY_READY, 0),
+           "ready follows the holder's BACKEND_INFO");
+}
+
 /* --- runner ---------------------------------------------------------------- */
 
 typedef void (*case_fn)(void);
@@ -1120,6 +1741,170 @@ static int run_case(const char* name, case_fn fn) {
     return WEXITSTATUS(status) != 0;
 }
 
+/* --- zero copy: a channel READ lands in its target by DMA ------------------ */
+
+/* fs-manager's buffer for the READ's result target, the target's offset in
+ * it, and what the completion saw. */
+#define DMA_TARGET_OFFSET 1024u
+static uint32_t g_dma_buffer;
+static uint8_t* g_dma_base;
+static int g_dma_calls;
+static int32_t g_dma_status;
+static uint32_t g_dma_length;
+static int g_dma_zc_live_at_completion = -1;
+static uint32_t g_dma_target_borrow;
+
+static void dma_done(void* user, wasmos_sys_chan_op_t* op) {
+    (void)user;
+    g_dma_calls++;
+    g_dma_status = op->status;
+    g_dma_length = op->result_length;
+    g_dma_zc_live_at_completion = g_zc_live;
+    g_chan_events++;
+}
+
+static int script_dma_read(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2: {
+        uint8_t payload[64];
+        wasmos_fs_path_req_t h;
+        static const char path[] = "/BIG.BIN";
+        memset(&h, 0, sizeof(h));
+        h.path_len = (uint32_t)sizeof(path) - 1u;
+        memcpy(payload, &h, sizeof(h));
+        memcpy(payload + sizeof(h), path, h.path_len);
+        expect(wasmos_sys_chan_submit_cb(&g_fsmgr.ch,
+                                         0,
+                                         FS_IPC_OPEN_REQ,
+                                         payload,
+                                         (uint32_t)sizeof(h) + h.path_len,
+                                         64,
+                                         0,
+                                         0,
+                                         rec_done,
+                                         &g_recs[0]) == 0,
+               "an OPEN is submitted");
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    }
+    case 3: {
+        void* base = 0;
+        uint32_t size = 0;
+        wasmos_sys_chan_target_t target;
+        wasmos_fs_fd_req_t h;
+        expect(g_recs[0].calls == 1 && g_recs[0].status == 0, "the file opens");
+        expect(k_acquire(&g_fsmgr.kp, 8192u, &g_dma_buffer, &base, &size) == 0,
+               "fs-manager has a buffer");
+        g_dma_base = (uint8_t*)base;
+        memset(g_dma_base, 0xEE, size);
+        expect(wasmos_sys_chan_attach_buffer(
+                   &g_fsmgr.ch, g_dma_buffer, size, WASMOS_SYS_CHAN_WRITE) == 0,
+               "fs-manager attaches it to the driver");
+        memset(&target, 0, sizeof(target));
+        target.buffer_id = g_dma_buffer;
+        target.offset = DMA_TARGET_OFFSET;
+        target.capacity = FILE_SECTORS * FAT_SECTOR_SIZE;
+        target.rights = WASMOS_SYS_CHAN_WRITE;
+        memset(&h, 0, sizeof(h));
+        h.fd = g_recs[0].reply[0];
+        h.arg1 = FILE_SECTORS * FAT_SECTOR_SIZE;
+        int32_t rc = wasmos_sys_chan_submit_to_cb(
+            &g_fsmgr.ch, 0, FS_IPC_READ_REQ, &h, (uint32_t)sizeof(h), &target, 0, 0, dma_done, 0);
+        expect(rc == 0, "a READ with an attached target is submitted");
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        g_dma_target_borrow =
+            (uint32_t)k_lent_borrow(&g_fat_party, g_dma_buffer, FSMGR_EP, WASMOS_SYS_CHAN_WRITE);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+/* A channel READ of whole sectors into an ATTACHED result target at a
+ * non-zero offset is landed by the block server itself: the driver reborrows
+ * its borrow of the target (the library's, non-zero) to the server, and every
+ * data sector arrives through BLOCK_DST_XFER_BUFFER requests naming that
+ * reborrow at target.offset + bytes done -- none through the staged sector
+ * and result_write. The reborrow has ended when the completion reaches the
+ * client (doc 33, "Result targets"; docs/architecture/12-dma-transfers.md). */
+static void test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma(void) {
+    fixture();
+    build_file_on_disk();
+    expect(run_driver(script_dma_read) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_dma_target_borrow >= BORROW_BASE,
+           "the driver holds the library's borrow of the target");
+    expect(g_dma_calls == 1 && g_dma_status == 0, "the READ completes");
+    expect(g_dma_length == FILE_SECTORS * FAT_SECTOR_SIZE, "...with the whole file");
+    int bad = 0;
+    for (uint32_t i = 0; i < FILE_SECTORS * FAT_SECTOR_SIZE; ++i) {
+        bad += g_dma_base[DMA_TARGET_OFFSET + i] != file_byte(i);
+    }
+    expect(bad == 0, "the file's bytes are at the target's offset");
+    expect(g_dma_base[DMA_TARGET_OFFSET - 1u] == 0xEE &&
+               g_dma_base[DMA_TARGET_OFFSET + FILE_SECTORS * FAT_SECTOR_SIZE] == 0xEE,
+           "...and nothing outside the target is touched");
+    uint32_t direct_sectors = 0;
+    int staged_data = 0;
+    int stray = 0;
+    for (int i = 0; i < g_block_read_count; ++i) {
+        const block_read_t* r = &g_block_reads[i];
+        if (r->direct) {
+            int ours = 0;
+            for (int z = 0; z < g_zc_count; ++z) {
+                ours |= g_zc[z].id == r->dst_borrow && g_zc[z].upstream == g_dma_target_borrow;
+            }
+            stray += !ours || r->dst_buffer != g_dma_buffer ||
+                     r->dst_offset != DMA_TARGET_OFFSET + (r->lba - DATA_LBA) * FAT_SECTOR_SIZE;
+            direct_sectors += r->count;
+        } else if (r->lba >= DATA_LBA && r->lba < DATA_LBA + FILE_SECTORS) {
+            staged_data++;
+        }
+    }
+    expect(direct_sectors == FILE_SECTORS, "every data sector went to the target directly");
+    expect(stray == 0,
+           "...each through a reborrow of the target's borrow, at target.offset + done");
+    expect(staged_data == 0, "no data sector went through the staged sector");
+    expect(g_dma_zc_live_at_completion == 0,
+           "the server's grant has ended when the completion reaches the client");
+}
+
+/* A channel READ of a file whose chain skips a cluster lands every sector at
+ * its file offset: the direct run stops where the next cluster is not the next
+ * one on disk, and the read goes on from the cluster the chain names. */
+static void test_a_channel_read_follows_a_chain_that_skips_a_cluster(void) {
+    g_spc = 4u;
+    fixture();
+    build_file_on_disk_gap(1u);
+    expect(run_driver(script_dma_read) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(g_dma_calls == 1 && g_dma_status == 0, "the READ completes");
+    expect(g_dma_length == FILE_SECTORS * FAT_SECTOR_SIZE, "...with the whole file");
+    uint32_t first_bad = FILE_SECTORS * FAT_SECTOR_SIZE;
+    for (uint32_t i = 0; i < FILE_SECTORS * FAT_SECTOR_SIZE; ++i) {
+        if (g_dma_base[DMA_TARGET_OFFSET + i] != file_byte(i)) {
+            first_bad = i;
+            break;
+        }
+    }
+    expect(first_bad == FILE_SECTORS * FAT_SECTOR_SIZE,
+           "every byte is the file's, past the skipped cluster too");
+    if (first_bad != FILE_SECTORS * FAT_SECTOR_SIZE) {
+        fprintf(stderr, "    first wrong byte at %u\n", first_bad);
+    }
+    g_spc = 1u;
+}
+
 #define RUN_CASE(fn) failed += run_case(#fn, fn), cases++
 
 int main(void) {
@@ -1138,6 +1923,13 @@ int main(void) {
     RUN_CASE(test_a_volume_that_does_not_mount_is_not_advertised);
     RUN_CASE(test_the_volume_is_claimed_before_the_driver_is_ready);
     RUN_CASE(test_an_unpublished_volume_is_mounted_unclaimed);
+    RUN_CASE(test_more_requests_than_op_contexts_all_complete_on_a_channel);
+    RUN_CASE(test_a_hangup_takes_no_op_context_and_is_not_answered);
+    RUN_CASE(test_an_offer_before_the_volume_is_advertised_is_served);
+    RUN_CASE(test_fs_vfs_is_resolved_before_the_registration);
+    RUN_CASE(test_a_stranger_is_served_only_backend_info);
+    RUN_CASE(test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma);
+    RUN_CASE(test_a_channel_read_follows_a_chain_that_skips_a_cluster);
     printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);
     return failed == 0 ? 0 : 1;
 }

@@ -70,6 +70,13 @@ extern "C" {
  * reborrow may never widen the rights it was given. */
 #define BUFFER_BORROW_READ 0x1u
 #define BUFFER_BORROW_WRITE 0x2u
+/* Not a right: asks the kernel to tell the grantee endpoint about the borrow
+ * with the owed WASMOS_IPC_BORROW_OFFER notice (xfer_buffer_borrow_offer;
+ * docs/architecture/33-completion-ports.md, "Opening a channel"). Accepted only
+ * by the borrow glue, which strips it before calling xfer_buffer_borrow; the
+ * core's rights stay READ | WRITE, and a reborrow with it is refused with
+ * WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS. */
+#define BUFFER_BORROW_OFFER 0x4u
 
 /* Every entry point below that returns a status uses the packed xfer_buffer
  * domain in abi/errors.yaml: WASMOS_ERR_NONE (0) on success, else a negative
@@ -729,6 +736,57 @@ int xfer_buffer_describe(uint32_t buffer_id, uint32_t kind, uint32_t context_id,
 int xfer_buffer_get_borrowed(uint32_t borrow_id, uint32_t context_id,
                              xfer_buffer_borrow_t* out_borrow,
                              xfer_buffer_dma_mapping_t* out_mapping);
+
+/**
+ * Size of the object behind a borrow the context holds as BORROWER, keyed by
+ * the borrow, mapped or not. A completion-channel service checks a ring's
+ * object against the size the open descriptor states before it maps it
+ * (docs/architecture/33-completion-ports.md, "Validation").
+ *
+ * @return {@code WASMOS_ERR_NONE} with {@code *out_size} set. On failure, one of:
+ * <ul>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_NULL_ARG} - {@code out_size} is NULL.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT} - {@code context_id} is zero.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW} - no active borrow has that id,
+ *     the context is not its borrower, or its object is gone.</li>
+ * </ul>
+ */
+int xfer_buffer_borrow_size(uint32_t borrow_id, uint32_t context_id, uint32_t* out_size);
+
+/**
+ * The owner-side borrow with {@code BUFFER_BORROW_OFFER}: lend owned TRANSFER
+ * object {@code buffer_id} to the context that owns {@code grantee_endpoint} with
+ * {@code flags} (READ | WRITE, the OFFER bit stripped or not), and post the
+ * owed WASMOS_IPC_BORROW_OFFER notice to that endpoint: arg0 the buffer id,
+ * arg1 the grantee's borrow id, arg2 {@code lender_context}, arg3 the rights.
+ * The one function the borrow host call, the native hook and the ring-3 system
+ * call reach for an OFFER borrow.
+ *
+ * <p>In order, with no lock held across steps: reserve the notice and the
+ * lender's context watch (ipc_offer_reserve), borrow under the registry lock,
+ * then post the notice. Nothing IPC runs under the registry lock, so there is
+ * no xfer->IPC lock edge (docs/LOCK_HIERARCHY.md). A borrow that fails cancels
+ * the reservation.
+ *
+ * @return {@code WASMOS_ERR_NONE} with {@code *out_borrow_id} set. On failure,
+ *     nothing is created and one of:
+ * <ul>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_NULL_ARG} - {@code out_borrow_id} is NULL.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT} - {@code lender_context} is zero.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS} - no right, or a bit other than
+ *     READ, WRITE and OFFER.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_OFFER_TARGET} - the grantee is not a live
+ *     MESSAGE endpoint: a notification endpoint, or one that is gone.</li>
+ * <li>{@code WASMOS_FULL} - {@code IPC_OFFERS_OWED_MAX} of the lender's offers to
+ *     that endpoint have not been received.</li>
+ * <li>{@code WASMOS_NOMEM} - the notice or the watch cannot be allocated.</li>
+ * <li>{@code WASMOS_NOENT} - the lender owns no endpoint (its end is under way),
+ *     so the watch would never be delivered.</li>
+ * <li>any code of {@code xfer_buffer_get_owned} or {@code xfer_buffer_borrow}.</li>
+ * </ul>
+ */
+int xfer_buffer_borrow_offer(uint32_t lender_context, uint32_t grantee_endpoint, uint32_t buffer_id,
+                             uint32_t flags, uint32_t* out_borrow_id);
 
 #ifdef __cplusplus
 }

@@ -241,7 +241,7 @@ static int nd_console_write(const char* ptr, int len) {
  * nd_xfer_buffer_unmap_borrowed, nd_xfer_buffer_unborrow,
  * nd_xfer_buffer_release, nd_mutex_try_lock, nd_mutex_unlock,
  * nd_console_register_fb and nd_spawn_info answer native modules with a bare -1
- * or NULL, the contract of native ABI 20, in place of the core's code: a
+ * or NULL, the contract of native ABI 21, in place of the core's code: a
  * caller cannot tell one failure from another. Passing the code through needs a
  * WASMOS_NATIVE_ABI_VERSION bump and every native caller updated. */
 static int nd_console_read(char* ptr, int len) {
@@ -301,7 +301,10 @@ static uint32_t nd_sched_ticks(void) {
  * listening socket and each accepted one on top. The compositor adds one per
  * attached window surface. 64 leaves room for both without letting one driver's
  * leak reach its neighbours, and caps a context's mapping window at
- * 64 * ND_MAP_STRIDE = 1 GiB. */
+ * 64 * ND_MAP_STRIDE = 1 GiB.
+ * TODO(#1143): the table is fixed, so a native service past 64 mappings (a
+ * channel service with many clients) is refused for want of table room, not
+ * by a quota. */
 #define ND_BORROW_PER_OWNER_MAX 64
 
 typedef struct {
@@ -916,12 +919,17 @@ static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
 /* Contract on the declaration in native_driver.h. */
 int32_t native_xfer_buffer_borrow(uint32_t driver_ctx, uint32_t grantee_endpoint,
                                   uint32_t buffer_id, uint32_t flags, uint32_t* out_borrow_id) {
-    if (!out_borrow_id || flags == 0u ||
-        (flags & ~(uint32_t)(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE)) != 0u) {
+    const uint32_t rights = flags & ~(uint32_t)BUFFER_BORROW_OFFER;
+    if (!out_borrow_id || rights == 0u ||
+        (rights & ~(uint32_t)(BUFFER_BORROW_READ | BUFFER_BORROW_WRITE)) != 0u) {
         return WASMOS_INVAL;
     }
     if (driver_ctx == 0u) {
         return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    if (flags & BUFFER_BORROW_OFFER) {
+        return xfer_buffer_borrow_offer(
+            driver_ctx, grantee_endpoint, buffer_id, rights, out_borrow_id);
     }
     uint32_t grantee_ctx = 0;
     if (ipc_endpoint_owner(grantee_endpoint, &grantee_ctx) != IPC_OK || grantee_ctx == 0) {
@@ -1424,6 +1432,46 @@ int32_t native_xfer_buffer_lent_borrow(uint32_t context_id, uint32_t buffer_id,
         return WASMOS_NOENT;
     }
     return xfer_buffer_check_lent(buffer_id, context_id, lender, flags, out_borrow_id);
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_lent_borrow_context(uint32_t context_id, uint32_t buffer_id,
+                                               uint32_t lender_context, uint32_t flags,
+                                               uint32_t* out_borrow_id) {
+    if (!out_borrow_id) {
+        return WASMOS_INVAL;
+    }
+    return xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags, out_borrow_id);
+}
+
+/* wasmos_driver_api_t.xfer_buffer_lent_borrow_context: the borrow id or the
+ * core's code. */
+static int nd_xfer_buffer_lent_borrow_context(uint32_t buffer_id, uint32_t lender_context,
+                                              uint32_t flags) {
+    process_t* proc = process_get(process_current_pid());
+    uint32_t borrow_id = 0;
+    if (!proc) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    int32_t rc = native_xfer_buffer_lent_borrow_context(
+        proc->context_id, buffer_id, lender_context, flags, &borrow_id);
+    return rc != WASMOS_ERR_NONE ? rc : (int)borrow_id;
+}
+
+/* Contract on the declaration in native_driver.h. */
+int32_t native_xfer_buffer_borrow_size(uint32_t context_id, uint32_t borrow_id) {
+    uint32_t size = 0;
+    int rc = xfer_buffer_borrow_size(borrow_id, context_id, &size);
+    return rc != WASMOS_ERR_NONE ? rc : (int32_t)size;
+}
+
+/* wasmos_driver_api_t.xfer_buffer_borrow_size. */
+static int nd_xfer_buffer_borrow_size(uint32_t borrow_id) {
+    process_t* proc = process_get(process_current_pid());
+    if (!proc) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    return native_xfer_buffer_borrow_size(proc->context_id, borrow_id);
 }
 
 /* wasmos_driver_api_t.xfer_buffer_lent_borrow: the borrow id or the core's
@@ -1957,6 +2005,8 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     api.ipc_notify_grant = nd_ipc_notify_grant;
     api.ipc_notify_revoke = nd_ipc_notify_revoke;
     api.ipc_notification_take = nd_ipc_notification_take;
+    api.xfer_buffer_borrow_size = nd_xfer_buffer_borrow_size;
+    api.xfer_buffer_lent_borrow_context = nd_xfer_buffer_lent_borrow_context;
 
     klog_write("[native-driver] calling initialize\n");
     /* The ELF is mapped only in the driver's address space (low VA, e.g.

@@ -29,6 +29,7 @@
 #include "ipc.h"
 #include "list.h"
 #include "pm_fs_orphans.h"
+#include "pm_fs_send_gate.h"
 #include "process.h"
 #include "wasmos_app.h"
 #include "wasmos_driver_abi.h"
@@ -244,7 +245,13 @@ typedef struct {
     uint8_t has_grant;
     uint32_t request_id; /* of the outstanding step */
     uint64_t deadline;   /* tick by which the outstanding step must answer */
-    int32_t fd;          /* fs-manager's fd once opened, else -1 */
+    /* 1 while the step waits in g_pm.fs_reply_gate's FIFO for a place: it is
+     * not sent yet, and `request_id` names no request. The step's request is
+     * kept in send_type / send_args until the gate releases it. */
+    uint8_t gated;
+    uint32_t send_type;
+    uint32_t send_args[4];
+    int32_t fd; /* fs-manager's fd once opened, else -1 */
     uint8_t* data;
     uint64_t data_phys;
     uint32_t data_pages;
@@ -379,7 +386,8 @@ typedef struct {
     uint32_t fb_endpoint;
     uint32_t fs_reply_endpoint;     /* replies to the PM's own FS requests,
                                      * drained by pm_path_jobs_step */
-    uint32_t fs_ctrl_endpoint;      /* drained and discarded each iteration */
+    uint32_t fs_ctrl_endpoint;      /* answers to CLONE_CWD, drained by
+                                     * pm_fs_ctrl_drain */
     uint32_t broker_reply_endpoint; /* drained synchronously inside the broker
                                      * spawn plan, deliberately NOT in select_id */
     uint32_t select_id;             /* select set over the endpoints above */
@@ -396,6 +404,11 @@ typedef struct {
     uint32_t next_service_serial; /* pm_service_entry_t::serial of the next name */
     list_t path_jobs;             /* pm_path_job_t */
     list_t fs_orphans;            /* pm_fs_orphan_t: descriptors still to close */
+    /* The send gates in front of fs_reply_endpoint and fs_ctrl_endpoint
+     * (pm_fs_send_gate.h): every request the PM sends fs-manager from one of
+     * them holds a place there until its answer arrives. */
+    pm_fs_send_gate_t fs_reply_gate;
+    pm_fs_send_gate_t fs_ctrl_gate;
     pm_shutdown_state_t shutdown;
     /* The reservation of the reply to the request being dispatched: set by the
      * run loop when it takes the request, cleared when a handler answers or
@@ -658,6 +671,10 @@ void pm_poll_spawn(uint32_t pm_context_id);
  * answer belongs to, and fail a job whose outstanding step passed its deadline.
  * Called once per PM dispatch. */
 void pm_path_jobs_step(uint32_t pm_context_id);
+/* Drain fs_ctrl_endpoint, freeing g_pm.fs_ctrl_gate's places by the answers it
+ * holds; the answers themselves carry nothing the PM acts on. Called once per
+ * PM dispatch. */
+void pm_fs_ctrl_drain(uint32_t pm_context_id);
 /* Answer every parked PROC_IPC_WAIT whose child has now exited, then reap that
  * child. A waiter whose reply endpoint no longer belongs to the context that
  * registered it is dropped without a reply. Called once per PM dispatch. */

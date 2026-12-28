@@ -341,7 +341,8 @@ pub struct IpcFuture {
 /// An `IpcFuture` pre-armed for the filesystem protocol
 /// (`wasmos_sys_wasm_fs_request_t`): its future resolves only on an
 /// `FS_IPC_RESP` reply and rejects with the packed code an `FS_IPC_ERROR` reply
-/// carries, after sending the same message again on `WASMOS_ERR_FS_BUSY`; the
+/// carries, after sending the same message again on
+/// `WASMOS_ERR_FS_CLIENT_INFLIGHT` (doc 33, "Plain IPC"); the
 /// trailing fields are that message, kept by the C helper for the retry.
 #[repr(C)]
 pub struct FsRequest {
@@ -350,7 +351,7 @@ pub struct FsRequest {
     reply_endpoint: i32,
     msg_type: i32,
     args: [i32; 4],
-    busy_tries: i32,
+    inflight_tries: i32,
 }
 
 unsafe extern "C" {

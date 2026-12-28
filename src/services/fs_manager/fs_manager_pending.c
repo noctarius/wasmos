@@ -4,71 +4,82 @@
 
 #include <string.h>
 
-static int id_in_flight(const fsmgr_pending_table_t* table, int32_t id) {
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        if (table->slots[i].in_use && table->slots[i].id == id) {
-            return 1;
+#include "wasmos_driver_abi.h"
+
+uint32_t fsmgr_pending_init(fsmgr_pending_table_t* table) {
+    memset(table, 0, sizeof(*table));
+    for (uint32_t i = 0; i < FSMGR_PENDING_PM_RESERVE; ++i) {
+        fsmgr_pending_t* entry = (fsmgr_pending_t*)fsmgr_pending_mem_alloc(sizeof(*entry));
+        if (!entry) {
+            break;
         }
+        memset(entry, 0, sizeof(*entry));
+        entry->from_reserve = 1;
+        entry->next = table->reserve;
+        table->reserve = entry;
+        table->reserve_free++;
     }
-    return 0;
+    return table->reserve_free;
 }
 
-/* Positive, and held by no record in flight. The table is far smaller than the
- * id space, so the search ends within FSMGR_PENDING_CAP + 1 candidates. */
-static int32_t next_free_id(fsmgr_pending_table_t* table) {
-    for (;;) {
-        int32_t id = table->next_id;
-        table->next_id = (id <= 0 || id == INT32_MAX) ? 1 : id + 1;
-        if (id > 0 && !id_in_flight(table, id)) {
-            return id;
+int32_t fsmgr_pending_admit(const fsmgr_pending_table_t* table, int32_t context,
+                            fsmgr_count_t count) {
+    uint32_t n = 0;
+    uint32_t cap;
+    if (count == FSMGR_COUNT_NONE) {
+        return 0;
+    }
+    cap = count == FSMGR_COUNT_STREAM ? FSMGR_CLIENT_STREAM_READS : FSMGR_IPC_CLIENT_INFLIGHT;
+    for (const fsmgr_pending_t* e = table->live; e; e = e->next) {
+        if (e->context == context && e->count == (uint8_t)count) {
+            n++;
         }
     }
+    if (n < cap) {
+        return 0;
+    }
+    return count == FSMGR_COUNT_STREAM ? WASMOS_ERR_FS_STREAM_LIMIT : WASMOS_ERR_FS_CLIENT_INFLIGHT;
 }
 
 fsmgr_pending_t* fsmgr_pending_alloc(fsmgr_pending_table_t* table, fsmgr_step_t step,
-                                     int32_t backend) {
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        fsmgr_pending_t* entry = &table->slots[i];
-        if (entry->in_use) {
-            continue;
-        }
-        memset(entry, 0, sizeof(*entry));
-        entry->id = next_free_id(table);
-        entry->in_use = 1;
-        entry->step = (uint8_t)step;
-        entry->backend = backend;
-        entry->client = -1;
-        entry->context = -1;
-        entry->borrow = -1;
-        entry->buffer = -1;
-        entry->client_fd = -1;
-        entry->client_buffer = -1;
-        entry->fd = -1;
-        entry->client_grant = -1;
-        entry->data_borrow = -1;
-        return entry;
-    }
-    return 0;
-}
+                                     int32_t backend, int pm) {
+    fsmgr_pending_t* entry = 0;
+    uint8_t reserved = 0;
 
-int32_t fsmgr_pending_renew(fsmgr_pending_table_t* table, fsmgr_pending_t* entry) {
-    entry->id = next_free_id(table);
-    return entry->id;
-}
-
-fsmgr_pending_t* fsmgr_pending_find(fsmgr_pending_table_t* table, int32_t id) {
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        if (table->slots[i].in_use && table->slots[i].id == id) {
-            return &table->slots[i];
+    if (pm && table->reserve) {
+        entry = table->reserve;
+        table->reserve = entry->next;
+        table->reserve_free--;
+        reserved = 1;
+    } else {
+        entry = (fsmgr_pending_t*)fsmgr_pending_mem_alloc(sizeof(*entry));
+        if (!entry) {
+            return 0;
         }
     }
-    return 0;
+    memset(entry, 0, sizeof(*entry));
+    entry->from_reserve = reserved;
+    entry->in_use = 1;
+    entry->step = (uint8_t)step;
+    entry->backend = backend;
+    entry->client = -1;
+    entry->context = -1;
+    entry->client_fd = -1;
+    entry->client_buffer = -1;
+    entry->fd = -1;
+    entry->client_grant = -1;
+    entry->publish_ep = -1;
+    entry->next = table->live;
+    table->live = entry;
+    table->count++;
+    return entry;
 }
 
-fsmgr_pending_t* fsmgr_pending_next_for_backend(fsmgr_pending_table_t* table, int32_t backend) {
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        if (table->slots[i].in_use && table->slots[i].backend == backend) {
-            return &table->slots[i];
+fsmgr_pending_t* fsmgr_pending_next_idle_for_backend(fsmgr_pending_table_t* table,
+                                                     int32_t backend) {
+    for (fsmgr_pending_t* e = table->live; e; e = e->next) {
+        if (e->backend == backend && !e->sub) {
+            return e;
         }
     }
     return 0;
@@ -79,11 +90,10 @@ uint32_t fsmgr_pending_orphan_client(fsmgr_pending_table_t* table, int32_t endpo
     if (endpoint < 0) {
         return 0;
     }
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        fsmgr_pending_t* entry = &table->slots[i];
-        if (entry->in_use && entry->client == endpoint) {
-            entry->client = -1;
-            entry->context = -1;
+    for (fsmgr_pending_t* e = table->live; e; e = e->next) {
+        if (e->client == endpoint) {
+            e->client = -1;
+            e->context = -1;
             n++;
         }
     }
@@ -91,17 +101,69 @@ uint32_t fsmgr_pending_orphan_client(fsmgr_pending_table_t* table, int32_t endpo
 }
 
 uint32_t fsmgr_pending_count(const fsmgr_pending_table_t* table) {
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < FSMGR_PENDING_CAP; ++i) {
-        if (table->slots[i].in_use) {
-            n++;
-        }
-    }
-    return n;
+    return table->count;
 }
 
-void fsmgr_pending_free(fsmgr_pending_t* entry) {
-    if (entry) {
-        entry->in_use = 0;
+fsmgr_pending_t* fsmgr_pending_next_overdue(fsmgr_pending_table_t* table, uint32_t now_ms) {
+    for (fsmgr_pending_t* e = table->live; e; e = e->next) {
+        if (e->pm && !e->answered && (int32_t)(now_ms - e->deadline_ms) >= 0) {
+            return e;
+        }
     }
+    return 0;
+}
+
+int fsmgr_pending_next_deadline(const fsmgr_pending_table_t* table, uint32_t now_ms,
+                                uint32_t* out_ms) {
+    int found = 0;
+    uint32_t earliest = 0;
+    for (const fsmgr_pending_t* e = table->live; e; e = e->next) {
+        if (!e->pm || e->answered) {
+            continue;
+        }
+        if (!found || (int32_t)(e->deadline_ms - now_ms) < (int32_t)(earliest - now_ms)) {
+            earliest = e->deadline_ms;
+            found = 1;
+        }
+    }
+    if (found) {
+        *out_ms = earliest;
+    }
+    return found;
+}
+
+void fsmgr_pending_answered(fsmgr_pending_table_t* table, fsmgr_pending_t* entry) {
+    entry->answered = 1;
+    if (entry->from_reserve) {
+        fsmgr_pending_t* fresh = (fsmgr_pending_t*)fsmgr_pending_mem_alloc(sizeof(*fresh));
+        if (fresh) {
+            memset(fresh, 0, sizeof(*fresh));
+            fresh->from_reserve = 1;
+            fresh->next = table->reserve;
+            table->reserve = fresh;
+            table->reserve_free++;
+            entry->from_reserve = 0;
+        }
+    }
+}
+
+void fsmgr_pending_free(fsmgr_pending_table_t* table, fsmgr_pending_t* entry) {
+    if (!entry || !entry->in_use) {
+        return;
+    }
+    for (fsmgr_pending_t** p = &table->live; *p; p = &(*p)->next) {
+        if (*p == entry) {
+            *p = entry->next;
+            table->count--;
+            break;
+        }
+    }
+    entry->in_use = 0;
+    if (entry->from_reserve) {
+        entry->next = table->reserve;
+        table->reserve = entry;
+        table->reserve_free++;
+        return;
+    }
+    fsmgr_pending_mem_free(entry);
 }

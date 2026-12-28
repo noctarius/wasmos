@@ -602,6 +602,45 @@ static void test_a_held_direct_read_is_resent_with_a_grant_to_the_successor(void
     expect(fat_block_direct_sectors(&g_blk) == 4u, "...with what the successor moved");
 }
 
+/* Regression: #1105 -- a direct read the server refused (its destination, the
+ * client's buffer, not the blocks) or that moved nothing failed the waiting op,
+ * so fs-fat answered the READ with WASMOS_ERR_FS_IO although the same blocks
+ * read through the staging buffer. The refusal completes the request with
+ * nothing moved; the op decides to stage (fat_op_read). */
+static void test_a_refused_direct_read_completes_moving_nothing(void) {
+    static const struct {
+        int32_t type;
+        int32_t status;
+        const char* what;
+    } refusals[] = {
+        {BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND, "an error reply"},
+        {BLOCK_IPC_READ_RESP, WASMOS_ERR_BLOCK_DEV_NOT_LENT, "a failed read reply"},
+        {BLOCK_IPC_READ_RESP, 0, "a reply that moved no sector"},
+    };
+    for (size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); ++i) {
+        int ok = 0;
+        fixture();
+        g_op.arg3 = 42;
+        g_op.zc_borrow = 77;
+        expect(fat_block_read_direct(&g_blk, 8u, 4u, 9, 77, 0u) == FAT_R_WAIT,
+               "a direct read is submitted");
+        queue(REPLY_EP,
+              refusals[i].type,
+              (int32_t)g_sent[0].request_id,
+              SERVER_EP,
+              refusals[i].status,
+              0,
+              0);
+        expect(fat_block_complete(&g_blk, &ok) == &g_op, refusals[i].what);
+        expect(ok == 1, "...completes the request rather than failing the op");
+        expect(fat_block_direct_sectors(&g_blk) == 0u, "...with no sector moved");
+        expect(g_op.err == 0, "...and names no error for the op");
+        expect(fat_block_read_direct(&g_blk, 8u, 4u, 9, 77, 0u) == FAT_R_DONE,
+               "the resumed direct read reports completion");
+        expect(fat_block_idle(&g_blk), "nothing is left outstanding");
+    }
+}
+
 /* Regression: 2026-11-22-block-transfer-lost-across-a-driver-restart */
 static void test_a_held_write_is_resent_and_completes_once(void) {
     int ok = 0;
@@ -1162,6 +1201,7 @@ int main(void) {
     test_the_hangup_and_the_remove_hold_a_read_once();
     test_a_stale_reply_after_a_rebind_is_dropped();
     test_a_held_direct_read_is_resent_with_a_grant_to_the_successor();
+    test_a_refused_direct_read_completes_moving_nothing();
     test_a_held_write_is_resent_and_completes_once();
     test_a_hold_with_no_successor_ends_gone();
     test_a_flush_names_the_disk_and_keeps_the_cached_sector();

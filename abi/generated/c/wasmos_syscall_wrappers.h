@@ -320,10 +320,16 @@ static inline int64_t wasmos_sys_xfer_buffer_unmap_borrowed(uint32_t borrow_id) 
 
 /* Lends the object `buffer_id`, which the calling process owns, to the
  * process that owns `grantee_endpoint` with the rights `flags`
- * (BUFFER_BORROW_READ | BUFFER_BORROW_WRITE). Returns the borrow id (> 0)
- * to send to the grantee, or WASMOS_INVAL (no or unknown flags),
- * WASMOS_NOENT (the endpoint has no live owner, a kernel-owned one
- * included) or a transfer-buffer code.
+ * (BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, optionally with
+ * BUFFER_BORROW_OFFER: the grantee endpoint also receives the owed
+ * WASMOS_IPC_BORROW_OFFER notice, docs/architecture/33-completion-ports.md
+ * "Opening a channel"). Returns the borrow id (> 0) to send to the
+ * grantee, or WASMOS_INVAL (no or unknown flags), WASMOS_NOENT (the
+ * endpoint has no live owner, a kernel-owned one included) or a
+ * transfer-buffer code. An OFFER borrow also answers
+ * WASMOS_ERR_XFER_BUFFER_OFFER_TARGET (the grantee is not a live message
+ * endpoint), WASMOS_FULL (32 offers to that endpoint not received yet) or
+ * WASMOS_NOMEM.
  */
 static inline int64_t wasmos_sys_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
     return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_BORROW, (uint64_t)grantee_endpoint, (uint64_t)buffer_id, (uint64_t)flags, 0, 0, 0).r0;
@@ -523,6 +529,29 @@ static inline int64_t wasmos_sys_ipc_notify_revoke(uint32_t ctx, uint32_t endpoi
  */
 static inline int64_t wasmos_sys_ipc_notification_take(uint32_t ctx, uint32_t endpoint) {
     return wasmos_syscall6_ret2(WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE, (uint64_t)ctx, (uint64_t)endpoint, 0, 0, 0, 0).r0;
+}
+
+/* Returns the size in bytes of the object behind borrow `borrow_id`, which
+ * the calling process holds as borrower, mapped or not (unlike
+ * xfer_buffer_borrowed_size, which is keyed by mapping). Returns
+ * WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is not the
+ * caller's or has ended.
+ */
+static inline int64_t wasmos_sys_xfer_buffer_borrow_size(uint32_t borrow_id) {
+    return wasmos_syscall1(WASMOS_SYSCALL_XFER_BUFFER_BORROW_SIZE, (uint64_t)borrow_id);
+}
+
+/* xfer_buffer_lent_borrow keyed by the lender's CONTEXT rather than an
+ * endpoint of it: returns the id of the borrow through which context
+ * `lender_context` lent the calling process the object `buffer_id` with
+ * at least the rights `flags`. A completion channel is keyed by its
+ * client's context, whose endpoints may be gone while its borrows still
+ * stand (docs/architecture/33-completion-ports.md, "Result targets").
+ * Returns a transfer-buffer code (INVALID_CONTEXT, INVALID_FLAGS,
+ * NOT_FOUND, NO_ACCESS, NOT_LENDER, INSUFFICIENT_RIGHTS).
+ */
+static inline int64_t wasmos_sys_xfer_buffer_lent_borrow_context(uint32_t buffer_id, uint32_t lender_context, uint32_t flags) {
+    return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW_CONTEXT, (uint64_t)buffer_id, (uint64_t)lender_context, (uint64_t)flags, 0, 0, 0).r0;
 }
 
 #endif /* WASMOS_GENERATED_SYSCALL_WRAPPERS_H */

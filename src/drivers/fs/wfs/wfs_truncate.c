@@ -174,7 +174,7 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
                 wfs_ops_task_reset(&ctx->alloc_task);
                 if (!wasmos_async_start(
                         wfs_ops_runtime(), &ctx->alloc_task, wfs_alloc_blocks_task, &ctx->alloc)) {
-                    WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                    WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                 }
                 ctx->alloc_started = 1u;
                 ctx->pc = WFS_TRUNC_PC_INLINE_ALLOC_JOINED;
@@ -405,7 +405,7 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
                                             &ctx->free_task,
                                             wfs_free_blocks_task,
                                             &ctx->free_ctx)) {
-                        WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                        WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                     }
                     ctx->free_started = 1u;
                     ctx->pc = WFS_TRUNC_PC_TRIM_FREE_JOINED;
@@ -430,7 +430,7 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
                     wfs_ops_task_reset(&ctx->extent_task);
                     if (!wasmos_async_start(
                             wfs_ops_runtime(), &ctx->extent_task, wfs_extent_task, &ctx->extent)) {
-                        WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                        WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                     }
                     ctx->extent_started = 1u;
                     ctx->pc = WFS_TRUNC_PC_TAIL_LOOKUP_JOINED;
@@ -452,7 +452,7 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
                                             &ctx->free_task,
                                             wfs_free_blocks_task,
                                             &ctx->free_ctx)) {
-                        WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                        WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                     }
                     ctx->free_started = 1u;
                     ctx->pc = WFS_TRUNC_PC_TRIM_FREE_JOINED;
@@ -469,7 +469,7 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->trim_task);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->trim_task, wfs_extent_trim_task, &ctx->trim)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->trim_started = 1u;
             continue;
@@ -546,7 +546,7 @@ int32_t wfs_truncate_task(void* user, uintptr_t* out_value) {
                 ctx->free_ctx.length = ctx->free_len[ctx->free_index];
                 if (!wasmos_async_start(
                         wfs_ops_runtime(), &ctx->free_task, wfs_free_blocks_task, &ctx->free_ctx)) {
-                    WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                    WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                 }
                 ctx->free_started = 1u;
             }

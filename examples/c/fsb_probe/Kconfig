@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FSB_PROBE
+    bool "fsb_probe"
+    default y

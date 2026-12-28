@@ -1,7 +1,8 @@
 # Completion Channels
 
-> **Documentation status: partly implemented** (changes 1 and 2 below); the
-> channel itself is designed, not implemented. The file keeps the path `docs/architecture/33-completion-ports.md`,
+> **Documentation status: implementing.** Changes 1 and 2 below are
+> implemented; change 3 is being implemented. The file keeps the path
+> `docs/architecture/33-completion-ports.md`,
 > so links and issue #203 still resolve. Its subject is **completion channels**:
 > a client↔service channel in libsys over shared-memory rings. There is no
 > kernel completion object.
@@ -25,10 +26,12 @@
 > 2. notify grants, the event-loop extensions and the net-stack TX doorbell
 >    (#1062): implemented;
 > 3. `BUFFER_BORROW_OFFER` (§"Opening a channel"), the channel library,
->    every fs backend serving fs-manager over channels, fs-manager serving
->    channels, the process manager's fs requests as owed messages, and the
->    libsys, libc and language-port file layers moving to channels: designed,
->    not implemented;
+>    every fs backend serving fs-manager over channels, fs-manager reaching
+>    every backend over channels (§"The backend link"), and the process
+>    manager's fs requests as owed messages (§"The Process Manager"):
+>    implementing (PR 3a). fs-manager serving channels, and the libsys, libc
+>    and language-port file layers moving to channels: designed, not
+>    implemented (PR 3b);
 > 4. the services and utilities that send fs-manager requests directly moving
 >    to channels: designed, not implemented.
 >
@@ -270,7 +273,8 @@ names one of them:
      write data, or both), unless it is already lent, and records its extent;
    - a buffer the caller holds only as a BORROWER (a relay forwarding its own
      client's buffer, §"First User: fs-manager") is registered with
-     `wasmos_sys_chan_attach_lent(chan, buffer_id, upstream_borrow, rights)`,
+     `wasmos_sys_chan_attach_lent(chan, buffer_id, lender, upstream_borrow,
+     rights)`,
      which REBORROWS that grant to the service (rights ⊆ the upstream
      borrow's) instead of borrowing;
    - it unregisters with `wasmos_sys_chan_detach_buffer(chan, buffer_id)`,
@@ -303,7 +307,15 @@ names one of them:
    attachments. An attach of a buffer already attached there adds a reference
    (its rights must be a subset of the attachment's); each detach removes one,
    and the borrow or reborrow is undone with the last reference, once no range
-   is held. A reborrowed attachment is keyed by its UPSTREAM borrow, not by
+   is held. A reborrow carries exactly the rights of the request that made
+   it, never the rest of its upstream borrow's. The same rule leaves no room
+   for a second reborrow while one is held, so a target needing a right the
+   held reborrow lacks -- a relay forwarding a WRITE out of its client's
+   buffer while a READ into it is outstanding, or the reverse, or meeting a
+   record kept after a refused unborrow -- is refused
+   `WASMOS_ERR_CHAN_RIGHTS_BUSY` and is admitted once that reborrow is undone.
+   The kernel has no way to widen a held borrow within its upstream grant
+   (#1177). A reborrowed attachment is keyed by its UPSTREAM borrow, not by
    `buffer_id`: a relay holding grants of one object from two lenders
    (impossible today under one borrow per object, but not assumed) keeps them
    apart, and a client that released and re-lent a buffer under the same id is
@@ -324,9 +336,21 @@ names one of them:
    the range, which the client's release ends by the same cascade.
 
    A submit then passes `wasmos_sys_chan_target_t {buffer_id, upstream_borrow,
-   offset, capacity, rights}` in place of a result capacity. Large results, such as file
-   reads, land directly in the application's memory, with no copy through the
-   shared result buffer.
+   offset, capacity, rights, lender}` in place of a result capacity. Large
+   results, such as file reads, land directly in the application's memory,
+   with no copy through the shared result buffer.
+
+   **The rights say which way the range goes.** A target whose rights include
+   `BUFFER_BORROW_WRITE` is a RESULT target, as above. A target with
+   `BUFFER_BORROW_READ` alone is an INPUT target: request input the service
+   reads, such as a WRITE's data beyond the SQ record (§"Request payloads").
+   The library lends an input range to the service whatever its size (never
+   the inline copy), sends the request with no result (`INLINE`,
+   `result_max = 0`), and holds the range like an `ATTACHED` one: a cancel or
+   deadline reports the end only once the service can no longer read it. The
+   service finds the buffer in the payload and checks it itself
+   (`xfer_buffer_lent_by` READ against the channel's client), as a plain-IPC
+   service does.
 
 **Client-side validation (the library).**
 - **Submit.** The library refuses:
@@ -337,6 +361,18 @@ names one of them:
     `WASMOS_ERR_CHAN_NOT_ATTACHED`;
   - a range not inside the attached extent (64-bit arithmetic, no overflow):
     `WASMOS_ERR_CHAN_NO_CAPACITY`;
+  - an `upstream_borrow` that is not the grant through which `lender` lent
+    the caller `buffer_id` with the target's rights (the kernel's
+    `xfer_buffer_lent_borrow`, asked when the attachment record is made):
+    `WASMOS_ERR_CHAN_NOT_LENT`. A borrow id alone can name another lender's
+    object, so a relay never forwards a (buffer, borrow) pair a client
+    named without this confirmation, and nothing is reborrowed or copied
+    for a refused one. The record keeps the lender it was confirmed for and
+    serves no request naming another: a borrow has one lender;
+  - an `upstream_borrow` target needing a right the held reborrow of that
+    grant lacks: `WASMOS_ERR_CHAN_RIGHTS_BUSY` (submit it again once the
+    reborrow is undone), told apart from `WASMOS_ERR_CHAN_NOT_LENT`, which
+    means the lender never lent the right;
   - an `upstream_borrow` target whose reborrow fails: the reborrow's code.
   A `submit_to` downgraded to `INLINE` (capacity at most `inline_bytes`)
   takes no attachment reference and, with `upstream_borrow != 0`, makes no
@@ -1076,7 +1112,7 @@ backend channel's backlog) cancels it there.
 
 | Event | Result |
 |---|---|
-| **The service ends** | The client's `ipc_peer_await` delivers `WASMOS_IPC_HANGUP`. The channel library's hangup hook fails every outstanding and backlogged request on channels to that service with `WASMOS_PEER_GONE` and releases their buffers. |
+| **The service ends** | The client's `ipc_peer_await` delivers `WASMOS_IPC_HANGUP`. The channel library's hangup hook first delivers the completions the service published before it ended (they are in the client's own CQ, so the hangup may overtake their doorbell), then fails every request still outstanding or backlogged on channels to that service with `WASMOS_PEER_GONE` and releases their buffers. |
 | **The client ends** | Its borrows are revoked. The service's mappings read zeros (native; WASM after #1084). The offer's context watch delivers `WASMOS_IPC_HANGUP` (`arg0 = IPC_ENDPOINT_NONE`, `arg1` = the client context). The service drops every channel of that context. The kernel drops both directions' grants. |
 | **The service detects a violation** | It stops reading the channel, writes nothing more, and unmaps. The client's requests end by deadline, or by its own close. |
 | **The client detects a violation** | It fails every outstanding request with `WASMOS_ERR_CHAN_PROTOCOL` and closes. |
@@ -1193,10 +1229,10 @@ watched by that park. A hook may remove itself, never another hook. The channel 
 registers one per channel, to flush unflushed submissions on the client side
 and unpublished completions on the service side (§"Batched submission").
 
-The channel library arms no timer from a park hook: the loop form re-arms its
-deadline timer after each open, submit, close and expiry, outside the park.
-WFS's owed scan, which runs from a pre-park hook, arms no timer; it serves
-records, and their completions are flushed by the same hook.
+The channel library's loop form re-arms its deadline timer after each open,
+submit, close and expiry, so its deadlines bound every park whether or not a
+hook ran. WFS runs its owed scan from its serving loop between polls, not
+from a hook (§"How each backend serves").
 
 All four exist in both loops and in every language mirror.
 
@@ -1234,7 +1270,7 @@ per channel, not the loop's 16 intents.
     inline result into the range itself on completion, because the service
     refuses `ATTACHED` at or below `inline_bytes`.
   - `wasmos_sys_chan_attach_buffer(chan, buffer_id, size, rights)`,
-    `wasmos_sys_chan_attach_lent(chan, buffer_id, upstream_borrow, rights)` and
+    `wasmos_sys_chan_attach_lent(chan, buffer_id, lender, upstream_borrow, rights)` and
     `wasmos_sys_chan_detach_buffer(chan, buffer_id)` register and unregister
     application buffers, counted per service (§"Result targets"). Detach
     returns a future; the loop-less forms are `wasmos_sys_chan_detach_cb`
@@ -1444,33 +1480,46 @@ end to end:
   as a hangup is delivered: into the ring, the slot past `IPC_QUEUE_DEPTH`
   included, or onto the endpoint's pending list. It is refused only when the
   record cannot be allocated (`WASMOS_NOMEM`) or the destination is not a live
-  message endpoint (`WASMOS_NOENT`), never for a full queue. Every request the
-  kernel sends fs-manager uses it: the path jobs' STAT, OPEN, READ and CLOSE,
-  the orphan table's CLOSEs, `FSMGR_IPC_CLONE_CWD`, and kernel init's
-  `FSMGR_IPC_MOUNT_WAIT`. The records are bounded by the kernel's own
+  message endpoint (`IPC_ERR_NOENT`, `IPC_ERR_UNSUPPORTED` for a notification
+  endpoint, `IPC_ERR_INVALID` for none), never for a full queue. Every request
+  the kernel sends fs-manager uses it but one: the path jobs' STAT, OPEN, READ
+  and CLOSE, the orphan table's CLOSEs, and kernel init's
+  `FSMGR_IPC_MOUNT_WAIT`. `FSMGR_IPC_CLONE_CWD` is a plain send (below). The records are bounded by the kernel's own
   outstanding requests, which the next point bounds per endpoint.
 - **Its reply endpoints (almost) never fill.** The process manager keeps at
   most `IPC_QUEUE_DEPTH` requests outstanding per reply endpoint
-  (`fs_reply_endpoint`, `fs_ctrl_endpoint`). A path job whose next step finds
-  its endpoint at that bound waits in a FIFO of the process manager's own and
-  is sent when an answer frees a place. The other messages that endpoint
+  (`fs_reply_endpoint`, `fs_ctrl_endpoint`; `pm_fs_send_gate.h`). A path job
+  whose next step finds its endpoint at that bound waits in a FIFO of the
+  process manager's own and is sent when an answer frees a place; its step
+  deadline covers that wait and starts again when the step is sent. The
+  orphan table's CLOSEs go from `fs_reply_endpoint` and hold places there
+  too: one is sent only when a place is free and no job waits, and otherwise
+  stays unsent until a later pass, so it never passes a waiting job. The other messages that endpoint
   receives are owed (hangups), and an owed message takes a ring slot when
-  one is free, so with a hangup already queued the 32nd answer can find the
-  ring full for the moment before the process manager drains it
-  (`ipc_owed_deliver` and `ipc_send_from` both stop at `IPC_QUEUE_DEPTH`).
-  That answer then goes through `reply_to_client`'s bounded retry (8192
-  yields, #1087), which the process manager's next drain ends; it is the one
-  case of that retry the process manager can cause. If that retry gives up
-  (the process manager parked meanwhile in another receive, such as
-  `pm_request_broker_spawn_plan`'s, `process_manager_spawn.c:1179`), the
-  answer is lost and its place stays taken until fs-manager ends. Only a
-  dead fs-manager's hangup can occupy that slot, so the case needs the
-  answer, the hangup and that park together; it is accepted and tracked with
-  #1087.
-- **The gate frees by request id.** A place is freed when an answer whose
-  request id matches an outstanding request on that endpoint arrives, never
-  per message received: hangups and unmatched (late, already-released)
-  messages free nothing.
+  one is free, the slot past `IPC_QUEUE_DEPTH` included (`ipc_owed_deliver`
+  stops at `IPC_QUEUE_SLOTS`), while fs-manager's answer is a plain send,
+  refused once the ring holds `IPC_QUEUE_DEPTH` messages (`ipc_send_from`).
+  So with a hangup already queued the 32nd answer can find the ring full
+  for the moment before the process manager drains it. That answer then
+  goes through `reply_to_client`'s bounded retry (8192 yields, #1087), which
+  the process manager's next drain ends. If that retry gives up (the
+  process manager parked meanwhile in another receive, such as
+  `pm_request_broker_spawn_plan`'s, #1152), the answer is lost and its
+  place stays taken until fs-manager ends.
+- **Strangers' messages answer nothing, but take ring slots (#1151).** Any
+  context can send to the process manager's endpoints, and request ids are
+  sequential, so the reply and control drains act only on fs-manager's
+  messages: a message whose source is not the gate's peer endpoint
+  (fs-manager's), other than a kernel hangup, is dropped and frees no place
+  (`pm_fs_send_gate_from_peer`). Until the drain takes them, though, a
+  stranger's messages fill the ring like any others: a guest that floods
+  `fs_reply_endpoint` while the process manager is parked elsewhere makes
+  fs-manager's retry give up as above, and every lost answer keeps its
+  place. That case, and the hangup case above, are open (#1151, #1087).
+- **The gate frees by request id.** A place is freed when an answer from
+  fs-manager whose request id matches an outstanding request on that
+  endpoint arrives, never per message received: hangups, unmatched (late,
+  already-released) messages and other senders' messages free nothing.
 - **CLONE_CWD is sent at once or not at all.** The process manager sends
   `FSMGR_IPC_CLONE_CWD_REQ` before it unparks the child
   (`pm_inherit_child_cwd`, `process_manager_spawn.c:1226-1263`), and the
@@ -1515,8 +1564,8 @@ end to end:
     callback of an answered record frees its handle and record and does
     nothing else, with one exception: a late OPEN completion's backend fd is
     discard-closed. It never closes, opens or rewrites a process-manager
-    descriptor slot (`fsmgr_relay_done`'s fd bookkeeping,
-    `fs_manager.c:2724-2727`, runs only for an unanswered record).
+    descriptor slot (`fsmgr_relay_done`'s fd bookkeeping runs only for an
+    unanswered record; `pending_on_done` ends an answered one before it).
   - **The answer comes before the range is free.** This is the one exception
     to "a relay answers its client only after the range is released"
     (§"Reply sinks"): a READ with a buffer target is answered at the
@@ -1558,8 +1607,7 @@ end to end:
 
 ## Errors
 
-A new `chan` domain in `abi/errors.yaml` (the next free id, 50 at the time of
-writing). Shared conditions keep their transport codes: `WASMOS_PEER_GONE`,
+A `chan` domain in `abi/errors.yaml`, id 54. Shared conditions keep their transport codes: `WASMOS_PEER_GONE`,
 `WASMOS_TIMEOUT`, `WASMOS_NOMEM`, and the `XFER_BUFFER` codes for a bad buffer.
 
 | Code | Meaning |
@@ -1577,6 +1625,7 @@ writing). Shared conditions keep their transport codes: `WASMOS_PEER_GONE`,
 | `CLOSED` (service) | `wasmos_sys_chan_complete` on a channel the service has already dropped; nothing was written |
 | `RESULT_TOO_LARGE` | the service's completion status for a result larger than the request's declared `result_max`; nothing was written |
 | `NOT_ATTACHED` | a submit names an application buffer not attached to the channel, or a range overlapping one an outstanding request holds |
+| `RIGHTS_BUSY` | a target in a lent buffer needs a right the held reborrow of that buffer lacks; admitted once the reborrow is undone |
 
 Codes added or changed outside the `chan` domain:
 
@@ -1940,7 +1989,15 @@ BACKEND_INFO wins"):
 - **Admission** (`on_open`). The context holding `fs.vfs` is admitted up to
   the backend's owner reserve: 4 channels (control, ipc, data and one spare),
   sysfs 20 (16 stream channels more). Every other context shares a pool of 2
-  channels (the test probe, diagnostics), refused `WASMOS_NOMEM` past it. An
+  channels (the test probe, diagnostics), refused `WASMOS_NOMEM` past it.
+  The pool serves only BACKEND_INFO, answered and naming nobody, and
+  refusals: every other request from a context that does not hold `fs.vfs`
+  completes `WASMOS_ERR_FS_NOT_AUTHORIZED`, and one that arrives while
+  `fs.vfs` is unbound waits in its SQ (`WASMOS_SYS_CHAN_DEFER`) and is judged
+  when the name binds (`fsbt_may_serve`, user decision D-j, #690). A pool
+  channel is freed when its client closes it or ends; a hangup naming that
+  client cannot be forged, since the kernel refuses `WASMOS_IPC_HANGUP` from a
+  guest (doc 09, "Peer Hangup"). An
   offer that arrives while the name is unbound, or that finds the reserve
   still held by a former holder's channels not yet dropped, is deferred
   (`on_open` answers `WASMOS_SYS_CHAN_DEFER`) and admitted when the name binds
@@ -1975,13 +2032,17 @@ it never answers a capacity `FS_BUSY`:
   endpoint only, `wasmos_sys_event_loop_add_endpoint`), with its doorbell in
   a doorbell slot (`wasmos_sys_event_loop_add_doorbell`) whose callback only
   records that a scan is owed; every poll takes the doorbell, nested polls
-  included. A pre-park hook (`wasmos_sys_event_loop_add_park_hook`) runs the
-  owed scan (`service_scan`) when no request is in service; the request then
-  runs as today, inside `wfs_ops_run`, whose nested polls of `g_loop` now also
-  deliver offers, hangups, the process manager's SHUTDOWN and the volume
-  answers. A SHUTDOWN received mid-request runs after that request ends and
-  before the next record is taken. Nothing receives on the service endpoint
-  outside the loop.
+  included, and the doorbell bit and the endpoint's messages stay level
+  until taken. The serving loop runs the owed scan and the held messages
+  between polls (`wfs_serve_owed(); poll();`), never from a pre-park hook, so
+  polls nest only inside a request. The request runs inside `wfs_ops_run`,
+  whose nested polls of `g_loop` also deliver offers, hangups, the process
+  manager's SHUTDOWN and the volume answers. Request messages that arrive
+  mid-request (FS IPC, SHUTDOWN) are held in a growable FIFO, answered
+  `WASMOS_NOMEM` when it cannot grow, and served in order after that request
+  ends; a channel record found while messages are held is deferred. Offers
+  and hangups go to the library at once. UNMOUNT leaves the loop with no
+  timer. Nothing receives on the service endpoint outside the loop.
 - **fs-init** (a blocking receive on one endpoint, fully synchronous) parks
   on a select set of its service endpoint, its doorbell and its reply
   endpoint (the `fs.vfs` subscription's answers and events) and uses the
@@ -2013,7 +2074,8 @@ from the first turn:
 
 **Backend restart.** A backend's end reaches fs-manager as the hangup
 `ipc_peer_await` registered, and its class REMOVE as an event. Whichever comes
-first fails the backend's channels: on the hangup the library runs every
+first fails the backend's channels: on the hangup the library delivers the
+completions the backend published before it ended and runs every other
 outstanding and backlogged callback with `PEER_GONE`, on the REMOVE fs-manager
 closes the channels, which runs them with `CLOSED`. The library never runs a
 callback twice, so each request ends exactly once, through its record, with
@@ -2043,7 +2105,10 @@ have dropped.
 
 ### The backend protocol
 
-fs-manager sends a backend the request as it will be served: the path is the
+A backend channel's open descriptor names `CHAN_PROTOCOL_FS` (`0x46530001`,
+`abi/constants.yaml` `chan_protocol`); the library refuses an offer naming
+any other protocol `WASMOS_ERR_CHAN_WRONG_PROTOCOL`. fs-manager sends a backend the request as it will be
+served: the path is the
 mount-relative path, the fd the backend's own, OPEN's `opener_context` the
 client's context (sysfs uses it for owner streams). The opcodes are the
 `FS_IPC_*` backend legs, `FSMGR_IPC_BACKEND_INFO_REQ` and the UNMOUNT
@@ -2246,8 +2311,8 @@ channel clients applies to it, and the data channel never holds it.
   context in flight at once; a synchronous caller has at most one per
   coroutine. The senders still on plain IPC retry it with the bounded resend
   loops they already have (the libsys fs layer's 256 yields,
-  `ipc_future_wasm.c:255-259`, until PR 3b; the direct clients' own loops
-  until PR 4). A loop that gives up before one of the sender's requests is
+  `fs_reply_status` in `ipc_future_wasm.c`, until PR 3b; the direct clients'
+  own loops until PR 4). A loop that gives up before one of the sender's requests is
   answered (a backend holding for up to 30 s outlasts 256 yields) fails the
   call with `WASMOS_ERR_FS_CLIENT_INFLIGHT`; it does not wait for an answer.
   Then PR 4 refuses `FS_IPC_*` over plain IPC from every context but the

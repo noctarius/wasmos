@@ -964,6 +964,64 @@ static void test_rings_against_take_lose_no_bit(void) {
     }
 }
 
+/* ------------------------------------------------- the offer bound's last place */
+
+/* Reserve one offer from a->ctx toward a->endpoint, keep it in a->aux, and
+ * report the code in a->result. */
+static void* offer_reserver_thread(void* p) {
+    worker_arg_t* a = (worker_arg_t*)p;
+    uint32_t grantee = 0;
+    ipc_owed_t* offer = 0;
+    g_current_tid = a->tid;
+    BARRIER_WAIT();
+    a->result = ipc_offer_reserve(a->endpoint, a->ctx, &grantee, &offer);
+    a->aux = offer;
+    return 0;
+}
+
+/* The count of a lender's offers toward one endpoint is taken under that
+ * endpoint's lock (docs/architecture/33-completion-ports.md, "What bounds
+ * offers"): every CPU reserving when 31 are held must see one another's
+ * increment, so exactly one takes the 32nd place and the rest are WASMOS_FULL.
+ * Each round gives every place back, so the next starts at 31 again. */
+static void test_reservers_at_the_offer_bound_admit_exactly_one(void) {
+    const uint32_t rounds = WASMOS_TEST_ROUNDS / 10u;
+    uint32_t lender = fresh_ctx(), grantee_ctx = fresh_ctx();
+    uint32_t lender_ep = 0, grantee_ep = 0, grantee = 0;
+    ipc_owed_t* held[IPC_OFFERS_OWED_MAX];
+    worker_arg_t args[POOL_MAX];
+    int bad_rounds = 0;
+
+    CHECK(ipc_endpoint_create(lender, &lender_ep) == IPC_OK, "the lender exists");
+    CHECK(ipc_endpoint_create(grantee_ctx, &grantee_ep) == IPC_OK, "the grantee exists");
+    for (uint32_t r = 0; r < rounds; ++r) {
+        int ok = 0, full = 0;
+        for (uint32_t i = 0; i + 1u < IPC_OFFERS_OWED_MAX; ++i) {
+            if (ipc_offer_reserve(grantee_ep, lender, &grantee, &held[i]) != IPC_OK) {
+                held[i] = 0;
+            }
+        }
+        memset(args, 0, sizeof(args));
+        for (int i = 0; i < NTHREADS; ++i) {
+            args[i].ctx = lender;
+            args[i].endpoint = grantee_ep;
+        }
+        run_workers(offer_reserver_thread, args, NTHREADS);
+        for (int i = 0; i < NTHREADS; ++i) {
+            ok += args[i].result == IPC_OK;
+            full += args[i].result == WASMOS_FULL;
+            ipc_offer_cancel((ipc_owed_t*)args[i].aux);
+        }
+        for (uint32_t i = 0; i + 1u < IPC_OFFERS_OWED_MAX; ++i) {
+            ipc_offer_cancel(held[i]);
+        }
+        bad_rounds += ok != 1 || full != NTHREADS - 1;
+    }
+    CHECK(bad_rounds == 0, "every round admits exactly one reserver, the rest are FULL");
+    ipc_endpoints_release_owner(lender);
+    ipc_endpoints_release_owner(grantee_ctx);
+}
+
 /* -------------------------------------------------------------------- main */
 
 /* Lay out the thread pool and initialise the IPC layer once, then run every case
@@ -985,6 +1043,8 @@ int main(void) {
          test_select_delivers_under_concurrent_signals},
         {"C6 select slots are conserved under churn", test_select_slots_are_conserved_under_churn},
         {"C7 doorbell rings against take lose no bit", test_rings_against_take_lose_no_bit},
+        {"C8 reservers at the offer bound admit exactly one",
+         test_reservers_at_the_offer_bound_admit_exactly_one},
     };
 
     pool_init();

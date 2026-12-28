@@ -113,9 +113,12 @@ void fat_block_invalidate(fat_block_t* blk) {
     blk->loaded_lba = FAT_BLOCK_NO_LBA;
 }
 
+/* The code the last failed step named: what fs-fat answers the READ with. */
+static int32_t g_block_err;
+
 void fat_block_set_err(fat_block_t* blk, int32_t err) {
     (void)blk;
-    (void)err;
+    g_block_err = err;
 }
 
 /* The client's transfer buffer. */
@@ -133,6 +136,12 @@ static struct {
 static uint32_t g_request_count;
 static uint32_t g_server_cap;
 static uint32_t g_direct_sectors;
+/* The first request the server refuses, moving nothing: the destination it
+ * refuses is the client's buffer, so every later direct request is refused too. */
+static uint32_t g_server_refuse_from;
+/* Grants of the client's buffer to the block server, made and dropped. */
+static uint32_t g_reborrows;
+static uint32_t g_unborrows;
 
 uint32_t fat_block_direct_sectors(const fat_block_t* blk) {
     (void)blk;
@@ -148,6 +157,9 @@ fat_r_t fat_block_read_direct(fat_block_t* blk, uint32_t lba, uint32_t count, in
                               int32_t borrow_id, uint32_t dst_offset) {
     uint32_t moved = count < g_server_cap ? count : g_server_cap;
 
+    if (g_request_count >= g_server_refuse_from) {
+        moved = 0u;
+    }
     (void)blk;
     (void)buffer_id;
     (void)borrow_id;
@@ -191,7 +203,15 @@ int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t 
     (void)grantee;
     (void)borrow_id;
     (void)flags;
+    g_reborrows++;
     return 77;
+}
+
+int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    if (borrow_id == 77) {
+        g_unborrows++;
+    }
+    return 0;
 }
 
 int32_t wasmos_console_write(int32_t ptr, int32_t len) {
@@ -372,6 +392,7 @@ static int32_t read_op(int32_t fd, uint32_t len) {
 
     memset(g_xfer, 0, sizeof(g_xfer));
     memset(&op, 0, sizeof(op));
+    g_block_err = 0;
     op.source = -1;
     op.owner = -1;
     op.request_id = 1;
@@ -380,6 +401,7 @@ static int32_t read_op(int32_t fd, uint32_t len) {
     op.arg2 = 1;
     op.arg3 = 9; /* the client's borrow, which the driver reborrows to the block server */
     if (fat_op_read(&op, &g_blk, &g_mnt, &g_pool) != FAT_R_DONE) {
+        printf("    the READ failed with error %d\n", g_block_err);
         return -1;
     }
     return op.resp_arg0;
@@ -409,6 +431,9 @@ static int g_failures;
 static void reset_requests(uint32_t server_cap) {
     g_request_count = 0;
     g_server_cap = server_cap;
+    g_server_refuse_from = UINT32_MAX;
+    g_reborrows = 0;
+    g_unborrows = 0;
 }
 
 /* --- Cases. --- */
@@ -514,6 +539,32 @@ static void test_partial_sectors_at_either_end(void) {
     close_file(tail_fd);
 }
 
+/* Regression: #1105 -- a READ whose direct transfer was armed (the client's
+ * buffer reborrowed to the block server) and which the server then refused, or
+ * which moved nothing, failed with WASMOS_ERR_FS_IO, although the same sectors
+ * read through the block buffer. The refusal is of the destination, not the
+ * blocks: the read drops its grant and stages the rest. Refused at the first
+ * request, and after one direct run has landed. */
+static void test_a_refused_armed_direct_read_stages_the_rest(void) {
+    const uint32_t bytes = T_CONTIG_CLUSTERS * T_CLUSTER_BYTES;
+    const uint32_t refuse_from[] = {0u, 1u};
+
+    for (uint32_t c = 0; c < sizeof(refuse_from) / sizeof(refuse_from[0]); ++c) {
+        int32_t fd = open_file("/CONTIG.BIN");
+        CHECK(fd >= 0, "CONTIG.BIN opens");
+        reset_requests(WASMOS_BLOCK_ZC_MAX_SECTORS);
+        g_server_refuse_from = refuse_from[c];
+        CHECK(read_op(fd, bytes) == (int32_t)bytes,
+              "the whole file is read although the server refused its direct transfer");
+        CHECK(content_matches(1, 0, bytes), "every byte is right");
+        printf(
+            "    refused from request %u: %u direct requests\n", refuse_from[c], g_request_count);
+        CHECK(g_request_count == refuse_from[c] + 1u, "no direct request follows the refused one");
+        CHECK(g_reborrows == 1u && g_unborrows == 1u, "the grant the server refused is dropped");
+        close_file(fd);
+    }
+}
+
 int main(void) {
     build_volume();
     mount_volume(&g_mnt, &g_blk);
@@ -523,6 +574,7 @@ int main(void) {
     test_a_jump_in_the_chain_ends_the_run();
     test_a_short_transfer_continues_inside_the_run();
     test_partial_sectors_at_either_end();
+    test_a_refused_armed_direct_read_stages_the_rest();
 
     free(g_image);
     if (g_failures != 0) {

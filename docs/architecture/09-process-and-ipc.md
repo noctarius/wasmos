@@ -427,8 +427,10 @@ profiling shows the scan matters.
 
 A hangup is one case of an **owed kernel message** (`ipc_owed_t`): a message
 whose record is allocated when the obligation arises, so delivering it needs no
-memory and no queue space. The [watched-spawn](#watched-spawn) events are the
-other.
+memory and no queue space. The [watched-spawn](#watched-spawn) events,
+[reserved replies](#reserved-replies), borrow offers and the kernel's own
+requests to services (`ipc_kernel_send_owed`,
+[Deferred Path Reads](#deferred-path-reads)) are the others.
 
 When a process is reaped, `ipc_endpoints_release_owner` sends
 `WASMOS_IPC_HANGUP` to every endpoint that process's endpoints had sent to:
@@ -1050,6 +1052,25 @@ arrives.
   transfer buffer each continue from the fd's position. Every step is sent from `fs_reply_endpoint` under a
   fresh request id, and `pm_path_jobs_step` drains that endpoint on each pass of
   the run loop and advances the job the answer belongs to.
+- **Every request to fs-manager is an owed message.** The steps, the orphan
+  table's CLOSEs and kernel init's `FSMGR_IPC_MOUNT_WAIT_REQ` go out with
+  `ipc_kernel_send_owed`, a kernel-only send delivered as a hangup is
+  ([Peer Hangup](#peer-hangup)): a full fs-manager queue never refuses one.
+  `FSMGR_IPC_CLONE_CWD_REQ` alone is a plain send (below).
+- **Each reply endpoint has a send gate** (`pm_fs_send_gate.h`;
+  [Completion Ports](33-completion-ports.md), "The Process Manager"). A
+  request holds a place at `fs_reply_endpoint` or `fs_ctrl_endpoint`, counted
+  separately, until its answer arrives there, and at most `IPC_QUEUE_DEPTH`
+  places are held per endpoint, so the answers fit the endpoint's queue. A
+  place is freed only by an answer whose request id matches a request
+  outstanding on that endpoint, late answers included; a hangup or an
+  unmatched message frees nothing, and every place is freed when fs-manager
+  ends (its endpoint changes or its hangup arrives). A step that finds every
+  place held waits in the gate's FIFO and is sent, in order, when the run
+  loop's drain frees a place. `FSMGR_IPC_CLONE_CWD_REQ` must reach fs-manager
+  before the child it names runs, so it is sent only when `fs_ctrl_endpoint`
+  has a free place and is otherwise dropped, never queued; the child then
+  starts at the root.
 - **The package is not bounded by a transfer buffer.** Each chunk is copied out
   of the PM's transfer buffer into physical pages the job owns, sized from the
   STAT. A package larger than memory allows fails with a log line naming its
@@ -1058,15 +1079,21 @@ arrives.
 - **Buffer ownership is owner-push.** The PM owns the per-job transfer buffer and
   lends fs-manager one R|W grant for the length of one read
   ([Transfer Buffers & DMA](12-dma-transfers.md)).
-- **Each step has a deadline** (`PM_FS_REPLY_TIMEOUT_MS`); a filesystem that
-  stops answering fails the request instead of parking it forever.
+- **Each step has a deadline** (`PM_FS_REPLY_TIMEOUT_MS`), covering its wait
+  for a place and its answer; a filesystem that stops answering fails the
+  request instead of parking it forever. The deadline fails the job, not the
+  place: a sent step's place stays held until fs-manager answers it, which
+  fs-manager does within its own deadline on the process manager's requests.
+  A job that fails or is dropped while its step waits for a place leaves the
+  FIFO, holding none.
 - **Every descriptor is closed.** An fd belongs to the PM's own long-lived
   context, so one left open holds a PM slot in fs-manager for good. A job
   hands its fd to `g_pm.fs_orphans` (`pm_fs_orphans.h`) and moves on without
-  waiting; the table resends a CLOSE the endpoint refused or fs-manager
-  answered `WASMOS_ERR_FS_BUSY`, and closes the fd a timed-out OPEN returns
-  late. Orphans recorded against an fs-manager endpoint the PM no longer uses
-  are dropped, since their descriptors went with it.
+  waiting. The table sends each CLOSE once, when the send gate has a place
+  for it and no step waits: any answer ends the orphan, `WASMOS_ERR_FS_BUSY`
+  included, and so does a refused send. It also closes the fd a timed-out
+  OPEN returns late. Orphans recorded against an fs-manager endpoint the PM
+  no longer uses are dropped, since their descriptors went with it.
 - **A request outlives nothing.** If the requester exits while its package is
   read -- including while it is exiting or an unreaped zombie -- the job is
   dropped without spawning or replying.
@@ -1472,6 +1499,20 @@ borrows to *distinct* objects. A relay reading from one buffer and writing to
 another simply holds two independent borrows (`borrow_id`s). `buffer_id` and
 `borrow_id` are stateless integer handles passed on the IPC wire.
 
+**Borrow offers:** `BUFFER_BORROW_OFFER (0x4)` is not a right. An owner
+borrowing with it asks the kernel to tell the grantee endpoint about the
+borrow: the kernel reserves an owed `WASMOS_IPC_BORROW_OFFER` notice
+([Peer Hangup](#peer-hangup)) carrying the buffer and the borrow, and delivers
+it once the borrow exists, so the notice is never refused by a full queue.
+The borrow glue strips the flag before the core takes the borrow, so the
+grant's rights stay READ and WRITE; a reborrow naming it is refused
+`WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS`. A lender has at most
+`IPC_OFFERS_OWED_MAX` (32) offers per destination endpoint that have not yet
+entered its ring (the count is given back as the notice is queued, not when
+the grantee answers), keyed by (lender, endpoint) so one client cannot block another's.
+It is how a completion channel opens
+([Completion Channels](33-completion-ports.md), "Opening a channel").
+
 The rule binds a context, not a request, and it binds whoever the lender is: a
 context that already holds a borrow of an object refuses a second one from any
 lender. A relay that forwards one request at a time to a downstream context
@@ -1492,9 +1533,11 @@ request of the process manager's, which answers `WASMOS_TIMEOUT` while the
 backend may still write the buffer: the process manager then releases that
 buffer and never reuses it, and the release revokes every grant below it.
 fs-manager does so toward
-each backend for every client buffer it forwards, channel clients' and
-plain-IPC clients' alike ([Completion Channels](33-completion-ports.md),
-"Zero copy: the client's target, reborrowed"; designed, not implemented).
+each backend for every client buffer it forwards, through its channel
+library, which keys the reborrow by fs-manager's upstream borrow
+([Completion Channels](33-completion-ports.md), "Zero copy: the client's
+target, reborrowed"; implemented for plain-IPC clients, designed for channel
+clients).
 Below a relay, two upstream contexts reborrowing one object to a shared
 downstream context (two filesystem backends to one partition manager) still
 meet `ALREADY_BORROWED`, at the second upstream's own reborrow: the

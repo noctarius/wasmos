@@ -61,11 +61,12 @@ const FS_IPC_ERROR = 0x4ff;
 const WASMOS_ERR_FS_NOT_FOUND = -0x00040005;
 const WASMOS_ERR_FS_BUSY = -0x0004000b;
 const WASMOS_ERR_FS_IO = -0x0004000d;
+const WASMOS_ERR_FS_CLIENT_INFLIGHT = -0x00040033;
 const FS_MODE_OK = 0; /* a response */
 const FS_MODE_NOT_FOUND = 1; /* an error reply carrying WASMOS_ERR_FS_NOT_FOUND */
-const FS_MODE_BUSY_TWICE = 2; /* BUSY twice, then a response */
+const FS_MODE_INFLIGHT_TWICE = 2; /* CLIENT_INFLIGHT twice, then a response */
 const FS_MODE_STALE_FIRST = 3; /* a reply for another request id, then a response */
-const FS_MODE_BUSY_ALWAYS = 4; /* BUSY on every send */
+const FS_MODE_INFLIGHT_ALWAYS = 4; /* CLIENT_INFLIGHT on every send */
 /* No answer: fs-manager ends while the guest waits for one. Its hangup reaches
    the reply endpoint only when that endpoint awaits FS_ENDPOINT (ipc_peer_await)
    or the fake had sent there before (docs/architecture/09-process-and-ipc.md,
@@ -76,6 +77,7 @@ const FS_MODE_ON_WAIT = 6;
 /* fs-manager ends between the guest's await and its send: the send finds the
    endpoint gone (WASMOS_NOENT). */
 const FS_MODE_ENDS_AT_SEND = 7;
+const FS_MODE_BUSY_ALWAYS = 8; /* BUSY on every send */
 const WASMOS_IPC_HANGUP = 0xff03;
 let fsMode = FS_MODE_OK;
 let fsSends = 0;
@@ -134,11 +136,13 @@ function fsAnswer(src, requestId) {
     return;
   }
   if (fsMode === FS_MODE_NOT_FOUND) error(requestId, WASMOS_ERR_FS_NOT_FOUND);
-  else if (fsMode === FS_MODE_BUSY_TWICE && fsSends <= 2) error(requestId, WASMOS_ERR_FS_BUSY);
+  else if (fsMode === FS_MODE_INFLIGHT_TWICE && fsSends <= 2)
+    error(requestId, WASMOS_ERR_FS_CLIENT_INFLIGHT);
   else if (fsMode === FS_MODE_STALE_FIRST) {
     error(requestId + 1000, WASMOS_ERR_FS_IO);
     ok();
-  } else if (fsMode === FS_MODE_BUSY_ALWAYS) error(requestId, WASMOS_ERR_FS_BUSY);
+  } else if (fsMode === FS_MODE_INFLIGHT_ALWAYS) error(requestId, WASMOS_ERR_FS_CLIENT_INFLIGHT);
+  else if (fsMode === FS_MODE_BUSY_ALWAYS) error(requestId, WASMOS_ERR_FS_BUSY);
   else ok();
 }
 

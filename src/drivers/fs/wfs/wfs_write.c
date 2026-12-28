@@ -114,7 +114,7 @@ static void start_xtadd(wfs_write_ctx_t* ctx, uint32_t leaf_block, uint32_t root
     wfs_ops_task_reset(&ctx->xtadd_task);
     if (!wasmos_async_start(
             wfs_ops_runtime(), &ctx->xtadd_task, wfs_extent_add_task, &ctx->xtadd)) {
-        ctx->err = WASMOS_ERR_FS_BUSY;
+        ctx->err = WASMOS_ERR_FS_INTERNAL;
         return;
     }
     ctx->xtadd_started = 1u;
@@ -177,7 +177,7 @@ int32_t wfs_write_task(void* user, uintptr_t* out_value) {
                 wfs_ops_task_reset(&ctx->alloc_task);
                 if (!wasmos_async_start(
                         wfs_ops_runtime(), &ctx->alloc_task, wfs_alloc_blocks_task, &ctx->alloc)) {
-                    WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                    WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                 }
                 ctx->alloc_started = 1u;
                 ctx->pc = WFS_WRITE_PC_INLINE_ALLOC_JOINED;
@@ -265,7 +265,7 @@ int32_t wfs_write_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->extent_task);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->extent_task, wfs_extent_task, &ctx->extent)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->extent_started = 1u;
             ctx->pc = WFS_WRITE_PC_MAP_JOINED;
@@ -304,7 +304,7 @@ int32_t wfs_write_task(void* user, uintptr_t* out_value) {
             wfs_ops_task_reset(&ctx->alloc_task);
             if (!wasmos_async_start(
                     wfs_ops_runtime(), &ctx->alloc_task, wfs_alloc_blocks_task, &ctx->alloc)) {
-                WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
             }
             ctx->alloc_started = 1u;
             ctx->pc = WFS_WRITE_PC_ALLOC_JOINED;
@@ -402,7 +402,7 @@ int32_t wfs_write_task(void* user, uintptr_t* out_value) {
                                             &ctx->alloc_task,
                                             wfs_alloc_blocks_task,
                                             &ctx->alloc)) {
-                        WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                        WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                     }
                     ctx->alloc_started = 1u;
                     ctx->pc = WFS_WRITE_PC_LEAF_ALLOC_JOINED;
@@ -499,7 +499,7 @@ int32_t wfs_write_task(void* user, uintptr_t* out_value) {
                 wfs_ops_task_reset(&ctx->alloc_task);
                 if (!wasmos_async_start(
                         wfs_ops_runtime(), &ctx->alloc_task, wfs_alloc_blocks_task, &ctx->alloc)) {
-                    WFS_FAIL(ctx, WASMOS_ERR_FS_BUSY);
+                    WFS_FAIL(ctx, WASMOS_ERR_FS_INTERNAL);
                 }
                 ctx->alloc_started = 1u;
                 ctx->pc = WFS_WRITE_PC_SPLIT_ALLOC_JOINED;

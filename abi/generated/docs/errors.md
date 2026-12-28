@@ -187,6 +187,11 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_SYMLINK_LOOP` | -0x0004002E | resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant |
 | `WASMOS_ERR_FS_IS_SYMLINK` | -0x0004002F | the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW) |
 | `WASMOS_ERR_FS_NOT_SYMLINK` | -0x00040030 | readlink named a path whose final component is not a symbolic link |
+| `WASMOS_ERR_FS_INTERNAL` | -0x00040031 | a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried |
+| `WASMOS_ERR_FS_SYMLINK_REDIRECT` | -0x00040032 | backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) |
+| `WASMOS_ERR_FS_CLIENT_INFLIGHT` | -0x00040033 | the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) |
+| `WASMOS_ERR_FS_STREAM_LIMIT` | -0x00040034 | the client already holds as many waiting stream reads at fs-manager as one client may; final |
+| `WASMOS_ERR_FS_MOUNT_PENDING` | -0x00040035 | fs-manager is placing another mount (retryable once that mount completes) |
 
 ### `net` (domain 5) — networking stack / socket failures (was NET_STATUS_*)
 
@@ -390,6 +395,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED` | -0x000B001C | the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id |
 | `WASMOS_ERR_XFER_BUFFER_NOT_MAPPED` | -0x000B001D | the context holds no mapping of that borrow, or owns no mapped object with that buffer id |
 | `WASMOS_ERR_XFER_BUFFER_FRAME_REFS` | -0x000B001E | a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied |
+| `WASMOS_ERR_XFER_BUFFER_OFFER_TARGET` | -0x000B001F | a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, "Opening a channel") |
 
 ### `kernel` (domain 19) — Facts the kernel establishes at the host-call boundary, before the call reaches the subsystem it fronts. Shared by every family on purpose: a guest cannot act on any of them, they mean the same thing whichever call reports them, and new capability checks belong here rather than growing a fifth spelling of "denied".
 Argument validation that a guest CAN act on stays on the transport axis (WASMOS_INVAL); a missing object stays WASMOS_NOENT.
@@ -689,6 +695,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_SYSFS_NOT_ENTITLED` | -0x00270004 | the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service |
 | `WASMOS_ERR_SYSFS_OWNER_TIMEOUT` | -0x00270005 | the node's owner did not answer a render, list or lookup before the deadline |
 | `WASMOS_ERR_SYSFS_BAD_REQUEST` | -0x00270006 | the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name |
+| `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT` | -0x00270007 | the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE |
 
 ### `dl` (domain 40) — loading a link set of dylink.0 modules: spawn-time linking and dl_load (docs/architecture/41-dynamic-libraries.md)
 
@@ -877,3 +884,21 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_LZMA_TOO_LARGE` | -0x00350005 | the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it |
 | `WASMOS_ERR_LZMA_OPTIONS` | -0x00350006 | the stream names a filter, filter option or integrity check type this build of liblzma does not support |
 | `WASMOS_ERR_LZMA_FAILED` | -0x00350007 | liblzma failed for a reason none of the other codes names: an inconsistent stream state |
+
+### `chan` (domain 54) — completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_CHAN_PENDING` | -0x00360001 | the open descriptor's status before the service answers it; never returned by a call |
+| `WASMOS_ERR_CHAN_BAD_OPEN` | -0x00360002 | the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor |
+| `WASMOS_ERR_CHAN_BAD_RING` | -0x00360003 | a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states |
+| `WASMOS_ERR_CHAN_NOT_LENT` | -0x00360004 | a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required |
+| `WASMOS_ERR_CHAN_WRONG_PROTOCOL` | -0x00360005 | the service does not serve the protocol the descriptor names |
+| `WASMOS_ERR_CHAN_BAD_REQUEST` | -0x00360006 | the service's completion status for a submission record that failed validation but could still be answered |
+| `WASMOS_ERR_CHAN_PROTOCOL` | -0x00360007 | the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed |
+| `WASMOS_ERR_CHAN_CLOSED` | -0x00360008 | the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing |
+| `WASMOS_ERR_CHAN_CANCELLED` | -0x00360009 | the client cancelled the request |
+| `WASMOS_ERR_CHAN_NO_CAPACITY` | -0x0036000A | a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent |
+| `WASMOS_ERR_CHAN_RESULT_TOO_LARGE` | -0x0036000B | the service's completion status for a result larger than the request's declared result_max; nothing was written |
+| `WASMOS_ERR_CHAN_NOT_ATTACHED` | -0x0036000C | a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds |
+| `WASMOS_ERR_CHAN_RIGHTS_BUSY` | -0x0036000D | a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone |

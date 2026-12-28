@@ -222,6 +222,7 @@ def main() -> int:
     for z in (
         "wasmos.zig",
         "coroutine.zig",
+        "chan.zig",
         "wasmos_io.zig",
         "libcbor.zig",
         "libvg.zig",

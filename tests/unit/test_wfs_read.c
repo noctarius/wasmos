@@ -345,6 +345,36 @@ static void test_an_oversized_inline_object_is_refused(void) {
     wfs_stub_teardown();
 }
 
+/* A child task that cannot be started is a broken invariant of this driver,
+ * not a busy one: every child record is zeroed (NEW) before its start, so the
+ * start refuses only a runtime that is not there. The read fails
+ * WASMOS_ERR_FS_INTERNAL, which nothing retries -- FS_BUSY would report an
+ * object in use, which is not the cause
+ * (docs/architecture/33-completion-ports.md, "Backends and `FS_BUSY`"). */
+static void test_a_child_task_that_cannot_start_is_an_internal_failure(void) {
+    static uint8_t buf[64];
+    wfs_read_ctx_t ctx;
+    wasmos_wasm_runtime_t* runtime;
+    uintptr_t out = 0;
+
+    if (setup() != 0 || open_object(E_BIG) != 0) {
+        expect(0, "setup");
+        return;
+    }
+    /* The read task runs by itself, outside a runtime: its extent-walk child
+     * is the first thing it starts. */
+    runtime = wfs_ops_runtime();
+    wfs_ops_bind(NULL, wfs_ops_block());
+    wfs_read_init(&ctx, &g_vol, &g_obj.out, g_obj.inline_data, 0u, buf, (uint32_t)sizeof(buf));
+    expect_rc((wasmos_error_code_t)wfs_read_task(&ctx, &out),
+              WASMOS_ERR_FS_INTERNAL,
+              "the child that could not start fails the read as internal");
+    expect_rc(ctx.err, WASMOS_ERR_FS_INTERNAL, "and the context records it");
+    wfs_ops_bind(runtime, wfs_ops_block());
+
+    wfs_stub_teardown();
+}
+
 /* ---- holes -------------------------------------------------------------- */
 
 /* A hole reads as zeroes (§9). mkfs never writes one, so the object is built
@@ -597,6 +627,7 @@ static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_a_zero_length_read_delivers_nothing),
     WASMOS_TEST_CASE(test_an_inline_file_reads_without_touching_the_device),
     WASMOS_TEST_CASE(test_an_oversized_inline_object_is_refused),
+    WASMOS_TEST_CASE(test_a_child_task_that_cannot_start_is_an_internal_failure),
     WASMOS_TEST_CASE(test_a_hole_reads_as_zeroes),
     WASMOS_TEST_CASE(test_reading_a_directory_is_refused),
     WASMOS_TEST_CASE(test_a_device_error_fails_the_read),

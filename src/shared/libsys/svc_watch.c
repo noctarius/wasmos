@@ -259,10 +259,14 @@ static void svc_watch_on_subscribed(void* user, const transport_msg_t* msg) {
 }
 
 /* SVC_IPC_NAME_EVENT handler: routes the event to the watch whose cookie it
- * echoes. An event for no active watch belongs to one that was stopped. */
+ * echoes. An event for no active watch belongs to one that was stopped. Only
+ * the process manager sends name events (abi/opcodes.yaml,
+ * SVC_IPC_NAME_EVENT): the cookies are small and sequential, so an event from
+ * any other source is a stranger's and binds nothing. */
 static void svc_watch_on_event(void* user, const transport_msg_t* msg) {
     svc_watch_set_t* set = (svc_watch_set_t*)user;
-    if (msg->arg0 != SVC_NAME_EVENT_BIND) {
+    if ((transport_endpoint_t)msg->source != set->proc_endpoint ||
+        msg->arg0 != SVC_NAME_EVENT_BIND) {
         return;
     }
     for (svc_watch_t* w = set->head; w; w = w->next) {

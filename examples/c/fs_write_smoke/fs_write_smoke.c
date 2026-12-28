@@ -5,7 +5,10 @@
  * mkdir/rmdir/unlink) and the stream API (fopen/fwrite/fread/fclose).
  *
  * Covered: O_CREAT of a new empty file, a 1 KiB write that forces the file to
- * grow across clusters, directory create/remove including the requirement that
+ * grow across clusters, a 12 KiB write and read in one call each on /user
+ * (larger than a channel record, so fs-manager hands the backend the client's
+ * buffer as an input target, docs/architecture/33-completion-ports.md), directory
+ * create/remove including the requirement that
  * rmdir refuse a non-empty directory, stream write then "ab" append then
  * read-back, O_TRUNC replacing contents, O_APPEND extending them, and stat
  * reporting the new size at each step.
@@ -17,15 +20,24 @@
  * during the run and restores it before exiting, so a failure part-way leaves
  * it modified and the next run reports "original mismatch". It also leaves
  * /boot/create.txt and /boot/stdio.txt behind — create.txt is deliberately not
- * deleted, see the note at the recreate step. */
+ * deleted, see the note at the recreate step. The large step needs /user
+ * mounted writable and removes the file it writes there. */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
 #include "sys/stat.h"
 #include "unistd.h"
 
+/* Position-dependent, so a write that lands shifted or short fails rather than
+ * matching. */
+static char large_pattern(size_t i) {
+    return (char)(0x20u + ((i * 13u + i / 4096u) % 0x5Fu));
+}
+
 int main(int argc, char** argv) {
     static char grow_pattern[1024];
+    static char large[12288];
+    static char large_back[sizeof(large)];
     static const char stdio_initial[] = "STDIO-WRITE\n";
     static const char stdio_append[] = "APPEND\n";
     static const char stdio_expected[] = "STDIO-WRITE\nAPPEND\n";
@@ -104,6 +116,50 @@ int main(int argc, char** argv) {
     if (rc != (ssize_t)sizeof(grow_pattern) ||
         memcmp(buffer, grow_pattern, sizeof(grow_pattern)) != 0) {
         puts("fs-write-smoke: grow verify failed");
+        return 1;
+    }
+    /* The large step runs on /user, a FAT image, not on the /boot ESP:
+     * TODO(#1161): CI's QEMU 8.2 vvfat returns wrong bytes for a /boot file
+     * written in clusters that are not contiguous, so a mismatch there could
+     * not be told from an fs-fat fault. */
+    for (size_t i = 0; i < sizeof(large); ++i) {
+        large[i] = large_pattern(i);
+    }
+    fd = open("/user/fws_large.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        puts("fs-write-smoke: large open failed");
+        return 1;
+    }
+    rc = write(fd, large, sizeof(large));
+    close(fd);
+    if (rc != (ssize_t)sizeof(large)) {
+        puts("fs-write-smoke: large write failed");
+        return 1;
+    }
+    if (stat("/user/fws_large.bin", &st) != 0 || st.st_size != (off_t)sizeof(large)) {
+        puts("fs-write-smoke: large stat failed");
+        return 1;
+    }
+    fd = open("/user/fws_large.bin", O_RDONLY);
+    if (fd < 0) {
+        puts("fs-write-smoke: large reopen failed");
+        return 1;
+    }
+    memset(large_back, 0, sizeof(large_back));
+    rc = read(fd, large_back, sizeof(large_back));
+    close(fd);
+    if (rc != (ssize_t)sizeof(large) || memcmp(large_back, large, sizeof(large)) != 0) {
+        size_t at = 0;
+        while (at < sizeof(large) && large_back[at] == large[at]) {
+            ++at;
+        }
+        printf("fs-write-smoke: large verify failed (read %ld, first difference at %ld)\n",
+               (long)rc,
+               (long)at);
+        return 1;
+    }
+    if (unlink("/user/fws_large.bin") != 0) {
+        puts("fs-write-smoke: large unlink failed");
         return 1;
     }
     /* Clear anything a previous run left behind, so mkdir below is verifying

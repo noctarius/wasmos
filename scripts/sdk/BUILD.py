@@ -45,6 +45,7 @@ AS_SOURCES = [
     "src/libc/assemblyscript/wasmos.ts",
     "src/libc/assemblyscript/coroutine.ts",
     "src/libc/assemblyscript/eventloop.ts",
+    "src/libc/assemblyscript/chan.ts",
     "abi/generated/assemblyscript/wasmos_imports.ts",
     "abi/generated/assemblyscript/wasmos_status.ts",
 ]

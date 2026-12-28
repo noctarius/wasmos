@@ -9,8 +9,8 @@
 #include "wasmos_driver_abi.h"
 
 /* Slots per client-state chunk, not a global ceiling: the chunk list grows by
- * one FS_CLIENT_CHUNK_CAP-slot chunk from the bump heap whenever every existing
- * slot is taken, so the real limit is the heap. */
+ * one FS_CLIENT_CHUNK_CAP-slot chunk from the heap (malloc) whenever every
+ * existing slot is taken, so the real limit is the heap. */
 #define FS_CLIENT_CHUNK_CAP 32 /* max concurrent per-context client state slots */
 /* Hard cap on simultaneously registered backends; a class event for a ninth
  * provider finds no free slot and is dropped. */
@@ -39,19 +39,14 @@ typedef enum { FS_MOUNT_ROOT = 0, FS_MOUNT_BACKEND = 1 } fs_mount_t;
  * another's. Meaningful only while in_use is non-zero. */
 typedef struct {
     uint8_t in_use;
-    /* Only for a releasing client: a close for this file has been sent and is
-     * awaiting the reply carrying close_request_id. The record stays until that
-     * reply confirms it, so a close that fails or is refused can be retried. */
-    uint8_t closing;
     int32_t backend_endpoint;
     int32_t backend_fd;
-    int32_t close_request_id;
     /* The absolute path the file was opened as, for listing (lsof). Allocated
      * the first time this slot holds a file and kept with the slot across
-     * every later open, close and client: fs-manager's heap never frees, so a
-     * buffer per open would leak, and inline storage would cost every slot of
-     * every client the full length whether used or not. NULL when the
-     * allocation failed; the file is then listed without a path. */
+     * every later open, close and client, so only a slot's first open
+     * allocates; inline storage would cost every slot of every client the full
+     * length whether used or not. NULL when the allocation failed; the file is
+     * then listed without a path. */
     char* path;
 } fsmgr_client_fd_t;
 
@@ -118,11 +113,6 @@ typedef struct {
  * spawner -- a child's state is a copy of its parent's cwd, not a fresh one. */
 typedef struct {
     uint8_t in_use;
-    /* The client's process has ended, and the slot is held only until its open
-     * files are confirmed closed on their backends (fsmgr_client_orphan_closed). A
-     * releasing slot belongs to no context, stands in no directory, and is not
-     * claimable; its fds still count as open, because they are. */
-    uint8_t releasing;
     /* Owning context of the requesting endpoint, so every endpoint a process
      * uses shares one cwd; falls back to the raw source endpoint id when the
      * owner cannot be resolved. */

@@ -270,7 +270,9 @@ fat_r_t fat_block_read_direct(fat_block_t* blk, uint32_t lba, uint32_t count, in
 
 /* Sectors the server actually transferred for the direct read that just
  * completed. It may be fewer than asked for, so the caller advances by this
- * rather than by what it requested. */
+ * rather than by what it requested. Zero when the server refused the
+ * destination or moved nothing: the request still completes, and the caller
+ * reads those sectors through the staged sector. */
 uint32_t fat_block_direct_sectors(const fat_block_t* blk);
 
 /* Invalidate the sector cache (call when the buffer is repurposed). */

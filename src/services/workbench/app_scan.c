@@ -10,11 +10,13 @@
 #include "wasmos/ipc.h"
 #include "wasmos/wap_meta.h"
 
-/* Times a request a backend refused as WASMOS_ERR_FS_BUSY (abi/errors.yaml:
- * retryable, no free op context) is sent again, each after a pause of
- * SCAN_BUSY_PAUSE_TICKS scheduler ticks, before the scan fails. */
-#define SCAN_FS_BUSY_RETRIES 8
-#define SCAN_BUSY_PAUSE_TICKS 10
+/* Times a request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT (the one
+ * retryable fs code: this process already has 16 plain-IPC requests in flight,
+ * docs/architecture/33-completion-ports.md, "Plain IPC") is sent again, each
+ * after a pause of SCAN_INFLIGHT_PAUSE_TICKS scheduler ticks, before the scan
+ * fails. WASMOS_ERR_FS_BUSY is final. */
+#define SCAN_FS_INFLIGHT_RETRIES 8
+#define SCAN_INFLIGHT_PAUSE_TICKS 10
 
 /* The packer places the asset table right after the header's own sections
  * (name, entry, dependencies, capabilities, hints, regions), which are small,
@@ -43,12 +45,12 @@ struct app_scan {
     void* lookup_user;
 
     scan_step_t step;
-    int32_t request_id;   /* the intent in flight, 0 for none */
-    int32_t sent_at;      /* scheduler tick it was sent at */
-    int32_t busy_retries; /* FS_BUSY answers to the current request */
-    int32_t retry_at;     /* tick to send it again at, 0 when not waiting */
-    int32_t moved;        /* the working directory is not the root */
-    int32_t status;       /* what the scan ends with once restored */
+    int32_t request_id;       /* the intent in flight, 0 for none */
+    int32_t sent_at;          /* scheduler tick it was sent at */
+    int32_t inflight_retries; /* FS_CLIENT_INFLIGHT answers to the current request */
+    int32_t retry_at;         /* tick to send it again at, 0 when not waiting */
+    int32_t moved;            /* the working directory is not the root */
+    int32_t status;           /* what the scan ends with once restored */
 
     int32_t buffer; /* the transfer buffer, -1 before it is acquired */
     int32_t grant;  /* fs-manager's READ|WRITE borrow of it */
@@ -220,7 +222,7 @@ static int32_t send_close(app_scan_t* s) {
     return send(s, SCAN_CLOSE, FS_IPC_CLOSE_REQ, s->fd, 0, 0, 0);
 }
 
-/* The current step's request, again (after FS_BUSY). */
+/* The current step's request, again (after FS_CLIENT_INFLIGHT). */
 static int32_t resend(app_scan_t* s) {
     switch (s->step) {
     case SCAN_CHDIR:
@@ -250,7 +252,7 @@ static void fail(app_scan_t* s, int32_t status) {
     if (s->moved && s->step != SCAN_RESTORE && s->buffer >= 0) {
         s->status = status;
         drop_fd(s);
-        s->busy_retries = 0;
+        s->inflight_retries = 0;
         if (send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "") == WASMOS_ERR_NONE)
             return;
     }
@@ -382,7 +384,7 @@ static void next_package(app_scan_t* s) {
         s->prefix_len = 0;
         s->header_read = 0;
         s->need = (uint32_t)sizeof(wasmos_app_header_t);
-        s->busy_retries = 0;
+        s->inflight_retries = 0;
         const int32_t rc = send_path(s, SCAN_OPEN, FS_IPC_OPEN_REQ, s->file);
         if (rc == WASMOS_ERR_NONE)
             return;
@@ -393,7 +395,7 @@ static void next_package(app_scan_t* s) {
     }
     names_clear(s);
     if (s->cursor != 0) {
-        s->busy_retries = 0;
+        s->inflight_retries = 0;
         const int32_t rc = send_list(s);
         if (rc != WASMOS_ERR_NONE)
             fail(s, rc);
@@ -417,7 +419,7 @@ static void next_link(app_scan_t* s) {
         const int n = snprintf(s->file, sizeof(s->file), "%s/%s", s->dir, d->name);
         if (n <= 0 || (size_t)n >= sizeof(s->file))
             continue;
-        s->busy_retries = 0;
+        s->inflight_retries = 0;
         const int32_t rc = send_path(s, SCAN_LINK, FS_IPC_STAT_REQ, s->file);
         if (rc == WASMOS_ERR_NONE)
             return;
@@ -431,7 +433,7 @@ static void next_link(app_scan_t* s) {
 
 /* Done with the package open: close it, and move on when that is answered. */
 static void close_package(app_scan_t* s) {
-    s->busy_retries = 0;
+    s->inflight_retries = 0;
     const int32_t rc = send_close(s);
     if (rc != WASMOS_ERR_NONE)
         fail(s, rc);
@@ -483,7 +485,7 @@ static void next_directory(app_scan_t* s) {
         for (size_t end = len; end > 1 && s->dir[end - 1] == '/'; --end)
             s->dir[end - 1] = '\0';
         s->cursor = 0;
-        s->busy_retries = 0;
+        s->inflight_retries = 0;
         const int32_t rc = send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir);
         if (rc == WASMOS_ERR_NONE)
             return;
@@ -499,7 +501,7 @@ static void next_directory(app_scan_t* s) {
         if (len > 0 && s->desktop_dir[0] == '/' && len < sizeof(s->dir)) {
             memcpy(s->dir, s->desktop_dir, len + 1u);
             s->cursor = 0;
-            s->busy_retries = 0;
+            s->inflight_retries = 0;
             const int32_t rc = send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir);
             if (rc == WASMOS_ERR_NONE)
                 return;
@@ -511,7 +513,7 @@ static void next_directory(app_scan_t* s) {
     }
     /* Every directory is done: leave the VFS root as the working directory. */
     s->status = WASMOS_ERR_NONE;
-    s->busy_retries = 0;
+    s->inflight_retries = 0;
     const int32_t rc = send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "");
     if (rc != WASMOS_ERR_NONE)
         finish(s, rc);
@@ -523,19 +525,19 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     app_scan_t* s = (app_scan_t*)user;
     const int ok = msg->type == FS_IPC_RESP && msg->arg0 >= 0;
     s->request_id = 0;
-    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_BUSY) {
-        if (++s->busy_retries > SCAN_FS_BUSY_RETRIES) {
-            fail(s, WASMOS_ERR_FS_BUSY);
+    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
+        if (++s->inflight_retries > SCAN_FS_INFLIGHT_RETRIES) {
+            fail(s, WASMOS_ERR_FS_CLIENT_INFLIGHT);
             return;
         }
         /* Sent again by app_scan_tick once the pause is over; nothing in the
          * buffer the request names has changed. */
-        s->retry_at = wasmos_sched_ticks() + SCAN_BUSY_PAUSE_TICKS;
+        s->retry_at = wasmos_sched_ticks() + SCAN_INFLIGHT_PAUSE_TICKS;
         if (s->retry_at == 0)
             s->retry_at = 1;
         return;
     }
-    s->busy_retries = 0;
+    s->inflight_retries = 0;
     switch (s->step) {
     case SCAN_CHDIR:
         if (!ok) {

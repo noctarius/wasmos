@@ -190,6 +190,12 @@ int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t 
     return -1;
 }
 
+int32_t wasmos_xfer_buffer_unborrow(int32_t borrow_id) {
+    (void)borrow_id;
+    assert(0 && "wasmos_xfer_buffer_unborrow: no case here touches a client buffer");
+    return -1;
+}
+
 /* READDIR writes its listing into the client's buffer, T_LISTING_BUFFER here;
  * the bytes are collected in g_stream so a case can assert on the listing the
  * client receives. No other client buffer is touched. */
@@ -645,8 +651,7 @@ static void start_listing(fat_op_ctx_t* op, const char* dir) {
     }
     op->source = 7;
     op->request_id = 1;
-    op->readdir.listing =
-        (fs_listing_t){T_LISTING_BUFFER, T_STREAM_CAP - 1u, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+    fs_listing_init_buffer(&op->readdir.listing, T_LISTING_BUFFER, 0u, T_STREAM_CAP - 1u, 0u);
     g_stream_len = 0;
     g_stream[0] = '\0';
 }

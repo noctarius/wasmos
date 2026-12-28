@@ -4,9 +4,10 @@
  * chunked READDIR per directory, OPEN / READ / CLOSE per package, CHDIR back to
  * the root. These cases run it against a fake filesystem that answers each
  * request through the scan's own event loop, and pin what it lists, how it
- * reads a package in chunks, what it skips, how it treats a busy backend and a
- * silent one, and that it leaves the root as the working directory and its
- * transfer buffer released however it ends. The desktop cases pin the
+ * reads a package in chunks, what it skips, how it treats fs-manager's cap on
+ * its requests in flight (WASMOS_ERR_FS_CLIENT_INFLIGHT, retried), a final
+ * WASMOS_ERR_FS_BUSY and a silent filesystem, and that it leaves the root as
+ * the working directory and its transfer buffer released however it ends. The desktop cases pin the
  * desktop directory's listing: every visible entry, directories marked, its
  * packages read into a catalog of their own, a missing directory empty, and
  * a symbolic link a directory when the STAT that follows it finds one.
@@ -166,8 +167,9 @@ static int g_stats;
 static char g_cwd[256];
 static int g_open_fd = -1, g_open_file;
 static uint32_t g_open_pos;
-static int g_busy_left; /* answer the next requests of g_busy_type FS_BUSY */
-static int32_t g_busy_type;
+static int g_refuse_left; /* answer the next requests of g_refuse_type g_refuse_code */
+static int32_t g_refuse_type;
+static int32_t g_refuse_code;
 static int g_read_overreport; /* READ answers one byte more than it wrote */
 static int g_chdirs_to_root, g_opens, g_reads;
 
@@ -181,8 +183,9 @@ static void fs_reset(int32_t cap) {
     g_stats = 0;
     strcpy(g_cwd, "/");
     g_open_fd = -1;
-    g_busy_left = 0;
-    g_busy_type = 0;
+    g_refuse_left = 0;
+    g_refuse_type = 0;
+    g_refuse_code = WASMOS_ERR_FS_CLIENT_INFLIGHT;
     g_read_overreport = 0;
     g_chdirs_to_root = g_opens = g_reads = 0;
     g_cap = cap;
@@ -247,9 +250,9 @@ static wasmos_ipc_message_t reply(const wasmos_ipc_message_t* req, int32_t type,
 /* The filesystem's answer to `req`. */
 static wasmos_ipc_message_t answer(const wasmos_ipc_message_t* req) {
     char path[256];
-    if (g_busy_left > 0 && req->type == g_busy_type) {
-        g_busy_left--;
-        return reply(req, FS_IPC_ERROR, WASMOS_ERR_FS_BUSY, 0, 0, 0);
+    if (g_refuse_left > 0 && req->type == g_refuse_type) {
+        g_refuse_left--;
+        return reply(req, FS_IPC_ERROR, g_refuse_code, 0, 0, 0);
     }
     switch (req->type) {
     case FS_IPC_CHDIR_REQ:
@@ -509,40 +512,65 @@ static void test_a_read_answering_more_than_asked_skips_the_package(void) {
     finish_case();
 }
 
-static void test_a_busy_backend_is_asked_again_after_a_pause(void) {
+static void test_an_inflight_refusal_is_asked_again_after_a_pause(void) {
     fs_reset(4096);
     g_dirs[g_dir_count++] = "/apps";
     add_package("/apps/one.wap", "One", "Games", 0);
-    g_busy_type = FS_IPC_OPEN_REQ;
-    g_busy_left = 3;
+    g_refuse_type = FS_IPC_OPEN_REQ;
+    g_refuse_left = 3;
     start("/apps");
-    /* Answer up to the first busy OPEN, then check nothing is resent at once. */
-    while (g_answered < g_sent_count && g_busy_left == 3) {
+    /* Answer up to the first refused OPEN, then check nothing is resent at once. */
+    while (g_answered < g_sent_count && g_refuse_left == 3) {
         const wasmos_ipc_message_t req = g_sent[g_answered++];
         const wasmos_ipc_message_t r = answer(&req);
         wasmos_sys_event_loop_dispatch(&g_loop, &r);
     }
-    expect(g_busy_left == 2 && g_answered == g_sent_count,
-           "a busy answer is not followed by an immediate resend");
+    expect(g_refuse_left == 2 && g_answered == g_sent_count,
+           "a CLIENT_INFLIGHT answer is not followed by an immediate resend");
     pump(200);
     expect(g_done == 1 && g_status == WASMOS_ERR_NONE && g_result.count == 1,
-           "after three busy answers the open goes through and the app is listed");
+           "after three CLIENT_INFLIGHT answers the open goes through and the app is listed");
     finish_case();
 }
 
-static void test_a_backend_that_stays_busy_fails_the_scan_at_the_root(void) {
+static void test_an_inflight_refusal_that_persists_fails_the_scan_at_the_root(void) {
     fs_reset(4096);
     g_dirs[g_dir_count++] = "/apps";
     add_package("/apps/one.wap", "One", "Games", 0);
-    g_busy_type = FS_IPC_OPEN_REQ;
-    g_busy_left = 1000;
+    g_refuse_type = FS_IPC_OPEN_REQ;
+    g_refuse_left = 1000;
     start("/apps");
     pump(1000);
-    expect(g_done == 1 && g_status == WASMOS_ERR_FS_BUSY, "the scan fails as FS_BUSY");
+    expect(g_done == 1 && g_status == WASMOS_ERR_FS_CLIENT_INFLIGHT,
+           "the scan fails as FS_CLIENT_INFLIGHT");
     expect(g_opens == 0 && g_sent_count < 40, "after a bounded number of attempts");
     expect(strcmp(g_cwd, "/") == 0 && g_chdirs_to_root == 1,
            "and moves the working directory back to the root first");
     expect(g_result.count == 0, "reporting no catalog");
+    finish_case();
+}
+
+/* WASMOS_ERR_FS_BUSY is final (docs/architecture/33-completion-ports.md,
+ * "Backends and `FS_BUSY`"): the package whose OPEN it answers is skipped as
+ * unreadable, and its OPEN is not sent again. */
+static void test_a_busy_open_is_final(void) {
+    int open_sends = 0;
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/apps";
+    add_package("/apps/one.wap", "One", "Games", 0);
+    add_package("/apps/two.wap", "Two", "Games", 0);
+    g_refuse_type = FS_IPC_OPEN_REQ;
+    g_refuse_code = WASMOS_ERR_FS_BUSY;
+    g_refuse_left = 1;
+    start("/apps");
+    pump(200);
+    for (int i = 0; i < g_sent_count; ++i) {
+        if (g_sent[i].type == FS_IPC_OPEN_REQ)
+            open_sends++;
+    }
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan completes");
+    expect(open_sends == 2 && g_opens == 1, "the refused OPEN is not sent again");
+    expect(g_result.count == 1, "and only the other package is listed");
     finish_case();
 }
 
@@ -728,10 +756,12 @@ int main(void) {
         {"a table beyond any package is not read", test_a_table_beyond_any_package_is_not_read},
         {"a read answering more than asked skips the package",
          test_a_read_answering_more_than_asked_skips_the_package},
-        {"a busy backend is asked again after a pause",
-         test_a_busy_backend_is_asked_again_after_a_pause},
-        {"a backend that stays busy fails the scan at the root",
-         test_a_backend_that_stays_busy_fails_the_scan_at_the_root},
+        {"a CLIENT_INFLIGHT refusal is asked again after a pause",
+         test_an_inflight_refusal_is_asked_again_after_a_pause},
+        {"a CLIENT_INFLIGHT refusal that persists fails the scan at the root",
+         test_an_inflight_refusal_that_persists_fails_the_scan_at_the_root},
+        {"a BUSY open is final: the package is skipped, not asked again",
+         test_a_busy_open_is_final},
         {"a silent filesystem ends the scan", test_a_silent_filesystem_ends_the_scan},
         {"lists the desktop after the apps", test_lists_the_desktop_after_the_apps},
         {"a desktop link shows as what it leads to", test_a_desktop_link_shows_as_what_it_leads_to},

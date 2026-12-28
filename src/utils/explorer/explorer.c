@@ -116,9 +116,11 @@
 /* Longest absolute path, including the NUL. A CHDIR buffer is this size because
  * fs-manager writes the resolved working directory back into it. */
 #define EXPLORER_PATH_MAX 256
-/* Attempts of a request the backend refused as WASMOS_ERR_FS_BUSY, which
- * abi/errors.yaml marks retryable: the backend had no free op context. */
-#define EXPLORER_FS_BUSY_RETRIES 8
+/* Attempts of a request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT,
+ * the one retryable fs code: this process already has 16 plain-IPC requests
+ * in flight (docs/architecture/33-completion-ports.md, "Plain IPC").
+ * WASMOS_ERR_FS_BUSY is final. */
+#define EXPLORER_FS_INFLIGHT_RETRIES 8
 
 /* Palette, 0xAARRGGBB. */
 #define COLOR_WINDOW 0xFF121821u
@@ -296,7 +298,7 @@ static explorer_step_t g_step = STEP_IDLE;
  * is never matched to one of libui's continuations. */
 static int32_t g_fs_request_id = 0x40000000;
 static int32_t g_fs_inflight_id = 0;
-static int32_t g_fs_busy_tries = 0;
+static int32_t g_fs_inflight_tries = 0;
 /* The buffer of the fs request in flight, released on its reply: a CHDIR or
  * STAT path, or a READDIR's listing buffer, held across the chunks of one
  * listing. */
@@ -1187,7 +1189,7 @@ static void explorer_nav_links_next(int32_t from);
 static void explorer_fs_start(explorer_step_t step, const char* path) {
     int32_t rc;
     str_copy(g_step_path, sizeof(g_step_path), path);
-    g_fs_busy_tries = 0;
+    g_fs_inflight_tries = 0;
     if (step == STEP_NAV_LIST || step == STEP_TREE_LIST) {
         g_list_cursor = 0;
         g_stream_len = 0;
@@ -1657,7 +1659,8 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
         return; /* the next chunk is in flight */
     }
     if ((msg->type == FS_IPC_ERROR || msg->type == FS_IPC_RESP) &&
-        msg->arg0 == WASMOS_ERR_FS_BUSY && ++g_fs_busy_tries < EXPLORER_FS_BUSY_RETRIES) {
+        msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
+        ++g_fs_inflight_tries < EXPLORER_FS_INFLIGHT_RETRIES) {
         explorer_fs_release_buffer();
         if (explorer_fs_issue(g_step) == 0) {
             return;

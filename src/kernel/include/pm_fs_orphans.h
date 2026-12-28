@@ -17,11 +17,17 @@
  * An orphan moves through three states:
  *   OPEN_PENDING   an OPEN was abandoned; its answer, if it carries an fd,
  *                  becomes a CLOSE_UNSENT orphan, and any other answer ends it.
- *   CLOSE_UNSENT   the CLOSE has not been accepted by the endpoint yet (the
- *                  queue was full, or fs-manager answered FS_BUSY); the caller
- *                  sends it on its next pass.
- *   CLOSE_PENDING  the CLOSE is in flight; FS_BUSY sends it back to
- *                  CLOSE_UNSENT, any other answer ends it.
+ *   CLOSE_UNSENT   the CLOSE has not been sent yet: it waits for a free place
+ *                  at the PM's send gate (pm_fs_send_gate.h), and the caller
+ *                  sends it on a pass that finds one.
+ *   CLOSE_PENDING  the CLOSE is in flight; any answer ends it. fs-manager
+ *                  never paces the process manager, so no answer to it is
+ *                  retryable (docs/architecture/33-completion-ports.md,
+ *                  "Plain IPC"), and FS_BUSY is final.
+ *
+ * A CLOSE is sent once. It goes out as an owed message, which a full queue
+ * never refuses; a send refused for another reason (fs-manager gone, no memory
+ * for the record) ends the orphan (pm_fs_orphan_send_refused).
  *
  * Every orphan records the fs-manager endpoint it was opened against. A
  * descriptor lives in that fs-manager instance, so once the PM's filesystem
@@ -60,8 +66,11 @@ int pm_fs_orphan_close(list_t* orphans, uint32_t fs_endpoint, int32_t fd);
  * Drops, on the way, every orphan recorded against another endpoint. */
 pm_fs_orphan_t* pm_fs_orphan_next_unsent(list_t* orphans, uint32_t fs_endpoint);
 
-/* Marks `orphan`'s CLOSE as accepted by the endpoint under `request_id`. */
+/* Marks `orphan`'s CLOSE as sent under `request_id`. */
 void pm_fs_orphan_sent(pm_fs_orphan_t* orphan, uint32_t request_id);
+
+/* Ends `orphan`, whose CLOSE the send refused: it is not sent again. */
+void pm_fs_orphan_send_refused(pm_fs_orphan_t* orphan);
 
 /* Offers an answer (`type`, `arg0`) on the PM's filesystem reply endpoint.
  * Returns 1 when it answered an orphan's OPEN or CLOSE, else 0. */

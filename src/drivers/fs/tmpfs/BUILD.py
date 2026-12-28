@@ -17,6 +17,13 @@ def build(b):
             b.src("fs_tmpfs.zig"),
             b.src("fs_tmpfs_store.zig"),
             b.root / "src/libc/zig/driver.zig",
+            b.root / "src/libc/zig/chan.zig",
+            # The C cores this backend serves channels with (doc 33), and the
+            # C heap they allocate from (malloc over the Zig allocator).
+            b.root / "src/libc/zig/c_alloc_shim.c",
+            b.root / "src/libsys/common/chan.c",
+            b.root / "src/libsys/wasm/chan_wasm.c",
+            b.root / "src/drivers/fs/common/fs_backend_trust.c",
             *libsys_sources.wasm_runtime(b.root),
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",

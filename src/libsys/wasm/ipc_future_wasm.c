@@ -264,9 +264,13 @@ static int32_t fs_request_post(wasmos_sys_wasm_fs_request_t* request, wasmos_sys
 
 /* The FS reply predicate (wasmos_sys_wasm_fs_request_init). An FS_IPC_ERROR
  * carries the backend's packed code in arg0, relayed unchanged by fs-manager;
- * BUSY says fs-manager had no record free, so the backend is given a turn and
- * the same message goes again: one send, whose failure rejects the request
- * with fs_request_post's code. libc's file calls are this record
+ * CLIENT_INFLIGHT says fs-manager refused the request because this context
+ * already has 16 plain-IPC requests in flight
+ * (docs/architecture/33-completion-ports.md, "Plain IPC"), so the process
+ * yields and the same message goes again: one send, whose failure rejects the
+ * request with fs_request_post's code. Once the retries are spent the request
+ * rejects with CLIENT_INFLIGHT. Every other code, WASMOS_ERR_FS_BUSY included,
+ * is final. libc's file calls are this record
  * (src/libc/src/unistd.c, libc_fs_exchange). */
 static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
     wasmos_sys_wasm_fs_request_t* request = user;
@@ -280,8 +284,8 @@ static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
     if (reply->type != FS_IPC_ERROR || reply->arg0 >= 0) {
         return WASMOS_ERR_FS_BACKEND_IPC;
     }
-    if (reply->arg0 == WASMOS_ERR_FS_BUSY &&
-        ++request->busy_tries < WASMOS_SYS_FS_BUSY_RETRY_LIMIT) {
+    if (reply->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
+        ++request->inflight_tries < WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT) {
         int32_t status;
         (void)wasmos_sched_yield();
         status = fs_request_post(request, request->ipc.loop, NULL);
@@ -319,7 +323,7 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
     request->args[1] = arg1;
     request->args[2] = arg2;
     request->args[3] = arg3;
-    request->busy_tries = 0;
+    request->inflight_tries = 0;
     status = fs_request_post(request, loop, out_request_id);
     if (status != 0) {
         (void)wasmos_promise_reject(&request->ipc.promise, status);

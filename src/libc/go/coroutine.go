@@ -42,8 +42,8 @@ import "unsafe"
 //	             into the record before the future settles
 //	FSRequest    an IPCFuture pre-armed for the filesystem protocol, plus the
 //	             message it sent: it resolves only on an FS_IPC_RESP reply,
-//	             sends the message again on WASMOS_ERR_FS_BUSY, and rejects with
-//	             the packed code an FS_IPC_ERROR reply carries
+//	             sends the message again on WASMOS_ERR_FS_CLIENT_INFLIGHT, and
+//	             rejects with the packed code an FS_IPC_ERROR reply carries
 //	FSOperation  one typed filesystem request plus the transfer buffer the C
 //	             helpers acquire, borrow to the FS manager, and release in Finish
 type Runtime struct{ storage [6]uint32 }

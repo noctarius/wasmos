@@ -4,10 +4,13 @@
 //!
 //! Regression: #653 -- every reply other than FS_IPC_RESP surfaced as
 //! BadResponse, so a caller could not tell NOT_FOUND from NOT_DIR or a
-//! protocol fault, and fs-manager's retryable WASMOS_ERR_FS_BUSY failed the
-//! call at once. The C binding (libc_fs_exchange, src/libc/src/unistd.c)
-//! retries BUSY and returns the packed code the error reply carries; a reply
-//! carrying another request's id is a leftover and is skipped.
+//! protocol fault, and fs-manager's retryable answer failed the call at once.
+//! The C binding (libc_fs_exchange, src/libc/src/unistd.c) retries
+//! WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code
+//! (docs/architecture/33-completion-ports.md, "Plain IPC"), and returns every
+//! other packed code the error reply carries, WASMOS_ERR_FS_BUSY included,
+//! without a retry; a reply carrying another request's id is a leftover and is
+//! skipped.
 //!
 //! `File.close` is the request under test: it needs no transfer buffer, so the
 //! fake answers on the reply endpoint and nothing else. `scenario` selects the
@@ -21,7 +24,7 @@ const REPLY_ENDPOINT: i32 = 90;
 const FS_IPC_RESP: i32 = 0x480;
 const FS_IPC_ERROR: i32 = 0x4FF;
 
-const Scenario = enum { not_found, busy_twice, stale_first, busy_always, hrng_not_ready };
+const Scenario = enum { not_found, inflight_twice, stale_first, inflight_always, busy_always, hrng_not_ready };
 
 /// A message as the kernel writes it: eight words in wasmos_ipc_message_t
 /// order (src/libc/include/wasmos/api.h), independent of the binding's struct,
@@ -89,14 +92,15 @@ export fn ipc_send(
     sends += 1;
     switch (scenario) {
         .not_found => push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_FS_NOT_FOUND),
-        .busy_twice => if (sends <= 2)
-            push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_FS_BUSY)
+        .inflight_twice => if (sends <= 2)
+            push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_FS_CLIENT_INFLIGHT)
         else
             push(FS_IPC_RESP, request_id, 0),
         .stale_first => {
             push(FS_IPC_ERROR, request_id + 1000, status.WASMOS_ERR_FS_IO);
             push(FS_IPC_RESP, request_id, 0);
         },
+        .inflight_always => push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_FS_CLIENT_INFLIGHT),
         .busy_always => push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_FS_BUSY),
         // A backend's own code, relayed by fs-manager unchanged (sysfs).
         .hrng_not_ready => push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_HRNG_NOT_READY),
@@ -128,8 +132,8 @@ test "an error reply surfaces as the error its code names" {
     try std.testing.expectEqual(@as(?i32, status.WASMOS_ERR_FS_NOT_FOUND), status.domainErrorCode(error.FsNotFound));
 }
 
-test "BUSY is retried until the request is answered" {
-    reset(.busy_twice);
+test "CLIENT_INFLIGHT is retried until the request is answered" {
+    reset(.inflight_twice);
     try close();
     try std.testing.expectEqual(@as(u32, 3), sends);
     try std.testing.expect(yields >= 2);
@@ -142,11 +146,18 @@ test "a reply carrying another request's id is skipped" {
     try std.testing.expectEqual(queue_tail, queue_head);
 }
 
-test "BUSY that never clears ends as BUSY after 256 tries, as in C" {
-    reset(.busy_always);
-    try std.testing.expectError(error.FsBusy, close());
+test "CLIENT_INFLIGHT that never clears ends as CLIENT_INFLIGHT after 256 tries, as in C" {
+    reset(.inflight_always);
+    try std.testing.expectError(error.FsClientInflight, close());
     try std.testing.expectEqual(@as(u32, 256), sends);
     try std.testing.expectEqual(@as(u32, 255), yields);
+}
+
+test "BUSY is final: one send, no yield" {
+    reset(.busy_always);
+    try std.testing.expectError(error.FsBusy, close());
+    try std.testing.expectEqual(@as(u32, 1), sends);
+    try std.testing.expectEqual(@as(u32, 0), yields);
 }
 
 test "a code of another domain surfaces as the error it names" {

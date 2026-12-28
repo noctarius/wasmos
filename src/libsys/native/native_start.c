@@ -305,6 +305,15 @@ static int ns_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoi
     return (int)wasmos_sys_xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags);
 }
 
+static int ns_xfer_buffer_borrow_size(uint32_t borrow_id) {
+    return (int)wasmos_sys_xfer_buffer_borrow_size(borrow_id);
+}
+
+static int ns_xfer_buffer_lent_borrow_context(uint32_t buffer_id, uint32_t lender_context,
+                                              uint32_t flags) {
+    return (int)wasmos_sys_xfer_buffer_lent_borrow_context(buffer_id, lender_context, flags);
+}
+
 static int ns_ipc_notify(uint32_t sender_context_id, uint32_t endpoint) {
     (void)sender_context_id;
     return (int)wasmos_sys_ipc_notify(endpoint);
@@ -390,6 +399,8 @@ static wasmos_driver_api_t g_native_api = {
     .ipc_notify_grant = ns_ipc_notify_grant,
     .ipc_notify_revoke = ns_ipc_notify_revoke,
     .ipc_notification_take = ns_ipc_notification_take,
+    .xfer_buffer_borrow_size = ns_xfer_buffer_borrow_size,
+    .xfer_buffer_lent_borrow_context = ns_xfer_buffer_lent_borrow_context,
 };
 
 /* Runs the entry and ends the process with its result, as the ring-0 loader

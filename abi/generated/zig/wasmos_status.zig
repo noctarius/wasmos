@@ -72,6 +72,7 @@ pub const WASMOS_ERR_DOMAIN_ZLIB: u16 = 50;
 pub const WASMOS_ERR_DOMAIN_ZSTD: u16 = 51;
 pub const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
+pub const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -218,6 +219,11 @@ pub const WASMOS_ERR_FS_NOT_LENT: i32 = -0x0004002D; // the buffer the request n
 pub const WASMOS_ERR_FS_SYMLINK_LOOP: i32 = -0x0004002E; // resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant
 pub const WASMOS_ERR_FS_IS_SYMLINK: i32 = -0x0004002F; // the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)
 pub const WASMOS_ERR_FS_NOT_SYMLINK: i32 = -0x00040030; // readlink named a path whose final component is not a symbolic link
+pub const WASMOS_ERR_FS_INTERNAL: i32 = -0x00040031; // a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried
+pub const WASMOS_ERR_FS_SYMLINK_REDIRECT: i32 = -0x00040032; // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
+pub const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x00040033; // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
+pub const WASMOS_ERR_FS_STREAM_LIMIT: i32 = -0x00040034; // the client already holds as many waiting stream reads at fs-manager as one client may; final
+pub const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // fs-manager is placing another mount (retryable once that mount completes)
 pub const WASMOS_ERR_NET_WOULD_BLOCK: i32 = -0x00050001; // operation is deferred; completion arrives as a later event (retryable)
 pub const WASMOS_ERR_NET_INVALID: i32 = -0x00050002; // invalid request arguments (socket, address, or length)
 pub const WASMOS_ERR_NET_NOT_READY: i32 = -0x00050003; // interface or socket is not in a state that permits the operation
@@ -356,6 +362,7 @@ pub const WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: i32 = -0x000B001B; // the 
 pub const WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: i32 = -0x000B001C; // the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id
 pub const WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: i32 = -0x000B001D; // the context holds no mapping of that borrow, or owns no mapped object with that buffer id
 pub const WASMOS_ERR_XFER_BUFFER_FRAME_REFS: i32 = -0x000B001E; // a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied
+pub const WASMOS_ERR_XFER_BUFFER_OFFER_TARGET: i32 = -0x000B001F; // a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, "Opening a channel")
 pub const WASMOS_ERR_KERNEL_NO_CALLER: i32 = -0x00130001; // the calling process or its memory context could not be resolved
 pub const WASMOS_ERR_KERNEL_BAD_POINTER: i32 = -0x00130002; // the guest range is unmapped, or not permitted for this access
 pub const WASMOS_ERR_KERNEL_COPY_FAILED: i32 = -0x00130003; // the copy to or from guest memory failed
@@ -544,6 +551,7 @@ pub const WASMOS_ERR_SYSFS_PARENT_UNKNOWN: i32 = -0x00270003; // the parent toke
 pub const WASMOS_ERR_SYSFS_NOT_ENTITLED: i32 = -0x00270004; // the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service
 pub const WASMOS_ERR_SYSFS_OWNER_TIMEOUT: i32 = -0x00270005; // the node's owner did not answer a render, list or lookup before the deadline
 pub const WASMOS_ERR_SYSFS_BAD_REQUEST: i32 = -0x00270006; // the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name
+pub const WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: i32 = -0x00270007; // the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE
 pub const WASMOS_ERR_DL_NOT_FOUND: i32 = -0x00280001; // a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'
 pub const WASMOS_ERR_DL_BAD_FORMAT: i32 = -0x00280002; // a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes
 pub const WASMOS_ERR_DL_UNSUPPORTED: i32 = -0x00280003; // a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table
@@ -662,6 +670,19 @@ pub const WASMOS_ERR_LZMA_TRAILING: i32 = -0x00350004; // bytes after the last s
 pub const WASMOS_ERR_LZMA_TOO_LARGE: i32 = -0x00350005; // the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it
 pub const WASMOS_ERR_LZMA_OPTIONS: i32 = -0x00350006; // the stream names a filter, filter option or integrity check type this build of liblzma does not support
 pub const WASMOS_ERR_LZMA_FAILED: i32 = -0x00350007; // liblzma failed for a reason none of the other codes names: an inconsistent stream state
+pub const WASMOS_ERR_CHAN_PENDING: i32 = -0x00360001; // the open descriptor's status before the service answers it; never returned by a call
+pub const WASMOS_ERR_CHAN_BAD_OPEN: i32 = -0x00360002; // the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor
+pub const WASMOS_ERR_CHAN_BAD_RING: i32 = -0x00360003; // a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states
+pub const WASMOS_ERR_CHAN_NOT_LENT: i32 = -0x00360004; // a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required
+pub const WASMOS_ERR_CHAN_WRONG_PROTOCOL: i32 = -0x00360005; // the service does not serve the protocol the descriptor names
+pub const WASMOS_ERR_CHAN_BAD_REQUEST: i32 = -0x00360006; // the service's completion status for a submission record that failed validation but could still be answered
+pub const WASMOS_ERR_CHAN_PROTOCOL: i32 = -0x00360007; // the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed
+pub const WASMOS_ERR_CHAN_CLOSED: i32 = -0x00360008; // the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing
+pub const WASMOS_ERR_CHAN_CANCELLED: i32 = -0x00360009; // the client cancelled the request
+pub const WASMOS_ERR_CHAN_NO_CAPACITY: i32 = -0x0036000A; // a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent
+pub const WASMOS_ERR_CHAN_RESULT_TOO_LARGE: i32 = -0x0036000B; // the service's completion status for a result larger than the request's declared result_max; nothing was written
+pub const WASMOS_ERR_CHAN_NOT_ATTACHED: i32 = -0x0036000C; // a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds
+pub const WASMOS_ERR_CHAN_RIGHTS_BUSY: i32 = -0x0036000D; // a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -745,6 +766,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_ZSTD => "zstd",
         WASMOS_ERR_DOMAIN_BZIP2 => "bzip2",
         WASMOS_ERR_DOMAIN_LZMA => "lzma",
+        WASMOS_ERR_DOMAIN_CHAN => "chan",
         else => "unknown",
     };
 }
@@ -896,6 +918,11 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_FS_SYMLINK_LOOP => "fs.SYMLINK_LOOP",
         WASMOS_ERR_FS_IS_SYMLINK => "fs.IS_SYMLINK",
         WASMOS_ERR_FS_NOT_SYMLINK => "fs.NOT_SYMLINK",
+        WASMOS_ERR_FS_INTERNAL => "fs.INTERNAL",
+        WASMOS_ERR_FS_SYMLINK_REDIRECT => "fs.SYMLINK_REDIRECT",
+        WASMOS_ERR_FS_CLIENT_INFLIGHT => "fs.CLIENT_INFLIGHT",
+        WASMOS_ERR_FS_STREAM_LIMIT => "fs.STREAM_LIMIT",
+        WASMOS_ERR_FS_MOUNT_PENDING => "fs.MOUNT_PENDING",
         WASMOS_ERR_NET_WOULD_BLOCK => "net.WOULD_BLOCK",
         WASMOS_ERR_NET_INVALID => "net.INVALID",
         WASMOS_ERR_NET_NOT_READY => "net.NOT_READY",
@@ -1034,6 +1061,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "xfer_buffer.ALREADY_MAPPED",
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "xfer_buffer.NOT_MAPPED",
         WASMOS_ERR_XFER_BUFFER_FRAME_REFS => "xfer_buffer.FRAME_REFS",
+        WASMOS_ERR_XFER_BUFFER_OFFER_TARGET => "xfer_buffer.OFFER_TARGET",
         WASMOS_ERR_KERNEL_NO_CALLER => "kernel.NO_CALLER",
         WASMOS_ERR_KERNEL_BAD_POINTER => "kernel.BAD_POINTER",
         WASMOS_ERR_KERNEL_COPY_FAILED => "kernel.COPY_FAILED",
@@ -1222,6 +1250,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_SYSFS_NOT_ENTITLED => "sysfs.NOT_ENTITLED",
         WASMOS_ERR_SYSFS_OWNER_TIMEOUT => "sysfs.OWNER_TIMEOUT",
         WASMOS_ERR_SYSFS_BAD_REQUEST => "sysfs.BAD_REQUEST",
+        WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT => "sysfs.SNAPSHOT_LIMIT",
         WASMOS_ERR_DL_NOT_FOUND => "dl.NOT_FOUND",
         WASMOS_ERR_DL_BAD_FORMAT => "dl.BAD_FORMAT",
         WASMOS_ERR_DL_UNSUPPORTED => "dl.UNSUPPORTED",
@@ -1340,6 +1369,19 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_LZMA_TOO_LARGE => "lzma.TOO_LARGE",
         WASMOS_ERR_LZMA_OPTIONS => "lzma.OPTIONS",
         WASMOS_ERR_LZMA_FAILED => "lzma.FAILED",
+        WASMOS_ERR_CHAN_PENDING => "chan.PENDING",
+        WASMOS_ERR_CHAN_BAD_OPEN => "chan.BAD_OPEN",
+        WASMOS_ERR_CHAN_BAD_RING => "chan.BAD_RING",
+        WASMOS_ERR_CHAN_NOT_LENT => "chan.NOT_LENT",
+        WASMOS_ERR_CHAN_WRONG_PROTOCOL => "chan.WRONG_PROTOCOL",
+        WASMOS_ERR_CHAN_BAD_REQUEST => "chan.BAD_REQUEST",
+        WASMOS_ERR_CHAN_PROTOCOL => "chan.PROTOCOL",
+        WASMOS_ERR_CHAN_CLOSED => "chan.CLOSED",
+        WASMOS_ERR_CHAN_CANCELLED => "chan.CANCELLED",
+        WASMOS_ERR_CHAN_NO_CAPACITY => "chan.NO_CAPACITY",
+        WASMOS_ERR_CHAN_RESULT_TOO_LARGE => "chan.RESULT_TOO_LARGE",
+        WASMOS_ERR_CHAN_NOT_ATTACHED => "chan.NOT_ATTACHED",
+        WASMOS_ERR_CHAN_RIGHTS_BUSY => "chan.RIGHTS_BUSY",
         else => "unknown",
     };
 }
@@ -1490,6 +1532,11 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_FS_SYMLINK_LOOP => "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant",
         WASMOS_ERR_FS_IS_SYMLINK => "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)",
         WASMOS_ERR_FS_NOT_SYMLINK => "readlink named a path whose final component is not a symbolic link",
+        WASMOS_ERR_FS_INTERNAL => "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried",
+        WASMOS_ERR_FS_SYMLINK_REDIRECT => "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)",
+        WASMOS_ERR_FS_CLIENT_INFLIGHT => "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)",
+        WASMOS_ERR_FS_STREAM_LIMIT => "the client already holds as many waiting stream reads at fs-manager as one client may; final",
+        WASMOS_ERR_FS_MOUNT_PENDING => "fs-manager is placing another mount (retryable once that mount completes)",
         WASMOS_ERR_NET_WOULD_BLOCK => "operation is deferred; completion arrives as a later event (retryable)",
         WASMOS_ERR_NET_INVALID => "invalid request arguments (socket, address, or length)",
         WASMOS_ERR_NET_NOT_READY => "interface or socket is not in a state that permits the operation",
@@ -1628,6 +1675,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id",
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => "the context holds no mapping of that borrow, or owns no mapped object with that buffer id",
         WASMOS_ERR_XFER_BUFFER_FRAME_REFS => "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied",
+        WASMOS_ERR_XFER_BUFFER_OFFER_TARGET => "a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\")",
         WASMOS_ERR_KERNEL_NO_CALLER => "the calling process or its memory context could not be resolved",
         WASMOS_ERR_KERNEL_BAD_POINTER => "the guest range is unmapped, or not permitted for this access",
         WASMOS_ERR_KERNEL_COPY_FAILED => "the copy to or from guest memory failed",
@@ -1816,6 +1864,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_SYSFS_NOT_ENTITLED => "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service",
         WASMOS_ERR_SYSFS_OWNER_TIMEOUT => "the node's owner did not answer a render, list or lookup before the deadline",
         WASMOS_ERR_SYSFS_BAD_REQUEST => "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name",
+        WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT => "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE",
         WASMOS_ERR_DL_NOT_FOUND => "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'",
         WASMOS_ERR_DL_BAD_FORMAT => "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes",
         WASMOS_ERR_DL_UNSUPPORTED => "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table",
@@ -1934,6 +1983,19 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_LZMA_TOO_LARGE => "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it",
         WASMOS_ERR_LZMA_OPTIONS => "the stream names a filter, filter option or integrity check type this build of liblzma does not support",
         WASMOS_ERR_LZMA_FAILED => "liblzma failed for a reason none of the other codes names: an inconsistent stream state",
+        WASMOS_ERR_CHAN_PENDING => "the open descriptor's status before the service answers it; never returned by a call",
+        WASMOS_ERR_CHAN_BAD_OPEN => "the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor",
+        WASMOS_ERR_CHAN_BAD_RING => "a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states",
+        WASMOS_ERR_CHAN_NOT_LENT => "a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required",
+        WASMOS_ERR_CHAN_WRONG_PROTOCOL => "the service does not serve the protocol the descriptor names",
+        WASMOS_ERR_CHAN_BAD_REQUEST => "the service's completion status for a submission record that failed validation but could still be answered",
+        WASMOS_ERR_CHAN_PROTOCOL => "the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed",
+        WASMOS_ERR_CHAN_CLOSED => "the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing",
+        WASMOS_ERR_CHAN_CANCELLED => "the client cancelled the request",
+        WASMOS_ERR_CHAN_NO_CAPACITY => "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent",
+        WASMOS_ERR_CHAN_RESULT_TOO_LARGE => "the service's completion status for a result larger than the request's declared result_max; nothing was written",
+        WASMOS_ERR_CHAN_NOT_ATTACHED => "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds",
+        WASMOS_ERR_CHAN_RIGHTS_BUSY => "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone",
         else => "unknown error",
     };
 }
@@ -2321,6 +2383,11 @@ pub const FsError = error{
     FsSymlinkLoop,
     FsIsSymlink,
     FsNotSymlink,
+    FsInternal,
+    FsSymlinkRedirect,
+    FsClientInflight,
+    FsStreamLimit,
+    FsMountPending,
 };
 /// The `FsError` a packed `fs` code names, or null for any other code.
 pub fn fsErrorFromCode(c: i32) ?FsError {
@@ -2373,6 +2440,11 @@ pub fn fsErrorFromCode(c: i32) ?FsError {
         WASMOS_ERR_FS_SYMLINK_LOOP => error.FsSymlinkLoop,
         WASMOS_ERR_FS_IS_SYMLINK => error.FsIsSymlink,
         WASMOS_ERR_FS_NOT_SYMLINK => error.FsNotSymlink,
+        WASMOS_ERR_FS_INTERNAL => error.FsInternal,
+        WASMOS_ERR_FS_SYMLINK_REDIRECT => error.FsSymlinkRedirect,
+        WASMOS_ERR_FS_CLIENT_INFLIGHT => error.FsClientInflight,
+        WASMOS_ERR_FS_STREAM_LIMIT => error.FsStreamLimit,
+        WASMOS_ERR_FS_MOUNT_PENDING => error.FsMountPending,
         else => null,
     };
 }
@@ -2427,6 +2499,11 @@ pub fn fsErrorCode(e: anyerror) ?i32 {
         error.FsSymlinkLoop => WASMOS_ERR_FS_SYMLINK_LOOP,
         error.FsIsSymlink => WASMOS_ERR_FS_IS_SYMLINK,
         error.FsNotSymlink => WASMOS_ERR_FS_NOT_SYMLINK,
+        error.FsInternal => WASMOS_ERR_FS_INTERNAL,
+        error.FsSymlinkRedirect => WASMOS_ERR_FS_SYMLINK_REDIRECT,
+        error.FsClientInflight => WASMOS_ERR_FS_CLIENT_INFLIGHT,
+        error.FsStreamLimit => WASMOS_ERR_FS_STREAM_LIMIT,
+        error.FsMountPending => WASMOS_ERR_FS_MOUNT_PENDING,
         else => null,
     };
 }
@@ -2979,6 +3056,7 @@ pub const XferBufferError = error{
     XferBufferAlreadyMapped,
     XferBufferNotMapped,
     XferBufferFrameRefs,
+    XferBufferOfferTarget,
 };
 /// The `XferBufferError` a packed `xfer_buffer` code names, or null for any other code.
 pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
@@ -3013,6 +3091,7 @@ pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
         WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED => error.XferBufferAlreadyMapped,
         WASMOS_ERR_XFER_BUFFER_NOT_MAPPED => error.XferBufferNotMapped,
         WASMOS_ERR_XFER_BUFFER_FRAME_REFS => error.XferBufferFrameRefs,
+        WASMOS_ERR_XFER_BUFFER_OFFER_TARGET => error.XferBufferOfferTarget,
         else => null,
     };
 }
@@ -3049,6 +3128,7 @@ pub fn xferBufferErrorCode(e: anyerror) ?i32 {
         error.XferBufferAlreadyMapped => WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED,
         error.XferBufferNotMapped => WASMOS_ERR_XFER_BUFFER_NOT_MAPPED,
         error.XferBufferFrameRefs => WASMOS_ERR_XFER_BUFFER_FRAME_REFS,
+        error.XferBufferOfferTarget => WASMOS_ERR_XFER_BUFFER_OFFER_TARGET,
         else => null,
     };
 }
@@ -3943,6 +4023,7 @@ pub const SysfsError = error{
     SysfsNotEntitled,
     SysfsOwnerTimeout,
     SysfsBadRequest,
+    SysfsSnapshotLimit,
 };
 /// The `SysfsError` a packed `sysfs` code names, or null for any other code.
 pub fn sysfsErrorFromCode(c: i32) ?SysfsError {
@@ -3953,6 +4034,7 @@ pub fn sysfsErrorFromCode(c: i32) ?SysfsError {
         WASMOS_ERR_SYSFS_NOT_ENTITLED => error.SysfsNotEntitled,
         WASMOS_ERR_SYSFS_OWNER_TIMEOUT => error.SysfsOwnerTimeout,
         WASMOS_ERR_SYSFS_BAD_REQUEST => error.SysfsBadRequest,
+        WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT => error.SysfsSnapshotLimit,
         else => null,
     };
 }
@@ -3965,6 +4047,7 @@ pub fn sysfsErrorCode(e: anyerror) ?i32 {
         error.SysfsNotEntitled => WASMOS_ERR_SYSFS_NOT_ENTITLED,
         error.SysfsOwnerTimeout => WASMOS_ERR_SYSFS_OWNER_TIMEOUT,
         error.SysfsBadRequest => WASMOS_ERR_SYSFS_BAD_REQUEST,
+        error.SysfsSnapshotLimit => WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT,
         else => null,
     };
 }
@@ -4547,8 +4630,63 @@ pub fn lzmaErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `chan` domain's codes as Zig errors, `Chan<Code>`.
+pub const ChanError = error{
+    ChanPending,
+    ChanBadOpen,
+    ChanBadRing,
+    ChanNotLent,
+    ChanWrongProtocol,
+    ChanBadRequest,
+    ChanProtocol,
+    ChanClosed,
+    ChanCancelled,
+    ChanNoCapacity,
+    ChanResultTooLarge,
+    ChanNotAttached,
+    ChanRightsBusy,
+};
+/// The `ChanError` a packed `chan` code names, or null for any other code.
+pub fn chanErrorFromCode(c: i32) ?ChanError {
+    return switch (c) {
+        WASMOS_ERR_CHAN_PENDING => error.ChanPending,
+        WASMOS_ERR_CHAN_BAD_OPEN => error.ChanBadOpen,
+        WASMOS_ERR_CHAN_BAD_RING => error.ChanBadRing,
+        WASMOS_ERR_CHAN_NOT_LENT => error.ChanNotLent,
+        WASMOS_ERR_CHAN_WRONG_PROTOCOL => error.ChanWrongProtocol,
+        WASMOS_ERR_CHAN_BAD_REQUEST => error.ChanBadRequest,
+        WASMOS_ERR_CHAN_PROTOCOL => error.ChanProtocol,
+        WASMOS_ERR_CHAN_CLOSED => error.ChanClosed,
+        WASMOS_ERR_CHAN_CANCELLED => error.ChanCancelled,
+        WASMOS_ERR_CHAN_NO_CAPACITY => error.ChanNoCapacity,
+        WASMOS_ERR_CHAN_RESULT_TOO_LARGE => error.ChanResultTooLarge,
+        WASMOS_ERR_CHAN_NOT_ATTACHED => error.ChanNotAttached,
+        WASMOS_ERR_CHAN_RIGHTS_BUSY => error.ChanRightsBusy,
+        else => null,
+    };
+}
+/// The packed code a `ChanError` stands for, or null for any other error.
+pub fn chanErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ChanPending => WASMOS_ERR_CHAN_PENDING,
+        error.ChanBadOpen => WASMOS_ERR_CHAN_BAD_OPEN,
+        error.ChanBadRing => WASMOS_ERR_CHAN_BAD_RING,
+        error.ChanNotLent => WASMOS_ERR_CHAN_NOT_LENT,
+        error.ChanWrongProtocol => WASMOS_ERR_CHAN_WRONG_PROTOCOL,
+        error.ChanBadRequest => WASMOS_ERR_CHAN_BAD_REQUEST,
+        error.ChanProtocol => WASMOS_ERR_CHAN_PROTOCOL,
+        error.ChanClosed => WASMOS_ERR_CHAN_CLOSED,
+        error.ChanCancelled => WASMOS_ERR_CHAN_CANCELLED,
+        error.ChanNoCapacity => WASMOS_ERR_CHAN_NO_CAPACITY,
+        error.ChanResultTooLarge => WASMOS_ERR_CHAN_RESULT_TOO_LARGE,
+        error.ChanNotAttached => WASMOS_ERR_CHAN_NOT_ATTACHED,
+        error.ChanRightsBusy => WASMOS_ERR_CHAN_RIGHTS_BUSY,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -4605,6 +4743,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (zstdErrorFromCode(c)) |e| return e;
     if (bzip2ErrorFromCode(c)) |e| return e;
     if (lzmaErrorFromCode(c)) |e| return e;
+    if (chanErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -4662,6 +4801,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (zstdErrorCode(e)) |c| return c;
     if (bzip2ErrorCode(e)) |c| return c;
     if (lzmaErrorCode(e)) |c| return c;
+    if (chanErrorCode(e)) |c| return c;
     return null;
 }
 

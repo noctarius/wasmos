@@ -1628,3 +1628,23 @@ int xfer_buffer_get_borrowed(uint32_t borrow_id, uint32_t context_id,
     ksync_spinlock_unlock(&g_xfer_lock);
     return rc;
 }
+
+/* Contract on the declaration in xfer_buffer.h. Every way the borrow is not
+ * the caller's answers INACTIVE_BORROW, so a probe cannot tell another
+ * context's live borrow from an ended one. */
+int xfer_buffer_borrow_size(uint32_t borrow_id, uint32_t context_id, uint32_t* out_size) {
+    xfer_buffer_borrow_t borrow;
+    if (!out_size) {
+        return WASMOS_ERR_XFER_BUFFER_NULL_ARG;
+    }
+    *out_size = 0u;
+    if (context_id == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    int rc = xfer_buffer_get_borrowed(borrow_id, context_id, &borrow, 0);
+    if (rc != WASMOS_ERR_NONE) {
+        return WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
+    }
+    *out_size = borrow.buffer.size_bytes;
+    return WASMOS_ERR_NONE;
+}

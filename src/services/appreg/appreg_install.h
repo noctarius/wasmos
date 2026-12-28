@@ -31,8 +31,10 @@
  * ".wap" and holds no '/' and no control character.
  *
  * A request unanswered for the stall limit given to appreg_job_tick fails the
- * job WASMOS_TIMEOUT; a filesystem request answered WASMOS_ERR_FS_BUSY is sent
- * again after a pause, a bounded number of times. */
+ * job WASMOS_TIMEOUT; a filesystem request answered
+ * WASMOS_ERR_FS_CLIENT_INFLIGHT (fs-manager's cap on this process's plain-IPC
+ * requests in flight, docs/architecture/33-completion-ports.md, "Plain IPC") is
+ * sent again after a pause, a bounded number of times. */
 
 #include <stdint.h>
 
@@ -70,8 +72,8 @@ int32_t appreg_job_remove(appreg_job_t* job, wasmos_sys_event_loop_t* loop, int3
                           appreg_job_done_fn done, void* user);
 
 /* Drive the job's timers at scheduler tick `now`: resend a request after an
- * FS_BUSY pause, and fail a request unanswered for `stall_ticks`. Does nothing
- * for an idle job. */
+ * FS_CLIENT_INFLIGHT pause, and fail a request unanswered for `stall_ticks`.
+ * Does nothing for an idle job. */
 void appreg_job_tick(appreg_job_t* job, int32_t now, int32_t stall_ticks);
 
 #endif /* APPREG_INSTALL_H */

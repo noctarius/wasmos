@@ -115,8 +115,12 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  * docs/architecture/32-coroutines-futures-promises.md, section 51) sent from
  * libc's endpoint, and the call waits for it by polling libc's loop, which
  * parks on the loop's select set until a message arrives. The future keeps the
- * exchange's rules: a WASMOS_ERR_FS_BUSY answer says nothing about the request
- * and is sent again, a yield apart (WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries); an
+ * exchange's rules: a WASMOS_ERR_FS_CLIENT_INFLIGHT answer (fs-manager's cap
+ * on this context's plain-IPC requests in flight,
+ * docs/architecture/33-completion-ports.md, "Plain IPC") says nothing about
+ * the request and is sent again, a yield apart
+ * (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT tries), while WASMOS_ERR_FS_BUSY is
+ * final; an
  * answer carrying another request's id is a leftover of a call that already
  * returned and settles nothing. A send that finds fs-manager's queue full
  * rejects the future with WASMOS_FULL; the request is then sent again from
@@ -129,7 +133,7 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  *
  * Returns 0 and copies the response to *out_reply. On failure returns the
  * PACKED reason (a negative WASMOS_ERR_*), never a bare -1: the code an
- * FS_IPC_ERROR carries (BUSY once the retries are spent), WASMOS_PEER_GONE when
+ * FS_IPC_ERROR carries (CLIENT_INFLIGHT once the retries are spent), WASMOS_PEER_GONE when
  * fs-manager has ended or ends before it answers (a send that finds its
  * endpoint gone included), WASMOS_ERR_FS_BACKEND_IPC for a send that failed
  * otherwise, a queue still full after the last send, or an answer that is

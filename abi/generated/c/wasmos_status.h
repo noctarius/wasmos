@@ -84,6 +84,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_ZSTD = 51, /* libzstd.wlp (src/libzstd, wasmos/libzstd.h; docs/architecture/41-dynamic-libraries.md): Zstandard (RFC 8878) compression and decompression over zstd, named without zstd's own ZSTD_error_* codes. A NULL argument, a level outside zstd's range or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_BZIP2 = 52, /* libbz2.wlp (src/libbz2, wasmos/libbz2.h; docs/architecture/41-dynamic-libraries.md): bzip2 compression and decompression over libbzip2, named without libbzip2's own BZ_* codes. A NULL argument, a level outside 1..9, an unknown flag or step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_LZMA = 53, /* liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
+    WASMOS_ERR_DOMAIN_CHAN = 54, /* completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -239,6 +240,11 @@ enum {
     WASMOS_ERR_FS_SYMLINK_LOOP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 46), /* resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant */
     WASMOS_ERR_FS_IS_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 47), /* the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW) */
     WASMOS_ERR_FS_NOT_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 48), /* readlink named a path whose final component is not a symbolic link */
+    WASMOS_ERR_FS_INTERNAL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 49), /* a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried */
+    WASMOS_ERR_FS_SYMLINK_REDIRECT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 50), /* backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) */
+    WASMOS_ERR_FS_CLIENT_INFLIGHT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 51), /* the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) */
+    WASMOS_ERR_FS_STREAM_LIMIT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 52), /* the client already holds as many waiting stream reads at fs-manager as one client may; final */
+    WASMOS_ERR_FS_MOUNT_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 53), /* fs-manager is placing another mount (retryable once that mount completes) */
     WASMOS_ERR_NET_WOULD_BLOCK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 1), /* operation is deferred; completion arrives as a later event (retryable) */
     WASMOS_ERR_NET_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 2), /* invalid request arguments (socket, address, or length) */
     WASMOS_ERR_NET_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 3), /* interface or socket is not in a state that permits the operation */
@@ -377,6 +383,7 @@ enum {
     WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 28), /* the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id */
     WASMOS_ERR_XFER_BUFFER_NOT_MAPPED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 29), /* the context holds no mapping of that borrow, or owns no mapped object with that buffer id */
     WASMOS_ERR_XFER_BUFFER_FRAME_REFS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 30), /* a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied */
+    WASMOS_ERR_XFER_BUFFER_OFFER_TARGET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 31), /* a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\") */
     WASMOS_ERR_KERNEL_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 1), /* the calling process or its memory context could not be resolved */
     WASMOS_ERR_KERNEL_BAD_POINTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 2), /* the guest range is unmapped, or not permitted for this access */
     WASMOS_ERR_KERNEL_COPY_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 3), /* the copy to or from guest memory failed */
@@ -565,6 +572,7 @@ enum {
     WASMOS_ERR_SYSFS_NOT_ENTITLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 4), /* the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service */
     WASMOS_ERR_SYSFS_OWNER_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 5), /* the node's owner did not answer a render, list or lookup before the deadline */
     WASMOS_ERR_SYSFS_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 6), /* the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name */
+    WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 7), /* the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE */
     WASMOS_ERR_DL_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 1), /* a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/' */
     WASMOS_ERR_DL_BAD_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 2), /* a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes */
     WASMOS_ERR_DL_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 3), /* a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table */
@@ -683,6 +691,19 @@ enum {
     WASMOS_ERR_LZMA_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 5), /* the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it */
     WASMOS_ERR_LZMA_OPTIONS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 6), /* the stream names a filter, filter option or integrity check type this build of liblzma does not support */
     WASMOS_ERR_LZMA_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LZMA, 7), /* liblzma failed for a reason none of the other codes names: an inconsistent stream state */
+    WASMOS_ERR_CHAN_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 1), /* the open descriptor's status before the service answers it; never returned by a call */
+    WASMOS_ERR_CHAN_BAD_OPEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 2), /* the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor */
+    WASMOS_ERR_CHAN_BAD_RING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 3), /* a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states */
+    WASMOS_ERR_CHAN_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 4), /* a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required */
+    WASMOS_ERR_CHAN_WRONG_PROTOCOL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 5), /* the service does not serve the protocol the descriptor names */
+    WASMOS_ERR_CHAN_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 6), /* the service's completion status for a submission record that failed validation but could still be answered */
+    WASMOS_ERR_CHAN_PROTOCOL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 7), /* the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed */
+    WASMOS_ERR_CHAN_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 8), /* the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing */
+    WASMOS_ERR_CHAN_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 9), /* the client cancelled the request */
+    WASMOS_ERR_CHAN_NO_CAPACITY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 10), /* a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent */
+    WASMOS_ERR_CHAN_RESULT_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 11), /* the service's completion status for a result larger than the request's declared result_max; nothing was written */
+    WASMOS_ERR_CHAN_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 12), /* a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds */
+    WASMOS_ERR_CHAN_RIGHTS_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHAN, 13), /* a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -777,6 +798,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_ZSTD: return "zstd";
     case WASMOS_ERR_DOMAIN_BZIP2: return "bzip2";
     case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
+    case WASMOS_ERR_DOMAIN_CHAN: return "chan";
     default: return "unknown";
     }
 }
@@ -928,6 +950,11 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_SYMLINK_LOOP: return "fs.SYMLINK_LOOP";
     case WASMOS_ERR_FS_IS_SYMLINK: return "fs.IS_SYMLINK";
     case WASMOS_ERR_FS_NOT_SYMLINK: return "fs.NOT_SYMLINK";
+    case WASMOS_ERR_FS_INTERNAL: return "fs.INTERNAL";
+    case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "fs.SYMLINK_REDIRECT";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "fs.CLIENT_INFLIGHT";
+    case WASMOS_ERR_FS_STREAM_LIMIT: return "fs.STREAM_LIMIT";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs.MOUNT_PENDING";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "net.WOULD_BLOCK";
     case WASMOS_ERR_NET_INVALID: return "net.INVALID";
     case WASMOS_ERR_NET_NOT_READY: return "net.NOT_READY";
@@ -1066,6 +1093,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: return "xfer_buffer.ALREADY_MAPPED";
     case WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: return "xfer_buffer.NOT_MAPPED";
     case WASMOS_ERR_XFER_BUFFER_FRAME_REFS: return "xfer_buffer.FRAME_REFS";
+    case WASMOS_ERR_XFER_BUFFER_OFFER_TARGET: return "xfer_buffer.OFFER_TARGET";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "kernel.NO_CALLER";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "kernel.BAD_POINTER";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "kernel.COPY_FAILED";
@@ -1254,6 +1282,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "sysfs.NOT_ENTITLED";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "sysfs.OWNER_TIMEOUT";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "sysfs.BAD_REQUEST";
+    case WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: return "sysfs.SNAPSHOT_LIMIT";
     case WASMOS_ERR_DL_NOT_FOUND: return "dl.NOT_FOUND";
     case WASMOS_ERR_DL_BAD_FORMAT: return "dl.BAD_FORMAT";
     case WASMOS_ERR_DL_UNSUPPORTED: return "dl.UNSUPPORTED";
@@ -1372,6 +1401,19 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_LZMA_TOO_LARGE: return "lzma.TOO_LARGE";
     case WASMOS_ERR_LZMA_OPTIONS: return "lzma.OPTIONS";
     case WASMOS_ERR_LZMA_FAILED: return "lzma.FAILED";
+    case WASMOS_ERR_CHAN_PENDING: return "chan.PENDING";
+    case WASMOS_ERR_CHAN_BAD_OPEN: return "chan.BAD_OPEN";
+    case WASMOS_ERR_CHAN_BAD_RING: return "chan.BAD_RING";
+    case WASMOS_ERR_CHAN_NOT_LENT: return "chan.NOT_LENT";
+    case WASMOS_ERR_CHAN_WRONG_PROTOCOL: return "chan.WRONG_PROTOCOL";
+    case WASMOS_ERR_CHAN_BAD_REQUEST: return "chan.BAD_REQUEST";
+    case WASMOS_ERR_CHAN_PROTOCOL: return "chan.PROTOCOL";
+    case WASMOS_ERR_CHAN_CLOSED: return "chan.CLOSED";
+    case WASMOS_ERR_CHAN_CANCELLED: return "chan.CANCELLED";
+    case WASMOS_ERR_CHAN_NO_CAPACITY: return "chan.NO_CAPACITY";
+    case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "chan.RESULT_TOO_LARGE";
+    case WASMOS_ERR_CHAN_NOT_ATTACHED: return "chan.NOT_ATTACHED";
+    case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "chan.RIGHTS_BUSY";
     default: return "unknown";
     }
 }
@@ -1523,6 +1565,11 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_SYMLINK_LOOP: return "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant";
     case WASMOS_ERR_FS_IS_SYMLINK: return "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)";
     case WASMOS_ERR_FS_NOT_SYMLINK: return "readlink named a path whose final component is not a symbolic link";
+    case WASMOS_ERR_FS_INTERNAL: return "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried";
+    case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
+    case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
+    case WASMOS_ERR_FS_MOUNT_PENDING: return "fs-manager is placing another mount (retryable once that mount completes)";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";
@@ -1661,6 +1708,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_ALREADY_MAPPED: return "the context already maps that borrow into its address space; a borrow is mapped at most once at a time, since the unmap names the mapping by borrow id";
     case WASMOS_ERR_XFER_BUFFER_NOT_MAPPED: return "the context holds no mapping of that borrow, or owns no mapped object with that buffer id";
     case WASMOS_ERR_XFER_BUFFER_FRAME_REFS: return "a frame a DMA mapping or a copy must hold a reference on cannot take one: its reference count is saturated (#939) or the frame is quarantined; nothing is mapped or copied";
+    case WASMOS_ERR_XFER_BUFFER_OFFER_TARGET: return "a borrow with BUFFER_BORROW_OFFER names a grantee endpoint that is not a live MESSAGE endpoint (a notification endpoint, or one that is gone), so the offer notice could not be delivered; nothing was created (docs/architecture/33-completion-ports.md, \"Opening a channel\")";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "the calling process or its memory context could not be resolved";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "the guest range is unmapped, or not permitted for this access";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "the copy to or from guest memory failed";
@@ -1849,6 +1897,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "the node's owner did not answer a render, list or lookup before the deadline";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name";
+    case WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT: return "the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like EMFILE";
     case WASMOS_ERR_DL_NOT_FOUND: return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'";
     case WASMOS_ERR_DL_BAD_FORMAT: return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes";
     case WASMOS_ERR_DL_UNSUPPORTED: return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table";
@@ -1967,6 +2016,19 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_LZMA_TOO_LARGE: return "the stream needs more memory to decode than the memory limit allows (liblzma's LZMA_MEMLIMIT_ERROR), refused before the decoder allocates for it";
     case WASMOS_ERR_LZMA_OPTIONS: return "the stream names a filter, filter option or integrity check type this build of liblzma does not support";
     case WASMOS_ERR_LZMA_FAILED: return "liblzma failed for a reason none of the other codes names: an inconsistent stream state";
+    case WASMOS_ERR_CHAN_PENDING: return "the open descriptor's status before the service answers it; never returned by a call";
+    case WASMOS_ERR_CHAN_BAD_OPEN: return "the open descriptor is short, of an unknown version, names sizes that do not fit each other, or sizes over the service's limits, which the service writes into the descriptor";
+    case WASMOS_ERR_CHAN_BAD_RING: return "a ring does not attach, its capacity is not the size the descriptor states, or its object is smaller than the ring the descriptor states";
+    case WASMOS_ERR_CHAN_NOT_LENT: return "a buffer or doorbell the descriptor or a request names is not the channel client's, or is lent without the rights required";
+    case WASMOS_ERR_CHAN_WRONG_PROTOCOL: return "the service does not serve the protocol the descriptor names";
+    case WASMOS_ERR_CHAN_BAD_REQUEST: return "the service's completion status for a submission record that failed validation but could still be answered";
+    case WASMOS_ERR_CHAN_PROTOCOL: return "the peer broke the channel protocol: an index out of range, a record that cannot be answered, an unknown or duplicate token, a mismatched opcode, a result length over its range; the channel is failed";
+    case WASMOS_ERR_CHAN_CLOSED: return "the request was outstanding when its channel closed; from wasmos_sys_chan_complete, the service had already dropped the channel and wrote nothing";
+    case WASMOS_ERR_CHAN_CANCELLED: return "the client cancelled the request";
+    case WASMOS_ERR_CHAN_NO_CAPACITY: return "a submission that can never be admitted: a payload over max_request, a result_max over what the channel can hold (inline_bytes with no result buffer and no attached target, result_bytes, or the fixed chunk), or a target range outside its attached buffer's extent";
+    case WASMOS_ERR_CHAN_RESULT_TOO_LARGE: return "the service's completion status for a result larger than the request's declared result_max; nothing was written";
+    case WASMOS_ERR_CHAN_NOT_ATTACHED: return "a submission names an application buffer not attached to the channel's service, or a range overlapping one an outstanding request holds";
+    case WASMOS_ERR_CHAN_RIGHTS_BUSY: return "a target in a lent buffer needs a right the service's reborrow of that buffer lacks while an outstanding request, or an unborrow the kernel refused, holds it; the kernel holds one borrow per buffer and borrower, so the target is admitted once that reborrow is undone";
     default: return "unknown error";
     }
 }

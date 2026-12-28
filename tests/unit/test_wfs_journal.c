@@ -324,7 +324,10 @@ static void test_a_transaction_is_refused_when_it_cannot_be_run(void) {
     expect(mount_volume(&m, &vol) == 0, "mount");
 
     expect_rc(wfs_txn_open(&vol), WASMOS_ERR_NONE, "the first transaction opens");
-    expect_rc(wfs_txn_open(&vol), WASMOS_ERR_FS_BUSY, "a second one is refused");
+    /* One request at a time leaves a second transaction only to a leaked one:
+     * a broken invariant, FS_INTERNAL, never FS_BUSY ("the object is in
+     * use", doc 33, "Backends and `FS_BUSY`"). */
+    expect_rc(wfs_txn_open(&vol), WASMOS_ERR_FS_INTERNAL, "a second one is refused");
     wfs_txn_abort(&vol);
 
     vol.super.read_only = 1u;

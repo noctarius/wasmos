@@ -507,3 +507,15 @@ int64_t sys_native_ipc_notification_take(process_t* caller, uint32_t endpoint) {
     }
     return count > (uint32_t)INT32_MAX ? (int64_t)INT32_MAX : (int64_t)count;
 }
+
+int64_t sys_native_xfer_buffer_borrow_size(process_t* caller, uint32_t borrow_id) {
+    return native_xfer_buffer_borrow_size(caller->context_id, borrow_id);
+}
+
+int64_t sys_native_xfer_buffer_lent_borrow_context(process_t* caller, uint32_t buffer_id,
+                                                   uint32_t lender_context, uint32_t flags) {
+    uint32_t borrow_id = 0;
+    int32_t rc = native_xfer_buffer_lent_borrow_context(
+        caller->context_id, buffer_id, lender_context, flags, &borrow_id);
+    return rc != 0 ? rc : (int64_t)borrow_id;
+}

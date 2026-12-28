@@ -17,10 +17,10 @@ extern "C" {
 #endif
 
 /* Prepare PM state from the boot info (which is borrowed for the life of the
- * kernel, not copied) and create the app/wait/service lists. Returns 0, or -1
- * if any list could not be created. Does NOT create endpoints or spawn a
- * process: the PM's own first dispatch does that. Call once, before the PM
- * process is spawned. */
+ * kernel, not copied) and create the app/wait/service lists and the fs send
+ * gates. Returns 0, or WASMOS_NOMEM if any of them could not be created. Does
+ * NOT create endpoints or spawn a process: the PM's own first dispatch does
+ * that. Call once, before the PM process is spawned. */
 int process_manager_init(const boot_info_t* boot_info);
 
 /* Return the IPC endpoint number for the PM's main message queue. */

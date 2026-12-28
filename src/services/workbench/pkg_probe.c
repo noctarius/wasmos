@@ -71,6 +71,9 @@ static int32_t probe_resend(probe_t* p) {
                : WASMOS_PEER_GONE;
 }
 
+/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+ * serves only up to its client cap and refuses with WASMOS_FULL when its
+ * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
 static int32_t probe_send(probe_t* p, probe_step_t step, int32_t type, int32_t a0, int32_t a1,
                           int32_t a2, int32_t a3) {
     p->step = step;

@@ -168,13 +168,13 @@ let g_fsLastError: i32 = 0;
 
 /**
  * How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before it
- * reports CLIENT_INFLIGHT, as the C binding does
+ * reports CLIENT_INFLIGHT, as the other ports' synchronous fsRequest does
  * (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, src/libsys/wasm/include/wasmos/libsys.h).
  */
 const FS_INFLIGHT_RETRY_LIMIT: i32 = 256;
 /**
  * How many sends of one FS request find fs-manager's queue full before the
- * request fails, as the C binding does (WASMOS_SYS_FS_SEND_RETRY_LIMIT).
+ * request fails (4096 sends).
  */
 const FS_SEND_RETRY_LIMIT: i32 = 4096;
 

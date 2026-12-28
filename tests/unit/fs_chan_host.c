@@ -12,18 +12,39 @@ int g_fsh_plain_sends;
 int g_fsh_yields;
 int g_fsh_opens;
 int g_fsh_served[64];
+int g_fsh_requests;
 int32_t g_fsh_xfer_size;
+
+/* A READ of a stream file waiting for input: what it completes with later. */
+typedef struct {
+    int live;
+    wasmos_sys_chan_req_ref_t ref;
+    uint32_t opcode;
+    uint32_t result_max;
+    int fd;
+} fsh_wait_t;
 
 static struct {
     kparty_t kp;
     uint32_t ep;
     wasmos_sys_chan_service_t svc;
     fsh_file_t files[FSH_FILES];
+    int stream[FSH_FILES];
     struct {
         int file; /* index into files, -1 when free */
         uint32_t pos;
     } fds[FSH_FDS];
+    fsh_wait_t wait;
+    int dead;
+    int end_on_channel;
+    int end_on_request;
+    int end_now; /* ends at the end of this turn */
+    int32_t fail_next;
+    int plain_accept;             /* fsh_plain_accept */
+    int32_t open_fail[FSH_FILES]; /* fsh_file_fail_open, per file; 0 opens */
 } g_fsh;
+
+int g_fsh_plain_accepted;
 
 static fsh_file_t* fsh_find(const char* name, uint32_t len) {
     for (int i = 0; i < FSH_FILES; ++i) {
@@ -69,20 +90,29 @@ uint32_t fsh_endpoint(void) {
     return g_fsh.ep;
 }
 
-static void fsh_done(const wasmos_sys_chan_req_t* req, int32_t status, uint32_t r0, uint32_t r1,
-                     const void* result, uint32_t length) {
+static void fsh_done_ref(wasmos_sys_chan_req_ref_t ref, uint32_t opcode, int32_t status,
+                         uint32_t r0, uint32_t r1, const void* result, uint32_t length) {
     uint32_t reply[4] = {r0, r1, 0, 0};
-    if (status == 0 && req->opcode >= FS_IPC_OPEN_REQ && req->opcode < FS_IPC_OPEN_REQ + 64u) {
-        g_fsh_served[req->opcode - FS_IPC_OPEN_REQ]++;
+    if (status == 0 && opcode >= FS_IPC_OPEN_REQ && opcode < FS_IPC_OPEN_REQ + 64u) {
+        g_fsh_served[opcode - FS_IPC_OPEN_REQ]++;
     }
-    (void)wasmos_sys_chan_complete(&g_fsh.svc, req->ref, status, reply, result, length);
+    (void)wasmos_sys_chan_complete(&g_fsh.svc, ref, status, reply, result, length);
 }
 
+static void fsh_done(const wasmos_sys_chan_req_t* req, int32_t status, uint32_t r0, uint32_t r1,
+                     const void* result, uint32_t length) {
+    fsh_done_ref(req->ref, req->opcode, status, r0, r1, result, length);
+}
+
+/* Descriptors start at FSH_FD_BASE, above stdin, stdout and stderr, as
+ * fs-manager's do (fs_manager_clients.c). */
+#define FSH_FD_BASE 3u
+
 static int fsh_fd(uint32_t fd) {
-    if (fd == 0u || fd > FSH_FDS || g_fsh.fds[fd - 1u].file < 0) {
+    if (fd < FSH_FD_BASE || fd - FSH_FD_BASE >= FSH_FDS || g_fsh.fds[fd - FSH_FD_BASE].file < 0) {
         return -1;
     }
-    return (int)fd - 1;
+    return (int)(fd - FSH_FD_BASE);
 }
 
 /* OPEN: a wasmos_fs_path_req_t and the path. */
@@ -99,6 +129,10 @@ static void fsh_open(const wasmos_sys_chan_req_t* req) {
     }
     const char* path = (const char*)req->payload + sizeof(p);
     fsh_file_t* f = fsh_find(path, p.path_len);
+    if (f && g_fsh.open_fail[f - g_fsh.files] != 0) {
+        fsh_done(req, g_fsh.open_fail[f - g_fsh.files], 0, 0, 0, 0);
+        return;
+    }
     if (!f && (p.flags & O_CREAT)) {
         f = fsh_create(path, p.path_len);
     }
@@ -113,7 +147,7 @@ static void fsh_open(const wasmos_sys_chan_req_t* req) {
         if (g_fsh.fds[i].file < 0) {
             g_fsh.fds[i].file = (int)(f - g_fsh.files);
             g_fsh.fds[i].pos = 0;
-            fsh_done(req, 0, (uint32_t)i + 1u, 0, 0, 0);
+            fsh_done(req, 0, (uint32_t)i + FSH_FD_BASE, 0, 0, 0);
             return;
         }
     }
@@ -136,6 +170,14 @@ static void fsh_read(const wasmos_sys_chan_req_t* req) {
     fsh_file_t* f = &g_fsh.files[g_fsh.fds[fd].file];
     uint32_t pos = g_fsh.fds[fd].pos;
     uint32_t n = pos < f->size ? f->size - pos : 0u;
+    if (n == 0u && g_fsh.stream[g_fsh.fds[fd].file] && !g_fsh.wait.live) {
+        g_fsh.wait.live = 1;
+        g_fsh.wait.ref = req->ref;
+        g_fsh.wait.opcode = req->opcode;
+        g_fsh.wait.result_max = req->result_max;
+        g_fsh.wait.fd = fd;
+        return;
+    }
     if (n > req->result_max) {
         n = req->result_max;
     }
@@ -207,6 +249,11 @@ static void fsh_close(const wasmos_sys_chan_req_t* req) {
         return;
     }
     g_fsh.fds[fd].file = -1;
+    if (g_fsh.wait.live && g_fsh.wait.fd == fd) {
+        /* A READ that waits on the closed descriptor ends with it. */
+        g_fsh.wait.live = 0;
+        fsh_done_ref(g_fsh.wait.ref, g_fsh.wait.opcode, WASMOS_ERR_FS_BAD_FD, 0, 0, 0, 0);
+    }
     fsh_done(req, 0, 0, 0, 0, 0);
 }
 
@@ -234,6 +281,9 @@ static int32_t fsh_on_open(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_c
     (void)context;
     (void)user;
     g_fsh_opens++;
+    if (g_fsh.end_on_channel) {
+        g_fsh.end_now = 1;
+    }
     return 0;
 }
 
@@ -241,6 +291,17 @@ static int32_t fsh_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
                               void* user) {
     (void)svc;
     (void)user;
+    g_fsh_requests++;
+    if (g_fsh.end_on_request) {
+        g_fsh.end_now = 1;
+        return 0;
+    }
+    if (g_fsh.fail_next != 0) {
+        const int32_t status = g_fsh.fail_next;
+        g_fsh.fail_next = 0;
+        fsh_done(req, status, 0, 0, 0, 0);
+        return 0;
+    }
     switch (req->opcode) {
     case FS_IPC_OPEN_REQ:
         fsh_open(req);
@@ -274,20 +335,126 @@ static void fsh_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan
 
 static const wasmos_sys_chan_service_ops_t g_fsh_ops = {fsh_on_open, fsh_on_request, fsh_on_drop};
 
-/* The stub's turn: its offers and hangups, then its scan. */
+/* The stub's turn: its offers and hangups, then its scan; an end the turn
+ * asked for comes after it. */
 static void fsh_step(void) {
-    for (int round = 0; round < 4; ++round) {
+    for (int round = 0; round < 4 && !g_fsh.dead; ++round) {
         wasmos_sys_chan_msg_t m;
         while (sim_take_msg(&g_sim, g_fsh.ep, &m)) {
             (void)wasmos_sys_chan_service_on_message(&g_fsh.svc, &m);
         }
         wasmos_sys_chan_service_poll(&g_fsh.svc);
+        if (g_fsh.end_now) {
+            fsh_end();
+        }
     }
 }
 
-/* fs-manager's queue held full: every plain-IPC send to it is refused. */
+void fsh_file_stream(const char* name) {
+    fsh_file_t* f = fsh_find(name, (uint32_t)strlen(name));
+    if (!f) {
+        f = fsh_create(name, (uint32_t)strlen(name));
+    }
+    g_fsh.stream[f - g_fsh.files] = 1;
+}
+
+void fsh_type(const char* name, const void* bytes, uint32_t n) {
+    fsh_file_t* f = fsh_find(name, (uint32_t)strlen(name));
+    uint8_t* grown = f ? realloc(f->data, f->size + n) : 0;
+    if (!grown) {
+        return;
+    }
+    memcpy(grown + f->size, bytes, n);
+    f->data = grown;
+    f->size += n;
+    if (g_fsh.wait.live && g_fsh.fds[g_fsh.wait.fd].file == (int)(f - g_fsh.files)) {
+        const int fd = g_fsh.wait.fd;
+        const uint32_t pos = g_fsh.fds[fd].pos;
+        uint32_t take = f->size - pos;
+        if (take > g_fsh.wait.result_max) {
+            take = g_fsh.wait.result_max;
+        }
+        g_fsh.fds[fd].pos = pos + take;
+        g_fsh.wait.live = 0;
+        fsh_done_ref(g_fsh.wait.ref, g_fsh.wait.opcode, 0, take, 0, f->data + pos, take);
+    }
+}
+
+void fsh_end(void) {
+    if (!g_fsh.dead) {
+        g_fsh.dead = 1;
+        sim_kill(&g_sim, g_fsh.kp.ctx);
+    }
+}
+
+void fsh_end_on_channel(void) {
+    g_fsh.end_on_channel = 1;
+}
+
+void fsh_end_on_request(void) {
+    g_fsh.end_on_request = 1;
+}
+
+void fsh_fail_next(int32_t status) {
+    g_fsh.fail_next = status;
+}
+
+void fsh_plain_accept(void) {
+    g_fsh.plain_accept = 1;
+}
+
+void fsh_file_fail_open(const char* name, int32_t status) {
+    fsh_file_t* f = fsh_find(name, (uint32_t)strlen(name));
+    if (!f) {
+        f = fsh_create(name, (uint32_t)strlen(name));
+    }
+    if (f) {
+        g_fsh.open_fail[f - g_fsh.files] = status;
+    }
+}
+
+/* The stub's service over a fresh context and endpoint, with fs-manager's
+ * client-channel limits (doc 33, "Memory budget"). */
+static void fsh_serve(uint32_t ctx) {
+    memset(&g_fsh.kp, 0, sizeof(g_fsh.kp));
+    g_fsh.kp.s = &g_sim;
+    g_fsh.kp.ctx = ctx;
+    g_fsh.ep = sim_ep_create(&g_sim, ctx, 0);
+    wasmos_sys_chan_limits_t l;
+    memset(&l, 0, sizeof(l));
+    l.protocol = CHAN_PROTOCOL_FS;
+    l.sq_bytes = 16384;
+    l.cq_entries = 64;
+    l.inline_bytes = 256;
+    l.max_request = 4064;
+    l.result_bytes = 16u * 1024u * 1024u;
+    l.channels = 4;
+    memset(&g_fsh.svc, 0, sizeof(g_fsh.svc));
+    (void)wasmos_sys_chan_service_init_ops(&g_fsh.svc, &g_kops, &g_fsh.kp, &l, &g_fsh_ops, 0);
+}
+
+void fsh_restart(void) {
+    fsh_end();
+    for (int i = 0; i < FSH_FDS; ++i) {
+        g_fsh.fds[i].file = -1;
+    }
+    memset(&g_fsh.wait, 0, sizeof(g_fsh.wait));
+    g_fsh.dead = 0;
+    g_fsh.end_on_channel = 0;
+    g_fsh.end_on_request = 0;
+    g_fsh.end_now = 0;
+    g_fsh.fail_next = 0;
+    fsh_serve(g_fsh.kp.ctx + 1u);
+}
+
+/* fs-manager's queue held full: every plain-IPC send to it is refused, or,
+ * after fsh_plain_accept, taken and never answered. */
 static int32_t fsh_send(const wasmos_ipc_message_t* m) {
     if ((uint32_t)m->destination == g_fsh.ep) {
+        if (g_fsh.plain_accept) {
+            g_fsh_plain_accepted++;
+            return 0;
+        }
         g_fsh_plain_sends++;
         return WASMOS_FULL;
     }
@@ -304,24 +471,13 @@ void fsh_reset(void) {
         g_fsh.fds[i].file = -1;
     }
     g_fsh_plain_sends = 0;
+    g_fsh_plain_accepted = 0;
     g_fsh_yields = 0;
     g_fsh_opens = 0;
     memset(g_fsh_served, 0, sizeof(g_fsh_served));
+    g_fsh_requests = 0;
     g_fsh_xfer_size = 64 * 1024;
-    g_fsh.kp.s = &g_sim;
-    g_fsh.kp.ctx = FSH_CTX;
-    g_fsh.ep = sim_ep_create(&g_sim, FSH_CTX, 0);
-    /* fs-manager's client-channel limits (doc 33, "Memory budget"). */
-    wasmos_sys_chan_limits_t l;
-    memset(&l, 0, sizeof(l));
-    l.protocol = CHAN_PROTOCOL_FS;
-    l.sq_bytes = 16384;
-    l.cq_entries = 64;
-    l.inline_bytes = 256;
-    l.max_request = 4064;
-    l.result_bytes = 16u * 1024u * 1024u;
-    l.channels = 4;
-    (void)wasmos_sys_chan_service_init_ops(&g_fsh.svc, &g_kops, &g_fsh.kp, &l, &g_fsh_ops, 0);
+    fsh_serve(FSH_CTX);
     g_host_step = fsh_step;
     g_host_send = fsh_send;
 }

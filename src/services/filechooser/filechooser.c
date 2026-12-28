@@ -328,6 +328,9 @@ static void fc_fs_release(void) {
 
 /* CHDIR or STAT naming `path` in a buffer this process owns, lent READ|WRITE
  * (fs-manager writes CHDIR's canonical path back into it). */
+/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+ * serves only up to its client cap and refuses with WASMOS_FULL when its
+ * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
 static int32_t fc_fs_send_path(int32_t type, const char* path) {
     size_t len = strlen(path);
     int32_t grant, rc;

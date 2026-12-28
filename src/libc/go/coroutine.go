@@ -40,12 +40,13 @@ import "unsafe"
 //	IPCFuture    one in-flight request as a future; Init re-arms it, Send refuses
 //	             while the previous round trip is live, and the reply is copied
 //	             into the record before the future settles
-//	FSRequest    an IPCFuture pre-armed for the filesystem protocol, plus the
-//	             message it sent: it resolves only on an FS_IPC_RESP reply,
-//	             sends the message again on WASMOS_ERR_FS_CLIENT_INFLIGHT, and
-//	             rejects with the packed code an FS_IPC_ERROR reply carries
-//	FSOperation  one typed filesystem request plus the transfer buffer the C
-//	             helpers acquire, borrow to the FS manager, and release in Finish
+//	FSRequest    one request of the libsys fs layer (wasmos/libsys.h "The
+//	             libsys fs layer"), sent on the fs channel of its event loop:
+//	             it resolves once the request completes with status 0, its
+//	             reply words kept in the record, and rejects with the
+//	             completion's packed code or the channel's; the record, a
+//	             read's destination and a write's source stay live until it
+//	             settles
 type Runtime struct{ storage [6]uint32 }
 type Future struct{ storage [6]uint32 }
 type Promise struct{ storage [1]uint32 }
@@ -57,8 +58,7 @@ type Timer struct{ storage [5]uint32 }
 type HangupHook struct{ storage [3]uint32 }
 type ParkHook struct{ storage [3]uint32 }
 type IPCFuture struct{ storage [20]uint32 }
-type FSRequest struct{ storage [28]uint32 }
-type FSOperation struct{ storage [32]uint32 }
+type FSRequest struct{ storage [25]uint32 }
 
 // AsyncFSOperation owns the ABI operation, continuation records, and path
 // storage needed by one typed filesystem thenable.
@@ -66,12 +66,11 @@ type FSOperation struct{ storage [32]uint32 }
 // IPCFutureReply, declared just below it, is one IPC message in the layout the C
 // event loop uses (wasmos_ipc_message_t), the layout of IPCReply in wasmos.go.
 type AsyncFSOperation struct {
-	operation    FSOperation
+	operation    FSRequest
 	future       *Future
 	continuation Continuation
 	adopt        Continuation
 	reply        IPCFutureReply
-	read         []byte
 	path         [256]byte
 	staging      [256]byte
 }
@@ -221,34 +220,31 @@ func wasmIPCFutureReply(*IPCFuture) *IPCFutureReply
 func wasmFSRequestInit(*FSRequest)
 
 //export wasmos_sys_wasm_fs_request_send
-func wasmFSRequestSend(*EventLoop, *FSRequest, int32, int32, int32, int32, int32, int32, int32, *int32) *Future
+func wasmFSRequestSend(*EventLoop, *FSRequest, int32, uint32, *byte, uint32, *byte, uint32) *Future
 
 //export wasmos_sys_wasm_fs_request_reply
 func wasmFSRequestReply(*FSRequest) *IPCFutureReply
 
-//export wasmos_sys_wasm_fs_operation_init
-func wasmFSOperationInit(*FSOperation)
+//export wasmos_sys_wasm_fs_request_result
+func wasmFSRequestResult(*FSRequest, *IPCFutureReply) int32
 
 //export wasmos_sys_wasm_fs_open_async
-func wasmFSOpenAsync(*EventLoop, *FSOperation, int32, int32, *byte, int32, *int32) *Future
+func wasmFSOpenAsync(*EventLoop, *FSRequest, int32, *byte, int32) *Future
 
 //export wasmos_sys_wasm_fs_read_async
-func wasmFSReadAsync(*EventLoop, *FSOperation, int32, int32, int32, *byte, int32, *int32) *Future
+func wasmFSReadAsync(*EventLoop, *FSRequest, int32, int32, *byte, int32) *Future
 
 //export wasmos_sys_wasm_fs_write_async
-func wasmFSWriteAsync(*EventLoop, *FSOperation, int32, int32, int32, *byte, int32, *int32) *Future
+func wasmFSWriteAsync(*EventLoop, *FSRequest, int32, int32, *byte, int32) *Future
 
 //export wasmos_sys_wasm_fs_close_async
-func wasmFSCloseAsync(*EventLoop, *FSOperation, int32, int32, int32, *int32) *Future
+func wasmFSCloseAsync(*EventLoop, *FSRequest, int32, int32) *Future
 
 //export wasmos_sys_wasm_fs_unlink_async
-func wasmFSUnlinkAsync(*EventLoop, *FSOperation, int32, int32, *byte, *int32) *Future
+func wasmFSUnlinkAsync(*EventLoop, *FSRequest, int32, *byte) *Future
 
 //export wasmos_sys_wasm_fs_stat_async
-func wasmFSStatAsync(*EventLoop, *FSOperation, int32, int32, *byte, *int32) *Future
-
-//export wasmos_sys_wasm_fs_operation_finish
-func wasmFSOperationFinish(*FSOperation, *byte, int32, *IPCFutureReply) int32
+func wasmFSStatAsync(*EventLoop, *FSRequest, int32, *byte, int32) *Future
 
 //export wasmos_go_coroutine_start
 func wasmGoCoroutineStart(*Runtime, *Coroutine, uint32) *Future
@@ -724,27 +720,34 @@ func (op *IPCFuture) Reply() *IPCFutureReply {
 	return wasmIPCFutureReply(op)
 }
 
-// Init re-arms the request with the FS reply validator installed. It settles
-// only on FS_IPC_RESP; callers retain any transfer buffers until settlement.
+// Init resets the request to idle; the senders below re-run it themselves.
 func (request *FSRequest) Init() {
 	if request != nil {
 		wasmFSRequestInit(request)
 	}
 }
 
-// Send sends one FS protocol message and returns its future plus the allocated
-// request id; see IPCFuture.Send. The future is nil when either endpoint is
-// negative or the record is still in flight.
-func (request *FSRequest) Send(loop *EventLoop, fsEndpoint, replyEndpoint, msgType, arg0, arg1, arg2, arg3 int32) (*Future, int32) {
+// Send sends one request of opcode with payload (its request record, doc 33
+// "Request payloads"; copied before the call returns) to fs-manager at
+// fsEndpoint on loop's fs channel; the result, at most len(dst) bytes, lands in
+// dst, which stays live until the future settles. The future is nil when the
+// record is still in flight. payload and dst must be backed by array storage
+// (see WriteAsync).
+func (request *FSRequest) Send(loop *EventLoop, fsEndpoint int32, opcode uint32, payload []byte, dst []byte) *Future {
 	if request == nil || loop == nil {
-		return nil, 0
+		return nil
 	}
-	var requestID int32
-	return wasmFSRequestSend(loop, request, fsEndpoint, replyEndpoint, msgType, arg0, arg1, arg2, arg3, &requestID), requestID
+	var p, d *byte
+	if len(payload) > 0 {
+		p = &payload[0]
+	}
+	if len(dst) > 0 {
+		d = &dst[0]
+	}
+	return wasmFSRequestSend(loop, request, fsEndpoint, opcode, p, uint32(len(payload)), d, uint32(len(dst)))
 }
 
-// Reply returns the stored FS reply; Arg0 carries the FS status or byte count.
-// Meaningful only after the future settles.
+// Reply returns the reply words once the future resolved; zeroed before.
 func (request *FSRequest) Reply() *IPCFutureReply {
 	if request == nil {
 		return nil
@@ -752,113 +755,83 @@ func (request *FSRequest) Reply() *IPCFutureReply {
 	return wasmFSRequestReply(request)
 }
 
-// Init resets the operation and its embedded request. The starters below
-// re-initialise the record themselves, so this is only needed to abandon one
-// that never ran; an operation still holding a transfer buffer must reach Finish
-// first.
-func (op *FSOperation) Init() {
-	if op != nil {
-		wasmFSOperationInit(op)
+// Open submits an open of the NUL-terminated path; path must include its
+// terminator and is copied during this call. A nil future means the request
+// could not be started (record in flight, path refused).
+func (request *FSRequest) Open(loop *EventLoop, endpoint int32, path []byte, flags int32) *Future {
+	if request == nil || len(path) == 0 {
+		return nil
 	}
+	return wasmFSOpenAsync(loop, request, endpoint, &path[0], flags)
 }
 
-// Open submits an open request for the NUL-terminated path and returns its
-// future plus the request id. path must include its terminator and stays
-// caller-owned; the bytes are copied into a transfer buffer during this call.
-// A nil future means the operation could not be started (record busy, no
-// transfer buffer, send refused).
-func (op *FSOperation) Open(loop *EventLoop, endpoint, reply int32, path []byte, flags int32) (*Future, int32) {
-	var id int32
-	if op == nil || len(path) == 0 {
-		return nil, 0
+// Read submits a read of up to len(dst) bytes for fd into dst, which must stay
+// live until the future settles. One request, so the byte count may be short.
+func (request *FSRequest) Read(loop *EventLoop, endpoint, fd int32, dst []byte) *Future {
+	if request == nil || len(dst) == 0 {
+		return nil
 	}
-	return wasmFSOpenAsync(loop, op, endpoint, reply, &path[0], flags, &id), id
+	return wasmFSReadAsync(loop, request, endpoint, fd, &dst[0], int32(len(dst)))
 }
 
-// Read submits a read of up to len(dst) bytes for fd. dst is not written here:
-// the payload is copied out by Finish once the future has settled, so dst must
-// stay live until then. One request, so the byte count may be short.
-func (op *FSOperation) Read(loop *EventLoop, endpoint, reply, fd int32, dst []byte) (*Future, int32) {
-	var id int32
-	if op == nil || len(dst) == 0 {
-		return nil, 0
+// Write submits a write of src to fd; src must stay live until the future
+// settles and be backed by array storage rather than a heap slice (see
+// WriteAsync). One request, so the byte count may be short.
+func (request *FSRequest) Write(loop *EventLoop, endpoint, fd int32, src []byte) *Future {
+	if request == nil || len(src) == 0 {
+		return nil
 	}
-	return wasmFSReadAsync(loop, op, endpoint, reply, fd, &dst[0], int32(len(dst)), &id), id
+	return wasmFSWriteAsync(loop, request, endpoint, fd, &src[0], int32(len(src)))
 }
 
-// Write submits a write of src to fd. src is copied into the transfer buffer
-// during this call, so it need only be live here; it must be backed by array
-// storage rather than a heap slice (see WriteAsync). Not chunked: one buffer is
-// acquired for the whole payload.
-func (op *FSOperation) Write(loop *EventLoop, endpoint, reply, fd int32, src []byte) (*Future, int32) {
-	var id int32
-	if op == nil || len(src) == 0 {
-		return nil, 0
+// Close submits a close of fd; the reply's status comes back through Result.
+func (request *FSRequest) Close(loop *EventLoop, endpoint, fd int32) *Future {
+	if request == nil {
+		return nil
 	}
-	return wasmFSWriteAsync(loop, op, endpoint, reply, fd, &src[0], int32(len(src)), &id), id
-}
-
-// Close submits a close of fd. It uses no transfer buffer; the reply's status
-// comes back through Finish.
-func (op *FSOperation) Close(loop *EventLoop, endpoint, reply, fd int32) (*Future, int32) {
-	var id int32
-	if op == nil {
-		return nil, 0
-	}
-	return wasmFSCloseAsync(loop, op, endpoint, reply, fd, &id), id
+	return wasmFSCloseAsync(loop, request, endpoint, fd)
 }
 
 // Unlink submits a remove of the NUL-terminated path; see Open for the path
-// contract. A refusal by the backend rejects the future rather than returning a
-// status.
-func (op *FSOperation) Unlink(loop *EventLoop, endpoint, reply int32, path []byte) (*Future, int32) {
-	var id int32
-	if op == nil || len(path) == 0 {
-		return nil, 0
+// contract. A refusal by the backend rejects the future.
+func (request *FSRequest) Unlink(loop *EventLoop, endpoint int32, path []byte) *Future {
+	if request == nil || len(path) == 0 {
+		return nil
 	}
-	return wasmFSUnlinkAsync(loop, op, endpoint, reply, &path[0], &id), id
+	return wasmFSUnlinkAsync(loop, request, endpoint, &path[0])
 }
 
-// Stat submits a stat of the NUL-terminated path; see Open for the path
-// contract. On success Finish returns the file size and the reply's Arg1 carries
-// the mode bits.
-func (op *FSOperation) Stat(loop *EventLoop, endpoint, reply int32, path []byte) (*Future, int32) {
-	var id int32
-	if op == nil || len(path) == 0 {
-		return nil, 0
+// Stat submits a stat of the NUL-terminated path, following a final symlink;
+// see Open for the path contract. On success Result returns the file size and
+// the reply's Arg1 carries the mode bits.
+func (request *FSRequest) Stat(loop *EventLoop, endpoint int32, path []byte) *Future {
+	if request == nil || len(path) == 0 {
+		return nil
 	}
-	return wasmFSStatAsync(loop, op, endpoint, reply, &path[0], &id), id
+	return wasmFSStatAsync(loop, request, endpoint, &path[0], 0)
 }
 
-// Finish copies a settled read payload into dst, copies the reply into reply
-// when non-nil, releases the operation's transfer buffer (idempotently) and
-// returns the reply's Arg0 -- an fd for open, a byte count for read/write, a
-// size for stat -- or, for a rejected request, the negative packed code it
-// rejected with; WASMOS_ERR_FS_BUFFER when the payload could not be copied out.
-//
-// Call it only after the future has settled: the stored reply starts zeroed, so
-// an early call reports 0 rather than a real status. An empty dst skips the copy
-// and only reports the status. A nil operation is WASMOS_ERR_FS_BAD_ARGS, as
-// wasmos_sys_wasm_fs_operation_finish answers a NULL one.
-func (op *FSOperation) Finish(dst []byte, reply *IPCFutureReply) int32 {
-	if op == nil {
+// Result returns the settled request's result -- the reply's Arg0 (an fd for
+// open, a byte count for read/write, a size for stat) when it resolved, the
+// negative packed code it rejected with otherwise; WASMOS_AGAIN before it
+// settles -- and copies the reply into reply when non-nil. A nil request is
+// WASMOS_ERR_FS_BAD_ARGS, as wasmos_sys_wasm_fs_request_result answers a NULL
+// one.
+func (request *FSRequest) Result(reply *IPCFutureReply) int32 {
+	if request == nil {
 		return WASMOS_ERR_FS_BAD_ARGS
 	}
-	if len(dst) == 0 {
-		return wasmFSOperationFinish(op, nil, 0, reply)
-	}
-	return wasmFSOperationFinish(op, &dst[0], int32(len(dst)), reply)
+	return wasmFSRequestResult(request, reply)
 }
 
-// Result copies out a settled read payload and returns the operation's status
-// or byte count; see FSOperation.Finish for the exact value and the
-// call-after-settlement rule. The reply stays available through the operation's
-// own record. A nil operation is WASMOS_ERR_FS_BAD_ARGS.
+// Result returns the operation's status or byte count; see FSRequest.Result.
+// A read's bytes are already in its dst. The reply stays available through
+// the operation's own record. A nil operation is WASMOS_ERR_FS_BAD_ARGS.
 func (op *AsyncFSOperation) Result() int32 {
 	if op == nil {
 		return WASMOS_ERR_FS_BAD_ARGS
 	}
-	return op.operation.Finish(op.read, &op.reply)
+	return op.operation.Result(&op.reply)
 }
 
 // Map chains a step that starts another operation: next receives this settled
@@ -906,14 +879,14 @@ func asyncFSOperation() *AsyncFSOperation {
 	return &AsyncFSOperation{}
 }
 
-// OpenAsync submits an open of path with flags through the RunAsyncApp wrapper's
-// event loop and reply endpoint, returning a chainable operation or nil.
+// OpenAsync submits an open of path with flags on the RunAsyncApp wrapper's
+// event loop, returning a chainable operation or nil.
 //
 // The six *Async starters below allocate a fresh AsyncFSOperation per call and
 // are only usable inside a live RunAsyncApp: outside it the wrapper has no loop
-// or reply endpoint and the request cannot be sent. None of them blocks; the
-// outcome is taken with Result once the operation settles, and a backend refusal
-// rejects the future with the packed code its FS error reply carries. path is
+// and the request cannot be sent. None of them blocks; the outcome is taken
+// with Result once the operation settles, and a backend refusal rejects the
+// future with the packed code its completion carries. path is
 // copied into the operation and must be
 // non-empty and under 256 bytes.
 func (fsAPI) OpenAsync(path string, flags int32) *AsyncFSOperation {
@@ -923,23 +896,22 @@ func (fsAPI) OpenAsync(path string, flags int32) *AsyncFSOperation {
 	}
 	copy(op.path[:], path)
 	op.path[len(path)] = 0
-	op.future, _ = op.operation.Open(AsyncAppLoop(), fsEndpoint(), AsyncAppReplyEndpoint(), op.path[:len(path)+1], flags)
+	op.future = op.operation.Open(AsyncAppLoop(), fsEndpoint(), op.path[:len(path)+1], flags)
 	if op.future == nil {
 		return nil
 	}
 	return op
 }
 
-// ReadAsync submits a read of up to len(dst) bytes for fd. dst is retained by
-// the operation and written by Result, so it must stay live until then; nil for
-// an empty dst. One request, so the count may be short of len(dst).
+// ReadAsync submits a read of up to len(dst) bytes for fd into dst, which must
+// stay live until the operation settles; nil for an empty dst. One request, so
+// the count may be short of len(dst).
 func (fsAPI) ReadAsync(fd int32, dst []byte) *AsyncFSOperation {
 	if len(dst) == 0 {
 		return nil
 	}
 	op := asyncFSOperation()
-	op.read = dst
-	op.future, _ = op.operation.Read(AsyncAppLoop(), fsEndpoint(), AsyncAppReplyEndpoint(), fd, dst)
+	op.future = op.operation.Read(AsyncAppLoop(), fsEndpoint(), fd, dst)
 	if op.future == nil {
 		return nil
 	}
@@ -947,22 +919,22 @@ func (fsAPI) ReadAsync(fd int32, dst []byte) *AsyncFSOperation {
 }
 
 // WriteAsync submits a write of src to fd, copying it into the operation's own
-// staging array first. src need only be live for this call; nil when it is empty
-// or longer than the 256-byte staging array.
+// staging array first, which the operation keeps until it settles. src need
+// only be live for this call; nil when it is empty or longer than the 256-byte
+// staging array.
 func (fsAPI) WriteAsync(fd int32, src []byte) *AsyncFSOperation {
 	op := asyncFSOperation()
 	// Stage the payload into the operation's own array storage before crossing
 	// into C.  TinyGo delivers a null pointer for the address of a heap-slice
 	// element (&src[0]) passed to a C function of the runtime; the address of
 	// an element in a fixed array field marshals correctly, so the caller's bytes
-	// are copied into op.staging first.  A single async write is bounded by one
-	// transfer buffer.
+	// are copied into op.staging first.
 	// TODO: chunk writes larger than the staging array like the synchronous File.Write.
 	if len(src) == 0 || len(src) > len(op.staging) {
 		return nil
 	}
 	copy(op.staging[:], src)
-	op.future, _ = op.operation.Write(AsyncAppLoop(), fsEndpoint(), AsyncAppReplyEndpoint(), fd, op.staging[:len(src)])
+	op.future = op.operation.Write(AsyncAppLoop(), fsEndpoint(), fd, op.staging[:len(src)])
 	if op.future == nil {
 		return nil
 	}
@@ -972,7 +944,7 @@ func (fsAPI) WriteAsync(fd int32, src []byte) *AsyncFSOperation {
 // CloseAsync submits a close of fd; Result returns the reply's status.
 func (fsAPI) CloseAsync(fd int32) *AsyncFSOperation {
 	op := asyncFSOperation()
-	op.future, _ = op.operation.Close(AsyncAppLoop(), fsEndpoint(), AsyncAppReplyEndpoint(), fd)
+	op.future = op.operation.Close(AsyncAppLoop(), fsEndpoint(), fd)
 	if op.future == nil {
 		return nil
 	}
@@ -988,7 +960,7 @@ func (fsAPI) UnlinkAsync(path string) *AsyncFSOperation {
 	}
 	copy(op.path[:], path)
 	op.path[len(path)] = 0
-	op.future, _ = op.operation.Unlink(AsyncAppLoop(), fsEndpoint(), AsyncAppReplyEndpoint(), op.path[:len(path)+1])
+	op.future = op.operation.Unlink(AsyncAppLoop(), fsEndpoint(), op.path[:len(path)+1])
 	if op.future == nil {
 		return nil
 	}
@@ -1004,7 +976,7 @@ func (fsAPI) StatAsync(path string) *AsyncFSOperation {
 	}
 	copy(op.path[:], path)
 	op.path[len(path)] = 0
-	op.future, _ = op.operation.Stat(AsyncAppLoop(), fsEndpoint(), AsyncAppReplyEndpoint(), op.path[:len(path)+1])
+	op.future = op.operation.Stat(AsyncAppLoop(), fsEndpoint(), op.path[:len(path)+1])
 	if op.future == nil {
 		return nil
 	}

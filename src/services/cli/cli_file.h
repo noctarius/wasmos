@@ -1,10 +1,10 @@
 /* cli_file.h - the shell's filesystem jobs and its PATH lookup.
  *
  * The shell reads files -- a command's PATH candidates, a script -- through
- * the libsys FS futures on its own loop (wasmos_sys_wasm_fs_*_async,
- * docs/architecture/32-coroutines-futures-promises.md, section 51), never
- * through a libc file call, so the loop keeps serving the vt, the process
- * manager and its children while fs-manager answers
+ * the libsys fs layer on its own loop (wasmos_sys_wasm_fs_*_async: requests on
+ * that loop's fs channel, wasmos/libsys.h), never through a libc file call, so
+ * the loop keeps serving the vt, the process manager and its children while
+ * fs-manager answers
  * (docs/architecture/23-cli-and-user-space.md, "Scripts").
  *
  * A job is one open file: cli_file_open, any number of cli_file_read, one
@@ -23,10 +23,7 @@
 
 typedef struct cli_file_job cli_file_job_t;
 
-/* A request that finds fs-manager's queue full (WASMOS_FULL) is sent again
- * from cli_file_step, a yield apart, up to WASMOS_SYS_FS_SEND_RETRY_LIMIT
- * sends; a queue still full after the last one is reported as
- * WASMOS_ERR_FS_BACKEND_IPC. What a job reports, each from cli_file_step:
+/* What a job reports, each from cli_file_step:
  * - opened: `status` is 0 with the file open, or the packed reason the open
  *   failed, after which the job is idle and reports nothing more.
  * - read: `len` bytes (> 0) are in job->chunk, 0 is the end of the file, or a
@@ -52,27 +49,21 @@ typedef enum {
  * open and the reads, `close_op` the close, so a close is sent without waiting
  * for a read that may wait for input (a stream such as /dev/tty). */
 struct cli_file_job {
-    wasmos_sys_wasm_fs_operation_t op;
-    wasmos_sys_wasm_fs_operation_t close_op;
+    wasmos_sys_wasm_fs_request_t op;
+    wasmos_sys_wasm_fs_request_t close_op;
     wasmos_future_t* future;       /* op's request, NULL when none is in flight */
     wasmos_future_t* close_future; /* close_op's request, NULL when none is in flight */
     const cli_file_ops_t* ops;
     void* user;
     int32_t fs_endpoint; /* the fs-manager this job's requests go to */
     int32_t fd;
-    /* Sends of op's / close_op's current request that found fs-manager's queue
-     * full; each is sent again from cli_file_step, up to
-     * WASMOS_SYS_FS_SEND_RETRY_LIMIT sends, then reported as
-     * WASMOS_ERR_FS_BACKEND_IPC. */
-    int32_t full_sends;
-    int32_t close_full_sends;
     uint8_t stage;     /* cli_file_stage_t */
     uint8_t close_due; /* closed while the open was in flight: close once it settles */
     char chunk[CLI_FILE_CHUNK];
 };
 
-/* The loop the jobs' futures run on and the endpoint their requests are sent
- * from: the shell's own. */
+/* The loop the jobs' requests run on (its fs channel carries them) and the
+ * endpoint the shell's own commands are sent from: the shell's own. */
 void cli_file_bind(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint);
 
 /* fs-manager's endpoint for a new job or shell command, resolved afresh each
@@ -82,8 +73,10 @@ void cli_file_bind(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint);
  * per awaited endpoint; docs/architecture/09-process-and-ipc.md,
  * "Peer Hangup"): the shell's own cd/ls/readlink requests are raw intents,
  * which the IPC-future bridge does not await, and the await's refusal tells an
- * ended fs-manager from a live one before anything is sent. A job's futures
- * are awaited by the bridge as well, and its hangup rejects them (doc 32 §51).
+ * ended fs-manager from a live one before anything is sent. A job's requests
+ * ride the loop's fs channel, whose open awaits fs-manager, and its hangup
+ * fails them with WASMOS_PEER_GONE (docs/architecture/33-completion-ports.md,
+ * "Failure").
  * Returns the endpoint, WASMOS_ERR_FS_NOT_READY when no fs-manager is
  * registered, or WASMOS_PEER_GONE when the registered one has ended. */
 int32_t cli_file_fs_endpoint(void);
@@ -107,7 +100,8 @@ int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t a
  * in flight and no op run: WASMOS_AGAIN for a job that is not idle,
  * WASMOS_ERR_FS_NOT_READY when no fs-manager is registered,
  * WASMOS_PEER_GONE when the registered one has ended, or WASMOS_ERR_FS_BUFFER
- * when the path's transfer buffer cannot be set up. */
+ * when the open cannot be started. A path the request cannot carry is the
+ * open's failure, reported through ops->opened. */
 int32_t cli_file_open(cli_file_job_t* job, const char* path, const cli_file_ops_t* ops, void* user);
 
 /* Ask for the next chunk of an open job. Returns 0 once the read is in flight

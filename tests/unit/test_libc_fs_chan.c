@@ -11,8 +11,8 @@
  *
  * Regression: #1062 -- libc's file calls sent each request as a message into
  * fs-manager's IPC queue. A full queue refused it with WASMOS_FULL, which has
- * no event for room, so the call yielded and sent it again, up to
- * WASMOS_SYS_FS_SEND_RETRY_LIMIT times, and then failed. The calls submit to
+ * no event for room, so the call yielded and sent it again, up to a fixed
+ * limit, and then failed. The calls submit to
  * libc's fs channel (docs/architecture/33-completion-ports.md, "First User:
  * fs-manager"), where nothing is refused: every call here completes with no
  * plain-IPC send and no yield, at every result size (inline, a slice of the

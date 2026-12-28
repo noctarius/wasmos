@@ -427,6 +427,9 @@ const PendingOpen = struct {
 };
 var g_pending: ?*PendingOpen = null;
 
+// TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+// serves only up to its client cap and refuses with WASMOS_FULL when its
+// queue is full; it moves to the fs channel in PR 4.
 fn fsRequest(step: FsStep, msg_type: i32, a0: i32, a1: i32, a2: i32, a3: i32) bool {
     const id = nextRequestId();
     if (driver.send(g_fs_endpoint, endpoint(), msg_type, id, a0, a1, a2, a3) != 0) return false;

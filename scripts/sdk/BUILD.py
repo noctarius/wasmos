@@ -142,8 +142,13 @@ def build(b):
             "go_coroutine_trampoline.c",
             "service_runtime_wasm.c",
             "go_async_app_wasm.c",
+            "chan_wasm.c",
+            "chan_loop_wasm.c",
+            "fs_wasm.c",
+            "go_c_heap.c",
         )
     ]
+    inputs += [root / "src/libsys/common/chan.c"]
     inputs += [
         root / "src/shared/coroutines" / c
         for c in (

@@ -89,7 +89,7 @@ typedef struct {
     uint32_t payload_len;
     uint8_t chunk[TRUST_CHUNK];
     wasmos_sys_wasm_ipc_future_t ipc;
-    wasmos_sys_wasm_fs_operation_t op;
+    wasmos_sys_wasm_fs_request_t op;
     const char* failed; /* what failed, for the message */
 } trust_ctx_t;
 
@@ -174,13 +174,13 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
             lend = trust_payload_without_file(c);
             goto send;
         }
-        TRUST_AWAIT(c,
-                    wasmos_sys_wasm_fs_open_async(
-                        &g_loop, &c->op, c->fs_endpoint, g_reply_endpoint, c->arg, O_RDONLY, 0),
-                    TRUST_PC_OPENED);
+        TRUST_AWAIT(
+            c,
+            wasmos_sys_wasm_fs_open_async(&g_loop, &c->op, c->fs_endpoint, c->arg, O_RDONLY),
+            TRUST_PC_OPENED);
         /* fallthrough */
     case TRUST_PC_OPENED:
-        c->fd = wasmos_sys_wasm_fs_operation_finish(&c->op, 0, 0, 0);
+        c->fd = wasmos_sys_wasm_fs_request_result(&c->op, 0);
         if (c->fd < 0) {
             c->failed = "cannot open it";
             return c->fd;
@@ -190,7 +190,7 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
         /* fallthrough */
     case TRUST_PC_READ:
         if (c->pc == TRUST_PC_READ) {
-            n = wasmos_sys_wasm_fs_operation_finish(&c->op, c->chunk, TRUST_CHUNK, 0);
+            n = wasmos_sys_wasm_fs_request_result(&c->op, 0);
             if (n > 0 && c->verb == TRUST_ADD_KEY) {
                 if (c->size + (uint32_t)n > TRUST_PEM_MAX) {
                     c->read_status = WASMOS_ERR_KEYRING_NOT_A_KEY;
@@ -210,20 +210,17 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
             n = 1; /* nothing read yet */
         }
         if (n > 0) {
-            TRUST_AWAIT(
-                c,
-                wasmos_sys_wasm_fs_read_async(
-                    &g_loop, &c->op, c->fs_endpoint, g_reply_endpoint, c->fd, 0, TRUST_CHUNK, 0),
-                TRUST_PC_READ);
+            TRUST_AWAIT(c,
+                        wasmos_sys_wasm_fs_read_async(
+                            &g_loop, &c->op, c->fs_endpoint, c->fd, c->chunk, TRUST_CHUNK),
+                        TRUST_PC_READ);
             return WASMOS_WASM_TASK_YIELDED; /* the future settled at once: read on */
         }
         TRUST_AWAIT(c,
-                    wasmos_sys_wasm_fs_close_async(
-                        &g_loop, &c->op, c->fs_endpoint, g_reply_endpoint, c->fd, 0),
+                    wasmos_sys_wasm_fs_close_async(&g_loop, &c->op, c->fs_endpoint, c->fd),
                     TRUST_PC_CLOSED);
         /* fallthrough */
     case TRUST_PC_CLOSED:
-        (void)wasmos_sys_wasm_fs_operation_finish(&c->op, 0, 0, 0);
         if (c->read_status != 0) {
             c->failed = c->verb == TRUST_ADD_KEY ? "cannot read a key from it" : "cannot read it";
             return c->read_status;

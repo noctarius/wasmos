@@ -249,6 +249,9 @@ var g_loader: loader_t = .{};
 // costs each face this much, instead of holding readiness back forever.
 const LOADER_REPLY_TIMEOUT: u32 = 10 * c.WASMOS_SCHED_TICK_HZ;
 
+// TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+// serves only up to its client cap and refuses with WASMOS_FULL when its
+// queue is full; it moves to the fs channel in PR 4.
 fn loader_send(step: loader_step_t, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) bool {
     g_loader.step = step;
     g_loader.sent_at = api().sched_ticks.?();

@@ -132,6 +132,13 @@ if not library_runtime:
         "event_loop.c",
         "ipc_future_wasm.c",
         "service_runtime_wasm.c",
+        # The libsys fs layer, the channel client it runs on, and the C heap
+        # they allocate from (the Go runtime's, go_c_heap.c).
+        "chan.c",
+        "chan_wasm.c",
+        "chan_loop_wasm.c",
+        "fs_wasm.c",
+        "go_c_heap.c",
     ]
 extra = ["src/runtime/asm_tinygowasm.S"]
 extra += [os.path.relpath(os.path.join(cdir, s), tinygoroot) for s in shims]

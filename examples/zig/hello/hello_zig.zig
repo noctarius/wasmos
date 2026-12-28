@@ -22,6 +22,12 @@
 //! the working directory must be writable — the test file uses a relative path.
 const std = @import("std");
 const wasmos = @import("wasmos.zig");
+
+// driver.zig exports the allocator c_alloc_shim.c serves the fs layer's C
+// heap from.
+comptime {
+    _ = @import("driver.zig");
+}
 const coroutine = wasmos.coroutine;
 const Future = coroutine.Future;
 const AsyncFsOp = coroutine.AsyncFsOp;

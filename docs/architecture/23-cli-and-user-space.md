@@ -428,8 +428,8 @@ prints nothing.
 The shell reads every script file itself (the runner's `on_load`, `on_read`
 and `on_unload` hooks): one filesystem job per open file
 (`src/services/cli/cli_file.c`) opens it, reads it a chunk at a time and closes
-it through the libsys FS futures on the shell's loop
-(`wasmos_sys_wasm_fs_*_async`, doc 32 §51), and feeds each chunk to the runner
+it through the libsys fs layer on the shell's loop, whose fs channel carries
+its requests (`wasmos_sys_wasm_fs_*_async`, doc 32 §51), and feeds each chunk to the runner
 as it arrives (`wasmos_script_runner_feed()`). The runner asks for the next
 chunk only when it holds no whole line of the file, and runs a line as soon as
 it is whole -- at its newline, at `WASMOS_SCRIPT_LINE_MAX - 1` bytes, or at the
@@ -490,10 +490,9 @@ name through the command lookup (`cli_lookup_start`):
      failed directory may hold -- and prints `could not look up <cmd>:
      <domain>/<code>`; when every probe found its candidate absent the shell
      prints `no such command found: <cmd>`. In a script the command's `${?}`
-     is that failure, or `fs.NOT_FOUND`. A probe or read that finds
-     fs-manager's queue full is sent again from the job's next step, a yield
-     apart, up to `WASMOS_SYS_FS_SEND_RETRY_LIMIT` sends, then fails with
-     `fs.BACKEND_IPC`.
+     is that failure, or `fs.NOT_FOUND`. The probes are requests on the
+     shell loop's fs channel, so a full fs-manager queue refuses none of
+     them.
    The probes run from the main loop between polls, so the shell serves its
    loop while fs-manager answers them.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.

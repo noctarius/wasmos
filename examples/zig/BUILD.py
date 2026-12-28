@@ -117,6 +117,15 @@ def _hello(b):
         [
             b.src("hello/hello_zig.zig"),
             *libsys_sources.wasm_runtime(b.root),
+            # The fs layer its file calls go through, and the C heap that
+            # layer allocates from: c_alloc_shim.c serves it from the Zig
+            # allocator driver.zig exports.
+            *libsys_sources.wasm_fs(b.root),
+            b.root / "src/libc/zig/c_alloc_shim.c",
+            b.root / "src/libc/zig/driver.zig",
+            b.root / "abi/generated/zig/wasmos_imports.zig",
+            b.root / "abi/generated/zig/wasmos_opcodes.zig",
+            b.root / "abi/generated/zig/wasmos_status.zig",
         ],
         flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",

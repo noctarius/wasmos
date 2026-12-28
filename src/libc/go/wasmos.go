@@ -517,20 +517,21 @@ type fsAPI struct{}
 
 var fs = fsAPI{}
 
-// RequestAsync submits one filesystem protocol request without blocking. The
-// caller owns request and any transfer buffer referenced by arg2/arg3 until
-// the returned future settles; replyEndpoint must be the EventLoop endpoint.
-func (fsAPI) RequestAsync(loop *EventLoop, request *FSRequest, replyEndpoint int32, msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (*Future, int32, Error) {
+// RequestAsync submits one filesystem request of opcode on loop's fs channel
+// without blocking (FSRequest.Send): payload is its request record (doc 33
+// "Request payloads"), copied before the call returns, and the result lands in
+// dst. The caller keeps request and dst live until the returned future
+// settles.
+func (fsAPI) RequestAsync(loop *EventLoop, request *FSRequest, opcode uint32, payload []byte, dst []byte) (*Future, Error) {
 	endpoint := fsEndpoint()
-	if endpoint < 0 || replyEndpoint < 0 || loop == nil || request == nil {
-		return nil, 0, ErrNotAvailable
+	if endpoint < 0 || loop == nil || request == nil {
+		return nil, ErrNotAvailable
 	}
-	request.Init()
-	future, requestID := request.Send(loop, endpoint, replyEndpoint, msgType, arg0, arg1, arg2, arg3)
+	future := request.Send(loop, endpoint, opcode, payload, dst)
 	if future == nil {
-		return nil, 0, ErrHostCallFailed
+		return nil, ErrHostCallFailed
 	}
-	return future, requestID, ErrOK
+	return future, ErrOK
 }
 
 type stagedPath struct {

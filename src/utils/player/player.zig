@@ -95,6 +95,9 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 
 /// Request ids of this app's own intents come from the loop; a reply finds
 /// its continuation by id, so nothing here matches answers by hand.
+// TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+// serves only up to its client cap and refuses with WASMOS_FULL when its
+// queue is full; it moves to the fs channel in PR 4.
 fn intent(dest: i32, msg_type: i32, args: [4]i32, on_reply: co.MessageFn, user: ?*anyopaque) bool {
     return g_ui.eventLoop().intentSend(dest, g_ui.eventEndpoint(), msg_type, args, on_reply, user, null) == 0;
 }

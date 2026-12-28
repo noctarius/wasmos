@@ -25,6 +25,10 @@ def build(b):
             b.root / "src/libc/zig/ringbuf.zig",
             b.root / "src/libc/zig/ringbuf_shim.c",
             *libsys_sources.wasm_runtime(b.root),
+            # The fs layer play reads its file through, and the allocator its
+            # C calls take from the Zig heap (driver.zig exports it).
+            *libsys_sources.wasm_fs(b.root),
+            b.root / "src/libc/zig/c_alloc_shim.c",
             b.root / "abi/generated/zig/wasmos_imports.zig",
             b.root / "abi/generated/zig/wasmos_opcodes.zig",
             b.root / "abi/generated/zig/wasmos_status.zig",

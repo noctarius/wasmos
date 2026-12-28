@@ -338,20 +338,32 @@ pub struct IpcFuture {
     _padding: [u8; 3],
 }
 
-/// An `IpcFuture` pre-armed for the filesystem protocol
-/// (`wasmos_sys_wasm_fs_request_t`): its future resolves only on an
-/// `FS_IPC_RESP` reply and rejects with the packed code an `FS_IPC_ERROR` reply
-/// carries, after sending the same message again on
-/// `WASMOS_ERR_FS_CLIENT_INFLIGHT` (doc 33, "Plain IPC"); the
-/// trailing fields are that message, kept by the C helper for the retry.
+/// One request of the libsys fs layer (`wasmos_sys_wasm_fs_request_t`,
+/// wasmos/libsys.h "The libsys fs layer"): sent on the fs channel of its event
+/// loop, its future resolves once the request completes with status 0, with
+/// the completion's reply words in `reply_storage` (`arg0`..`arg3`), and
+/// rejects with the completion's packed code or the channel's
+/// (`WASMOS_PEER_GONE` when fs-manager ends first). The record, and a read's
+/// destination or a write's source, stay live until the future settles. The
+/// fields after `reply_storage` are the C layer's.
 #[repr(C)]
 pub struct FsRequest {
-    pub ipc: IpcFuture,
-    fs_endpoint: i32,
-    reply_endpoint: i32,
-    msg_type: i32,
-    args: [i32; 4],
-    inflight_tries: i32,
+    pub future: Future,
+    promise: Promise,
+    reply_storage: IpcMessage,
+    next: *mut c_void,
+    link: *mut c_void,
+    payload: *mut u8,
+    src: *const c_void,
+    dst: *mut c_void,
+    opcode: u32,
+    length: u32,
+    result_max: u32,
+    fd: u32,
+    holds: u8,
+    active: u8,
+    may_shorten: u8,
+    reserved: u8,
 }
 
 unsafe extern "C" {
@@ -452,15 +464,17 @@ unsafe extern "C" {
         loop_: *mut EventLoop,
         request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
-        msg_type: i32,
-        arg0: i32,
-        arg1: i32,
-        arg2: i32,
-        arg3: i32,
-        out_request_id: *mut i32,
+        opcode: u32,
+        payload: *const c_void,
+        length: u32,
+        dst: *mut c_void,
+        result_max: u32,
     ) -> *mut Future;
     fn wasmos_sys_wasm_fs_request_reply(request: *const FsRequest) -> *const IpcMessage;
+    fn wasmos_sys_wasm_fs_request_result(
+        request: *const FsRequest,
+        out_reply: *mut IpcMessage,
+    ) -> i32;
 }
 
 impl Runtime {
@@ -875,46 +889,54 @@ impl IpcFuture {
 }
 
 impl FsRequest {
-    /// A zeroed request, usable in a `static`; `init` arms it.
+    /// A zeroed (idle) request, usable in a `static`.
     pub const fn new() -> Self {
         unsafe { core::mem::zeroed() }
     }
-    /// Re-arms the request with the FS reply validator installed.
+    /// Resets the request to idle; the senders re-run it themselves.
     pub fn init(&mut self) {
         unsafe { wasmos_sys_wasm_fs_request_init(self) }
     }
-    /// Sends one FS protocol message; see `IpcFuture::send`. `None` when either
-    /// endpoint is negative. Any transfer buffer named by `args` stays
-    /// caller-owned until the future settles.
+    /// Sends one request of `opcode` with `payload` (its request record, doc
+    /// 33 "Request payloads"; copied before the call returns) to fs-manager at
+    /// `fs_endpoint` on `loop_`'s fs channel; the result, at most `dst.len()`
+    /// bytes, lands in `dst`, which stays live until the future settles.
+    /// `None` when the record is still in flight.
     pub fn send(
         &mut self,
         loop_: &mut EventLoop,
         fs_endpoint: i32,
-        reply_endpoint: i32,
-        msg_type: i32,
-        args: [i32; 4],
-    ) -> Option<(&mut Future, i32)> {
-        let mut request_id = 0;
+        opcode: u32,
+        payload: &[u8],
+        dst: Option<&mut [u8]>,
+    ) -> Option<&mut Future> {
+        let (dst_ptr, dst_len) = match dst {
+            Some(d) => (d.as_mut_ptr() as *mut c_void, d.len() as u32),
+            None => (core::ptr::null_mut(), 0),
+        };
         let future = unsafe {
             wasmos_sys_wasm_fs_request_send(
                 loop_,
                 self,
                 fs_endpoint,
-                reply_endpoint,
-                msg_type,
-                args[0],
-                args[1],
-                args[2],
-                args[3],
-                &mut request_id,
+                opcode,
+                payload.as_ptr() as *const c_void,
+                payload.len() as u32,
+                dst_ptr,
+                dst_len,
             )
         };
-        unsafe { future.as_mut().map(|future| (future, request_id)) }
+        unsafe { future.as_mut() }
     }
-    /// The stored FS reply; see `IpcFuture::reply`. `arg0` carries the FS status
-    /// or byte count.
+    /// The reply words once the future resolved; zeroed before.
     pub fn reply(&self) -> &IpcMessage {
         unsafe { &*wasmos_sys_wasm_fs_request_reply(self) }
+    }
+    /// The settled request's result: the reply's `arg0` (an fd, a byte count,
+    /// a size) when it resolved, the packed code it rejected with otherwise;
+    /// `WASMOS_AGAIN` while it has not settled.
+    pub fn result(&self) -> i32 {
+        unsafe { wasmos_sys_wasm_fs_request_result(self, core::ptr::null_mut()) }
     }
 }
 
@@ -936,17 +958,6 @@ pub const FUTURE_CHAIN_NEXT: i32 = 2;
 #[link(wasm_import_module = "wasmos")]
 unsafe extern "C" {
     fn fs_endpoint() -> i32;
-}
-
-/// Matches `wasmos_sys_wasm_fs_operation_t`: one FS request plus the transfer
-/// buffer bookkeeping the C helpers own until `finish`.
-#[repr(C)]
-pub struct FsOperation {
-    request: FsRequest,
-    buffer_id: i32,
-    buffer_borrow: i32,
-    length: i32,
-    has_buffer: u8,
 }
 
 type PrepareFn = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32);
@@ -973,66 +984,48 @@ impl AsyncAppConfig {
 }
 
 unsafe extern "C" {
-    fn wasmos_sys_wasm_fs_operation_init(op: *mut FsOperation);
     fn wasmos_sys_wasm_fs_open_async(
         loop_: *mut EventLoop,
-        op: *mut FsOperation,
+        request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
         path: *const u8,
         flags: i32,
-        out_request_id: *mut i32,
     ) -> *mut Future;
     fn wasmos_sys_wasm_fs_read_async(
         loop_: *mut EventLoop,
-        op: *mut FsOperation,
+        request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
         fd: i32,
         dst: *mut c_void,
         len: i32,
-        out_request_id: *mut i32,
     ) -> *mut Future;
     fn wasmos_sys_wasm_fs_write_async(
         loop_: *mut EventLoop,
-        op: *mut FsOperation,
+        request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
         fd: i32,
         src: *const c_void,
         len: i32,
-        out_request_id: *mut i32,
     ) -> *mut Future;
     fn wasmos_sys_wasm_fs_close_async(
         loop_: *mut EventLoop,
-        op: *mut FsOperation,
+        request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
         fd: i32,
-        out_request_id: *mut i32,
     ) -> *mut Future;
     fn wasmos_sys_wasm_fs_unlink_async(
         loop_: *mut EventLoop,
-        op: *mut FsOperation,
+        request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
         path: *const u8,
-        out_request_id: *mut i32,
     ) -> *mut Future;
     fn wasmos_sys_wasm_fs_stat_async(
         loop_: *mut EventLoop,
-        op: *mut FsOperation,
+        request: *mut FsRequest,
         fs_endpoint: i32,
-        reply_endpoint: i32,
         path: *const u8,
-        out_request_id: *mut i32,
+        flags: i32,
     ) -> *mut Future;
-    fn wasmos_sys_wasm_fs_operation_finish(
-        op: *mut FsOperation,
-        read_dst: *mut c_void,
-        read_capacity: i32,
-        out_reply: *mut IpcMessage,
-    ) -> i32;
     fn wasmos_future_then_flat(
         runtime: *mut Runtime,
         future: *mut Future,
@@ -1067,13 +1060,11 @@ pub type CatchCallback = extern "C" fn(i32) -> i32;
 /// targets are `no_std` with no heap, and every op in a chain must stay live
 /// until the whole chain settles (the flattened futures adopt one another).
 pub struct AsyncFsOp {
-    operation: FsOperation,
+    operation: FsRequest,
     future: *mut Future,
     continuation: Continuation,
     adopt: Continuation,
     reply: IpcMessage,
-    read_ptr: *mut u8,
-    read_len: i32,
     path: [u8; 256],
     chain: Option<ChainCallback>,
     catch: Option<CatchCallback>,
@@ -1084,30 +1075,14 @@ impl AsyncFsOp {
         unsafe { core::mem::zeroed() }
     }
 
-    /// Copy out a settled read payload and return the response status/result.
-    /// Idempotent buffer release, matching the C helper.
-    ///
-    /// The value is the reply's `arg0` -- an fd for open, a byte count for
-    /// read/write, a size for stat -- or, for a rejected request, the negative
-    /// packed code it rejected with; `WASMOS_ERR_FS_BUFFER` when the payload
-    /// could not be copied out. Call it only after the operation's future has
-    /// settled: the stored
-    /// reply starts zeroed, so an early call reports 0 rather than a real status.
+    /// The settled operation's result: the reply's `arg0` -- an fd for open,
+    /// a byte count for read/write (a read's bytes are already in its `dst`),
+    /// a size for stat -- or, for a rejected request, the negative packed code
+    /// it rejected with; `WASMOS_AGAIN` before it settles. The reply is kept
+    /// for `reply` (stat's mode in `arg1`).
     pub fn result(&mut self) -> i32 {
         let op = self as *mut AsyncFsOp;
-        unsafe {
-            let dst = if (*op).read_ptr.is_null() {
-                core::ptr::null_mut()
-            } else {
-                (*op).read_ptr as *mut c_void
-            };
-            wasmos_sys_wasm_fs_operation_finish(
-                &mut (*op).operation,
-                dst,
-                (*op).read_len,
-                &mut (*op).reply,
-            )
-        }
+        unsafe { wasmos_sys_wasm_fs_request_result(&(*op).operation, &mut (*op).reply) }
     }
 
     /// JavaScript-Promise `then`: the callback returns the next future and the
@@ -1230,11 +1205,11 @@ fn stage_path(op: *mut AsyncFsOp, path: &str) -> bool {
 
 // The six *_async starters below all draw an AsyncFsOp from the fixed 24-entry
 // leak pool (None once it is exhausted, since ops are never returned to it) and
-// submit one FS request through the wrapper's event loop and reply endpoint.
+// submit one request of the libsys fs layer on the wrapper's event loop.
 // They are only usable from inside run_async_app: outside it the wrapper has no
 // active config and passes null pointers to the C helpers. None of them blocks;
 // the result is taken with AsyncFsOp::result once the operation settles, and a
-// backend refusal rejects the future with the packed code its FS error reply
+// backend refusal rejects the future with the packed code its completion
 // carries, which a `catch` handler receives.
 /// Open `path` with `flags`; returns a promise-chainable operation. `path` is
 /// copied into the operation and must be non-empty and under 256 bytes.
@@ -1244,15 +1219,12 @@ pub fn open_async(path: &str, flags: i32) -> Option<&'static mut AsyncFsOp> {
         return None;
     }
     unsafe {
-        let mut request_id = 0;
         let future = wasmos_sys_wasm_fs_open_async(
             wasmos_sys_wasm_async_event_loop(),
             &mut (*op).operation,
             fs_endpoint(),
-            wasmos_sys_wasm_async_reply_endpoint(),
             (*op).path.as_ptr(),
             flags,
-            &mut request_id,
         );
         if future.is_null() {
             return None;
@@ -1262,9 +1234,8 @@ pub fn open_async(path: &str, flags: i32) -> Option<&'static mut AsyncFsOp> {
     }
 }
 
-/// Read up to `len` bytes for `fd`. The destination at `dst` must stay live
-/// until the operation settles and `result` copies the payload into it. One
-/// request, so the byte count `result` returns may be short of `len`; `None` for
+/// Read up to `len` bytes for `fd` into `dst`, which must stay live until the
+/// operation settles. One request, so the byte count `result` returns may be short of `len`; `None` for
 /// a null `dst` or a non-positive `len`.
 pub fn read_async(fd: i32, dst: *mut u8, len: i32) -> Option<&'static mut AsyncFsOp> {
     if dst.is_null() || len <= 0 {
@@ -1272,18 +1243,13 @@ pub fn read_async(fd: i32, dst: *mut u8, len: i32) -> Option<&'static mut AsyncF
     }
     let op = fs_op_alloc()? as *mut AsyncFsOp;
     unsafe {
-        (*op).read_ptr = dst;
-        (*op).read_len = len;
-        let mut request_id = 0;
         let future = wasmos_sys_wasm_fs_read_async(
             wasmos_sys_wasm_async_event_loop(),
             &mut (*op).operation,
             fs_endpoint(),
-            wasmos_sys_wasm_async_reply_endpoint(),
             fd,
             dst as *mut c_void,
             len,
-            &mut request_id,
         );
         if future.is_null() {
             return None;
@@ -1293,27 +1259,22 @@ pub fn read_async(fd: i32, dst: *mut u8, len: i32) -> Option<&'static mut AsyncF
     }
 }
 
-/// Write `len` bytes from `src` to `fd`. `src` is copied synchronously into the
-/// transfer buffer, so it need only be live for this call. Not chunked: one
-/// buffer is acquired for the whole payload, so a `len` beyond the
-/// transfer-buffer limit fails the acquire and returns `None`, and a short write
-/// is reported through `result`.
+/// Write `len` bytes from `src` to `fd`; `src` must stay live until the
+/// operation settles. One request, so the byte count `result` returns may be
+/// short of `len`.
 pub fn write_async(fd: i32, src: *const u8, len: i32) -> Option<&'static mut AsyncFsOp> {
     if src.is_null() || len <= 0 {
         return None;
     }
     let op = fs_op_alloc()? as *mut AsyncFsOp;
     unsafe {
-        let mut request_id = 0;
         let future = wasmos_sys_wasm_fs_write_async(
             wasmos_sys_wasm_async_event_loop(),
             &mut (*op).operation,
             fs_endpoint(),
-            wasmos_sys_wasm_async_reply_endpoint(),
             fd,
             src as *const c_void,
             len,
-            &mut request_id,
         );
         if future.is_null() {
             return None;
@@ -1323,18 +1284,15 @@ pub fn write_async(fd: i32, src: *const u8, len: i32) -> Option<&'static mut Asy
     }
 }
 
-/// Close `fd`. Uses no transfer buffer; `result` returns the reply's status.
+/// Close `fd`; `result` returns the reply's status.
 pub fn close_async(fd: i32) -> Option<&'static mut AsyncFsOp> {
     let op = fs_op_alloc()? as *mut AsyncFsOp;
     unsafe {
-        let mut request_id = 0;
         let future = wasmos_sys_wasm_fs_close_async(
             wasmos_sys_wasm_async_event_loop(),
             &mut (*op).operation,
             fs_endpoint(),
-            wasmos_sys_wasm_async_reply_endpoint(),
             fd,
-            &mut request_id,
         );
         if future.is_null() {
             return None;
@@ -1352,14 +1310,11 @@ pub fn unlink_async(path: &str) -> Option<&'static mut AsyncFsOp> {
         return None;
     }
     unsafe {
-        let mut request_id = 0;
         let future = wasmos_sys_wasm_fs_unlink_async(
             wasmos_sys_wasm_async_event_loop(),
             &mut (*op).operation,
             fs_endpoint(),
-            wasmos_sys_wasm_async_reply_endpoint(),
             (*op).path.as_ptr(),
-            &mut request_id,
         );
         if future.is_null() {
             return None;
@@ -1377,14 +1332,12 @@ pub fn stat_async(path: &str) -> Option<&'static mut AsyncFsOp> {
         return None;
     }
     unsafe {
-        let mut request_id = 0;
         let future = wasmos_sys_wasm_fs_stat_async(
             wasmos_sys_wasm_async_event_loop(),
             &mut (*op).operation,
             fs_endpoint(),
-            wasmos_sys_wasm_async_reply_endpoint(),
             (*op).path.as_ptr(),
-            &mut request_id,
+            0,
         );
         if future.is_null() {
             return None;

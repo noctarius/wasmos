@@ -9,8 +9,8 @@
  *
  * Regression: #1062 -- a job's requests went as messages into fs-manager's IPC
  * queue. A full queue refused each with WASMOS_FULL, which has no event for
- * room, so cli_file_step yielded and sent it again, up to
- * WASMOS_SYS_FS_SEND_RETRY_LIMIT times, and then reported the job failed. The
+ * room, so cli_file_step yielded and sent it again, up to a fixed limit, and
+ * then reported the job failed. The
  * jobs submit to the loop's fs channel (docs/architecture/33-completion-
  * ports.md, "First User: fs-manager"), where nothing is refused: a job opens,
  * reads and closes with no plain-IPC send and no yield. */

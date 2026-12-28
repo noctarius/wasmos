@@ -1208,6 +1208,9 @@ static void vt_keymap_read_start(void) {
         printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
         return;
     }
+    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+     * serves only up to its client cap and refuses with WASMOS_FULL when its
+     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
     grant = wasmos_xfer_buffer_borrow(
         g_fs_ep, g_keymap_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     if (wasmos_xfer_buffer_write(g_keymap_bid, path, (int32_t)plen, 0) != 0 || grant < 0 ||

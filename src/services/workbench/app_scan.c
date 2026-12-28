@@ -174,6 +174,9 @@ void desktop_listing_clear(desktop_listing_t* listing) {
 
 /* Send `type` with the step's arguments; the reply comes back to on_reply.
  * A failed send leaves no intent in flight. */
+/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+ * serves only up to its client cap and refuses with WASMOS_FULL when its
+ * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
 static int32_t send(app_scan_t* s, scan_step_t step, int32_t type, int32_t a0, int32_t a1,
                     int32_t a2, int32_t a3) {
     s->step = step;

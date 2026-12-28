@@ -14,6 +14,11 @@
  * other clients leaves fs-manager in (#1062). A client that reaches it only
  * through a channel never meets the refusal.
  *
+ * The stub can end (fsh_end, or at the next channel offer or request), and be
+ * registered again at a new endpoint (fsh_restart); a file can be a stream
+ * whose READs wait for input (fsh_file_stream, fsh_type); the next request can
+ * be failed with a code (fsh_fail_next).
+ *
  * The host calls an fs client reaches beyond chan_loop_host.c are here too:
  * the transfer-buffer calls over chan_sim's objects (the process as owner),
  * wasmos_fs_endpoint (the stub's endpoint), wasmos_ipc_peer_await, a
@@ -26,7 +31,7 @@
 
 #include "chan_loop_host.h"
 
-/* The stub fs-manager's context. */
+/* The stub fs-manager's context; a restarted stub takes the next one. */
 #define FSH_CTX 2u
 /* Files the stub holds, and descriptors it hands out. */
 #define FSH_FILES 8
@@ -47,6 +52,8 @@ extern int g_fsh_yields;
  * FS_IPC_* - FS_IPC_OPEN_REQ (abi/opcodes.yaml). */
 extern int g_fsh_opens;
 extern int g_fsh_served[64];
+/* Requests the stub received, answered or not. */
+extern int g_fsh_requests;
 /* What wasmos_xfer_buffer_size reports (the kernel's transfer chunk). */
 extern int32_t g_fsh_xfer_size;
 
@@ -58,5 +65,35 @@ uint32_t fsh_endpoint(void);
 void fsh_file_set(const char* name, const void* data, uint32_t size);
 /* File `name`, or NULL. */
 const fsh_file_t* fsh_file(const char* name);
+/* Make file `name` (created empty if missing) a stream: a READ that finds no
+ * byte past its position waits until fsh_type gives it some. */
+void fsh_file_stream(const char* name);
+/* Append `n` bytes to the stream file `name`, completing the READ that waits
+ * on it with what it can take. */
+void fsh_type(const char* name, const void* bytes, uint32_t n);
+/* fs-manager ends now: its context dies (chan_sim's sim_kill), hanging up its
+ * channels and every endpoint that awaits it. */
+void fsh_end(void);
+/* fs-manager ends at its turn after it accepts the next channel, or after it
+ * receives the next request, leaving that request unanswered. */
+void fsh_end_on_channel(void);
+void fsh_end_on_request(void);
+/* fs-manager is registered again at a new endpoint, with the same files and
+ * no descriptors; wasmos_fs_endpoint names the new one. */
+void fsh_restart(void);
+/* The next request the stub receives completes with `status`. */
+void fsh_fail_next(int32_t status);
+
+/* Plain-IPC sends to the stub's endpoint taken by fsh_plain_accept. */
+extern int g_fsh_plain_accepted;
+/* From now until fsh_reset, a plain-IPC send to the stub's endpoint (any of
+ * its endpoints across fsh_restart) succeeds and is counted in
+ * g_fsh_plain_accepted instead of being refused WASMOS_FULL; the stub never
+ * answers it, so only fs-manager's end (its hangup) completes the sender's
+ * wait. */
+void fsh_plain_accept(void);
+/* An OPEN of file `name` (created empty if missing) completes with `status`
+ * until fsh_reset; fsh_restart keeps it with the files. */
+void fsh_file_fail_open(const char* name, int32_t status);
 
 #endif /* WASMOS_TEST_FS_CHAN_HOST_H */

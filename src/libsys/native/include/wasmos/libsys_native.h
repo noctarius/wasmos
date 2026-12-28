@@ -981,6 +981,13 @@ wasmos_future_t* wasmos_sys_native_chan_close(wasmos_sys_chan_t* chan,
                                               int32_t timeout_ms);
 wasmos_future_t* wasmos_sys_native_chan_detach_buffer(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                                       wasmos_sys_native_chan_wait_t* wait);
+int32_t wasmos_sys_native_chan_open_loop_cb(wasmos_sys_native_event_loop_t* loop,
+                                            wasmos_sys_chan_t* chan, uint32_t service_endpoint,
+                                            uint32_t protocol,
+                                            const wasmos_sys_chan_params_t* params,
+                                            int32_t timeout_ms, wasmos_sys_chan_status_cb on_open,
+                                            void* user);
+int32_t wasmos_sys_native_chan_loop_bind(wasmos_sys_chan_t* chan);
 int32_t wasmos_sys_native_chan_serve(wasmos_sys_native_event_loop_t* loop,
                                      wasmos_sys_chan_service_t* svc,
                                      const wasmos_sys_chan_limits_t* limits,

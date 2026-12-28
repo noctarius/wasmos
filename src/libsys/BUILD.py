@@ -14,6 +14,7 @@ from wasmos_rules import NATIVE_RING3_CFLAGS
 ARCHIVED = [
     "chan_loop_wasm.c",
     "chan_wasm.c",
+    "fs_wasm.c",
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
     "wap_meta.c",

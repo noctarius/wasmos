@@ -232,6 +232,29 @@ static wasmos_future_t* cw_wait_start(wasmos_sys_chan_wait_t* wait) {
     return &wait->future;
 }
 
+int32_t wasmos_sys_chan_open_loop_cb(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_t* chan,
+                                     uint32_t service_endpoint, uint32_t protocol,
+                                     const wasmos_sys_chan_params_t* params, int32_t timeout_ms,
+                                     wasmos_sys_chan_status_cb on_open, void* user) {
+    cw_client_t* c = 0;
+    int32_t rc = loop && chan ? cw_client_for(loop, &c) : WASMOS_INVAL;
+    if (rc == 0) {
+        rc = wasmos_sys_chan_open_cb(
+            &c->cl, chan, service_endpoint, protocol, params, timeout_ms, on_open, user);
+    }
+    if (rc == 0) {
+        cw_client_arm(c);
+    }
+    return rc;
+}
+
+int32_t wasmos_sys_chan_loop_bind(wasmos_sys_chan_t* chan) {
+    if (!chan || !cw_client_of(chan->cl)) {
+        return WASMOS_INVAL;
+    }
+    return cw_client_live(chan->cl) ? 0 : WASMOS_ERR_CHAN_CLOSED;
+}
+
 wasmos_future_t* wasmos_sys_chan_open(wasmos_sys_event_loop_t* loop, wasmos_sys_chan_t* chan,
                                       wasmos_sys_chan_wait_t* wait, uint32_t service_endpoint,
                                       uint32_t protocol, const wasmos_sys_chan_params_t* params,
@@ -240,16 +263,10 @@ wasmos_future_t* wasmos_sys_chan_open(wasmos_sys_event_loop_t* loop, wasmos_sys_
         return 0;
     }
     wasmos_future_t* future = cw_wait_start(wait);
-    cw_client_t* c = 0;
-    int32_t rc = loop && chan ? cw_client_for(loop, &c) : WASMOS_INVAL;
-    if (rc == 0) {
-        rc = wasmos_sys_chan_open_cb(
-            &c->cl, chan, service_endpoint, protocol, params, timeout_ms, cw_settle_status, wait);
-    }
+    int32_t rc = wasmos_sys_chan_open_loop_cb(
+        loop, chan, service_endpoint, protocol, params, timeout_ms, cw_settle_status, wait);
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);
-    } else {
-        cw_client_arm(c);
     }
     return future;
 }

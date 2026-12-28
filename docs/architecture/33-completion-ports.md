@@ -1713,8 +1713,9 @@ libc's file calls are the first channel client and fs-manager the first
 service. fs-manager is in turn the channel CLIENT of every filesystem backend
 (FAT, WFS, fs-init, tmpfs, sysfs), so a file request crosses two channels and
 no IPC queue. This is the traffic the design exists for:
-- today libc resends on `WASMOS_FULL` (`WASMOS_SYS_FS_SEND_RETRY_LIMIT`), and so
-  does `cli_file_resend_full`;
+- a plain-IPC fs request that finds fs-manager's queue full is refused with
+  `WASMOS_FULL`, which has no event for room, so its client can only send it
+  again (the direct clients of PR 4 still do);
 - fs-manager retries refused replies (`reply_to_client`), and can still lose
   one;
 - fs-manager's request to a backend is one `wasmos_ipc_send`
@@ -1737,21 +1738,28 @@ no IPC queue. This is the traffic the design exists for:
 - The libsys file layer opens an event loop's fs channel at that loop's
   first file call (one channel per loop, §"Futures and the Library"), with
   libc's own params: `sq_bytes` 4096, `cq_entries` 32, `inline_bytes` 256,
-  `max_request` 4064, and a small variable-slice result buffer. libc's
+  `max_request` 4064, and a 16 KiB variable-slice result buffer. libc's
   synchronous calls run on libc's private loop and so use its channel; an
   application's asynchronous file calls use the channel of its own loop.
 - The fs protocol's requests become SQ payloads, under the same `FS_IPC_*`
   opcodes, in the records of §"Request payloads".
 - **Inline:** stat results, readdir entries and small reads (up to
   `inline_bytes`, 256 by default), with no slice.
-- **Larger, non-attached results:** variable slices of the result buffer,
-  which libc keeps small.
-- **Large reads** go to an application buffer: libc's own stdio buffer, or the
-  read's destination buffer, attached once. The backend writes them there
-  itself, and a disk DMAs straight into it where the disk path allows
-  (§"Zero copy: the client's target, reborrowed").
-- **Write data** travels in the payload up to `max_request`, and in a buffer
-  the client attached with READ beyond that; the backend reads it from there.
+- **Larger, non-attached results:** variable slices of the result buffer, up
+  to `WASMOS_SYS_FS_SLICE_MAX` (4 KiB) each.
+- **Large reads** go to the loop's read buffer: a transfer buffer the layer
+  acquires (it is never mapped), attached once with WRITE, sized at its first
+  large use as a power of two from 64 KiB to 2 MiB and grown only while idle.
+  The backend writes the result there itself, a disk DMAs straight into it
+  where the disk path allows (§"Zero copy: the client's target, reborrowed"),
+  and the layer copies it into the read's destination at the completion. One
+  request holds the buffer at a time: a READ or READDIR that finds it held
+  takes at most a slice, and any other request waits for it.
+- **Write data** travels in the payload up to `max_request` less the 16-byte
+  record, and beyond that from the loop's write buffer, attached once with
+  READ, which the layer fills from the write's source; the backend reads it
+  from there. A write that finds the buffer held goes in the payload,
+  shortened to what it carries.
 - **BUSY is gone.** A channel client never receives a capacity `FS_BUSY`
   (§"Backends and `FS_BUSY`"), so the BUSY resend in every language port goes
   with the FULL resend.

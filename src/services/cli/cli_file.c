@@ -50,6 +50,10 @@ static void cli_file_fs_command_gone(void* user, int32_t status) {
     }
 }
 
+/* TODO(#1062): the shell's cd, ls and readlink (src/services/cli/cli.c) are
+ * plain-IPC requests sent here, retried on a full fs-manager queue, and
+ * capped at fs-manager's 16 plain-IPC requests in flight; they move to the
+ * shell loop's fs channel with the other direct fs-manager clients. */
 int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
                          int32_t arg3, cli_file_reply_fn on_reply) {
     int32_t rc;
@@ -90,14 +94,11 @@ int32_t cli_file_open(cli_file_job_t* job, const char* path, const cli_file_ops_
     if (endpoint < 0) {
         return endpoint;
     }
-    job->future = wasmos_sys_wasm_fs_open_async(
-        g_loop, &job->op, endpoint, g_reply_endpoint, path, O_RDONLY, 0);
+    job->future = wasmos_sys_wasm_fs_open_async(g_loop, &job->op, endpoint, path, O_RDONLY);
     if (!job->future) {
         return WASMOS_ERR_FS_BUFFER;
     }
     job->close_future = 0;
-    job->full_sends = 0;
-    job->close_full_sends = 0;
     job->ops = ops;
     job->user = user;
     job->fs_endpoint = endpoint;
@@ -111,18 +112,11 @@ int32_t cli_file_read(cli_file_job_t* job) {
     if (!job || job->stage != CLI_FILE_OPEN) {
         return WASMOS_AGAIN;
     }
-    job->future = wasmos_sys_wasm_fs_read_async(g_loop,
-                                                &job->op,
-                                                job->fs_endpoint,
-                                                g_reply_endpoint,
-                                                job->fd,
-                                                job->chunk,
-                                                CLI_FILE_CHUNK,
-                                                0);
+    job->future = wasmos_sys_wasm_fs_read_async(
+        g_loop, &job->op, job->fs_endpoint, job->fd, job->chunk, CLI_FILE_CHUNK);
     if (!job->future) {
         return WASMOS_ERR_FS_BUFFER;
     }
-    job->full_sends = 0;
     job->stage = CLI_FILE_READING;
     return 0;
 }
@@ -130,9 +124,8 @@ int32_t cli_file_read(cli_file_job_t* job) {
 /* Send the close of an open descriptor. A close that cannot be sent leaves
  * close_future NULL, which cli_file_step reports as closed. */
 static void cli_file_send_close(cli_file_job_t* job) {
-    job->close_future = wasmos_sys_wasm_fs_close_async(
-        g_loop, &job->close_op, job->fs_endpoint, g_reply_endpoint, job->fd, 0);
-    job->close_full_sends = 0;
+    job->close_future =
+        wasmos_sys_wasm_fs_close_async(g_loop, &job->close_op, job->fs_endpoint, job->fd);
     job->stage = CLI_FILE_CLOSING;
 }
 
@@ -159,46 +152,6 @@ static int cli_file_settled(wasmos_future_t* future) {
     return future && wasmos_future_poll(future, &status, &value);
 }
 
-/* A settled request that fs-manager's full queue refused (WASMOS_FULL) is sent
- * again, the same message on the same record with its transfer buffer still
- * lent, after a yield that gives fs-manager a turn: from cli_file_step, never
- * from a loop callback, up to WASMOS_SYS_FS_SEND_RETRY_LIMIT sends in all
- * (libc's rule, src/libc/src/unistd.c). Returns 1 when it was sent again,
- * with *future the new request; 0 for any other outcome, or once the sends are
- * spent, which the caller reports as WASMOS_ERR_FS_BACKEND_IPC. */
-static int cli_file_resend_full(wasmos_sys_wasm_fs_operation_t* op, wasmos_future_t** future,
-                                int32_t* full_sends) {
-    int32_t status = 0;
-    uintptr_t value = 0;
-    wasmos_sys_wasm_fs_request_t* request = &op->request;
-    int32_t endpoint, reply_endpoint, type, args[4];
-    if (!wasmos_future_poll(*future, &status, &value) || status != WASMOS_FULL ||
-        *full_sends + 1 >= WASMOS_SYS_FS_SEND_RETRY_LIMIT) {
-        return 0;
-    }
-    (*full_sends)++;
-    endpoint = request->fs_endpoint;
-    reply_endpoint = request->reply_endpoint;
-    type = request->msg_type;
-    memcpy(args, request->args, sizeof(args));
-    (void)wasmos_sched_yield();
-    wasmos_sys_wasm_fs_request_init(request);
-    *future = wasmos_sys_wasm_fs_request_send(
-        g_loop, request, endpoint, reply_endpoint, type, args[0], args[1], args[2], args[3], 0);
-    if (!*future) {
-        /* The record refused the send outright: settled as a failed send. */
-        (void)wasmos_promise_reject(&request->ipc.promise, WASMOS_ERR_FS_BACKEND_IPC);
-        *future = &request->ipc.future;
-    }
-    return 1;
-}
-
-/* What a finished request reports: a queue still full after the last send is
- * WASMOS_ERR_FS_BACKEND_IPC, the code libc gives it. */
-static int32_t cli_file_result(int32_t result) {
-    return result == WASMOS_FULL ? WASMOS_ERR_FS_BACKEND_IPC : result;
-}
-
 static void cli_file_idle(cli_file_job_t* job) {
     job->stage = CLI_FILE_IDLE;
     job->future = 0;
@@ -217,11 +170,8 @@ int cli_file_step(cli_file_job_t* job) {
         if (!cli_file_settled(job->future)) {
             return 0;
         }
-        if (cli_file_resend_full(&job->op, &job->future, &job->full_sends)) {
-            return 1;
-        }
         job->future = 0;
-        result = cli_file_result(wasmos_sys_wasm_fs_operation_finish(&job->op, 0, 0, 0));
+        result = wasmos_sys_wasm_fs_request_result(&job->op, 0);
         if (result < 0) {
             cli_file_idle(job);
             if (job->close_due) {
@@ -243,12 +193,8 @@ int cli_file_step(cli_file_job_t* job) {
         if (!cli_file_settled(job->future)) {
             return 0;
         }
-        if (cli_file_resend_full(&job->op, &job->future, &job->full_sends)) {
-            return 1;
-        }
         job->future = 0;
-        result = cli_file_result(
-            wasmos_sys_wasm_fs_operation_finish(&job->op, job->chunk, CLI_FILE_CHUNK, 0));
+        result = wasmos_sys_wasm_fs_request_result(&job->op, 0);
         if (result > CLI_FILE_CHUNK) {
             result = WASMOS_ERR_FS_BACKEND_IPC;
         }
@@ -259,18 +205,10 @@ int cli_file_step(cli_file_job_t* job) {
         if (job->future && cli_file_settled(job->future)) {
             /* The read the close overtook: its answer is not wanted. */
             job->future = 0;
-            (void)wasmos_sys_wasm_fs_operation_finish(&job->op, 0, 0, 0);
             return 1;
         }
         if (job->future || (job->close_future && !cli_file_settled(job->close_future))) {
             return 0;
-        }
-        if (job->close_future &&
-            cli_file_resend_full(&job->close_op, &job->close_future, &job->close_full_sends)) {
-            return 1;
-        }
-        if (job->close_future) {
-            (void)wasmos_sys_wasm_fs_operation_finish(&job->close_op, 0, 0, 0);
         }
         cli_file_idle(job);
         job->ops->closed(job);

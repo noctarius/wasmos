@@ -1026,6 +1026,9 @@ static void explorer_fs_release_buffer(void) {
  * path because fs-manager writes CHDIR's resolved directory back into it, and
  * it stays held until the answer arrives: releasing it earlier would revoke the
  * grant mid-request. A zero-length CHDIR names the VFS root. */
+/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+ * serves only up to its client cap and refuses with WASMOS_FULL when its
+ * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
 static int32_t explorer_fs_send_path(int32_t type, const char* path) {
     size_t len = strlen(path);
     int32_t grant;

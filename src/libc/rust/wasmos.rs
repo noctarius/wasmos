@@ -892,24 +892,24 @@ pub mod fs {
         fd: i32,
     }
 
-    /// Submit a filesystem protocol request through the non-blocking event
-    /// loop. Existing synchronous File APIs remain unchanged. The caller keeps
-    /// request and any transfer buffer named by args[2]/args[3] alive until
-    /// the returned future settles.
+    /// Submit one filesystem request of `opcode` on `loop_`'s fs channel
+    /// without blocking (`FsRequest::send`): `payload` is its request record
+    /// (doc 33 "Request payloads"), copied before the call returns; the result
+    /// lands in `dst`. The caller keeps `request` and `dst` alive until the
+    /// returned future settles.
     pub fn request_async<'a>(
         loop_: &'a mut EventLoop,
         request: &'a mut FsRequest,
-        reply_endpoint: i32,
-        msg_type: i32,
-        args: [i32; 4],
-    ) -> Result<(&'a mut Future, i32), Error> {
+        opcode: u32,
+        payload: &[u8],
+        dst: Option<&'a mut [u8]>,
+    ) -> Result<&'a mut Future, Error> {
         let endpoint = unsafe { fs_endpoint() };
-        if endpoint < 0 || reply_endpoint < 0 {
+        if endpoint < 0 {
             return Err(Error::NotAvailable);
         }
-        request.init();
         request
-            .send(loop_, endpoint, reply_endpoint, msg_type, args)
+            .send(loop_, endpoint, opcode, payload, dst)
             .ok_or(Error::HostCallFailed)
     }
 

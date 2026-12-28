@@ -1004,6 +1004,9 @@ static void doom_start_chdir(void) {
         g_app.chdir_buffer = 0;
         return;
     }
+    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+     * serves only up to its client cap and refuses with WASMOS_FULL when its
+     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
     grant = wasmos_xfer_buffer_borrow(
         fs_ep, g_app.chdir_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     if (grant <= 0 || wasmos_sys_intent_send(&g_app.loop,

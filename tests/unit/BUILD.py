@@ -141,13 +141,15 @@ LOOP_WASM = [R("src/shared/libsys/event_loop.c"), coroutines_sources.WASM_DEFINE
 
 # A stub fs-manager serving channels with its message queue held full, and the
 # fs host calls of one WASM process, over chan_sim's kernel; with the channel
-# library and its WASM loop form (tests/unit/fs_chan_host.h).
+# library, its WASM loop form and the libsys fs layer over them
+# (tests/unit/fs_chan_host.h).
 FS_CHAN_HOST = [
     R("tests/unit/fs_chan_host.c"),
     R("tests/unit/chan_loop_host.c"),
     R("tests/unit/chan_sim.c"),
     R("src/libsys/common/chan.c"),
     R("src/libsys/wasm/chan_loop_wasm.c"),
+    R("src/libsys/wasm/fs_wasm.c"),
 ]
 
 # The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
@@ -442,7 +444,7 @@ TESTS = [
     (RUN, 'test_cli_ls_order', []),
     (CC, 'test_cli_path', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_path.c'), R('src/services/cli/cli_path.c')]),
     (RUN, 'test_cli_path', []),
-    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/shared/libsys/event_loop.c')]),
+    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_cli_file', []),
     # The shell's file jobs against a stub fs-manager that serves channels and
     # holds its message queue full (tests/unit/fs_chan_host.c).
@@ -746,7 +748,7 @@ TESTS = [
     # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
     # the libsys event loop and FS request future it waits on, compiled for the
     # host.
-    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/shared/libsys/event_loop.c')]),
+    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_libc_fs', []),
     # libc's file calls against a stub fs-manager that serves channels and
     # holds its message queue full (tests/unit/fs_chan_host.c), over the event
@@ -755,6 +757,13 @@ TESTS = [
     (RUN, 'test_libc_fs_chan', []),
     (SAN, 'test_libc_fs_chan_asan', ['-std=c11', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs_chan.c'), R('src/libc/src/unistd.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_libc_fs_chan_asan', []),
+    # The libsys fs layer on loops of its own against the stub fs-manager:
+    # codes, an ended or restarted fs-manager, a channel per loop, the I/O
+    # buffers (tests/unit/fs_chan_host.c).
+    (CC, 'test_libsys_fs', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_fs.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_libsys_fs', []),
+    (SAN, 'test_libsys_fs_asan', ['-std=c11', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_fs.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_libsys_fs_asan', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c'), R('src/libc/src/mem.c')]),
     (RUN, 'test_libc_string', []),
     # The calendar conversions of time.h, compiled on their own with their

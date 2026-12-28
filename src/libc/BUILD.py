@@ -37,8 +37,8 @@ SOURCES = [
 # The service runtime (libsys_sources.wasm_runtime: src/libsys/wasm, the
 # event loop and the other shared libsys sources of src/shared/libsys over the
 # WASM coroutine runtime of src/shared/coroutines), part of the C library:
-# libc's file calls (unistd.c) run on its event loop and FS request futures, so
-# libc.a and libc.wlp each define everything they call. The async entry shims
+# libc's file calls (unistd.c) run on its event loop and the fs layer's
+# requests, so libc.a and libc.wlp each define everything they call. The async entry shims
 # and the Go glue in src/libsys/wasm are compiled into each module that uses
 # them by the SDK drivers, not archived (src/libsys/BUILD.py indexes them).
 
@@ -48,11 +48,9 @@ def build(b):
     libdir = b.exports["sdk.libdir"]
     sources = [b.src("src/" + s) for s in SOURCES]
     sources += libsys_sources.wasm_runtime(b.root)
-    # The completion-channel core, shared with native libsys, its WASM glue
-    # and its loop form.
-    sources.append(b.root / "src/libsys/common/chan.c")
-    sources.append(b.root / "src/libsys/wasm/chan_wasm.c")
-    sources.append(b.root / "src/libsys/wasm/chan_loop_wasm.c")
+    # The completion-channel client and the fs layer over it, which libc's
+    # file calls use.
+    sources += libsys_sources.wasm_fs(b.root)
     # The define selects the runtime coroutines_core.c and the shared libsys
     # sources are built for; no other source reads it.
     runtime = [coroutines_sources.WASM_DEFINE]

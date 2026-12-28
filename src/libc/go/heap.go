@@ -140,6 +140,19 @@ func heapRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 	return p
 }
 
+// The heap as the C shims of a module without libc.wlp allocate from it
+// (src/libsys/wasm/go_c_heap.c, which serves malloc, calloc and realloc).
+//
+//export wasmos_go_heap_alloc
+func heapCAlloc(size uintptr) unsafe.Pointer {
+	return heapAlloc(size, nil)
+}
+
+//export wasmos_go_heap_realloc
+func heapCRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
+	return heapRealloc(ptr, size)
+}
+
 //go:linkname heapFree runtime.free
 func heapFree(ptr unsafe.Pointer) {}
 

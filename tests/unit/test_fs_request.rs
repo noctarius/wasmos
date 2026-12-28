@@ -330,9 +330,6 @@ fn read_dir_longer_than_the_buffer_keeps_what_fits() {
 fn an_fs_manager_that_ends_fails_the_call_peer_gone() {
     in_child(|| {
         unsafe { fsh_end_on_request() };
-        assert_eq!(
-            wasmos::fs::stat("/data"),
-            Err(wasmos::Error::Fs(status::WASMOS_PEER_GONE))
-        );
+        assert_eq!(wasmos::fs::stat("/data"), Err(wasmos::Error::PeerGone));
     });
 }

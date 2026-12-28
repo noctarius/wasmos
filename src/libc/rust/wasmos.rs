@@ -34,6 +34,9 @@ const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 const WASMOS_NOENT: i32 = -4;
 /// A READDIR whose room holds not even the next line (abi/errors.yaml).
 const WASMOS_ERR_FS_SPAN_TOO_SMALL: i32 = -0x0004_002C;
+/// The transport statuses the fs layer reports (abi/generated wasmos_status.h).
+const WASMOS_NOMEM: i32 = -6;
+const WASMOS_PEER_GONE: i32 = -8;
 
 // `whence` values for fs::File::seek: the new offset is measured from the start
 // of the file, from the current offset, or from the file size. The FS backend
@@ -100,12 +103,14 @@ unsafe extern "C" {
 /// this module's own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// A reply arrived but did not match the request: an unexpected message
-    /// type, an error reply carrying no code, or a field out of the range the
-    /// protocol allows.
+    /// A filesystem completion's reply words are out of the range the
+    /// protocol allows: a negative descriptor or offset, or a byte count
+    /// above what the request asked for.
     BadResponse,
-    /// A host call refused the operation (console write, transfer-buffer
-    /// read/write/borrow, or IPC send/receive), or formatting failed.
+    /// A host call refused the operation (console write, the spawn-info
+    /// transfer-buffer read, or IPC send/receive), the libsys fs layer took no
+    /// request record (`wasmos_sys_wasm_fs_request_send` returned no future),
+    /// or formatting failed.
     HostCallFailed,
     /// A caller-supplied argument is unusable: an empty path or link target,
     /// an empty `read_link` or `read_dir` buffer, or a `readline` buffer with
@@ -116,17 +121,18 @@ pub enum Error {
     NameTooLong,
     /// A prerequisite does not exist yet: no FS service has registered, no
     /// endpoint could be created, or memory for a request record could not be
-    /// allocated.
+    /// allocated (`WASMOS_NOMEM` from the fs layer).
     NotAvailable,
     /// The server of an IPC call has no owner, or its owner ended before
-    /// answering (`ipc::call`).
+    /// answering (`ipc::call`); fs-manager ended with a filesystem request
+    /// outstanding, or before it (`WASMOS_PEER_GONE` from the fs layer).
     PeerGone,
     /// The filesystem request failed; the value is the negative packed code
     /// its completion carried: a `WASMOS_ERR_FS_*` code such as
     /// `WASMOS_ERR_FS_NOT_FOUND`, or a backend's own (a sysfs file's
     /// `WASMOS_ERR_HRNG_*`), which fs-manager relays unchanged; or the fs
-    /// layer's own: `WASMOS_PEER_GONE` when fs-manager ended,
-    /// `WASMOS_ERR_FS_NOT_READY` when there is none, the channel open's code.
+    /// layer's own: `WASMOS_ERR_FS_NOT_READY` when there is no fs-manager, the
+    /// channel open's code.
     Fs(i32),
 }
 
@@ -768,16 +774,28 @@ unsafe extern "C" {
 /// one libc's file calls use, so nothing reaches fs-manager's message queue and
 /// nothing is sent twice. Results land straight in the caller's buffer. A
 /// refusal is `Error::Fs` with the completion's packed code
-/// (`WASMOS_ERR_FS_BUSY` is final), `WASMOS_PEER_GONE` when fs-manager ends
-/// first, or `WASMOS_ERR_FS_NOT_READY` when there is no fs-manager.
+/// (`WASMOS_ERR_FS_BUSY` is final) or `WASMOS_ERR_FS_NOT_READY` when there is
+/// no fs-manager; fs-manager's end is `Error::PeerGone`, as in the Zig port,
+/// and an allocation the layer could not make `Error::NotAvailable`.
 pub mod fs {
     use super::{
         free, fs_endpoint, ipc, malloc, wasmos_sys_wasm_fs_call, wasmos_sys_wasm_fs_call_write,
         Error, FS_IPC_CLOSE_REQ, FS_IPC_MKDIR_REQ, FS_IPC_OPEN_REQ, FS_IPC_READDIR_REQ,
         FS_IPC_READLINK_REQ, FS_IPC_READ_REQ, FS_IPC_RMDIR_REQ, FS_IPC_SEEK_REQ, FS_IPC_STAT_REQ,
         FS_IPC_SYMLINK_REQ, FS_IPC_UNLINK_REQ, FS_PATH_NOFOLLOW, O_APPEND, O_CREAT, O_RDONLY,
-        O_TRUNC, O_WRONLY, S_IFMT, WASMOS_ERR_FS_SPAN_TOO_SMALL,
+        O_TRUNC, O_WRONLY, S_IFMT, WASMOS_ERR_FS_SPAN_TOO_SMALL, WASMOS_NOMEM, WASMOS_PEER_GONE,
     };
+
+    /// The error a code of the synchronous fs client names: fs-manager's end
+    /// is `PeerGone`, an allocation the layer could not make `NotAvailable`,
+    /// any other code `Fs` with it unchanged.
+    fn fs_error(rc: i32) -> Error {
+        match rc {
+            WASMOS_PEER_GONE => Error::PeerGone,
+            WASMOS_NOMEM => Error::NotAvailable,
+            _ => Error::Fs(rc),
+        }
+    }
     use crate::wasmos::chan::{FsFdReq, FsPathReq, FsReaddirReq};
     use crate::wasmos::coroutine::{EventLoop, FsRequest, Future};
 
@@ -842,7 +860,7 @@ pub mod fs {
             )
         };
         if rc != 0 {
-            return Err(Error::Fs(rc));
+            return Err(fs_error(rc));
         }
         Ok([reply.arg0, reply.arg1, reply.arg2, reply.arg3])
     }
@@ -987,7 +1005,7 @@ pub mod fs {
                 };
                 if rc != 0 {
                     if done == 0 {
-                        return Err(Error::Fs(rc));
+                        return Err(fs_error(rc));
                     }
                     break;
                 }

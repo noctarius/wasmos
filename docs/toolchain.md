@@ -425,7 +425,7 @@ The driver passes, and a developer does not:
 | Entry | `--no-entry` plus `--export=<manifest entry>` |
 | Undefined symbols | an error; `--allow-undefined` is **not** passed (shared-library links: `--unresolved-symbols=import-dynamic`) |
 | Stack | `-z stack-size=` from the manifest's `[link]` |
-| Initial / max memory | from `[link]`; equal unless the app declares growth |
+| Initial / max memory | from `[link]`; the maximum is the declared `max_memory` plus the channel allowance (below) |
 | Symbols | `--strip-all` |
 | Runtime libraries | `crt1.o`, `-lc` (libc and the service runtime) |
 

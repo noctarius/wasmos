@@ -29,7 +29,10 @@ static size_t fs_path_len(const char* path) {
 
 /* One I/O buffer: a transfer buffer the layer owns, acquired with the host
  * call and never mapped, attached to the channel's fs-manager once. `size` is
- * 0 until the first request that needs it. */
+ * 0 until the first request that needs it.
+ * TODO(#1190): a buffer grown for one large transfer never shrinks, so the
+ * loop keeps up to WASMOS_SYS_FS_IO_MAX bytes lent to fs-manager until its
+ * channel ends. */
 typedef struct {
     uint32_t id;
     uint32_t size;

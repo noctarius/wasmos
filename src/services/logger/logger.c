@@ -93,8 +93,7 @@ static void logger_on_notify(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-/* Prints why the service stops and returns the status that ends the root task. */
-/* Logged, and `rc` (a packed code) ends the task. A short write, whose count
+/* Why the service stops, logged, and `rc` (a packed code) ends the task. A short write, whose count
  * is not a code, ends it with WASMOS_ERR_FS_NO_SPACE, the reason a filesystem
  * accepts less than it was given. */
 static int32_t logger_fail(const char* what, int32_t rc) {

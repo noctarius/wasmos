@@ -569,6 +569,18 @@ pub const FsRequest = extern struct {
     }
 };
 
+// wasmos_sys_wasm_fs_request_t's layout on wasm32 (wasmos/libsys.h), which the
+// C layer reads and writes through this record.
+comptime {
+    if (@import("builtin").cpu.arch == .wasm32) {
+        if (@sizeOf(FsRequest) != 100) @compileError("FsRequest size disagrees with wasmos_sys_wasm_fs_request_t");
+        if (@offsetOf(FsRequest, "reply_storage") != 28) @compileError("FsRequest reply moved");
+        if (@offsetOf(FsRequest, "next") != 60) @compileError("FsRequest next moved");
+        if (@offsetOf(FsRequest, "opcode") != 80) @compileError("FsRequest opcode moved");
+        if (@offsetOf(FsRequest, "holds") != 96) @compileError("FsRequest holds moved");
+    }
+}
+
 /// One window event as GFX_IPC_FETCH_EVENTS delivers it (gfx_event_record_t,
 /// gfx_ipc.h): the window it is for, a GFX_EVENT_* type and the two payload
 /// words that type defines.

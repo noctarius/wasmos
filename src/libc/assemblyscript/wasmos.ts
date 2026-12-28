@@ -598,7 +598,10 @@ class FsLink {
     /* Make the read (`read`) or write I/O buffer hold at least `n` bytes
      * (n <= FS_IO_MAX), attached with `rights`. A buffer too small is
      * given back first (released once its borrow is undone). 0, or the
-     * failing step's code. */
+     * failing step's code.
+     * TODO(#1190): a buffer grown for one large transfer never shrinks, so
+     * the link keeps up to FS_IO_MAX bytes lent to fs-manager until its
+     * channel ends. */
     ensureIo(read: bool, n: u32, rights: u32): i32 {
         if ((read ? this.readSize : this.writeSize) >= n) return 0;
         let want = FS_IO_MIN;

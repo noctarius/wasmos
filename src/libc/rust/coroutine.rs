@@ -366,6 +366,17 @@ pub struct FsRequest {
     reserved: u8,
 }
 
+// wasmos_sys_wasm_fs_request_t's layout on wasm32 (wasmos/libsys.h), which the
+// C layer reads and writes through this record.
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    assert!(core::mem::size_of::<FsRequest>() == 100);
+    assert!(core::mem::offset_of!(FsRequest, reply_storage) == 28);
+    assert!(core::mem::offset_of!(FsRequest, next) == 60);
+    assert!(core::mem::offset_of!(FsRequest, opcode) == 80);
+    assert!(core::mem::offset_of!(FsRequest, holds) == 96);
+};
+
 unsafe extern "C" {
     fn wasmos_wasm_runtime_init(runtime: *mut Runtime);
     fn wasmos_async_start(
@@ -1043,7 +1054,6 @@ unsafe extern "C" {
         arg3: i32,
     ) -> i32;
     fn wasmos_sys_wasm_async_event_loop() -> *mut EventLoop;
-    fn wasmos_sys_wasm_async_reply_endpoint() -> i32;
     fn wasmos_sys_wasm_async_runtime() -> *mut Runtime;
 }
 

@@ -129,9 +129,9 @@ pub const status = @import("wasmos_status.zig");
 /// `FsNotReady` when there is no fs-manager -- and `status.domainErrorCode`
 /// gives the code back; the rest are this module's own.
 pub const Error = error{
-    /// A reply arrived but did not match the request: an unexpected message
-    /// type, an error reply carrying no filesystem code, or a field out of the
-    /// range the protocol allows.
+    /// A filesystem completion's reply words are out of the range the
+    /// protocol allows: a negative descriptor or offset, or a byte count
+    /// above what the request asked for.
     BadResponse,
     /// The value does not fit the destination: a formatted line longer than
     /// stdlib.print's 256-byte buffer.
@@ -598,12 +598,15 @@ pub const fs = struct {
     };
 
     /// The error a code of the synchronous fs client names: fs-manager's end
-    /// is `PeerGone`, an allocation the client could not make `NotAvailable`,
-    /// and a packed code the `status.DomainError` it names.
+    /// is `PeerGone`, an allocation the client could not make `NotAvailable`
+    /// (as in the Rust port), a packed code the `status.DomainError` it names,
+    /// and any other status a request the layer could not make,
+    /// `HostCallFailed`. No completion carries a code outside a domain, so
+    /// none is `BadResponse`.
     fn fsCodeError(rc: i32) Error {
         if (rc == status.WASMOS_PEER_GONE) return Error.PeerGone;
         if (rc == status.WASMOS_NOMEM) return Error.NotAvailable;
-        return status.domainErrorFromCode(rc) orelse Error.BadResponse;
+        return status.domainErrorFromCode(rc) orelse Error.HostCallFailed;
     }
 
     /// One request of `opcode` with `payload`, its result of at most

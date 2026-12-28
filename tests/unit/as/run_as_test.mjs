@@ -51,62 +51,14 @@ let onWait = null;
    spun, and for how long. */
 let timeoutWaits = [];
 
-/* A fake fs-manager on FS_ENDPOINT for the FS request path of wasmos.ts
- * (test_as_fs_request.ts). Each request is answered on the sender's endpoint
- * according to fsMode, which the test sets through harness.fsMode: */
-const FS_ENDPOINT = 11;
-const FS_REPLY_ENDPOINT = 12;
-const FS_IPC_RESP = 0x480;
-const FS_IPC_ERROR = 0x4ff;
-const WASMOS_ERR_FS_NOT_FOUND = -0x00040005;
-const WASMOS_ERR_FS_BUSY = -0x0004000b;
-const WASMOS_ERR_FS_IO = -0x0004000d;
-const WASMOS_ERR_FS_CLIENT_INFLIGHT = -0x00040033;
-const FS_MODE_OK = 0; /* a response */
-const FS_MODE_NOT_FOUND = 1; /* an error reply carrying WASMOS_ERR_FS_NOT_FOUND */
-const FS_MODE_INFLIGHT_TWICE = 2; /* CLIENT_INFLIGHT twice, then a response */
-const FS_MODE_STALE_FIRST = 3; /* a reply for another request id, then a response */
-const FS_MODE_INFLIGHT_ALWAYS = 4; /* CLIENT_INFLIGHT on every send */
-/* No answer: fs-manager ends while the guest waits for one. Its hangup reaches
-   the reply endpoint only when that endpoint awaits FS_ENDPOINT (ipc_peer_await)
-   or the fake had sent there before (docs/architecture/09-process-and-ipc.md,
-   "Peer Hangup"). */
-const FS_MODE_ENDS = 5;
-/* A response, sent only once the guest waits for it. */
-const FS_MODE_ON_WAIT = 6;
-/* fs-manager ends between the guest's await and its send: the send finds the
-   endpoint gone (WASMOS_NOENT). */
-const FS_MODE_ENDS_AT_SEND = 7;
-const FS_MODE_BUSY_ALWAYS = 8; /* BUSY on every send */
-const WASMOS_IPC_HANGUP = 0xff03;
-let fsMode = FS_MODE_OK;
-let fsSends = 0;
-let fsYields = 0;
-/* The request FS_MODE_ON_WAIT holds until the guest waits: [src, requestId]. */
-let fsHeld = null;
-let fsEnded = false;
-/* The fake has sent to the guest's reply endpoint, so its end is owed there. */
-let fsSentBefore = false;
 /* The (waiter, awaited) pairs registered with ipc_peer_await, as "waiter:awaited"
    keys, and what the call answers (0 = accept). */
 const peerAwaits = new Set();
 let peerAwaitRc = 0;
-/* Blocking receives (ipc_recv_messages) since the last reset. */
+/* Blocking receives (ipc_recv_messages) and thread_yield calls since the last
+   reset. */
 let blockingRecvs = 0;
-/* arg0 of the fake's response: the count a WRITE accepted, the offset a SEEK
-   reached. */
-let fsReplyArg0 = 0;
-
-/* The transfer-buffer calls File.write reaches, by the XFER_CALL_* index
- * harness.xferFail takes. Each answers with its entry when that is negative,
- * and otherwise as a buffer that works: xfer_buffer_size with the entry itself
- * (the capacity in bytes), acquire and borrow with an id, write with 0. */
-const XFER_CALL_SIZE = 0;
-const XFER_CALL_ACQUIRE = 1;
-const XFER_CALL_BORROW = 2;
-const XFER_CALL_WRITE = 3;
-const XFER_DEFAULTS = [4096, 0, 0, 0];
-let xferRc = [...XFER_DEFAULTS];
+let yields = 0;
 
 /* mutex_try_lock answers 1 (held by another thread) this many times, then
    mutexFinalRc. */
@@ -120,50 +72,6 @@ let bellTakes = 0;
 let ticks = 0;
 const SCHED_TICK_HZ = 250;
 
-function fsAnswer(src, requestId) {
-  fsSends++;
-  const error = (id, code) => {
-    fsSentBefore = true;
-    plant(src, FS_IPC_ERROR, id, FS_ENDPOINT, code, 0, 0, 0);
-  };
-  const ok = () => {
-    fsSentBefore = true;
-    plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
-  };
-  if (fsMode === FS_MODE_ENDS) return;
-  if (fsMode === FS_MODE_ON_WAIT) {
-    fsHeld = [src, requestId];
-    return;
-  }
-  if (fsMode === FS_MODE_NOT_FOUND) error(requestId, WASMOS_ERR_FS_NOT_FOUND);
-  else if (fsMode === FS_MODE_INFLIGHT_TWICE && fsSends <= 2)
-    error(requestId, WASMOS_ERR_FS_CLIENT_INFLIGHT);
-  else if (fsMode === FS_MODE_STALE_FIRST) {
-    error(requestId + 1000, WASMOS_ERR_FS_IO);
-    ok();
-  } else if (fsMode === FS_MODE_INFLIGHT_ALWAYS) error(requestId, WASMOS_ERR_FS_CLIENT_INFLIGHT);
-  else if (fsMode === FS_MODE_BUSY_ALWAYS) error(requestId, WASMOS_ERR_FS_BUSY);
-  else ok();
-}
-
-/* What the fake fs-manager does while the guest waits on FS_REPLY_ENDPOINT: it
- * sends the answer it held, or, in FS_MODE_ENDS, ends -- its hangup naming
- * FS_ENDPOINT from the kernel (source -1, IPC_ENDPOINT_NONE) is owed when the
- * reply endpoint awaits it or the fake had sent there. */
-function guestWaits() {
-  if (fsHeld !== null) {
-    const [src, requestId] = fsHeld;
-    fsHeld = null;
-    fsSentBefore = true;
-    plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, fsReplyArg0, 0, 0, 0);
-  } else if (fsMode === FS_MODE_ENDS && fsSends > 0 && !fsEnded) {
-    fsEnded = true;
-    if (peerAwaits.has(`${FS_REPLY_ENDPOINT}:${FS_ENDPOINT}`) || fsSentBefore) {
-      plant(FS_REPLY_ENDPOINT, WASMOS_IPC_HANGUP, 0, -1, FS_ENDPOINT, 0, 0, 0);
-    }
-  }
-}
-
 /* wasmos_ipc_message_t (abi/hostcalls.yaml ipc_recv_messages): eight int32
  * words in this order, 32 bytes. The fabric writes them by this table, not by
  * how a binding declares its record, so a binding that reads the words in
@@ -173,6 +81,557 @@ const MESSAGE_BYTES = 32;
 const WASMOS_INVAL = -1;
 const WASMOS_NOENT = -4;
 const WASMOS_TIMEOUT = -5;
+
+/* A fake kernel object store and a fake fs-manager serving the completion
+ * channel protocol (docs/architecture/33-completion-ports.md) for the fs
+ * client of wasmos.ts and the channel client of chan.ts
+ * (test_as_fs_request.ts).
+ *
+ * Transfer buffers: xfer_buffer_acquire makes an object with a store of its
+ * own; xfer_buffer_map places a window in pages grown for it at the end of the
+ * guest memory (never part of the TLSF heap) and the object's bytes live there
+ * from then on. Borrows, notification endpoints, grants and owner contexts are
+ * tracked only as far as the tests observe them. Kernel objects persist
+ * across reset(), as the guest's own records of them do.
+ *
+ * fs-manager: every reset() names a fresh fs-manager endpoint (fsEp), so the
+ * guest's fs client meets a new fs-manager in every case and opens a channel
+ * to it; fsRestart() names another, as a restarted fs-manager does (#817).
+ * An OFFER borrow of an open descriptor is answered at once -- the service
+ * doorbell and status 0, or the code fsOpenRefuse scripted -- and rings the
+ * client's doorbell. A ring of a service doorbell drains that channel's SQ:
+ * each request is answered by fsMode, its result written to the target the
+ * record names (inline in the CQ slot, the slice in the result buffer, or the
+ * attached buffer), and the client's doorbell is rung once per drain. The
+ * close record is acknowledged unless fsNoCloseAck. */
+const FS_EP_BASE = 1000;
+const FS_REPLY_ENDPOINT = 12;
+const FS_OWNER_CONTEXT = 77;
+const WASMOS_IPC_HANGUP = 0xff03;
+const CHAN_OPEN_MAGIC = 0x4e414843;
+const CHAN_CLOSE = 0xffffffff;
+const CHAN_RESULT_INLINE = 0;
+const CHAN_RESULT_SLICE = 1;
+const CHAN_RESULT_ATTACHED = 2;
+const BORROW_OFFER = 0x4;
+const FS_IPC_OPEN_REQ = 0x400;
+const FS_IPC_READ_REQ = 0x401;
+const FS_IPC_CLOSE_REQ = 0x402;
+const FS_IPC_STAT_REQ = 0x403;
+const FS_IPC_SEEK_REQ = 0x405;
+const FS_IPC_WRITE_REQ = 0x406;
+const FS_IPC_READDIR_REQ = 0x410;
+const FS_IPC_SYMLINK_REQ = 0x416;
+const FS_IPC_READLINK_REQ = 0x417;
+const WASMOS_ERR_XFER_BUFFER_RANGE = -0x000b0015;
+const FS_MODE_OK = 0; /* answer every request */
+/* No answer: the request is held until the guest waits, then answered. */
+const FS_MODE_ON_WAIT = 1;
+/* No answer: fs-manager ends while the guest waits. Its hangup reaches the
+   client's receiver only when it awaits fs-manager (ipc_peer_await). */
+const FS_MODE_ENDS = 2;
+/* The answer is published in the CQ without a ring, and fs-manager ends at
+   once: the hangup arrives with the completion unannounced. */
+const FS_MODE_ANSWER_THEN_ENDS = 3;
+/* Every request completes with status fsStatus. */
+const FS_MODE_STATUS = 4;
+/* No answer, ever. */
+const FS_MODE_HOLD = 5;
+/* Every answer carries a token no request was given. */
+const FS_MODE_BOGUS_TOKEN = 6;
+
+let fsEp = FS_EP_BASE;
+let fsResets = 0;
+let fsMode = FS_MODE_OK;
+let fsStatus = 0;
+let fsOpenRefuse = 0;
+let fsNoCloseAck = false;
+/* Endpoints the kernel no longer has. */
+const deadEndpoints = new Set();
+/* reply0 the fake answers WRITE and SEEK with when set (else the count the
+   WRITE carried, the offset the SEEK asked for). */
+let fsReplyArg0 = null;
+/* The fake file every READ reads from: byte i is (i * 7 + 3) & 0xff. */
+let fsFileSize = 0;
+let fsFilePos = 0;
+/* The bytes every WRITE delivered, in order. */
+let fsWritten = [];
+/* The listing READDIR serves, as entries (each a line with its newline). */
+let fsDirEntries = [];
+let fsLinkTarget = "";
+/* Counters and the last request's fields. */
+let fsOffers = new Map();
+let fsSubmissions = 0;
+let fsCloses = 0;
+let fsCloseAcks = 0;
+let fsPlainSends = 0;
+let fsLast = {};
+let fsHeld = [];
+let fsEnded = false;
+/* Consecutive untimed waits that found nothing: a guest waiting for an answer
+   that never comes is stopped instead of hanging the run. */
+let emptyWaits = 0;
+
+/* Kernel objects: transfer buffers, borrows, notification endpoints. */
+const buffers = new Map();
+let nextBufferId = 100;
+let nextBorrowId = 5000;
+let nextNotification = 200;
+let nextServiceBell = 300;
+/* Acquires of at least this many bytes fail with acquireRc (0 = none). */
+let acquireFailAtLeast = 0;
+let acquireRc = 0;
+/* xfer_buffer_write answers this when negative. */
+let xferWriteRc = 0;
+/* Channels by service doorbell. */
+const channels = new Map();
+
+function mem8() {
+  return new Uint8Array(memory.buffer);
+}
+function dv() {
+  return new DataView(memory.buffer);
+}
+
+function bufferBytes(id) {
+  const b = buffers.get(id);
+  if (!b) return null;
+  if (b.window !== null) return mem8().subarray(b.window, b.window + b.size);
+  return b.store;
+}
+
+function endpointLive(ep) {
+  return !deadEndpoints.has(ep);
+}
+
+function ring(endpoint) {
+  bells.set(endpoint, (bells.get(endpoint) || 0) + 1);
+}
+
+/* The OFFER of an open descriptor: validate it the way the service library
+   does as far as the tests need, record the channel, answer, ring. */
+function offerOpen(grantee, descId) {
+  fsOffers.set(grantee, (fsOffers.get(grantee) || 0) + 1);
+  const desc = buffers.get(descId);
+  if (!desc || desc.window === null) return;
+  const d = dv();
+  const at = desc.window;
+  if (d.getUint32(at, true) !== CHAN_OPEN_MAGIC) return;
+  const sq = buffers.get(d.getUint32(at + 12, true));
+  const cq = buffers.get(d.getUint32(at + 16, true));
+  const resId = d.getUint32(at + 20, true);
+  const clientBell = d.getUint32(at + 44, true);
+  if (fsOpenRefuse !== 0) {
+    d.setInt32(at + 48, fsOpenRefuse, true);
+    ring(clientBell);
+    return;
+  }
+  const bell = nextServiceBell++;
+  channels.set(bell, {
+    ep: grantee,
+    sqBase: sq.window,
+    sqCap: d.getUint32(at + 24, true),
+    cqBase: cq.window,
+    cqEntries: d.getUint32(at + 28, true),
+    inline: d.getUint32(at + 32, true),
+    resId,
+    clientBell,
+    sqRead: 0,
+    cqWrite: 0,
+    closed: false,
+  });
+  d.setUint32(at + 52, bell, true);
+  d.setInt32(at + 48, 0, true);
+  ring(clientBell);
+}
+
+/* `n` bytes of the SQ data region from free-running position `pos`. */
+function sqBytes(ch, pos, n) {
+  const out = new Uint8Array(n);
+  const m = mem8();
+  for (let i = 0; i < n; i++) out[i] = m[ch.sqBase + 64 + ((pos + i) & (ch.sqCap - 1))];
+  return out;
+}
+
+/* Publish one completion into the channel's CQ. */
+function complete(ch, req, status, reply, result) {
+  const slotBytes = 32 + ch.inline;
+  const at = ch.cqBase + 64 + (ch.cqWrite & (ch.cqEntries - 1)) * slotBytes;
+  const d = dv();
+  const len = result ? result.length : 0;
+  d.setUint32(at, req.token, true);
+  d.setUint32(at + 4, req.opcode, true);
+  d.setInt32(at + 8, status, true);
+  d.setUint32(at + 12, len, true);
+  for (let i = 0; i < 4; i++) d.setUint32(at + 16 + i * 4, (reply[i] || 0) >>> 0, true);
+  if (len && status === 0) {
+    if (req.target === CHAN_RESULT_INLINE) {
+      mem8().set(result, at + 32);
+    } else if (req.target === CHAN_RESULT_SLICE) {
+      const res = buffers.get(ch.resId);
+      mem8().set(result, res.window + req.resultOffset);
+    } else {
+      bufferBytes(req.resultBufferId).set(result, req.resultOffset);
+    }
+  }
+  ch.cqWrite++;
+  dv().setUint32(ch.cqBase + 16, ch.cqWrite, true);
+}
+
+function fileBytes(n) {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = ((fsFilePos + i) * 7 + 3) & 0xff;
+  return out;
+}
+
+function utf8(s) {
+  return new TextEncoder().encode(s);
+}
+
+/* The answer to one request: [status, reply words, result bytes]. */
+function answer(ch, req) {
+  if (fsMode === FS_MODE_STATUS) return [fsStatus, [], null];
+  const p = new DataView(req.payload.buffer);
+  switch (req.opcode) {
+    case FS_IPC_OPEN_REQ:
+    case FS_IPC_STAT_REQ:
+    case FS_IPC_SYMLINK_REQ:
+    case FS_IPC_READLINK_REQ: {
+      const pathLen = p.getUint32(0, true);
+      fsLast.flags = p.getUint32(4, true);
+      const secondLen = p.getUint32(8, true);
+      const dec = new TextDecoder();
+      fsLast.path = dec.decode(req.payload.subarray(16, 16 + pathLen));
+      fsLast.second = secondLen
+        ? dec.decode(req.payload.subarray(17 + pathLen, 17 + pathLen + secondLen))
+        : "";
+      if (req.opcode === FS_IPC_OPEN_REQ) return [0, [5], null];
+      if (req.opcode === FS_IPC_STAT_REQ) return [0, [fsFileSize, 0x8000], null];
+      if (req.opcode === FS_IPC_SYMLINK_REQ) return [0, [0], null];
+      const target = utf8(fsLinkTarget).subarray(0, req.resultMax);
+      return [0, [target.length], target];
+    }
+    case FS_IPC_CLOSE_REQ:
+      return [0, [0], null];
+    case FS_IPC_SEEK_REQ:
+      return [0, [fsReplyArg0 !== null ? fsReplyArg0 : p.getInt32(4, true)], null];
+    case FS_IPC_WRITE_REQ: {
+      const length = p.getUint32(4, true);
+      const dataId = p.getUint32(8, true);
+      fsLast.writeLength = length;
+      fsLast.writeBufferId = dataId;
+      const data = dataId
+        ? bufferBytes(dataId).subarray(p.getUint32(12, true), p.getUint32(12, true) + length)
+        : req.payload.subarray(16, 16 + length);
+      fsWritten.push(...data);
+      return [0, [fsReplyArg0 !== null ? fsReplyArg0 : length], null];
+    }
+    case FS_IPC_READ_REQ: {
+      const n = Math.min(req.resultMax, Math.max(0, fsFileSize - fsFilePos));
+      const out = fileBytes(n);
+      fsFilePos += n;
+      return [0, [n], out];
+    }
+    case FS_IPC_READDIR_REQ: {
+      let cursor = p.getUint32(0, true);
+      const parts = [];
+      let bytes = 0;
+      let entries = 0;
+      while (cursor < fsDirEntries.length) {
+        const e = utf8(fsDirEntries[cursor]);
+        if (bytes + e.length > req.resultMax) break;
+        parts.push(e);
+        bytes += e.length;
+        entries++;
+        cursor++;
+      }
+      const out = new Uint8Array(bytes);
+      let at = 0;
+      for (const e of parts) {
+        out.set(e, at);
+        at += e.length;
+      }
+      const next = cursor < fsDirEntries.length ? cursor : 0;
+      return [0, [0, bytes, entries, next], out];
+    }
+    default:
+      return [0, [0], null];
+  }
+}
+
+/* fs-manager ends: every channel to it is dropped and its end is delivered
+   to the client's receiver when that awaits it. */
+function fsEnds(ep) {
+  fsEnded = true;
+  deadEndpoints.add(ep);
+  if (peerAwaits.has(`${FS_REPLY_ENDPOINT}:${ep}`)) {
+    plant(FS_REPLY_ENDPOINT, WASMOS_IPC_HANGUP, 0, -1, ep, FS_OWNER_CONTEXT, 0, 0);
+  }
+}
+
+/* Drain one channel's SQ (its service doorbell rang). */
+function serve(ch) {
+  const d = dv();
+  const write = d.getUint32(ch.sqBase + 16, true);
+  let answered = false;
+  let endAfter = false;
+  while (ch.sqRead !== write) {
+    const len = new DataView(sqBytes(ch, ch.sqRead, 4).buffer).getUint32(0, true);
+    const rec = sqBytes(ch, ch.sqRead + 4, len);
+    ch.sqRead += 4 + len;
+    const h = new DataView(rec.buffer);
+    const req = {
+      token: h.getUint32(0, true),
+      opcode: h.getUint32(4, true),
+      length: h.getUint32(8, true),
+      target: h.getUint32(12, true),
+      resultMax: h.getUint32(16, true),
+      resultBufferId: h.getUint32(20, true),
+      resultOffset: h.getUint32(24, true),
+      payload: rec.slice(28, 28 + h.getUint32(8, true)),
+    };
+    if (req.opcode === CHAN_CLOSE) {
+      fsCloses++;
+      ch.closed = true;
+      if (!fsNoCloseAck) {
+        fsCloseAcks++;
+        complete(ch, req, 0, [], null);
+        answered = true;
+      }
+      continue;
+    }
+    fsSubmissions++;
+    fsLast.opcode = req.opcode;
+    fsLast.target = req.target;
+    fsLast.resultMax = req.resultMax;
+    fsLast.ep = ch.ep;
+    if (fsMode === FS_MODE_ON_WAIT || fsMode === FS_MODE_ENDS) {
+      fsHeld.push([ch, req]);
+      continue;
+    }
+    if (fsMode === FS_MODE_HOLD) continue;
+    if (fsMode === FS_MODE_BOGUS_TOKEN) req.token += 1000;
+    const [status, reply, result] = answer(ch, req);
+    complete(ch, req, status, reply, result);
+    if (fsMode === FS_MODE_ANSWER_THEN_ENDS) endAfter = true;
+    else answered = true;
+  }
+  d.setUint32(ch.sqBase + 48, ch.sqRead, true);
+  if (answered) ring(ch.clientBell);
+  if (endAfter) fsEnds(ch.ep);
+}
+
+/* What the fake fs-manager does while the guest waits: answer what it held,
+   or, in FS_MODE_ENDS, end. */
+function guestWaits() {
+  if (fsMode === FS_MODE_ENDS) {
+    if (fsHeld.length > 0 && !fsEnded) {
+      const [ch] = fsHeld[0];
+      fsHeld = [];
+      fsEnds(ch.ep);
+    }
+    return;
+  }
+  if (fsHeld.length > 0) {
+    const held = fsHeld;
+    fsHeld = [];
+    for (const [ch, req] of held) {
+      const [status, reply, result] = answer(ch, req);
+      complete(ch, req, status, reply, result);
+      ring(ch.clientBell);
+    }
+  }
+}
+
+/* The fake's host calls, merged into the `wasmos` import module. */
+const chanImports = {
+  xfer_buffer_acquire: (size) => {
+    if (acquireFailAtLeast > 0 && size >= acquireFailAtLeast) return acquireRc;
+    const real = (size + 4095) & ~4095;
+    const id = nextBufferId++;
+    buffers.set(id, { size: real, store: new Uint8Array(real), window: null, borrows: 0 });
+    return id;
+  },
+  xfer_buffer_map: (id) => {
+    const b = buffers.get(id);
+    if (!b) return WASMOS_NOENT;
+    const pages = Math.ceil(b.size / 65536);
+    const at = memory.grow(pages) * 65536;
+    mem8().set(b.store, at);
+    b.window = at;
+    return at;
+  },
+  xfer_buffer_unmap: () => 0,
+  xfer_buffer_release: (id) => {
+    buffers.delete(id);
+    return 0;
+  },
+  xfer_buffer_borrow: (grantee, id, flags) => {
+    if (!endpointLive(grantee)) return WASMOS_NOENT;
+    const b = buffers.get(id);
+    if (!b) return WASMOS_INVAL;
+    b.borrows++;
+    const borrow = nextBorrowId++;
+    if (flags & BORROW_OFFER) offerOpen(grantee, id);
+    return borrow;
+  },
+  xfer_buffer_unborrow: () => 0,
+  xfer_buffer_read: (id, ptr, len, off) => {
+    const bytes = bufferBytes(id);
+    if (!bytes || off + len > bytes.length) return WASMOS_ERR_XFER_BUFFER_RANGE;
+    mem8().set(bytes.slice(off, off + len), ptr);
+    return 0;
+  },
+  xfer_buffer_write: (id, ptr, len, off) => {
+    if (xferWriteRc < 0) return xferWriteRc;
+    const bytes = bufferBytes(id);
+    if (!bytes || off + len > bytes.length) return WASMOS_ERR_XFER_BUFFER_RANGE;
+    bytes.set(mem8().slice(ptr, ptr + len), off);
+    return 0;
+  },
+  ipc_notification_create: (out) => {
+    dv().setInt32(out, nextNotification++, true);
+    return 0;
+  },
+  ipc_notify: (endpoint) => {
+    const ch = channels.get(endpoint);
+    if (ch) {
+      if (!ch.closed && endpointLive(ch.ep)) serve(ch);
+      return 0;
+    }
+    ring(endpoint);
+    return 0;
+  },
+  ipc_notify_grant: (bell, grantee) => (endpointLive(grantee) ? 0 : WASMOS_NOENT),
+  ipc_notify_revoke: () => 0,
+  ipc_endpoint_owner: (ep) => (endpointLive(ep) ? FS_OWNER_CONTEXT : WASMOS_NOENT),
+  fs_endpoint: () => fsEp,
+};
+
+function fsReset() {
+  /* The fake fs-manager of the last case is forgotten: a close the guest
+     sends it later is never acknowledged. */
+  for (const ch of channels.values()) ch.closed = true;
+  fsResets++;
+  fsEp = FS_EP_BASE + fsResets * 2;
+  fsMode = FS_MODE_OK;
+  fsStatus = 0;
+  fsOpenRefuse = 0;
+  fsNoCloseAck = false;
+  fsReplyArg0 = null;
+  fsFileSize = 0;
+  fsFilePos = 0;
+  fsWritten = [];
+  fsDirEntries = [];
+  fsLinkTarget = "";
+  fsOffers = new Map();
+  fsSubmissions = 0;
+  fsCloses = 0;
+  fsCloseAcks = 0;
+  fsPlainSends = 0;
+  fsLast = {};
+  fsHeld = [];
+  fsEnded = false;
+  emptyWaits = 0;
+  acquireFailAtLeast = 0;
+  acquireRc = 0;
+  xferWriteRc = 0;
+}
+
+/* The fake's controls, merged into the `harness` module. */
+const chanHarness = {
+  /* The fs-manager endpoint of this case, and a restart onto the next one. */
+  fsEp: () => fsEp,
+  fsRestart: () => {
+    fsEp++;
+    return fsEp;
+  },
+  /* The kernel no longer has `endpoint`. */
+  fsDead: (endpoint) => {
+    deadEndpoints.add(endpoint);
+    return 0;
+  },
+  /* How the fake answers (FS_MODE_*), and FS_MODE_STATUS's status. */
+  fsMode: (mode) => {
+    fsMode = mode;
+    return 0;
+  },
+  fsStatus: (status) => {
+    fsMode = FS_MODE_STATUS;
+    fsStatus = status;
+    return 0;
+  },
+  /* The status the next opens are refused with (0 accepts). */
+  fsOpenRefuse: (status) => {
+    fsOpenRefuse = status;
+    return 0;
+  },
+  fsNoCloseAck: () => {
+    fsNoCloseAck = true;
+    return 0;
+  },
+  fsReplyArg0: (value) => {
+    fsReplyArg0 = value;
+    return 0;
+  },
+  fsFile: (size) => {
+    fsFileSize = size;
+    fsFilePos = 0;
+    return 0;
+  },
+  /* Byte `i` of the fake file's pattern, to check what a read returned. */
+  fsFileByte: (i) => (i * 7 + 3) & 0xff,
+  /* Add one directory entry line ("name\n") of `len` bytes, the newline
+     included, named by its index. */
+  fsDirEntry: (len) => {
+    const name = `e${fsDirEntries.length}`.padEnd(len - 1, "x");
+    fsDirEntries.push(`${name}\n`);
+    return 0;
+  },
+  fsLinkTargetLen: (len) => {
+    fsLinkTarget = "t".repeat(len);
+    return 0;
+  },
+  fsOffers: (endpoint) => fsOffers.get(endpoint) || 0,
+  fsSubmissions: () => fsSubmissions,
+  fsCloses: () => fsCloses,
+  fsCloseAcks: () => fsCloseAcks,
+  /* Plain-IPC sends (ipc_send) to any fs-manager endpoint since the reset. */
+  fsPlainSends: () => fsPlainSends,
+  fsWritten: () => fsWritten.length,
+  fsWrittenByte: (i) => fsWritten[i],
+  /* Fields of the last request: 0 opcode, 1 target, 2 result_max, 3 the
+     endpoint it went to, 4 a WRITE's length, 5 its data buffer id, 6 a path
+     request's flags, 7 its path's length, 8 its second string's length. */
+  fsLast: (field) => {
+    switch (field) {
+      case 0: return fsLast.opcode || 0;
+      case 1: return fsLast.target || 0;
+      case 2: return fsLast.resultMax || 0;
+      case 3: return fsLast.ep || 0;
+      case 4: return fsLast.writeLength || 0;
+      case 5: return fsLast.writeBufferId || 0;
+      case 6: return fsLast.flags || 0;
+      case 7: return fsLast.path ? utf8(fsLast.path).length : 0;
+      case 8: return fsLast.second ? utf8(fsLast.second).length : 0;
+      default: return 0;
+    }
+  },
+  /* Acquires of at least `size` bytes fail with `rc`. */
+  failAcquireAtLeast: (size, rc) => {
+    acquireFailAtLeast = size;
+    acquireRc = rc;
+    return 0;
+  },
+  /* xfer_buffer_write answers `rc` (0 restores it). */
+  failXferWrite: (rc) => {
+    xferWriteRc = rc;
+    return 0;
+  },
+  /* Transfer buffers alive. */
+  buffersAlive: () => buffers.size,
+};
+
 
 function queueFor(endpoint) {
   let q = queues.get(endpoint);
@@ -237,9 +696,8 @@ const wasmos = {
     sendCount++;
     if (dest === sendFailFrom) return -3; /* WASMOS_FULL: the destination queue is full */
     if (dest < 0) return -1;
-    if (dest === FS_ENDPOINT) {
-      if (fsMode === FS_MODE_ENDS_AT_SEND) return WASMOS_NOENT;
-      fsAnswer(src, reqId);
+    if (dest >= FS_EP_BASE) {
+      fsPlainSends++;
       return 0;
     }
     plant(dest, type, reqId, src, a0, a1, a2, a3);
@@ -258,22 +716,17 @@ const wasmos = {
      one record (doc 09); a refusal the test scripted is answered instead. */
   ipc_peer_await: (waiter, awaited) => {
     if (peerAwaitRc !== 0) return peerAwaitRc;
+    if (!endpointLive(awaited)) return WASMOS_NOENT;
     peerAwaits.add(`${waiter}:${awaited}`);
     return 0;
   },
   ipc_try_recv_messages: take,
   ipc_create_endpoint: () => FS_REPLY_ENDPOINT,
-  fs_endpoint: () => FS_ENDPOINT,
   thread_yield: () => {
-    fsYields++;
+    yields++;
     return 0;
   },
-  xfer_buffer_size: () => xferRc[XFER_CALL_SIZE],
-  xfer_buffer_acquire: () => (xferRc[XFER_CALL_ACQUIRE] < 0 ? xferRc[XFER_CALL_ACQUIRE] : 7),
-  xfer_buffer_borrow: () => (xferRc[XFER_CALL_BORROW] < 0 ? xferRc[XFER_CALL_BORROW] : 1),
-  xfer_buffer_write: () => xferRc[XFER_CALL_WRITE],
-  xfer_buffer_read: () => 0,
-  xfer_buffer_release: () => 0,
+  ...chanImports,
   mutex_try_lock: () => {
     if (mutexBusyLeft > 0) {
       mutexBusyLeft--;
@@ -317,11 +770,15 @@ const wasmos = {
         deliver();
       }
       if (!ready()) {
-        if (timeoutMs <= 0) return 0;
+        if (timeoutMs <= 0) {
+          if (++emptyWaits > 10000) throw new Error(`${label}: the guest waits for what never comes`);
+          return 0;
+        }
         ticks = (ticks + Math.ceil((timeoutMs * SCHED_TICK_HZ) / 1000)) >>> 0;
         return WASMOS_TIMEOUT;
       }
     }
+    emptyWaits = 0;
     return take(endpoint, out, len);
   },
   ipc_select_destroy: (selectId) => {
@@ -398,15 +855,8 @@ const harness = {
     selectBroken = broken !== 0;
     return 0;
   },
-  /* How the fake fs-manager answers (FS_MODE_* above). */
-  fsMode: (mode) => {
-    fsMode = mode;
-    return 0;
-  },
-  /* Requests the fake fs-manager received, and yields the guest took, since
-     the last reset. */
-  fsSends: () => fsSends,
-  fsYields: () => fsYields,
+  /* thread_yield calls since the last reset. */
+  yields: () => yields,
   /* What ipc_peer_await answers from here on (0 accepts). */
   peerAwaitRc: (rc) => {
     peerAwaitRc = rc;
@@ -416,18 +866,6 @@ const harness = {
   blockingRecvs: () => blockingRecvs,
   /* 1 when `waiter` awaits `awaited` (ipc_peer_await) since the last reset. */
   awaits: (waiter, awaited) => (peerAwaits.has(`${waiter}:${awaited}`) ? 1 : 0),
-  /* arg0 of the fake fs-manager's responses from here on. */
-  fsReplyArg0: (value) => {
-    fsReplyArg0 = value;
-    return 0;
-  },
-  /* What transfer-buffer call `call` (XFER_CALL_* above) answers from here on:
-     a negative code refuses it, and for xfer_buffer_size any value is the
-     capacity it reports. */
-  xferFail: (call, rc) => {
-    xferRc[call] = rc;
-    return 0;
-  },
   /* mutex_try_lock reports another owner `busy` times, then answers `rc`. */
   mutexScript: (busy, rc) => {
     mutexBusyLeft = busy;
@@ -449,6 +887,7 @@ const harness = {
   },
   /* ipc_notification_take calls since the last reset. */
   bellTakes: () => bellTakes,
+  ...chanHarness,
   /* Set the scheduler clock (sched_ticks). */
   setTicks: (value) => {
     ticks = value >>> 0;
@@ -470,17 +909,11 @@ const harness = {
     onWait = null;
     timeoutWaits = [];
     selectBroken = false;
-    fsMode = FS_MODE_OK;
-    fsSends = 0;
-    fsYields = 0;
-    fsHeld = null;
-    fsEnded = false;
-    fsSentBefore = false;
+    fsReset();
+    yields = 0;
     peerAwaits.clear();
     peerAwaitRc = 0;
     blockingRecvs = 0;
-    fsReplyArg0 = 0;
-    xferRc = [...XFER_DEFAULTS];
     mutexBusyLeft = 0;
     mutexFinalRc = 0;
     bells.clear();

@@ -219,7 +219,9 @@ doorbells, and delivers the same way but only what is already queued, and never
 parks. It is for a caller that owns its own outer
 wait (a select set over several endpoints, a periodic tick) and only needs the
 loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
-(`EventLoop::drain`) and Go (`EventLoop.Drain`) bind it like `poll`.
+(`EventLoop::drain`) and Go (`EventLoop.Drain`) bind it like `poll`, and the
+AssemblyScript `EventLoop.drain` ports it (0 from a nested call, as its
+`poll`).
 
 ---
 
@@ -290,9 +292,17 @@ the runtime and `c_alloc_shim.c`:
 The caller's thread does not run while a file call waits, so a program whose
 own loop must keep serving -- a service, the shell -- uses the libsys fs
 layer on its own loop instead (`wasmos_sys_wasm_fs_*_async`, doc 32 §51), which
-opens that loop a channel of its own, and makes no libc file call. The AssemblyScript `File`/`fs` binding
-(`src/libc/assemblyscript/wasmos.ts`) is the same client over the AS
-`EventLoop` (`eventloop.ts`).
+opens that loop a channel of its own, and makes no libc file call.
+
+The AssemblyScript `File`/`fs` binding (`src/libc/assemblyscript/wasmos.ts`)
+is a port of the same synchronous client, since `asc` links no C: an endpoint
+and an AS `EventLoop` (`eventloop.ts`) of its own, and on that loop one fs
+channel with libc's params, opened by the AS channel client (`chan.ts`, a port
+of the loop-form client; doc 33 §"Futures and the Library"). A call submits
+one request and polls its loop until the request ends; the result targets,
+the two I/O buffers, the codes (`fsLastError()`, `WASMOS_ERR_FS_BUSY` final)
+and the new channel after fs-manager's end or restart are the C layer's. An
+AssemblyScript module links no libc, so this is its one fs channel.
 
 ---
 

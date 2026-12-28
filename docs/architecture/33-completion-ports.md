@@ -1416,8 +1416,16 @@ per channel, not the loop's 16 intents.
   through a small ops table: borrow, map, write result, notify, take. The
   event-loop integration is separate per runtime, because the two loops differ
   (§"Event-loop support"). The WASM and native libsys are kept in sync in the
-  same change set (AGENTS.md). Rust, Zig and Go bind the C records, and
-  AssemblyScript ports them.
+  same change set (AGENTS.md). Rust, Zig and Go bind the C records.
+  AssemblyScript, whose `asc` links no C, ports the records and the
+  loop-form client (`src/libc/assemblyscript/chan.ts`): one client per AS
+  `EventLoop` with its doorbell slot, hangup hook, flush-only pre-park hook
+  and deadline timer; open, inline and slice submissions, owned attached
+  buffers (result and input targets), deadlines, close and hangup. Its
+  rings are read and written with atomic loads and stores, so every AS
+  module is compiled with the threads feature (§"Memory Ordering (SMP)").
+  Fixed chunks, lent attachments, the futures form and cancel are not
+  ported; no AS client uses them.
 - **Zig services serve through the C library.** A WASM Zig guest already
   compiles the runtime's C sources into its module (the WASM coroutine
   runtime, the event loop, the name watch, the sysfs owner, `ipc_future_wasm.c`

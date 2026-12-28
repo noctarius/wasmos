@@ -2943,7 +2943,10 @@ own code. Nothing goes to fs-manager's message queue, so nothing is refused or
 sent again. A read's destination and a write's source stay live until the
 future settles, since the layer moves the bytes when the request completes.
 The Rust, Go and Zig shims' synchronous calls (`wasmos::fs`, Go's `fs`,
-`wasmos.fs`) are requests of libc's synchronous fs client. Their additive
+`wasmos.fs`) are requests of libc's synchronous fs client; the AssemblyScript
+binding's (`File`, `fs`) are requests of its port of that client over the AS
+channel client (`chan.ts`; doc 14, "libc File Calls"), and it has no
+asynchronous fs entry point. The other shims' additive
 async entry points (`fs.RequestAsync`,
 `wasmos::fs::request_async`, and `wasmos.fs.requestAsync`) submit one request
 of the layer through a caller-owned `FSRequest` and return its future.

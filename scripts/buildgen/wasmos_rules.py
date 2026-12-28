@@ -687,7 +687,8 @@ def asc_tool(b, name, source, wasm, manifest=None):
     """Build a single-file AssemblyScript tool with asc directly: the source is
     staged as app.ts beside the libc's wasmos.ts behind runtime.ts (as entry.ts),
     the layout runtime.ts imports, with what wasmos.ts imports: the event loop
-    (eventloop.ts, coroutine.ts) and the generated wasmos_imports.ts and
+    (eventloop.ts, coroutine.ts), the channel client (chan.ts, whose atomics
+    need the threads feature) and the generated wasmos_imports.ts and
     wasmos_status.ts. Returns the .wap path, or None without asc."""
     if not lang_available(b, "as"):
         return None
@@ -703,6 +704,7 @@ def asc_tool(b, name, source, wasm, manifest=None):
             ["cp", libc / "wasmos.ts", f"{stage}/wasmos.ts"],
             ["cp", libc / "coroutine.ts", f"{stage}/coroutine.ts"],
             ["cp", libc / "eventloop.ts", f"{stage}/eventloop.ts"],
+            ["cp", libc / "chan.ts", f"{stage}/chan.ts"],
             ["cp", libc / "runtime.ts", f"{stage}/entry.ts"],
             ["cp", status, f"{stage}/wasmos_status.ts"],
             ["cp", imports, f"{stage}/wasmos_imports.ts"],
@@ -714,6 +716,8 @@ def asc_tool(b, name, source, wasm, manifest=None):
                 "-Osize",
                 "--runtime",
                 "minimal",
+                "--enable",
+                "threads",
                 "--noAssert",
                 "--outFile",
                 wasm,
@@ -724,6 +728,7 @@ def asc_tool(b, name, source, wasm, manifest=None):
             libc / "wasmos.ts",
             libc / "coroutine.ts",
             libc / "eventloop.ts",
+            libc / "chan.ts",
             libc / "runtime.ts",
             status,
             imports,

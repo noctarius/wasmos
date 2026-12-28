@@ -1,15 +1,36 @@
 import {
+    WASMOS_ERR_CHAN_CLOSED,
     WASMOS_ERR_FS_BACKEND_IPC,
+    WASMOS_ERR_FS_BAD_ARGS,
     WASMOS_ERR_FS_BUFFER,
-    WASMOS_ERR_FS_CLIENT_INFLIGHT,
     WASMOS_ERR_FS_NOT_READY,
-    WASMOS_FULL,
+    WASMOS_ERR_FS_PATH_TOO_LONG,
     WASMOS_INVAL,
     WASMOS_NOENT,
     WASMOS_PEER_GONE,
 } from "./wasmos_status";
-import {FutureState} from "./coroutine";
-import {EventLoop, IpcFuture, IpcMessage, OnMessage, ReplyStatus} from "./eventloop";
+import {
+    CHAN_CLOSED,
+    CHAN_OPEN,
+    CHAN_OPENING,
+    CHAN_PROTOCOL_FS,
+    CHAN_READ,
+    CHAN_WRITE,
+    ChanOp,
+    ChanOpCallback,
+    ChanParams,
+    ChanStatusCallback,
+    Channel,
+    FS_FD_REQ_BYTES,
+    FS_PATH_REQ_BYTES,
+    FS_READDIR_REQ_BYTES,
+    FS_WRITE_REQ_BYTES,
+    FsFdReq,
+    FsPathReq,
+    FsReaddirReq,
+    FsWriteReq,
+} from "./chan";
+import {EventLoop, IpcMessage, OnMessage} from "./eventloop";
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;
@@ -23,8 +44,6 @@ const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 const FS_IPC_READLINK_REQ: i32 = 0x417;
-const FS_IPC_RESP: i32 = 0x480;
-const FS_IPC_ERROR: i32 = 0x4ff;
 /** FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself. */
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
@@ -122,11 +141,8 @@ declare function ipc_peer_await(waiter: i32, awaited: i32): i32;
 
 @external("wasmos", "fs_endpoint") declare function fs_endpoint(): i32;
 
-
-@external("wasmos", "xfer_buffer_size") declare function xfer_buffer_size(): i32;
-// Object/owner/borrow xfer ABI (owner-push): read/write name the object by
-// buffer_id. acquire creates an owned buffer; borrow grants a named endpoint's
-// context rights over it; release destroys it. See src/libc/src/unistd.c.
+// Object/owner xfer ABI (owner-push): read/write name the object by
+// buffer_id; acquire creates an owned buffer and release destroys it.
 @external("wasmos", "xfer_buffer_write")
 declare function xfer_buffer_write(bufferId: i32, ptr: i32, len: i32, offset: i32): i32;
 
@@ -139,13 +155,7 @@ declare function xfer_buffer_read(bufferId: i32, ptr: i32, len: i32, offset: i32
 declare function xfer_buffer_acquire(minimumSize: i32): i32;
 
 
-@external("wasmos", "xfer_buffer_borrow")
-declare function xfer_buffer_borrow(granteeEndpoint: i32, bufferId: i32, flags: i32): i32;
-
-
 @external("wasmos", "xfer_buffer_release") declare function xfer_buffer_release(bufferId: i32): i32;
-// GRANT flags mirror WASMOS_BUFFER_GRANT_READ|WRITE.
-const XFER_GRANT_RW: i32 = 0x3;
 
 
 @external("wasmos", "spawn_info_buffer") declare function spawn_info_buffer(): i32;
@@ -167,26 +177,15 @@ let g_fsReplyEndpoint: i32 = -1;
 let g_fsLastError: i32 = 0;
 
 /**
- * How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS request takes before it
- * reports CLIENT_INFLIGHT, as the other ports' synchronous fsRequest does
- * (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, src/libsys/wasm/include/wasmos/libsys.h).
- */
-const FS_INFLIGHT_RETRY_LIMIT: i32 = 256;
-/**
- * How many sends of one FS request find fs-manager's queue full before the
- * request fails (4096 sends).
- */
-const FS_SEND_RETRY_LIMIT: i32 = 4096;
-
-/**
- * The outcome of the last FS request, as C's libc_fs_exchange reports it: 0
- * after a request that succeeded, else the negative packed code
+ * The outcome of the last FS request, as C's synchronous fs client reports
+ * it: 0 after a request that succeeded, else the negative packed code
  * (abi/errors.yaml, generated in wasmos_status.ts) it failed with -- the code
- * the filesystem's error reply carried, such as WASMOS_ERR_FS_NOT_FOUND,
- * WASMOS_ERR_FS_NOT_READY when no FS service is registered, WASMOS_PEER_GONE
- * when fs-manager has ended or ends before it answers, or
- * WASMOS_ERR_FS_BACKEND_IPC when the exchange itself failed. A failure before
- * any request is attempted (an empty path, no transfer buffer) leaves it alone.
+ * the filesystem's completion carried, such as WASMOS_ERR_FS_NOT_FOUND or
+ * WASMOS_ERR_FS_BUSY; WASMOS_ERR_FS_NOT_READY when no FS service is
+ * registered; WASMOS_PEER_GONE when fs-manager has ended or ends before it
+ * answers; the code the fs channel's open was refused with; or
+ * WASMOS_ERR_FS_BAD_ARGS / WASMOS_ERR_FS_PATH_TOO_LONG for a path no request
+ * can carry.
  */
 export function fsLastError(): i32 {
     return g_fsLastError;
@@ -430,15 +429,6 @@ function ensureFsReplyEndpoint(): i32 {
     return g_fsReplyEndpoint;
 }
 
-class FsResponse {
-    constructor(
-        public arg0: i32 = 0,
-        public arg1: i32 = 0,
-        public arg2: i32 = 0,
-        public arg3: i32 = 0,
-    ) {}
-}
-
 /**
  * Result of fs.stat: `size` is the file length in bytes, `mode` carries only the
  * S_IFREG / S_IFDIR type bits.
@@ -452,51 +442,207 @@ export class FileStat {
 
 /*
  * The filesystem client behind File and fs, the AssemblyScript twin of C's
- * libc file calls (src/libc/src/unistd.c; docs/architecture/14-libsys-and-
- * service-runtime.md, "libc File Calls"): an endpoint of its own, an
- * EventLoop over it, and the one request in flight as an IpcFuture. A call
- * waits for its answer by polling that loop, which parks on the loop's select
- * set; the caller's own endpoints are never received from. The endpoint is the
- * binding's alone, so its loop receives only fs-manager's answers -- an answer
- * carrying another request's id is a leftover of a call that already returned
- * and is dropped -- and the kernel's hangup of fs-manager, which rejects the
- * request in flight with WASMOS_PEER_GONE. Everything is allocated once, on
- * the first request: the runtime never collects.
+ * synchronous fs client (src/libsys/wasm/fs_wasm.c; wasmos/libsys.h, "The
+ * libsys fs layer" and "The synchronous fs client"; docs/architecture/14-
+ * libsys-and-service-runtime.md, "libc File Calls"): an endpoint of its own,
+ * an EventLoop over it, and on that loop one fs channel to fs-manager
+ * (docs/architecture/33-completion-ports.md, "First User: fs-manager"), opened
+ * with libc's params at the first call. A call submits one request and polls
+ * the loop -- which parks on the loop's select set -- until the request ends;
+ * the caller's own endpoints are never received from. The loop's channel
+ * client (chan.ts) ends the request: with its completion, or with
+ * WASMOS_PEER_GONE once fs-manager ends, after the completions it published
+ * before it ended. A channel that has ended, or a call naming another
+ * fs-manager endpoint than the channel's (fs-manager restarted, #817), opens a
+ * new channel; one still open to the old endpoint is closed. Before each call
+ * the loop is drained, so what arrived since the last -- a hangup -- is
+ * delivered with nothing in flight.
+ *
+ * Result targets are the C layer's: a result of at most FS_CHAN_INLINE_BYTES
+ * rides inline in its completion, one of at most FS_SLICE_MAX takes a slice of
+ * the channel's result buffer, and a larger one goes to the read buffer, a
+ * transfer buffer the client acquires (never maps) and attaches WRITE. Write
+ * data rides in the request up to FS_WRITE_INLINE_MAX bytes; more goes through
+ * the write buffer, attached READ, or, when that buffer cannot be had, the
+ * WRITE carries FS_WRITE_INLINE_MAX bytes and its answer is a short count.
+ * Each I/O buffer is sized at its first use, a power of two from FS_IO_MIN to
+ * FS_IO_MAX, and grown between calls; one request is in flight at a time, so
+ * neither is ever held by another. No request carries a deadline (doc 33, "No
+ * deadline on fd I/O"). Everything is allocated once and reused: the runtime
+ * never collects.
  */
 
-/** The FS reply rule: FS_IPC_RESP resolves; an FS_IPC_ERROR rejects with the
- * packed code it carries (CLIENT_INFLIGHT included, retried by fsRequest);
- * anything else is WASMOS_ERR_FS_BACKEND_IPC. */
-class FsReplyStatus extends ReplyStatus {
-    call(reply: IpcMessage): i32 {
-        if (reply.type == FS_IPC_RESP) return 0;
-        if (reply.type != FS_IPC_ERROR || reply.arg0 >= 0) return WASMOS_ERR_FS_BACKEND_IPC;
-        return reply.arg0;
-    }
-}
+/* libc's fs channel params and transfer bounds (WASMOS_SYS_FS_*,
+ * src/libsys/wasm/include/wasmos/libsys.h). */
+const FS_CHAN_SQ_BYTES: u32 = 4096;
+const FS_CHAN_CQ_ENTRIES: u32 = 32;
+const FS_CHAN_INLINE_BYTES: u32 = 256;
+const FS_CHAN_MAX_REQUEST: u32 = 4064;
+const FS_CHAN_RESULT_BYTES: u32 = 16384;
+const FS_SLICE_MAX: u32 = 4096;
+const FS_WRITE_INLINE_MAX: u32 = FS_CHAN_MAX_REQUEST - <u32>FS_WRITE_REQ_BYTES;
+const FS_IO_MIN: u32 = 65536;
+/** The most one File.read or one WRITE request moves (WASMOS_SYS_FS_IO_MAX). */
+export const FS_IO_MAX: i32 = 2097152;
+/* The result room a READLINK asks for: the longest target fs-manager resolves
+ * (FS_PATH_MAX, as libc's readlink callers size it). */
+const FS_PATH_MAX: u32 = 1024;
 
-/** fs-manager ended (arg0 names its endpoint): the request in flight cannot be
- * answered. A hangup between requests finds nothing in flight. */
-class FsOnHangup extends OnMessage {
-    call(msg: IpcMessage): void {
-        const request = g_fsRequest;
-        if (g_fsInFlight && request !== null && msg.arg0 == g_fsAwaited) {
-            request.cancel(WASMOS_PEER_GONE);
-        }
-    }
-}
+/* The request record of the call in flight, built here and copied into the
+ * channel's op by the submission. */
+const FS_RECORD: usize = memory.data(<i32>FS_CHAN_MAX_REQUEST, 8);
 
-/** A message no request claims -- a leftover answer -- is dropped, so none
- * piles up in the loop's deferred ring. */
+/** A message no request claims on the client's endpoint is dropped, so none
+ * piles up in the loop's deferred ring; fs-manager's hangup reaches the
+ * channel client through its hangup hook first. */
 class FsDropUnclaimed extends OnMessage {
     call(msg: IpcMessage): void {}
 }
 
+/* The end of the call in flight (a ChanOpCallback): the reply words, and the
+ * result -- min(result length, resultMax) bytes -- copied to `dst`, or into a
+ * fresh `result` array when dst is 0, from the inline copy, the slice (given
+ * back here) or the read buffer. */
+class FsCall extends ChanOpCallback {
+    done: bool = false;
+    status: i32 = 0;
+    reply0: i32 = 0;
+    reply1: i32 = 0;
+    reply2: i32 = 0;
+    reply3: i32 = 0;
+    resultMax: u32 = 0;
+    resultLength: u32 = 0;
+    dst: usize = 0;
+    result: Uint8Array | null = null;
+    /* The result is in the read buffer `readId`. */
+    fromRead: bool = false;
+    readId: u32 = 0;
+
+    reset(resultMax: u32, dst: usize): void {
+        this.done = false;
+        this.status = 0;
+        this.reply0 = this.reply1 = this.reply2 = this.reply3 = 0;
+        this.resultMax = resultMax;
+        this.resultLength = 0;
+        this.dst = dst;
+        this.result = null;
+        this.fromRead = false;
+        this.readId = 0;
+    }
+
+    call(op: ChanOp): void {
+        let status = op.status;
+        if (status == 0) {
+            this.reply0 = <i32>op.reply0;
+            this.reply1 = <i32>op.reply1;
+            this.reply2 = <i32>op.reply2;
+            this.reply3 = <i32>op.reply3;
+            let n = op.resultLength;
+            if (n > this.resultMax) n = this.resultMax;
+            this.resultLength = n;
+            if (n != 0) {
+                let to = this.dst;
+                if (to == 0) {
+                    const out = new Uint8Array(<i32>n);
+                    this.result = out;
+                    to = out.dataStart;
+                }
+                if (this.fromRead) {
+                    if (xfer_buffer_read(<i32>this.readId, <i32>to, <i32>n, 0) != 0) {
+                        status = WASMOS_ERR_FS_BUFFER;
+                    }
+                } else if (op.result != 0) {
+                    memory.copy(to, op.result, n);
+                }
+            }
+        }
+        const chan = op.chan;
+        if (op.holdsSlice && chan !== null) chan.releaseResult(op);
+        this.status = status;
+        this.done = true;
+    }
+}
+
+/* The fs channel of one loop. `receiver` is the loop's receiver endpoint at
+ * the open: a loop re-initialised over another receiver is a new loop. A link
+ * retired from its loop (its fs-manager endpoint went stale) is closed, and
+ * its I/O buffers go with the close; it is reused once its channel is
+ * CLOSED. */
+class FsLink {
+    next: FsLink | null = null;
+    loop: EventLoop | null = null;
+    receiver: i32 = -1;
+    endpoint: i32 = -1;
+    chan: Channel = new Channel();
+    readId: u32 = 0;
+    readSize: u32 = 0;
+    writeId: u32 = 0;
+    writeSize: u32 = 0;
+    retired: bool = false;
+    onClosed: FsLinkClosed = new FsLinkClosed();
+
+    constructor() {
+        this.onClosed.link = this;
+    }
+
+    /* Give back both I/O buffers: undo their attachments and release them. */
+    releaseIo(): void {
+        if (this.readId != 0) {
+            this.chan.detachNow(this.readId);
+            xfer_buffer_release(<i32>this.readId);
+        }
+        if (this.writeId != 0) {
+            this.chan.detachNow(this.writeId);
+            xfer_buffer_release(<i32>this.writeId);
+        }
+        this.readId = this.readSize = 0;
+        this.writeId = this.writeSize = 0;
+    }
+
+    /* Make the read (`read`) or write I/O buffer hold at least `n` bytes
+     * (n <= FS_IO_MAX), attached with `rights`. A buffer too small is
+     * detached and released first. 0, or the failing step's code. */
+    ensureIo(read: bool, n: u32, rights: u32): i32 {
+        if ((read ? this.readSize : this.writeSize) >= n) return 0;
+        let want = FS_IO_MIN;
+        while (want < n) want <<= 1;
+        const old = read ? this.readId : this.writeId;
+        if (old != 0) {
+            this.chan.detachNow(old);
+            xfer_buffer_release(<i32>old);
+        }
+        if (read) this.readId = this.readSize = 0;
+        else this.writeId = this.writeSize = 0;
+        const bid = xfer_buffer_acquire(<i32>want);
+        if (bid < 0) return bid;
+        const rc = this.chan.attachBuffer(<u32>bid, want, rights);
+        if (rc != 0) {
+            xfer_buffer_release(bid);
+            return rc;
+        }
+        if (read) {
+            this.readId = <u32>bid;
+            this.readSize = want;
+        } else {
+            this.writeId = <u32>bid;
+            this.writeSize = want;
+        }
+        return 0;
+    }
+}
+
+/* A retired link's close ended: its I/O buffers go. */
+class FsLinkClosed extends ChanStatusCallback {
+    link: FsLink | null = null;
+    call(status: i32): void {
+        (<FsLink>this.link).releaseIo();
+    }
+}
+
 let g_fsLoop: EventLoop | null = null;
-let g_fsRequest: IpcFuture | null = null;
-let g_fsInFlight: bool = false;
-/* The fs-manager endpoint the request in flight went to. */
-let g_fsAwaited: i32 = -1;
+let g_fsLinks: FsLink | null = null;
+const g_fsCall = new FsCall();
+const g_fsParams = new ChanParams();
 
 /* The loop, set up on first use. null while the endpoint or the loop's select
  * set cannot be created: without the set a wait could not park. */
@@ -512,104 +658,243 @@ function fsLoop(): EventLoop | null {
     if (loop === null) {
         loop = new EventLoop();
         g_fsLoop = loop;
-        g_fsRequest = new IpcFuture(new FsReplyStatus());
+        g_fsParams.sqBytes = FS_CHAN_SQ_BYTES;
+        g_fsParams.cqEntries = FS_CHAN_CQ_ENTRIES;
+        g_fsParams.inlineBytes = FS_CHAN_INLINE_BYTES;
+        g_fsParams.maxRequest = FS_CHAN_MAX_REQUEST;
+        g_fsParams.resultBytes = FS_CHAN_RESULT_BYTES;
     }
     loop.init(replyEndpoint, 1);
     if (!loop.canBlock()) {
         return null;
     }
     loop.setDefault(new FsDropUnclaimed());
-    loop.register(WASMOS_IPC_HANGUP, new FsOnHangup());
     return loop;
 }
 
-/*
- * Send one FS request and wait for its FS_IPC_RESP. A
- * WASMOS_ERR_FS_CLIENT_INFLIGHT answer (fs-manager's cap on this context's
- * plain-IPC requests in flight, docs/architecture/33-completion-ports.md,
- * "Plain IPC") says nothing about the request: it is sent again, a yield apart,
- * up to FS_INFLIGHT_RETRY_LIMIT tries, while WASMOS_ERR_FS_BUSY is final; a
- * full fs-manager queue is retried likewise up to
- * FS_SEND_RETRY_LIMIT sends. Before the send the endpoint awaits fs-manager
- * (ipc_peer_await), so its end is reported even before it ever answered.
- *
- * Returns the response, or null with g_fsLastError set: the packed code an
- * FS_IPC_ERROR carried, WASMOS_PEER_GONE when fs-manager has ended or ends
- * before it answers (a send that finds its endpoint gone included),
- * WASMOS_ERR_FS_NOT_READY without an fs-manager or a loop, or
- * WASMOS_ERR_FS_BACKEND_IPC for a send that failed otherwise, a queue still
- * full after FS_SEND_RETRY_LIMIT sends, or an answer that is neither.
- */
-function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsResponse | null {
+/* The fs channel of `loop` to fs-manager at `endpoint`, open or opening: the
+ * loop's live link, or one whose open has started. A link whose channel ended
+ * opens again; one open to another endpoint is closed and retired. null with
+ * g_fsLastError set to the open's code; an endpoint the kernel no longer has
+ * (WASMOS_NOENT) is an fs-manager that ended, WASMOS_PEER_GONE. */
+function fsLinkFor(loop: EventLoop, endpoint: i32): FsLink | null {
+    let l = g_fsLinks;
+    while (l !== null && (l.loop !== loop || l.retired)) l = l.next;
+    if (l !== null && l.receiver != loop.receiverEndpoint) {
+        l.retired = true;
+        l.loop = null;
+        l = null;
+    }
+    if (l !== null && l.chan.state == CHAN_OPEN && l.endpoint != endpoint) {
+        l.retired = true;
+        if (l.chan.close(0, l.onClosed) != 0) l.releaseIo();
+        l = null;
+    }
+    if (l !== null && (l.chan.state == CHAN_OPEN || l.chan.state == CHAN_OPENING)) {
+        return l;
+    }
+    if (l !== null) {
+        l.releaseIo();
+    } else {
+        /* A retired link whose close ended, or a new one. */
+        l = g_fsLinks;
+        while (l !== null && !(l.retired && (l.chan.state == 0 || l.chan.state == CHAN_CLOSED))) {
+            l = l.next;
+        }
+        if (l === null) {
+            l = new FsLink();
+            l.next = g_fsLinks;
+            g_fsLinks = l;
+        }
+    }
+    l.loop = loop;
+    l.receiver = loop.receiverEndpoint;
+    l.endpoint = endpoint;
+    l.retired = false;
+    const rc = l.chan.open(loop, endpoint, CHAN_PROTOCOL_FS, g_fsParams, 0, null);
+    if (rc != 0) {
+        l.retired = true;
+        g_fsLastError = rc == WASMOS_NOENT ? WASMOS_PEER_GONE : rc;
+        return null;
+    }
+    return l;
+}
+
+/* Name fs-manager's endpoint and the loop's open fs channel for a call:
+ * creating the endpoint and the loop on first use, delivering what arrived
+ * since the last call, and waiting for the channel's open. null with
+ * g_fsLastError set: WASMOS_ERR_FS_NOT_READY without an fs-manager or a loop,
+ * or the code the channel's open or the channel ended with. */
+function fsBegin(): FsLink | null {
     const endpoint = fs_endpoint();
     if (endpoint < 0) {
         g_fsLastError = WASMOS_ERR_FS_NOT_READY;
         return null;
     }
     const loop = fsLoop();
-    const request = g_fsRequest;
-    if (loop === null || request === null) {
+    if (loop === null) {
         g_fsLastError = WASMOS_ERR_FS_NOT_READY;
         return null;
     }
-    if (ipc_peer_await(loop.receiverEndpoint, endpoint) == WASMOS_NOENT) {
-        g_fsLastError = WASMOS_PEER_GONE;
+    while (loop.drain(8) > 0) {}
+    const link = fsLinkFor(loop, endpoint);
+    if (link === null) return null;
+    while (link.chan.state == CHAN_OPENING) loop.poll(1);
+    if (link.chan.state != CHAN_OPEN) {
+        const status = link.chan.status;
+        g_fsLastError = status < 0 ? status : WASMOS_ERR_CHAN_CLOSED;
         return null;
     }
-    g_fsAwaited = endpoint;
+    return link;
+}
 
-    let inflightTries = 1;
-    let fullSends = 1;
-    for (;;) {
-        request.init(request.replyStatus);
-        const future = request.send(
-            loop,
-            endpoint,
-            loop.receiverEndpoint,
-            type,
-            arg0,
-            arg1,
-            arg2,
-            arg3,
-        );
-        if (future === null) {
-            g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
-            return null;
-        }
-        if (future.state == FutureState.Failed) {
-            // The send failed: settled before anything was in flight.
-            if (future.status == WASMOS_FULL && fullSends < FS_SEND_RETRY_LIMIT) {
-                fullSends++;
-                thread_yield();
-                continue;
-            }
-            // The endpoint was fs-manager's when it was awaited: gone now, it
-            // has ended.
-            g_fsLastError =
-                future.status == WASMOS_NOENT || future.status == WASMOS_PEER_GONE
-                    ? WASMOS_PEER_GONE
-                    : WASMOS_ERR_FS_BACKEND_IPC;
-            return null;
-        }
-        g_fsInFlight = true;
-        while (future.state == FutureState.Pending) {
-            loop.poll(1);
-        }
-        g_fsInFlight = false;
-        if (future.state != FutureState.Failed) {
-            const reply = request.reply;
-            g_fsLastError = 0;
-            return new FsResponse(reply.arg0, reply.arg1, reply.arg2, reply.arg3);
-        }
-        const code = future.status;
-        if (code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflightTries < FS_INFLIGHT_RETRY_LIMIT) {
-            inflightTries++;
-            thread_yield();
-            continue;
-        }
-        g_fsLastError = code;
-        return null;
+/* Wait for the call in flight to end, after a submission that returned `rc`.
+ * Returns 0 with the reply in g_fsCall, or the packed code; g_fsLastError
+ * holds the outcome either way. */
+function fsWait(link: FsLink, rc: i32): i32 {
+    if (rc == 0) {
+        const loop = <EventLoop>link.loop;
+        while (!g_fsCall.done) loop.poll(1);
+        rc = g_fsCall.status;
     }
+    g_fsLastError = rc;
+    return rc;
+}
+
+/* One request: `opcode` with the FS_RECORD bytes [0, length), its result of
+ * at most `resultMax` bytes (a READ's count) to `dst` or, with dst 0, into
+ * g_fsCall.result. Returns 0 with the reply in g_fsCall, or the packed code
+ * (in g_fsLastError too): the completion's, WASMOS_PEER_GONE, the channel's
+ * open's, WASMOS_ERR_FS_NOT_READY, or the read buffer's acquire or attach. */
+function fsCall(opcode: u32, length: u32, resultMax: u32, dst: usize): i32 {
+    const link = fsBegin();
+    if (link === null) return g_fsLastError;
+    g_fsCall.reset(resultMax, dst);
+    let rc: i32;
+    if (resultMax <= FS_SLICE_MAX) {
+        rc = link.chan.submit(opcode, FS_RECORD, length, resultMax, 0, 0, g_fsCall);
+    } else {
+        const n = resultMax < <u32>FS_IO_MAX ? resultMax : <u32>FS_IO_MAX;
+        rc = link.ensureIo(true, n, CHAN_WRITE);
+        if (rc == 0) {
+            g_fsCall.fromRead = true;
+            g_fsCall.readId = link.readId;
+            g_fsCall.resultMax = n;
+            rc = link.chan.submitTo(
+                opcode,
+                FS_RECORD,
+                length,
+                link.readId,
+                0,
+                n,
+                CHAN_WRITE,
+                0,
+                0,
+                g_fsCall,
+            );
+        }
+    }
+    return fsWait(link, rc);
+}
+
+/* One WRITE of up to FS_IO_MAX bytes of `src`: in the request up to
+ * FS_WRITE_INLINE_MAX, else through the write buffer -- or, when that cannot
+ * be had, FS_WRITE_INLINE_MAX bytes in the request. Returns as fsCall, with
+ * WASMOS_ERR_FS_BUFFER when the copy into the write buffer fails. */
+function fsWrite(fd: i32, src: usize, len: u32): i32 {
+    const link = fsBegin();
+    if (link === null) return g_fsLastError;
+    g_fsCall.reset(0, 0);
+    let n = len < <u32>FS_IO_MAX ? len : <u32>FS_IO_MAX;
+    if (n > FS_WRITE_INLINE_MAX && link.ensureIo(false, n, CHAN_READ) != 0) {
+        n = FS_WRITE_INLINE_MAX;
+    }
+    const w = changetype<FsWriteReq>(FS_RECORD);
+    w.fd = <u32>fd;
+    w.length = n;
+    let rc: i32;
+    if (n <= FS_WRITE_INLINE_MAX) {
+        w.dataBufferId = 0;
+        w.dataOffset = 0;
+        if (n != 0) memory.copy(FS_RECORD + <usize>FS_WRITE_REQ_BYTES, src, n);
+        rc = link.chan.submit(
+            <u32>FS_IPC_WRITE_REQ,
+            FS_RECORD,
+            <u32>FS_WRITE_REQ_BYTES + n,
+            0,
+            0,
+            0,
+            g_fsCall,
+        );
+    } else {
+        if (xfer_buffer_write(<i32>link.writeId, <i32>src, <i32>n, 0) != 0) {
+            g_fsLastError = WASMOS_ERR_FS_BUFFER;
+            return WASMOS_ERR_FS_BUFFER;
+        }
+        w.dataBufferId = link.writeId;
+        w.dataOffset = 0;
+        rc = link.chan.submitTo(
+            <u32>FS_IPC_WRITE_REQ,
+            FS_RECORD,
+            <u32>FS_WRITE_REQ_BYTES,
+            link.writeId,
+            0,
+            n,
+            CHAN_READ,
+            0,
+            0,
+            g_fsCall,
+        );
+    }
+    return fsWait(link, rc);
+}
+
+/* Build a path request in FS_RECORD: a wasmos_fs_path_req_t with `flags`,
+ * the path's UTF-8 bytes, and, with `second` (SYMLINK's target), a NUL and
+ * its bytes. Returns the record's length, or WASMOS_ERR_FS_BAD_ARGS for an
+ * empty path or second, or WASMOS_ERR_FS_PATH_TOO_LONG for paths the request
+ * cannot carry; g_fsLastError holds the code. */
+function fsPathRecord(path: string, flags: i32, second: string | null): i32 {
+    const len = <u32>String.UTF8.byteLength(path);
+    const secondLen = second !== null ? <u32>String.UTF8.byteLength(second) : 0;
+    if (len == 0 || (second !== null && secondLen == 0)) {
+        g_fsLastError = WASMOS_ERR_FS_BAD_ARGS;
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    const total = <u64>FS_PATH_REQ_BYTES + len + (second !== null ? 1 + <u64>secondLen : 0);
+    if (total > <u64>FS_CHAN_MAX_REQUEST) {
+        g_fsLastError = WASMOS_ERR_FS_PATH_TOO_LONG;
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    const p = changetype<FsPathReq>(FS_RECORD);
+    p.pathLen = len;
+    p.flags = <u32>flags;
+    p.secondLen = secondLen;
+    p.openerContext = 0;
+    const at = FS_RECORD + <usize>FS_PATH_REQ_BYTES;
+    String.UTF8.encodeUnsafe(changetype<usize>(path), path.length, at);
+    if (second !== null) {
+        store<u8>(at + len, 0);
+        String.UTF8.encodeUnsafe(changetype<usize>(second), second.length, at + len + 1);
+    }
+    return <i32>total;
+}
+
+/* Build an fd request (READ, SEEK, CLOSE) in FS_RECORD. */
+function fsFdRecord(fd: i32, arg1: i32, arg2: i32): u32 {
+    const f = changetype<FsFdReq>(FS_RECORD);
+    f.fd = <u32>fd;
+    f.arg1 = <u32>arg1;
+    f.arg2 = <u32>arg2;
+    f.reserved = 0;
+    return <u32>FS_FD_REQ_BYTES;
+}
+
+/* A path request with no result. 0 with the reply in g_fsCall, or the code. */
+function fsPathCall(opcode: i32, path: string, flags: i32, second: string | null): i32 {
+    const length = fsPathRecord(path, flags, second);
+    if (length < 0) return length;
+    return fsCall(<u32>opcode, <u32>length, 0, 0);
 }
 
 /**
@@ -782,56 +1067,34 @@ export class File {
     /**
      * Reads at the file's current offset and returns a freshly allocated array
      * of exactly the bytes read: an empty array at end of file, or null on any
-     * failure.
+     * failure, with fsLastError() naming its code (WASMOS_ERR_FS_BACKEND_IPC
+     * for a count above what was asked for or delivered).
      *
      * One request per call, so a short array is normal. `maxLen` bounds the
-     * request; 0 or a value above the transfer-buffer size means "as much as one
-     * transfer buffer holds". The whole file is read by fs.readFile, which loops
-     * over this.
+     * request; 0 or a value above FS_IO_MAX means FS_IO_MAX. The whole file is
+     * read by fs.readFile, which loops over this.
      */
     read(maxLen: i32 = 0): Uint8Array | null {
-        const bufferLimit = xfer_buffer_size();
-        if (bufferLimit <= 0) {
-            return null;
-        }
-
         let requested = maxLen;
-        if (requested <= 0 || requested > bufferLimit) {
-            requested = bufferLimit;
+        if (requested <= 0 || requested > FS_IO_MAX) {
+            requested = FS_IO_MAX;
         }
-
-        // Own a buffer and grant the FS manager R|W so the backend can fill it.
-        const bid = xfer_buffer_acquire(requested);
-        if (bid < 0) {
+        const length = fsFdRecord(this.fd, 0, 0);
+        if (fsCall(<u32>FS_IPC_READ_REQ, length, <u32>requested, 0) != 0) {
             return null;
         }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) {
-            xfer_buffer_release(bid);
+        const count = g_fsCall.reply0;
+        const result = g_fsCall.result;
+        const have = result !== null ? result.length : 0;
+        if (count < 0 || count > requested || count > have) {
+            g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
-        const response = fsRequest(FS_IPC_READ_REQ, this.fd, requested, bid, b1);
-        if (response == null) {
-            xfer_buffer_release(bid);
-            return null;
-        }
-        const readLen = response.arg0;
-        if (readLen < 0 || readLen > requested) {
-            xfer_buffer_release(bid);
-            return null;
-        }
-        if (readLen == 0) {
-            xfer_buffer_release(bid);
+        if (count == 0) {
             return new Uint8Array(0);
         }
-
-        const buffer = new Uint8Array(readLen);
-        const rc = xfer_buffer_read(bid, buffer.dataStart as i32, readLen, 0);
-        xfer_buffer_release(bid);
-        if (rc != 0) {
-            return null;
-        }
-        return buffer;
+        const bytes = <Uint8Array>result;
+        return count == have ? bytes : bytes.subarray(0, count);
     }
 
     /**
@@ -840,80 +1103,44 @@ export class File {
      * sends a second request.
      */
     close(): bool {
-        const response = fsRequest(FS_IPC_CLOSE_REQ, this.fd, 0, 0, 0);
-        return response != null && response.arg0 == 0;
+        const length = fsFdRecord(this.fd, 0, 0);
+        return fsCall(<u32>FS_IPC_CLOSE_REQ, length, 0, 0) == 0 && g_fsCall.reply0 == 0;
     }
 
     /**
      * Writes `buffer` at the file's current offset and returns how many bytes
      * the FS manager accepted, or, when nothing at all could be written, the
-     * negative packed code (abi/errors.yaml) of what stopped it:
+     * negative packed code (abi/errors.yaml) of what stopped it, as
+     * fsLastError() reports it: the one the filesystem's completion carried,
+     * WASMOS_PEER_GONE, WASMOS_ERR_FS_NOT_READY, WASMOS_ERR_FS_BUFFER for a
+     * failed copy into the write buffer, or WASMOS_ERR_FS_BACKEND_IPC for a
+     * count that is negative or above what the request carried.
      *
-     * - the code xfer_buffer_size, xfer_buffer_acquire, xfer_buffer_borrow or
-     *   xfer_buffer_write refused with, or WASMOS_ERR_FS_BUFFER when the
-     *   transfer-buffer kind reports no capacity;
-     * - the code of the request that failed, as fsLastError() reports it: the
-     *   one the filesystem's error reply carried, WASMOS_ERR_FS_NOT_READY, or
-     *   WASMOS_ERR_FS_BACKEND_IPC;
-     * - a negative count in the filesystem's response, passed on as it is;
-     * - WASMOS_ERR_FS_BACKEND_IPC for a response that claims more bytes than
-     *   the chunk held, as for any reply fsRequest cannot accept.
-     *
-     * Chunked over the transfer buffer: a chunk only partially accepted ends the
-     * loop, so a short return is a real short write. A failure after some bytes
-     * went out reports those bytes rather than the error, so a return below
-     * `buffer.length` does not distinguish a short write from a failed one.
+     * As libc's write(): each request moves at most FS_IO_MAX bytes, and the
+     * loop goes on after a short count until everything went out, a request
+     * accepted nothing, or one failed. A failure after some bytes went out
+     * reports those bytes rather than the error.
      */
     write(buffer: Uint8Array): i32 {
-        const bufferLimit = xfer_buffer_size();
-        if (bufferLimit <= 0) {
-            return bufferLimit < 0 ? bufferLimit : WASMOS_ERR_FS_BUFFER;
-        }
-
-        // Own one buffer and grant the FS manager once; reuse both across the whole
-        // chunk loop (a per-chunk re-grant would fail ALREADY_BORROWED). release()
-        // cascade-revokes the grant.
-        const bid = xfer_buffer_acquire(bufferLimit);
-        if (bid < 0) {
-            return bid;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) {
-            xfer_buffer_release(bid);
-            return b1;
-        }
         let done = 0;
         // 0, or the negative code that ended the loop early.
         let failure = 0;
         while (done < buffer.length) {
-            let chunkLen = buffer.length - done;
-            if (chunkLen > bufferLimit) {
-                chunkLen = bufferLimit;
+            let chunk = buffer.length - done;
+            if (chunk > FS_IO_MAX) {
+                chunk = FS_IO_MAX;
             }
-            const copied = xfer_buffer_write(bid, (buffer.dataStart as i32) + done, chunkLen, 0);
-            if (copied != 0) {
-                failure = copied;
-                break;
-            }
-            const response = fsRequest(FS_IPC_WRITE_REQ, this.fd, chunkLen, bid, b1);
-            if (response == null) {
-                failure = g_fsLastError;
-                break;
-            }
-            if (response.arg0 < 0) {
-                failure = response.arg0;
-                break;
-            }
-            if (response.arg0 > chunkLen) {
+            failure = fsWrite(this.fd, buffer.dataStart + <usize>done, <u32>chunk);
+            const accepted = g_fsCall.reply0;
+            if (failure == 0 && (accepted < 0 || accepted > chunk)) {
                 failure = WASMOS_ERR_FS_BACKEND_IPC;
+                g_fsLastError = failure;
+            }
+            if (failure != 0 || accepted == 0) {
                 break;
             }
-            done += response.arg0;
-            if (response.arg0 == 0 || response.arg0 != chunkLen) {
-                break;
-            }
+            done += accepted;
         }
-        xfer_buffer_release(bid);
         if (failure != 0 && done == 0) {
             return failure;
         }
@@ -924,18 +1151,18 @@ export class File {
      * Moves the file offset to `offset` bytes from the SEEK_SET / SEEK_CUR /
      * SEEK_END origin and returns the new absolute offset, or the negative
      * packed code (abi/errors.yaml) the request failed with, as fsLastError()
-     * reports it: the one the filesystem's error reply carried,
-     * WASMOS_ERR_FS_NOT_READY, or WASMOS_ERR_FS_BACKEND_IPC. A negative offset
-     * in the filesystem's response is passed on as it is. A target outside
-     * [0, size] is refused by the backend; seeking past the end does not extend
-     * the file.
+     * reports it: the one the filesystem's completion carried,
+     * WASMOS_PEER_GONE, or WASMOS_ERR_FS_NOT_READY. A negative offset in the
+     * filesystem's answer is passed on as it is. A target outside [0, size] is
+     * refused by the backend; seeking past the end does not extend the file.
      */
     seek(offset: i32, whence: i32): i32 {
-        const response = fsRequest(FS_IPC_SEEK_REQ, this.fd, offset, whence, 0);
-        if (response == null) {
-            return g_fsLastError;
+        const length = fsFdRecord(this.fd, offset, whence);
+        const rc = fsCall(<u32>FS_IPC_SEEK_REQ, length, 0, 0);
+        if (rc != 0) {
+            return rc;
         }
-        return response.arg0;
+        return g_fsCall.reply0;
     }
 }
 
@@ -1112,65 +1339,27 @@ export namespace ipc {
 }
 
 /**
- * Synchronous filesystem access over the FS manager's IPC protocol. Every call
- * stages its payload through an owned transfer buffer, sends one request and
- * parks until the reply arrives.
+ * Synchronous filesystem access on the client's fs channel to the FS manager
+ * (the filesystem client above): every call submits one request and waits
+ * for its completion.
  *
- * Failures collapse to null / false. When the filesystem refused the request,
- * fsLastError() names its packed WASMOS_ERR_FS_* code;
- * WASMOS_ERR_FS_CLIENT_INFLIGHT is retried before it is reported.
+ * Failures collapse to null / false; fsLastError() names the packed code of
+ * the last failure -- the filesystem's (WASMOS_ERR_FS_NOT_FOUND,
+ * WASMOS_ERR_FS_BUSY, ...), WASMOS_PEER_GONE, WASMOS_ERR_FS_NOT_READY, or
+ * WASMOS_ERR_FS_BAD_ARGS / WASMOS_ERR_FS_PATH_TOO_LONG for a path the request
+ * cannot carry. Nothing is retried: every code is final.
  */
 export namespace fs {
-    // Owner-push staging: own a buffer holding the NUL-terminated path, grant the
-    // FS manager R|W over it, and return the handles + path length (excluding NUL).
-    // The caller passes pathLen (arg0), bid (arg2) and b1 (arg3) to fsRequest, and
-    // releases bid afterward; fs-manager unborrows b1 before replying.
-    class StagedPath {
-        constructor(
-            public bid: i32,
-            public b1: i32,
-            public pathLen: i32,
-        ) {}
-    }
-
-    function stagePath(path: string): StagedPath | null {
-        const pathBytes = Uint8Array.wrap(String.UTF8.encode(path, true));
-        const bufferLimit = xfer_buffer_size();
-        if (bufferLimit <= 0 || pathBytes.length > bufferLimit) {
-            return null;
-        }
-        const bid = xfer_buffer_acquire(pathBytes.length);
-        if (bid < 0) {
-            return null;
-        }
-        if (xfer_buffer_write(bid, pathBytes.dataStart as i32, pathBytes.length, 0) != 0) {
-            xfer_buffer_release(bid);
-            return null;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) {
-            xfer_buffer_release(bid);
-            return null;
-        }
-        return new StagedPath(bid, b1, pathBytes.length - 1);
-    }
-
     function openWithFlags(path: string, flags: i32): File | null {
-        const s = stagePath(path);
-        if (s == null) {
+        if (fsPathCall(FS_IPC_OPEN_REQ, path, flags, null) != 0 || g_fsCall.reply0 < 0) {
             return null;
         }
-        const response = fsRequest(FS_IPC_OPEN_REQ, s.pathLen, flags, s.bid, s.b1);
-        xfer_buffer_release(s.bid);
-        if (response == null || response.arg0 < 0) {
-            return null;
-        }
-        return new File(response.arg0);
+        return new File(g_fsCall.reply0);
     }
 
     /**
      * Opens an existing file for reading. Null when the path is missing, does
-     * not fit the transfer buffer, or the open was refused.
+     * not fit a request, or the open was refused.
      */
     export function openRead(path: string): File | null {
         return openWithFlags(path, O_RDONLY);
@@ -1211,122 +1400,54 @@ export namespace fs {
     }
 
     function statFlags(path: string, flags: i32): FileStat | null {
-        const s = stagePath(path);
-        if (s == null) {
+        if (fsPathCall(FS_IPC_STAT_REQ, path, flags, null) != 0 || g_fsCall.reply0 < 0) {
             return null;
         }
-        const response = fsRequest(FS_IPC_STAT_REQ, s.pathLen, flags, s.bid, s.b1);
-        xfer_buffer_release(s.bid);
-        if (response == null || response.arg0 < 0) {
-            return null;
-        }
-        return new FileStat(response.arg0, response.arg1 & S_IFMT);
+        return new FileStat(g_fsCall.reply0, g_fsCall.reply1 & S_IFMT);
     }
 
     /**
      * Creates a symbolic link at `linkPath` holding `target` verbatim. The
-     * target need not exist. False when staging failed, an entry exists at
-     * `linkPath`, or the filesystem has no links (FAT).
+     * target need not exist. False when either string is empty or the two do
+     * not fit a request, an entry exists at `linkPath`, or the filesystem has
+     * no links (FAT).
      */
     export function symlink(target: string, linkPath: string): bool {
-        const link = Uint8Array.wrap(String.UTF8.encode(linkPath, true));
-        const tgt = Uint8Array.wrap(String.UTF8.encode(target, true));
-        const bufferLimit = xfer_buffer_size();
-        // The link path at 0 and the target after its NUL, each
-        // NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
-        const total = link.length + tgt.length;
-        if (link.length <= 1 || tgt.length <= 1 || bufferLimit <= 0 || total > bufferLimit) {
-            return false;
-        }
-        const bid = xfer_buffer_acquire(total);
-        if (bid < 0) {
-            return false;
-        }
-        if (
-            xfer_buffer_write(bid, link.dataStart as i32, link.length, 0) != 0 ||
-            xfer_buffer_write(bid, tgt.dataStart as i32, tgt.length, link.length) != 0
-        ) {
-            xfer_buffer_release(bid);
-            return false;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) {
-            xfer_buffer_release(bid);
-            return false;
-        }
-        const response = fsRequest(FS_IPC_SYMLINK_REQ, link.length - 1, tgt.length - 1, bid, b1);
-        xfer_buffer_release(bid);
-        return response != null && response.arg0 == 0;
+        return fsPathCall(FS_IPC_SYMLINK_REQ, linkPath, 0, target) == 0 && g_fsCall.reply0 == 0;
     }
 
     /**
-     * Returns the target of the symbolic link `path`, or null when staging
-     * failed or the last component is not a link.
+     * Returns the target of the symbolic link `path`, at most FS_PATH_MAX
+     * bytes, or null when the request failed or the last component is not a
+     * link.
      */
     export function readLink(path: string): string | null {
-        const p = Uint8Array.wrap(String.UTF8.encode(path, true));
-        const cap = xfer_buffer_size();
-        if (p.length <= 1 || cap <= 0 || p.length > cap) {
+        const length = fsPathRecord(path, 0, null);
+        if (length < 0 || fsCall(<u32>FS_IPC_READLINK_REQ, <u32>length, FS_PATH_MAX, 0) != 0) {
             return null;
         }
-        // One buffer of the full transfer size carries the path in and the
-        // target out, so every target fs-manager can resolve fits.
-        const bid = xfer_buffer_acquire(cap);
-        if (bid < 0) {
+        const n = g_fsCall.reply0;
+        const result = g_fsCall.result;
+        if (n <= 0 || result === null || n > result.length) {
+            if (n > 0) g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
-        if (xfer_buffer_write(bid, p.dataStart as i32, p.length, 0) != 0) {
-            xfer_buffer_release(bid);
-            return null;
-        }
-        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (b1 < 0) {
-            xfer_buffer_release(bid);
-            return null;
-        }
-        const response = fsRequest(FS_IPC_READLINK_REQ, p.length - 1, cap, bid, b1);
-        let result: string | null = null;
-        if (response != null && response.arg0 > 0 && response.arg0 <= cap) {
-            const out = new Uint8Array(response.arg0);
-            if (xfer_buffer_read(bid, out.dataStart as i32, response.arg0, 0) == 0) {
-                result = String.UTF8.decodeUnsafe(out.dataStart, response.arg0, false);
-            }
-        }
-        xfer_buffer_release(bid);
-        return result;
+        return String.UTF8.decodeUnsafe(result.dataStart, n, false);
     }
 
-    /** Removes a file. False when the backend refused it or staging failed. */
+    /** Removes a file. False when the path is unusable or the backend refused it. */
     export function unlink(path: string): bool {
-        const s = stagePath(path);
-        if (s == null) {
-            return false;
-        }
-        const response = fsRequest(FS_IPC_UNLINK_REQ, s.pathLen, 0, s.bid, s.b1);
-        xfer_buffer_release(s.bid);
-        return response != null && response.arg0 == 0;
+        return fsPathCall(FS_IPC_UNLINK_REQ, path, 0, null) == 0 && g_fsCall.reply0 == 0;
     }
 
-    /** Creates a directory. False when staging or the backend refused it. */
+    /** Creates a directory. False when the path is unusable or the backend refused it. */
     export function mkdir(path: string): bool {
-        const s = stagePath(path);
-        if (s == null) {
-            return false;
-        }
-        const response = fsRequest(FS_IPC_MKDIR_REQ, s.pathLen, 0, s.bid, s.b1);
-        xfer_buffer_release(s.bid);
-        return response != null && response.arg0 == 0;
+        return fsPathCall(FS_IPC_MKDIR_REQ, path, 0, null) == 0 && g_fsCall.reply0 == 0;
     }
 
-    /** Removes a directory. False when staging or the backend refused it. */
+    /** Removes a directory. False when the path is unusable or the backend refused it. */
     export function rmdir(path: string): bool {
-        const s = stagePath(path);
-        if (s == null) {
-            return false;
-        }
-        const response = fsRequest(FS_IPC_RMDIR_REQ, s.pathLen, 0, s.bid, s.b1);
-        xfer_buffer_release(s.bid);
-        return response != null && response.arg0 == 0;
+        return fsPathCall(FS_IPC_RMDIR_REQ, path, 0, null) == 0 && g_fsCall.reply0 == 0;
     }
 
     /**
@@ -1334,55 +1455,46 @@ export namespace fs {
      * with a trailing '/' and a symbolic link's with a trailing "/@" -- or null
      * on failure.
      *
-     * The listing is fetched chunk by chunk through one transfer buffer lent to
-     * the FS manager (FS_IPC_READDIR_REQ). `maxLen` bounds the text returned; a
-     * listing that does not fit is truncated, possibly mid-line, and the rest is
-     * not asked for.
+     * The listing is fetched by READDIR requests from a cursor, each asking
+     * for the room left of `maxLen` bytes (at most FS_IO_MAX); fs-manager
+     * answers whole entries only. A listing that does not fit ends at the last
+     * whole entry that does, and the rest is not asked for.
      */
     export function readDir(maxLen: i32 = 512): string | null {
         if (maxLen <= 1) {
             return null;
         }
-        const chunkMax = xfer_buffer_size();
-        if (chunkMax <= 0) {
-            return null;
-        }
-        const bid = xfer_buffer_acquire(chunkMax);
-        if (bid < 0) {
-            return null;
-        }
-        const grant = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
-        if (grant < 0) {
-            xfer_buffer_release(bid);
-            return null;
-        }
         const out = new Uint8Array(maxLen);
         let done: i32 = 0;
-        let cursor: i32 = 0;
-        let failed = false;
+        let cursor: u32 = 0;
         while (true) {
-            const r = fsRequest(FS_IPC_READDIR_REQ, cursor, chunkMax, bid, grant);
-            if (r == null || r.arg1 < 0 || r.arg1 > chunkMax || r.arg3 < 0) {
-                failed = true;
+            let room = maxLen - done;
+            if (room > FS_IO_MAX) {
+                room = FS_IO_MAX;
+            }
+            const req = changetype<FsReaddirReq>(FS_RECORD);
+            req.cursor = cursor;
+            req.pathLen = 0;
+            if (
+                fsCall(
+                    <u32>FS_IPC_READDIR_REQ,
+                    <u32>FS_READDIR_REQ_BYTES,
+                    <u32>room,
+                    out.dataStart + <usize>done,
+                ) != 0
+            ) {
+                return null;
+            }
+            const bytes = g_fsCall.reply1;
+            if (bytes < 0 || bytes > room || <u32>bytes > g_fsCall.resultLength) {
+                g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
+                return null;
+            }
+            done += bytes;
+            if (g_fsCall.reply3 == 0 || bytes == 0 || done == maxLen) {
                 break;
             }
-            let take = r.arg1;
-            if (take > maxLen - done) {
-                take = maxLen - done;
-            }
-            if (take > 0 && xfer_buffer_read(bid, (out.dataStart as i32) + done, take, 0) != 0) {
-                failed = true;
-                break;
-            }
-            done += take;
-            if (r.arg3 == 0 || done == maxLen) {
-                break;
-            }
-            cursor = r.arg3;
-        }
-        xfer_buffer_release(bid);
-        if (failed) {
-            return null;
+            cursor = <u32>g_fsCall.reply3;
         }
         return String.UTF8.decodeUnsafe(out.dataStart, done, false);
     }
@@ -1393,8 +1505,8 @@ export namespace fs {
      *
      * Chunks are accumulated and then copied into one array, so the file is held
      * twice in memory at the end of the call. The loop stops at the first chunk
-     * shorter than one transfer buffer, which is what marks the end of the file
-     * for this protocol.
+     * shorter than FS_IO_MAX, which is what marks the end of the file for this
+     * protocol.
      */
     export function readFile(path: string): Uint8Array | null {
         const file = openRead(path);
@@ -1415,7 +1527,7 @@ export namespace fs {
             }
             chunks.push(chunk);
             total += chunk.length;
-            if (chunk.length < xfer_buffer_size()) {
+            if (chunk.length < FS_IO_MAX) {
                 break;
             }
         }

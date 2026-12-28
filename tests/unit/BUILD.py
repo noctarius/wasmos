@@ -1052,7 +1052,9 @@ def zig_test(
 
 def as_test(b, name, files, runtime="stub"):
     """An AssemblyScript suite: stage its files flat (asc resolves imports
-    beside the entry), compile on `runtime`, and run under node."""
+    beside the entry), compile on `runtime` with the threads feature the
+    channel client's atomics need (src/libc/assemblyscript/chan.ts), and run
+    under node."""
     stage = f"as_{name}_src"
     entry = Path(files[-1]).name
     steps = [["mkdir", "-p", stage]] + [["cp", f, f"{stage}/"] for f in files]
@@ -1068,6 +1070,8 @@ def as_test(b, name, files, runtime="stub"):
             "-O",
             "--runtime",
             runtime,
+            "--enable",
+            "threads",
             *extra,
             "--outFile",
             f"{name}.wasm",
@@ -1342,16 +1346,28 @@ def build(b):
                 as_lib / "wasmos.ts",
                 as_lib / "coroutine.ts",
                 as_lib / "eventloop.ts",
+                as_lib / "chan.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
                 shuffle,
                 unit / "test_as_fs_request.ts",
             ],
+            # The fake kernel places transfer-buffer windows in pages it grows
+            # itself; TLSF never claims those, the stub bump allocator would.
+            runtime="minimal",
         )
         steps += as_test(
             b,
             "test_as_chan",
-            [as_lib / "chan.ts", shuffle, unit / "test_as_chan.ts"],
+            [
+                as_lib / "chan.ts",
+                as_lib / "coroutine.ts",
+                as_lib / "eventloop.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_chan.ts",
+            ],
         )
         steps += as_test(
             b,

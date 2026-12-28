@@ -229,15 +229,6 @@ typedef struct {
     uint8_t active;
 } wasmos_sys_wasm_ipc_future_t;
 
-/* How many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one plain-IPC FS request
- * takes before it reports CLIENT_INFLIGHT: fs-manager caps a plain-IPC sender
- * other than the process manager at 16 requests in flight, and that code is
- * the one retryable fs code (docs/architecture/33-completion-ports.md, "Plain
- * IPC"). WASMOS_ERR_FS_BUSY is final and never retried. The synchronous
- * fsRequest twin of the AssemblyScript port shares the bound;
- * the libsys fs layer below speaks the fs channel and never sees the code. */
-#define WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT 256
-
 /* The libsys fs layer (src/libsys/wasm/fs_wasm.c): filesystem requests on the
  * fs channel of an event loop (docs/architecture/33-completion-ports.md,
  * "First User: fs-manager"). Each loop that makes a file request has one fs

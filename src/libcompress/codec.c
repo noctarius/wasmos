@@ -143,7 +143,7 @@ int32_t wasmos_compress_detect(const uint8_t* buf, uint32_t len) {
     int prefix = 0; /* the bytes begin a magic they are too few to hold */
     for (size_t i = 0; i < sizeof(k_magics) / sizeof(k_magics[0]); ++i) {
         uint32_t n = len < k_magics[i].len ? len : k_magics[i].len;
-        if (memcmp(buf, k_magics[i].magic, n) != 0) {
+        if (n == 0u || memcmp(buf, k_magics[i].magic, n) != 0) {
             continue;
         }
         if (n < k_magics[i].len) {
@@ -323,7 +323,9 @@ static int32_t lc_lzma_decode(lc_stream_t* s, const uint8_t* src, uint32_t len, 
     if (s->method == LC_METHOD_ZIP_LZMA && s->zip_hdr_len < LC_ZIP_LZMA_HEADER) {
         uint32_t take = LC_ZIP_LZMA_HEADER - s->zip_hdr_len;
         take = take < len ? take : len;
-        memcpy(&s->zip_hdr[s->zip_hdr_len], src, take);
+        if (take != 0u) {
+            memcpy(&s->zip_hdr[s->zip_hdr_len], src, take);
+        }
         s->zip_hdr_len = (uint8_t)(s->zip_hdr_len + take);
         *consumed += take;
         if (s->zip_hdr_len < LC_ZIP_LZMA_HEADER) {
@@ -378,7 +380,9 @@ static int32_t lc_lzma_encode(lc_stream_t* s, const uint8_t* src, uint32_t len, 
     if (s->hdr_pos < s->hdr_len) {
         hdr_out = s->hdr_len - s->hdr_pos;
         hdr_out = hdr_out < cap ? hdr_out : cap;
-        memcpy(dst, &s->hdr[s->hdr_pos], hdr_out);
+        if (hdr_out != 0u) {
+            memcpy(dst, &s->hdr[s->hdr_pos], hdr_out);
+        }
         s->hdr_pos = (uint8_t)(s->hdr_pos + hdr_out);
         *produced = hdr_out;
         if (s->hdr_pos < s->hdr_len) {
@@ -673,7 +677,9 @@ static int32_t lc_auto_step(lc_stream_t* s, const uint8_t* src, uint32_t len, ui
     if (s->deciding) {
         uint32_t take = LC_MAGIC_MAX - s->held_len;
         take = take < len ? take : len;
-        memcpy(&s->held[s->held_len], src, take);
+        if (take != 0u) {
+            memcpy(&s->held[s->held_len], src, take);
+        }
         s->held_len = (uint8_t)(s->held_len + take);
         *consumed += take;
         int32_t method = wasmos_compress_detect(s->held, s->held_len);

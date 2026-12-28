@@ -110,7 +110,9 @@ static int32_t lc_mem_write(void* stream, const void* buf, int32_t size) {
         m->data = grown;
         m->cap = cap;
     }
-    memcpy(m->owned + m->pos, buf, (size_t)size);
+    if (size != 0) {
+        memcpy(m->owned + m->pos, buf, (size_t)size);
+    }
     m->pos = end;
     if (end > m->size) {
         m->size = end;
@@ -384,7 +386,9 @@ static int lc_zip_method_carried(uint32_t method) {
 static char* lc_strndup(const char* s, uint32_t len) {
     char* out = malloc((size_t)len + 1u);
     if (out != NULL) {
-        memcpy(out, s, len);
+        if (len != 0u) {
+            memcpy(out, s, len);
+        }
         out[len] = '\0';
     }
     return out;
@@ -669,7 +673,9 @@ int32_t wasmos_compress_zip_name(const wasmos_compress_zip_t* zip, uint32_t inde
     if (cap < e->name_len) {
         return WASMOS_ERR_COMPRESS_NO_SPACE;
     }
-    memcpy(out, zip->names + e->name_off, e->name_len);
+    if (e->name_len != 0u) {
+        memcpy(out, zip->names + e->name_off, e->name_len);
+    }
     return WASMOS_ERR_NONE;
 }
 

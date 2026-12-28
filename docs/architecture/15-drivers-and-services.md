@@ -1133,13 +1133,11 @@ size, so a caller whose buffer was too small asks again with one of that
 size. The keyring keeps nothing of a request, and each process holds its own
 copy: a keyring that ends takes nothing from its clients, and no process can
 change what another trusts. The request needs no capability (doc 10). The
-store is loaded once per keyring start (generation 1). A read that fails for
-want of a resource -- a full queue, a busy or not yet ready filesystem, a lost
-delivery -- is made again after a pause that
-doubles each time, up to five reads in all (the `keyring-ca-faults` config
-fragment makes the first two fail, for the test of it). A bundle that is
-absent, empty, larger than the buffer or without a root that decodes, or
-reads that keep failing, leave no store, logged with the reason, and the
+store is loaded once per keyring start (generation 1), by one READ_PATH on
+the keyring's fs channel ([Completion Channels](33-completion-ports.md),
+"First User: fs-manager"), where nothing is refused for want of room, so the
+read is never made again. A bundle that is absent, empty, larger than the
+buffer or without a root that decodes, or a read that fails, leave no store, logged with the reason, and the
 request answers `WASMOS_ERR_KEYRING_NO_CA_ROOTS`. libtls.wlp's system trust load is the client
 ([Dynamic Libraries](41-dynamic-libraries.md), "Native-Backed Libraries");
 net-stack still reads the bundle itself (#175 P4).

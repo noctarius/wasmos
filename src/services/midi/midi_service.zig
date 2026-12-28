@@ -427,9 +427,12 @@ const PendingOpen = struct {
 };
 var g_pending: ?*PendingOpen = null;
 
-// TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
-// serves only up to its client cap and refuses with WASMOS_FULL when its
-// queue is full; it moves to the fs channel in PR 4.
+// TODO(#1062): the font's requests reach fs-manager as plain IPC, not on an fs
+// channel. driver.send yields and sends again while fs-manager's queue is
+// full, up to IPC_SEND_RETRY_LIMIT (4096) tries, and then the load fails
+// ("stat", "read"); fs-manager also refuses a request past its cap on this
+// context's plain-IPC requests in flight (WASMOS_ERR_FS_CLIENT_INFLIGHT). Under
+// load the font fails to load where a channel request would wait.
 fn fsRequest(step: FsStep, msg_type: i32, a0: i32, a1: i32, a2: i32, a3: i32) bool {
     const id = nextRequestId();
     if (driver.send(g_fs_endpoint, endpoint(), msg_type, id, a0, a1, a2, a3) != 0) return false;

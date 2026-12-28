@@ -780,9 +780,9 @@ linked feature documents for rationale and rollout plans.
   (header, offset/length table, DER), and copies them into a transfer buffer
   the process sending `KEYRING_IPC_CA_ROOTS_REQ` owns and lends it WRITE,
   answering the size when the buffer is too small; nothing is shared between
-  processes, so a keyring restart leaves its clients' trust intact. A bundle
-  read that fails for want of a resource is retried; an absent or
-  certificate-less bundle holds none (`keyring.NO_CA_ROOTS`)
+  processes, so a keyring restart leaves its clients' trust intact. The
+  bundle is read once over the keyring's fs channel, with no retry; a failed
+  read, or an absent or certificate-less bundle, holds none (`keyring.NO_CA_ROOTS`)
   (`test_keyring_ca_roots.py`, `test_keyring_pem`, `test_libtls_ca_store`;
   #1061). A package signed by a
   key the keyring registered is a publisher's and gets `dma.buffer` at most. The build signs the `examples/`

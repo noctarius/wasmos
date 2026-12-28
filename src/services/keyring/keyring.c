@@ -19,9 +19,9 @@
  * table, the DER. KEYRING_IPC_CA_ROOTS_REQ copies the store into a transfer
  * buffer the requesting process owns and lends WRITE for the request
  * (libtls.wlp's system trust load, docs/architecture/41-dynamic-libraries.md),
- * so each process holds its own copy and nothing is shared between them. A
- * read that fails for want of a resource is retried a few times, further
- * apart each time. The store is loaded once: a bundle changed later is read at
+ * so each process holds its own copy and nothing is shared between them. The
+ * bundle is read once, with no retry: a failed read leaves no store. The
+ * store is loaded once: a bundle changed later is read at
  * the next start. A bundle that is absent or holds no root that decodes leaves
  * no store, and the request answers WASMOS_ERR_KEYRING_NO_CA_ROOTS.
  *
@@ -72,22 +72,13 @@
  * tables. */
 #define KEYRING_MAX_KEYS 32u
 #define KEYRING_MAX_ALLOWED 64u
-/* The CA bundle the TLS CA roots come from, and the largest one read: the size
- * of the transfer buffer fs-manager reads it into. A bundle that fills it may
+/* The CA bundle the TLS CA roots come from, and the largest one read: the
+ * size of the heap buffer it is read into, the READ_PATH's result_max (a
+ * longer file comes back truncated to it, docs/architecture/
+ * 33-completion-ports.md "Completion encoding"). A bundle that fills it may
  * be cut short, and yields no root. */
 #define KEYRING_CA_BUNDLE "/boot/system/net/certificates/ca-certs.pem"
 #define KEYRING_CA_BUNDLE_MAX (1024u * 1024u)
-/* Reads of the bundle that fail for want of a resource (keyring_ca_transient):
- * how many are made in all, and the pause before the first retry, doubled for
- * each one after it. */
-#define KEYRING_CA_TRIES 5u
-#define KEYRING_CA_RETRY_MS 50
-/* With WASMOS_KEYRING_CA_READ_FAULTS (a test build) the answers to this many
- * first reads of the bundle are replaced with fs.CLIENT_INFLIGHT, so the retry
- * runs. */
-#if KEYRING_CA_READ_FAULTS
-#define KEYRING_CA_FAULTS 2u
-#endif
 
 typedef enum {
     KEYRING_START = 0,
@@ -102,7 +93,6 @@ typedef enum {
     KEYRING_ALLOW_CLOSING,
     KEYRING_CA_START,
     KEYRING_CA_READING,
-    KEYRING_CA_WAITING,
     KEYRING_REGISTERING,
     KEYRING_READYING,
     KEYRING_IDLE,
@@ -199,17 +189,12 @@ typedef struct {
     /* The TLS CA roots (KEYRING_IPC_CA_ROOTS_REQ): the store in the keyring's
      * heap (wasmos_keyring_ca_store_t), NULL when no root was loaded, and its
      * size in bytes. ca_text is the heap buffer the bundle is read into
-     * (KEYRING_CA_BUNDLE_MAX bytes), held only while it is read and decoded.
-     * ca_tries counts the reads made;
-     * ca_pause and ca_wake are the pause before the next one, which the
-     * event loop's timeout ends. */
+     * (KEYRING_CA_BUNDLE_MAX bytes), held only while it is read and decoded;
+     * ca_read is its request. */
     uint8_t* ca_store;
     uint32_t ca_size;
     char* ca_text;
-    uint32_t ca_tries;
     wasmos_sys_wasm_fs_request_t ca_read;
-    wasmos_future_t ca_pause;
-    wasmos_promise_t ca_wake;
 } keyring_t;
 
 static keyring_t g_keyring;
@@ -627,48 +612,6 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
            (unsigned)header.generation,
            (unsigned)used);
     return 0;
-}
-
-/* Whether a failure to read the bundle is for want of a resource -- a full
- * queue, fs-manager's cap on this process's plain-IPC requests in flight
- * (WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code,
- * docs/architecture/33-completion-ports.md, "Plain IPC"), a not yet ready
- * backend, a lost delivery -- that a later read may have; any other is the
- * bundle's own answer, WASMOS_ERR_FS_BUSY included. fs-manager's end is not one:
- * it is a critical unit of the supervisor's boot chain, whose end halts the
- * system (src/services/supervisor/supervisor.c), so it is never restarted
- * under a running keyring. */
-static int keyring_ca_transient(int32_t rc) {
-    return rc == WASMOS_FULL || rc == WASMOS_AGAIN || rc == WASMOS_TIMEOUT ||
-           rc == WASMOS_ERR_FS_CLIENT_INFLIGHT || rc == WASMOS_ERR_FS_NOT_READY ||
-           rc == WASMOS_ERR_FS_NO_CLIENT_SLOT || rc == WASMOS_ERR_FS_BACKEND_IPC ||
-           rc == WASMOS_ERR_FS_REPLY_SEND || rc == WASMOS_ERR_KEYRING_STAGE;
-}
-
-/* The event loop's timeout during a pause between reads of the bundle: it
- * ends the pause (keyring_t.ca_wake). */
-static void keyring_ca_wake(void* user) {
-    keyring_t* kr = (keyring_t*)user;
-    (void)wasmos_promise_resolve(&kr->ca_wake, 0);
-}
-
-/* A read of the bundle failed with `rc`: logged as the reason there are no
- * roots, unless it is transient and a try is left, when the next read waits
- * out a pause on the event loop. The next state. */
-static keyring_state_t keyring_ca_failed(keyring_t* kr, wasmos_sys_event_loop_t* loop,
-                                         const char* what, int32_t rc) {
-    if (!keyring_ca_transient(rc) || kr->ca_tries >= KEYRING_CA_TRIES) {
-        keyring_no_ca(what, rc);
-        return KEYRING_REGISTERING;
-    }
-    printf("[keyring] %s (%s), read again: " KEYRING_CA_BUNDLE "\n",
-           what,
-           wasmos_error_code_name((wasmos_error_code_t)rc));
-    wasmos_future_init(&kr->ca_pause, &kr->ca_wake);
-    loop->poll_timeout_ms = KEYRING_CA_RETRY_MS << (kr->ca_tries - 1u);
-    loop->on_timeout = keyring_ca_wake;
-    loop->timeout_user = kr;
-    return KEYRING_CA_WAITING;
 }
 
 /* The hex digits a withdrawal names, read from the caller's buffer into `hex`
@@ -1254,11 +1197,9 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 keyring_no_ca("no filesystem service", kr->fs_endpoint);
                 break;
             }
-            ++kr->ca_tries;
             kr->ca_text = (char*)malloc(KEYRING_CA_BUNDLE_MAX);
             if (!kr->ca_text) {
-                kr->state = keyring_ca_failed(
-                    kr, loop, "cannot hold the bundle", WASMOS_ERR_KEYRING_NO_MEMORY);
+                keyring_no_ca("cannot hold the bundle", WASMOS_ERR_KEYRING_NO_MEMORY);
                 break;
             }
             kr->pending = keyring_path_send(kr,
@@ -1271,8 +1212,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (!kr->pending) {
                 free(kr->ca_text);
                 kr->ca_text = 0;
-                kr->state = keyring_ca_failed(
-                    kr, loop, "cannot ask for the bundle", WASMOS_ERR_KEYRING_STAGE);
+                keyring_no_ca("cannot ask for the bundle", WASMOS_ERR_KEYRING_STAGE);
                 break;
             }
             kr->state = KEYRING_CA_READING;
@@ -1287,14 +1227,10 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             kr->state = KEYRING_REGISTERING;
             /* An FS_IPC_ERROR rejects the future with the code its reply
              * carries; an answer is the bundle's length. */
-            int32_t len = rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
-#if KEYRING_CA_READ_FAULTS
-            if (kr->ca_tries <= KEYRING_CA_FAULTS) {
-                len = WASMOS_ERR_FS_CLIENT_INFLIGHT;
-            }
-#endif
+            const int32_t len =
+                rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
             if (len < 0) {
-                kr->state = keyring_ca_failed(kr, loop, "cannot read the bundle", len);
+                keyring_no_ca("cannot read the bundle", len);
             } else if (len == 0) {
                 keyring_no_ca("the bundle is empty", WASMOS_ERR_KEYRING_NO_CA_ROOTS);
             } else if ((uint32_t)len >= KEYRING_CA_BUNDLE_MAX) {
@@ -1310,16 +1246,6 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             kr->ca_text = 0;
             break;
         }
-        case KEYRING_CA_WAITING:
-            rc = wasmos_future_await(&kr->ca_pause, &value);
-            if (rc == WASMOS_WASM_AWAIT_PENDING) {
-                return WASMOS_WASM_TASK_YIELDED;
-            }
-            loop->poll_timeout_ms = 0;
-            loop->on_timeout = NULL;
-            loop->timeout_user = NULL;
-            kr->state = KEYRING_CA_START;
-            break;
         case KEYRING_REGISTERING:
             if (!kr->pending) {
                 /* The keys are in force: announce the service, as sysinit's

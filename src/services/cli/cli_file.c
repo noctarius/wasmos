@@ -51,9 +51,13 @@ static void cli_file_fs_command_gone(void* user, int32_t status) {
 }
 
 /* TODO(#1062): the shell's cd, ls and readlink (src/services/cli/cli.c) are
- * plain-IPC requests sent here, retried on a full fs-manager queue, and
- * capped at fs-manager's 16 plain-IPC requests in flight; they move to the
- * shell loop's fs channel with the other direct fs-manager clients. */
+ * plain-IPC requests sent here, not requests on the shell loop's fs channel.
+ * A full fs-manager queue refuses them WASMOS_FULL, which has no event for
+ * room, so the send is retried a yield apart and the command fails after
+ * CLI_REQ_SEND_RETRIES tries; fs-manager also refuses a request past its cap
+ * on one context's plain-IPC requests in flight
+ * (WASMOS_ERR_FS_CLIENT_INFLIGHT). Under load a cd, ls or readlink fails
+ * where a channel request would wait for its turn. */
 int32_t cli_file_fs_send(int32_t endpoint, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
                          int32_t arg3, cli_file_reply_fn on_reply) {
     int32_t rc;

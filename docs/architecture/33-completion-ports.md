@@ -1,8 +1,8 @@
 # Completion Channels
 
-> **Documentation status: implementing.** Changes 1 and 2 below are
-> implemented; change 3 is being implemented. The file keeps the path
-> `docs/architecture/33-completion-ports.md`,
+> **Documentation status: implemented; direct fs-manager clients pending
+> (PR 4).** Changes 1 to 3 below are implemented; change 4 is designed. The
+> file keeps the path `docs/architecture/33-completion-ports.md`,
 > so links and issue #203 still resolve. Its subject is **completion channels**:
 > a client↔service channel in libsys over shared-memory rings. There is no
 > kernel completion object.
@@ -28,12 +28,11 @@
 > 3. `BUFFER_BORROW_OFFER` (§"Opening a channel"), the channel library,
 >    every fs backend serving fs-manager over channels, fs-manager reaching
 >    every backend over channels (§"The backend link"), and the process
->    manager's fs requests as owed messages (§"The Process Manager"):
->    implementing (PR 3a). fs-manager serving channels, and the libsys, libc
->    and language-port file layers moving to channels: designed, not
->    implemented (PR 3b);
+>    manager's fs requests as owed messages (§"The Process Manager")
+>    (PR 3a), then fs-manager serving channels and the libsys, libc and
+>    language-port file layers moving to them (PR 3b): implemented;
 > 4. the services and utilities that send fs-manager requests directly moving
->    to channels: designed, not implemented.
+>    to channels (PR 4): designed, not implemented.
 >
 > **Prerequisites, merged:** #137 (the in-kernel process manager reserves each
 > reply as an owed message, so a full client queue cannot drop it) and WASM

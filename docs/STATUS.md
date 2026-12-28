@@ -1953,17 +1953,18 @@ linked feature documents for rationale and rollout plans.
   `ipc_select_wait_recv` 20k. The sync exchanges and bare `-1`s left in the
   touched files are #673.
 - No libc file call is a synchronous exchange (#673): `open`/`read`/`write`/
-  `close`/`stat`/... send a `wasmos_sys_wasm_fs_request_t` from libc's own
-  endpoint and wait by polling libc's own loop, parked on its select set; the
-  endpoint awaits fs-manager, whose hangup rejects the request in flight with
-  `WASMOS_PEER_GONE` (doc 14, "libc File Calls"). Every failure of
-  `unistd.c` is a packed code. The AssemblyScript `File`/`fs` binding is the
-  same client over the AS `EventLoop`. The FS request future sends once and
-  rejects a full fs-manager queue with `WASMOS_FULL` and a gone fs-manager with
-  `WASMOS_PEER_GONE`; libc and the AS binding send again from their wait loop,
-  up to `WASMOS_SYS_FS_SEND_RETRY_LIMIT` sends (#817). The shell makes no libc
-  file call: its PATH probes and script files are filesystem jobs on its own
-  loop (`src/services/cli/cli_file.c`; the script runner's `on_load`,
+  `close`/`stat`/... are requests of libc's synchronous fs client, submitted on
+  the fs channel of libc's private loop and waited for by polling that loop,
+  parked on its select set; fs-manager's hangup ends the request in flight with
+  `WASMOS_PEER_GONE`, after the completions it published before it ended (doc
+  14, "libc File Calls"). Every failure of `unistd.c` is a packed code. The
+  Rust, Go and Zig synchronous fs calls are requests of the same client; the
+  AssemblyScript `File`/`fs` binding is a port of it over the AS channel
+  client. Nothing is resent: no fs client of the layer retries on a full
+  queue, on `WASMOS_ERR_FS_CLIENT_INFLIGHT` or on `WASMOS_ERR_FS_BUSY` (#817).
+  The shell makes no libc file call: its PATH probes and script files are
+  filesystem jobs on its own loop (`src/services/cli/cli_file.c`; the script
+  runner's `on_load`,
   `on_read` and `on_unload` hooks), each resolving fs-manager's endpoint when
   it starts. Script files are fed to the runner chunk by chunk and a line runs
   once it is whole, so `source /dev/tty` runs each line as it is typed (#817,
@@ -2202,11 +2203,25 @@ linked feature documents for rationale and rollout plans.
   own function pointers directly as continuation callbacks (no staging copy, no
   trampoline); their promise operations come from a fixed leak pool because the
   WASM targets are `no_std` / freestanding with no heap.
-- Completion ports are documented as a design proposal only: the planned
-  kernel-owned bounded CQ, notification-doorbell, and generation-tagged
-  operation-token model has no implementation yet. It is intended to provide
-  batched asynchronous completions for the future/promise runtime, beginning
-  with high-rate networking operations.
+- Completion channels (docs/architecture/33-completion-ports.md) carry every
+  fs request but the direct fs-manager clients': client-owned SQ, CQ and
+  result buffer, opened with a `BUFFER_BORROW_OFFER` of the open descriptor,
+  rung through notify grants, one loop-form client per event loop
+  (`src/libsys/common/chan.c`, `chan_wasm.c`, `chan_loop_wasm.c`; native
+  kernel ops without reborrow, #1104). fs-manager reaches every backend over
+  them and serves client channels: records taken off a client's SQ only when
+  they can be forwarded (`FSMGR_CLIENT_INFLIGHT` 8 per context, CLOSE and
+  sysfs stream READs exempt), the client's target forwarded to the backend,
+  24 MiB of client channel windows (`FSMGR_CHAN_WINDOW_BYTES`), 4 channels a
+  context. The libsys fs layer (`fs_wasm.c`) opens one fs channel per event
+  loop with libc's params; libc, cli_file, keyring, logger, trust and the
+  Rust, Go and Zig ports use it, and AssemblyScript carries its own port of the
+  client and the layer (`src/libc/assemblyscript/chan.ts`, every AS module
+  compiled with the threads feature). Every module linked with a maximum
+  carries a 192 KiB channel allowance (`WASMOS_SDK_CHAN_MEMORY_ALLOWANCE`). The
+  utilities and services that send `FS_IPC_*` themselves still use plain IPC,
+  capped at 16 requests in flight (`WASMOS_ERR_FS_CLIENT_INFLIGHT`); they move
+  in PR 4 of the series (#1062).
 
 - WARP is the default and primary JIT/AOT backend and follows the ring-3
   execution model; internal modules can fall back to JIT if an embedded AOT
@@ -2576,9 +2591,9 @@ linked feature documents for rationale and rollout plans.
   (`WASMOS_ERR_FS_STREAM_LIMIT`). `WASMOS_ERR_FS_BUSY` is final everywhere.
   Every process-manager request is answered within 15 s
   (`FSMGR_PM_REQUEST_TIMEOUT_MS`). Remaining synchronous: the startup
-  registration of `fs.vfs` at the PM (TODO(#139)). Clients still reach
-  fs-manager by plain IPC; fs-manager serving channels is PR 3b of the
-  channel series (#1062).
+  registration of `fs.vfs` at the PM (TODO(#139)). fs-manager serves client
+  channels beside plain IPC; the libsys fs layer and every language port are
+  channel clients, and the direct plain-IPC clients move in PR 4 (#1062).
 - The backend of every mount fs-manager places is a supervised unit,
   `<driver>@<mount>` (`fs_wfs@/wfs`, `fs_tmpfs@/home/user`, restart=on-failure),
   submitted rather than spawned (`fs_manager_units.c`, host-tested in
@@ -2590,23 +2605,19 @@ linked feature documents for rationale and rollout plans.
   (`tests/test_fs_backend_supervision.py`). `/init` and `/boot` are not
   fs-manager's mounts and stay as they were.
 - Every libc binding reports a refused FS request with the packed
-  `WASMOS_ERR_FS_*` code its error reply carries, and retries
-  `WASMOS_ERR_FS_BUSY` (up to 256 tries, yielding between them) and skips a
-  reply carrying another request's id, as C's `libc_fs_exchange` does (#653):
-  Go returns the code as a negative `Error`, Rust as `Error::Fs(code)`, Zig as
-  the named error `abi/errors.yaml` generates for it (`error.FsNotFound`, from
-  the per-domain error sets in `wasmos_status.zig`, merged as `DomainError` so a
-  backend's own relayed code, such as sysfs's `HrngNotReady`, is named too), and AssemblyScript keeps
-  its null / false results with the code in `fsLastError()`
+  `WASMOS_ERR_FS_*` code its completion carries, and every code is final,
+  `WASMOS_ERR_FS_BUSY` included (#653): Go returns the code as a negative
+  `Error`, Rust as `Error::Fs(code)`, Zig as the named error `abi/errors.yaml`
+  generates for it (`error.FsNotFound`, from the per-domain error sets in
+  `wasmos_status.zig`, merged as `DomainError` so a backend's own relayed code,
+  such as sysfs's `HrngNotReady`, is named too), and AssemblyScript keeps its
+  null / false results with the code in `fsLastError()`
   (`tests/unit/test_fs_request.{zig,rs,go}`, `tests/unit/test_as_fs_request.ts`).
   The SDK stages the generated `wasmos_status` file beside the Go and Zig
-  bindings, which import it. The asynchronous FS futures report the same way
-  (#655): `wasmos_sys_wasm_fs_request_t` keeps the message it sent, its reply
-  predicate rejects with the reply's code and re-sends on BUSY (the callback
-  answers `WASMOS_SYS_IPC_FUTURE_RESENT`), and `fs_operation_finish` reports a
-  rejected request's code instead of its zeroed reply, which read as success
-  after a failed send (`tests/unit/test_wasm_coroutine.c`). The Go blobs grew to
-  `FSRequest [28]uint32` / `FSOperation [32]uint32`.
+  bindings, which import it. The asynchronous fs requests report the same way
+  (#655): `wasmos_sys_wasm_fs_request_t` rejects with the completion's code or
+  the channel's, and `fs_operation_finish` reports a rejected request's code
+  instead of its zeroed reply (`tests/unit/test_wasm_coroutine.c`).
 - libsys names its own refusals with the `libsys` error domain (id 42) instead
   of a bare -1 (#658), in the WASM and native event loops, the AssemblyScript
   loop, the IPC futures and the blocking helpers:

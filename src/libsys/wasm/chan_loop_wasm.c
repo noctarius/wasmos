@@ -92,7 +92,8 @@ static void cw_client_arm(cw_client_t* c) {
     if (ms > 0x7FFFFFFFu) {
         ms = 0x7FFFFFFFu;
     }
-    (void)wasmos_sys_event_loop_add_timer(c->loop, &c->deadline, (int32_t)ms, cw_deadline_expired, c);
+    (void)wasmos_sys_event_loop_add_timer(
+        c->loop, &c->deadline, (int32_t)ms, cw_deadline_expired, c);
 }
 
 static void cw_deadline_expired(void* user) {
@@ -181,14 +182,8 @@ wasmos_future_t* wasmos_sys_chan_open(wasmos_sys_event_loop_t* loop, wasmos_sys_
     cw_client_t* c = 0;
     int32_t rc = loop && chan ? cw_client_for(loop, &c) : WASMOS_INVAL;
     if (rc == 0) {
-        rc = wasmos_sys_chan_open_cb(&c->cl,
-                                     chan,
-                                     service_endpoint,
-                                     protocol,
-                                     params,
-                                     timeout_ms,
-                                     cw_settle_status,
-                                     wait);
+        rc = wasmos_sys_chan_open_cb(
+            &c->cl, chan, service_endpoint, protocol, params, timeout_ms, cw_settle_status, wait);
     }
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);

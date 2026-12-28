@@ -159,12 +159,8 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     if (!e || !e->live) {
         return WASMOS_NOENT;
     }
-    wasmos_sys_chan_msg_t sm = {(uint32_t)type,
-                                (uint32_t)src,
-                                (uint32_t)a0,
-                                (uint32_t)a1,
-                                (uint32_t)a2,
-                                (uint32_t)a3};
+    wasmos_sys_chan_msg_t sm = {
+        (uint32_t)type, (uint32_t)src, (uint32_t)a0, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3};
     sim_post(&g_sim, (uint32_t)dest, sm);
     return 0;
 }

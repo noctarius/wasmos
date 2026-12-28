@@ -354,14 +354,8 @@ wasmos_future_t* wasmos_sys_native_chan_open(wasmos_sys_native_event_loop_t* loo
     cn_client_t* c = 0;
     int32_t rc = loop && chan ? cn_client_for(loop, &c) : WASMOS_INVAL;
     if (rc == 0) {
-        rc = wasmos_sys_chan_open_cb(&c->cl,
-                                     chan,
-                                     service_endpoint,
-                                     protocol,
-                                     params,
-                                     timeout_ms,
-                                     cn_settle_status,
-                                     wait);
+        rc = wasmos_sys_chan_open_cb(
+            &c->cl, chan, service_endpoint, protocol, params, timeout_ms, cn_settle_status, wait);
     }
     if (rc != 0) {
         (void)wasmos_promise_reject(&wait->promise, rc);

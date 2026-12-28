@@ -330,8 +330,8 @@ int main(void) {
     failed += run_case("one_loops_hangup_leaves_the_other", test_one_loops_hangup_leaves_the_other);
     failed +=
         run_case("one_loops_deadline_leaves_the_other", test_one_loops_deadline_leaves_the_other);
-    failed += run_case("a_ring_before_the_poll_ends_the_park",
-                       test_a_ring_before_the_poll_ends_the_park);
+    failed +=
+        run_case("a_ring_before_the_poll_ends_the_park", test_a_ring_before_the_poll_ends_the_park);
     printf("  %d cases failed\n", failed);
     return failed ? 1 : 0;
 }

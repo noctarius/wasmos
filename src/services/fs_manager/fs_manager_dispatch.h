@@ -29,6 +29,12 @@
  * State per context exists only while it has something in flight or a
  * deferral owed; it is created by a request, never by an open.
  *
+ * State is keyed by context id. A context's id is its process's pid at
+ * creation (docs/architecture/06-memory-management.md, mm_context_t) and pids
+ * are never reused within a boot (08-threading-and-lifecycle.md), so a dead
+ * context's records, ending after fsmgr_dispatch_forget, find no state and
+ * never a later process's.
+ *
  * Host-buildable: tests/unit/test_fs_manager_dispatch.c links this unit
  * alone. */
 #ifndef WASMOS_FS_MANAGER_DISPATCH_H
@@ -99,7 +105,8 @@ int fsmgr_dispatch_record_freed(fsmgr_dispatch_t* d);
 /* The context's counted requests in flight (0 for a context with no state). */
 uint32_t fsmgr_dispatch_inflight(const fsmgr_dispatch_t* d, uint32_t context);
 
-/* The context ended: forget its state (its records end on their own). */
+/* The context ended: forget its state (its records end on their own; their
+ * late fsmgr_dispatch_end finds nothing, since the id is never reused). */
 void fsmgr_dispatch_forget(fsmgr_dispatch_t* d, uint32_t context);
 
 #endif

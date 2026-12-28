@@ -1701,8 +1701,8 @@ Codes added or changed outside the `chan` domain:
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` (new) | the sender, a plain-IPC client other than the process manager, already has `FSMGR_IPC_CLIENT_INFLIGHT` requests in flight at fs-manager; retryable once one of them is answered. Channel clients and the process manager never receive it; it goes when plain-IPC fs clients do (PR 4) |
 | `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req`, `fs_manager.c:2369`; `fsmgr_mount_place` after the resolving STAT, `:2468`). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, its TODO at `device_manager.c:4000`; `mount` reports it) |
 | `WASMOS_ERR_FS_STREAM_LIMIT` (new) | the client already holds `FSMGR_CLIENT_STREAM_READS` waiting stream READs at fs-manager; final |
-| `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range a plain-IPC client's earlier request still holds. Final; nothing retries it |
-| `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the backend ended, or left its class, before it completed the request |
+| `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range a plain-IPC client's earlier request still holds, a target whose direction the held reborrow of the same client buffer lacks (fs-manager's mapping of `WASMOS_ERR_CHAN_RIGHTS_BUSY`, #1177). Final; nothing retries it |
+| `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the request did not reach the backend or fs-manager (a submission the backend link or the client's channel could not make), or the backend ended or left its class before it completed the request |
 
 ## Socket TX Doorbells and #1062
 
@@ -1781,7 +1781,12 @@ no IPC queue. This is the traffic the design exists for:
   shortened to what it carries.
 - **BUSY is gone.** A channel client never receives a capacity `FS_BUSY`
   (§"Backends and `FS_BUSY`"), so the BUSY resend in every language port goes
-  with the FULL resend.
+  with the FULL resend. The `FS_BUSY` a channel client can receive is final:
+  the object is in use (a rename of an open file, a second READ on a stream),
+  or its target needs a direction the held reborrow of the same buffer lacks
+  (a READ into and a WRITE out of one lent buffer in flight together;
+  fs-manager refuses rather than widening the reborrow, #1177). The file
+  layer reports it as the call's failure.
 - **No deadline on fd I/O.** The file layers set no deadline on fd READ and
   WRITE: one ends by its completion, by the fd's CLOSE, by the channel's close,
   or by fs-manager's hangup. A backend waiting out its disk driver's restart
@@ -1889,9 +1894,9 @@ from the process manager as plain IPC, unchanged). A WRITE's payload is inline
 while `16 + length <= max_request`, and names a buffer beyond that. Paths, a
 RENAME's two included, always travel inline: `16 + 2 × (FSMGR_PATH_MAX - 1) +
 1 <= 4064`. fs-manager serves only `FS_IPC_*` requests on a channel; an
-`FSMGR_IPC_*` opcode (mount administration, which may answer a retryable
-`FS_BUSY` while a mount is placed) completes `WASMOS_ERR_CHAN_BAD_REQUEST` and
-stays plain IPC.
+`FSMGR_IPC_*` opcode (mount administration, which answers a MOUNT made while
+another mount is placed with a final `WASMOS_ERR_FS_MOUNT_PENDING`) completes
+`WASMOS_ERR_CHAN_BAD_REQUEST` and stays plain IPC.
 
 ### The backend link
 
@@ -2625,6 +2630,8 @@ final error:
 | sysfs second stream READ (`fs_sysfs.zig:874-878`) | the client sent a READ on a stream with one in flight | real | final `WASMOS_ERR_FS_BUSY` |
 | a stream owner's own refusal (`vt_main.c:2061-2063`) | the owner's | owner's | relayed unchanged |
 | FAT `fat_dir.c:1297-1298,1318-1319`, tmpfs `fs_tmpfs.zig:719,732` | rename of an open file | real (POSIX `EBUSY`) | final `WASMOS_ERR_FS_BUSY` |
+| fs-manager `pending_submit` (`fs_manager.c`), the backend link's submit refusing `WASMOS_ERR_CHAN_RIGHTS_BUSY` | a client target needs a direction (READ or WRITE) the held reborrow of the same client buffer lacks: a request of the other direction in that buffer is outstanding | refusal by least privilege: the reborrow is never widened | final `WASMOS_ERR_FS_BUSY`; `TODO(#1177)` (the kernel cannot hold both directions of one lent buffer without over-granting) |
+| fs-manager `pending_submit`, the submit refusing `WASMOS_ERR_CHAN_NOT_ATTACHED` | a plain-IPC client's target overlaps a range its earlier request still holds | real | final `WASMOS_ERR_FS_BUSY` (§"Reply sinks", "Overlapping targets") |
 | fs-manager `fs_manager.c:2369` (`handle_mount_req`), `:2468` (`fsmgr_mount_place`, after the resolving STAT) | a MOUNT while another mount is being placed | refusal of this MOUNT | `WASMOS_ERR_FS_MOUNT_PENDING`, final for the request (nobody retries it); the device manager's TODO at `device_manager.c:4000` names it |
 | fs-manager `fs_manager.c:2167` (`fsmgr_unit_claim`, `FSMGR_UNIT_CAP` full) | the mount-unit table is full | capacity of a fixed table | `WASMOS_NOMEM`, with a `TODO(#N)` to make the table growable |
 

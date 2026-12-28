@@ -73,6 +73,11 @@ _Static_assert(FSMGR_CHAN_LIMIT_INLINE_BYTES <= FSMGR_LINK_STREAM_INLINE,
                "a client's inline result fits a stream channel's inline bytes");
 _Static_assert(sizeof(wasmos_fs_path_req_t) + 2u * FSMGR_PATH_MAX <= FSMGR_LINK_MAX_REQUEST,
                "a path record fits the payload scratch");
+/* A client's WRITE whose bytes ride its record is copied, under the same
+ * wasmos_fs_write_req_t header, into g_payload: the client hop's max_request
+ * must never exceed the scratch. */
+_Static_assert(FSMGR_CHAN_LIMIT_MAX_REQUEST <= sizeof(g_payload),
+               "a client WRITE carried in its record fits the payload scratch");
 
 static int32_t g_proc_endpoint = -1;
 /* The context owning g_proc_endpoint: a request whose source endpoint this
@@ -522,9 +527,14 @@ static int32_t pending_submit(fsmgr_pending_t* entry, uint32_t opcode, const voi
     if (entry->sub) {
         return 0;
     }
-    /* A range another request holds, or a direction the buffer's held
-     * reborrow lacks (TODO(#1177)), clears when that request ends: the
-     * client is told BUSY and may ask again. */
+    /* A range another request holds (a plain-IPC client's overlapping
+     * target), or a direction the buffer's held reborrow lacks, is answered
+     * WASMOS_ERR_FS_BUSY, final for this request: nothing retries it, and
+     * the reborrow is never widened to the other direction (least
+     * privilege).
+     * TODO(#1177): a target of the other direction than a held reborrow of
+     * the same client buffer fails FS_BUSY until the kernel can serve both
+     * directions of one lent buffer without over-granting. */
     switch (rc) {
     case WASMOS_ERR_CHAN_NOT_ATTACHED:
     case WASMOS_ERR_CHAN_RIGHTS_BUSY:

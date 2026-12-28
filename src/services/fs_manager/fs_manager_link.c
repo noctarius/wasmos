@@ -15,7 +15,9 @@
 /* Channel parameters (doc 33, "The backend link", "Params"). Control, ipc
  * and data carry path requests whose walk may return a symbolic link's target
  * and BACKEND_INFO's identity, so they have a result buffer of 1 KiB chunks;
- * stream channels carry only READs into a client's range. */
+ * stream channels carry only sysfs stream READs, into a client's range or,
+ * without a target, inline (at most FSMGR_LINK_STREAM_INLINE bytes), and need
+ * no result buffer. */
 static const wasmos_sys_chan_params_t k_params_main = {
     16384u,
     64u,

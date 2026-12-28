@@ -304,7 +304,9 @@ ssize_t listdir(char* buf, size_t count) {
     }
     /* Each READDIR writes whole lines of the working directory's listing
      * straight into the rest of `buf`; the cursor says where the next
-     * starts. */
+     * starts. A chunk whose room takes not even the next line is refused
+     * FS_SPAN_TOO_SMALL (abi/opcodes.yaml, FS_IPC_READDIR_REQ): once lines
+     * are held, that is where a listing longer than `buf` ends. */
     while (done < count - 1u) {
         wasmos_ipc_message_t reply;
         const wasmos_fs_readdir_req_t r = {.cursor = cursor};
@@ -317,12 +319,16 @@ ssize_t listdir(char* buf, size_t count) {
         if (failed == 0 && (reply.arg1 < 0 || (size_t)reply.arg1 > room || reply.arg3 < 0)) {
             failed = WASMOS_ERR_FS_BACKEND_IPC;
         }
+        if (failed == WASMOS_ERR_FS_SPAN_TOO_SMALL && done > 0) {
+            failed = 0;
+            break;
+        }
         if (failed != 0) {
             break;
         }
         done += (size_t)reply.arg1;
-        /* Done when the backend says so; a chunk that brought nothing while
-         * the listing goes on means the next line does not fit. */
+        /* Done when the backend says so; a chunk that brings nothing would
+         * never end the listing. */
         if (reply.arg3 == 0 || reply.arg1 == 0) {
             break;
         }

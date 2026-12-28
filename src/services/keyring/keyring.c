@@ -1061,29 +1061,31 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
+            /* Each chunk holds whole lines, as many as the rest of
+             * KEYRING_LISTING_MAX takes; a listing that goes on once it is
+             * full, or whose next line does not fit the room left (the chunk
+             * refused FS_SPAN_TOO_SMALL), is cut, and the rest not asked
+             * for. */
             const wasmos_ipc_message_t* chunk = wasmos_sys_wasm_fs_request_reply(&kr->list);
-            if (rc != 0 || chunk->arg1 < 0 ||
-                (uint32_t)chunk->arg1 > KEYRING_LISTING_MAX - kr->listing_len) {
+            const int span = rc == WASMOS_ERR_FS_SPAN_TOO_SMALL;
+            const int step = rc != 0 && !span ? KEYRING_LISTING_BAD
+                                              : keyring_listing_chunk(span,
+                                                                      chunk->arg1,
+                                                                      chunk->arg3,
+                                                                      KEYRING_LISTING_MAX,
+                                                                      &kr->listing_len);
+            if (step == KEYRING_LISTING_BAD) {
                 keyring_no_keys(
                     kr, "cannot list " KEYRING_DIR, rc != 0 ? rc : WASMOS_ERR_FS_BUFFER);
                 break;
             }
-            /* Each chunk holds whole lines, as many as the rest of
-             * KEYRING_LISTING_MAX takes; a listing that goes on once it is
-             * full, or whose next line does not fit, is cut, and the rest not
-             * asked for. */
-            kr->listing_len += (uint32_t)chunk->arg1;
-            if (chunk->arg3 > 0) {
-                if (chunk->arg1 == 0 || kr->listing_len == KEYRING_LISTING_MAX) {
-                    kr->listing_cut = 1;
-                } else {
-                    kr->pending = keyring_list_send(kr, loop, (uint32_t)chunk->arg3);
-                    if (kr->pending) {
-                        break; /* the next chunk */
-                    }
-                    kr->listing_cut = 1;
+            if (step == KEYRING_LISTING_MORE) {
+                kr->pending = keyring_list_send(kr, loop, (uint32_t)chunk->arg3);
+                if (kr->pending) {
+                    break; /* the next chunk */
                 }
             }
+            kr->listing_cut = step != KEYRING_LISTING_WHOLE;
             if (kr->listing_cut) {
                 printf("[keyring] the listing of " KEYRING_DIR
                        " is longer than %u bytes; the keys past it are not read\n",

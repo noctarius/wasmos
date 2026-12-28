@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "fcntl.h"
+#include "wasmos/fs_listing.h"
 #include "wasmos_driver_abi.h"
 
 int g_fsh_plain_sends;
@@ -285,6 +286,50 @@ static void fsh_stat(const wasmos_sys_chan_req_t* req) {
     fsh_done(req, 0, f->size, 0x8000u /* S_IFREG */ | 0644u, 0, 0);
 }
 
+/* READDIR: a wasmos_fs_readdir_req_t naming no path (the client hop); the
+ * stub's live files, in table order, are its working directory's entries.
+ * The chunk is a backend's (wasmos/fs_listing.h): whole lines up to the
+ * request's result_max, the cursor to go on from, and FS_SPAN_TOO_SMALL when
+ * the next line does not fit at all. */
+static void fsh_readdir(const wasmos_sys_chan_req_t* req) {
+    wasmos_fs_readdir_req_t r;
+    if (req->length < sizeof(r)) {
+        fsh_done(req, WASMOS_ERR_FS_BAD_ARGS, 0, 0, 0, 0);
+        return;
+    }
+    memcpy(&r, req->payload, sizeof(r));
+    uint8_t* sink = req->result_max ? malloc(req->result_max) : 0;
+    if (req->result_max && !sink) {
+        fsh_done(req, WASMOS_NOMEM, 0, 0, 0, 0);
+        return;
+    }
+    fs_listing_t l;
+    fs_listing_init_inline(&l, sink, req->result_max, r.cursor);
+    for (int i = 0; i < FSH_FILES; ++i) {
+        const fsh_file_t* f = &g_fsh.files[i];
+        if (f->live &&
+            !fs_listing_add(&l, f->name, (uint32_t)strlen(f->name), FS_LISTING_FILE)) {
+            break;
+        }
+    }
+    const int32_t status = fs_listing_status(&l);
+    int32_t bytes = 0;
+    int32_t entries = 0;
+    int32_t next = 0;
+    fs_listing_reply(&l, &bytes, &entries, &next);
+    const uint32_t reply[4] = {0, (uint32_t)bytes, (uint32_t)entries, (uint32_t)next};
+    if (status == 0) {
+        g_fsh_served[FS_IPC_READDIR_REQ - FS_IPC_OPEN_REQ]++;
+    }
+    (void)wasmos_sys_chan_complete(&g_fsh.svc,
+                                   req->ref,
+                                   status,
+                                   reply,
+                                   status == 0 && bytes ? sink : 0,
+                                   status == 0 ? (uint32_t)bytes : 0u);
+    free(sink);
+}
+
 static int32_t fsh_on_open(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
                            uint32_t context, void* user) {
     (void)svc;
@@ -342,6 +387,9 @@ static int32_t fsh_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
         break;
     case FS_IPC_STAT_REQ:
         fsh_stat(req);
+        break;
+    case FS_IPC_READDIR_REQ:
+        fsh_readdir(req);
         break;
     default:
         fsh_done(req, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0, 0);

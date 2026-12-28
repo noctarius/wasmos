@@ -251,6 +251,26 @@ test "readDir follows the cursor" {
     }.run);
 }
 
+test "readDir longer than the buffer keeps the lines that fit" {
+    try inChild(struct {
+        fn run() !void {
+            // The backend refuses the chunk that takes not even the next
+            // line FS_SPAN_TOO_SMALL (wasmos/fs_listing.h), which ends the
+            // listing; a buffer that takes no line is the refusal.
+            fsh_file_set("alpha", null, 0);
+            fsh_file_set("bravo", null, 0);
+            fsh_file_set("charlie", null, 0);
+            var listing: [16]u8 = @splat(0xFF);
+            try std.testing.expectEqual(@as(usize, 12), try wasmos.fs.readDir(&listing));
+            try std.testing.expectEqualSlices(u8, "alpha\nbravo\n\x00", listing[0..13]);
+            var all: [64]u8 = undefined;
+            try std.testing.expectEqual(@as(usize, 20), try wasmos.fs.readDir(&all));
+            var tiny: [4]u8 = undefined;
+            try std.testing.expectError(error.FsSpanTooSmall, wasmos.fs.readDir(&tiny));
+        }
+    }.run);
+}
+
 test "an fs-manager that ends fails the call PeerGone" {
     try inChild(struct {
         fn run() !void {

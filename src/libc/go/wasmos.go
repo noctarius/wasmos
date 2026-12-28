@@ -973,8 +973,10 @@ func (fsAPI) Rmdir(path string) Error {
 // Each READDIR (wasmos_fs_readdir_req_t, cursor 0 first) writes whole lines
 // straight into the rest of buffer and answers the bytes in reply[1] and the
 // cursor to go on from in reply[3], 0 at the end. A buffer too small holds the
-// lines that fit, terminated; the rest of the listing is not asked for. An
-// empty buffer is ErrInvalidArgument.
+// lines that fit, terminated: the chunk whose room takes not even the next
+// line is refused WASMOS_ERR_FS_SPAN_TOO_SMALL, which ends the listing once a
+// line is held and fails the call when none is. An empty buffer is
+// ErrInvalidArgument.
 func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 	if len(buffer) == 0 {
 		return 0, ErrInvalidArgument
@@ -989,6 +991,9 @@ func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 		putU32(fsRecord[0:], cursor)
 		putU32(fsRecord[4:], 0)
 		if err := fsCall(fsIPCReaddirReq, fsReaddirReqBytes, buffer[done:done+room]); err != ErrOK {
+			if int32(err) == WASMOS_ERR_FS_SPAN_TOO_SMALL && done > 0 {
+				break
+			}
 			return 0, err
 		}
 		size := fsReply.Arg1
@@ -997,8 +1002,8 @@ func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 			return 0, ErrBadResponse
 		}
 		done += int(size)
-		// Done when the backend says so; a chunk that brought nothing while
-		// the listing goes on means the next line does not fit.
+		// Done when the backend says so; a chunk that brings nothing would
+		// never end the listing.
 		if next == 0 || size == 0 {
 			break
 		}

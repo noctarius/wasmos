@@ -32,6 +32,8 @@ const FS_PATH_NOFOLLOW: i32 = 0x20000;
 /// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 const WASMOS_NOENT: i32 = -4;
+/// A READDIR whose room holds not even the next line (abi/errors.yaml).
+const WASMOS_ERR_FS_SPAN_TOO_SMALL: i32 = -0x0004_002C;
 
 // `whence` values for fs::File::seek: the new offset is measured from the start
 // of the file, from the current offset, or from the file size. The FS backend
@@ -774,7 +776,7 @@ pub mod fs {
         Error, FS_IPC_CLOSE_REQ, FS_IPC_MKDIR_REQ, FS_IPC_OPEN_REQ, FS_IPC_READDIR_REQ,
         FS_IPC_READLINK_REQ, FS_IPC_READ_REQ, FS_IPC_RMDIR_REQ, FS_IPC_SEEK_REQ, FS_IPC_STAT_REQ,
         FS_IPC_SYMLINK_REQ, FS_IPC_UNLINK_REQ, FS_PATH_NOFOLLOW, O_APPEND, O_CREAT, O_RDONLY,
-        O_TRUNC, O_WRONLY, S_IFMT,
+        O_TRUNC, O_WRONLY, S_IFMT, WASMOS_ERR_FS_SPAN_TOO_SMALL,
     };
     use crate::wasmos::chan::{FsFdReq, FsPathReq, FsReaddirReq};
     use crate::wasmos::coroutine::{EventLoop, FsRequest, Future};
@@ -1146,7 +1148,9 @@ pub mod fs {
     ///
     /// Each READDIR writes whole lines straight into the rest of `buffer` and
     /// names the cursor the next starts at. A `buffer` too small holds the
-    /// lines that fit, terminated; the rest is not asked for. An empty
+    /// lines that fit, terminated: the chunk whose room takes not even the
+    /// next line is refused `WASMOS_ERR_FS_SPAN_TOO_SMALL`, which ends the
+    /// listing once a line is held and fails the call when none is. An empty
     /// `buffer` is `Error::InvalidArgument`.
     pub fn read_dir(buffer: &mut [u8]) -> Result<usize, Error> {
         if buffer.is_empty() {
@@ -1161,13 +1165,16 @@ pub mod fs {
                 path_len: 0,
             };
             let dst = unsafe { buffer.as_mut_ptr().add(done) };
-            let r = call(FS_IPC_READDIR_REQ, record_bytes(&record), dst, room)?;
+            let r = match call(FS_IPC_READDIR_REQ, record_bytes(&record), dst, room) {
+                Err(Error::Fs(WASMOS_ERR_FS_SPAN_TOO_SMALL)) if done > 0 => break,
+                other => other?,
+            };
             if r[1] < 0 || r[1] as usize > room || r[3] < 0 {
                 return Err(Error::BadResponse);
             }
             done += r[1] as usize;
-            // Done when the backend says so; a chunk that brought nothing while
-            // the listing goes on means the next line does not fit.
+            // Done when the backend says so; a chunk that brings nothing would
+            // never end the listing.
             if r[3] == 0 || r[1] == 0 {
                 break;
             }

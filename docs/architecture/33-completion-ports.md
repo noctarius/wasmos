@@ -1835,6 +1835,11 @@ carries it today. Three rules apply on a channel where IPC differs:
   is truncated, with `reply[0]` the bytes returned, as on IPC where it is at
   most one buffer.
 
+A READDIR is as on IPC: one whose `result_max` holds not even the next
+entry's line completes `WASMOS_ERR_FS_SPAN_TOO_SMALL`, and a client listing
+into a buffer of fixed size ends the listing there with the lines it holds
+(doc 18, READDIR).
+
 The `FS_IPC_*` docs in `abi/opcodes.yaml` carry this table, so the IPC
 response and the channel completion are one contract.
 

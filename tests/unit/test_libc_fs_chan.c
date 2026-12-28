@@ -126,6 +126,30 @@ static void test_a_stat_completes(void) {
     CHECK(g_fsh_yields == 0, "nothing was yielded for");
 }
 
+/* A listing longer than the caller's buffer holds the whole lines that fit:
+ * the chunk whose room takes not even the next line is refused
+ * FS_SPAN_TOO_SMALL by the backend (wasmos/fs_listing.h), and that ends the
+ * listing, not the call. A buffer that takes no line at all is the refusal. */
+static void test_a_listing_longer_than_the_buffer_keeps_what_fits(void) {
+    fsh_reset();
+    fsh_file_set("alpha", "", 0);
+    fsh_file_set("bravo", "", 0);
+    fsh_file_set("charlie", "", 0);
+    char buf[16];
+    memset(buf, 0x55, sizeof(buf));
+    ssize_t n = listdir(buf, sizeof(buf));
+    CHECK(n == 12, "the listing holds the two whole lines that fit");
+    CHECK(n == 12 && memcmp(buf, "alpha\nbravo\n", 13) == 0, "terminated");
+    char all[64];
+    n = listdir(all, sizeof(all));
+    CHECK(n == 20 && strcmp(all, "alpha\nbravo\ncharlie\n") == 0,
+          "a buffer that takes every line lists to the end");
+    char tiny[4];
+    CHECK(listdir(tiny, sizeof(tiny)) == WASMOS_ERR_FS_SPAN_TOO_SMALL,
+          "a buffer that takes no line is refused");
+    CHECK(g_fsh_plain_sends == 0, "nothing went to fs-manager's full queue");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(NULL);
     int pid = fork();
@@ -152,6 +176,8 @@ int main(void) {
     failed += run_case("a_large_read_completes", test_a_large_read_completes);
     failed += run_case("writes_complete", test_writes_complete);
     failed += run_case("a_stat_completes", test_a_stat_completes);
+    failed += run_case("a_listing_longer_than_the_buffer_keeps_what_fits",
+                       test_a_listing_longer_than_the_buffer_keeps_what_fits);
     printf("test_libc_fs_chan: %s\n", failed ? "FAILED" : "ok");
     return failed ? 1 : 0;
 }

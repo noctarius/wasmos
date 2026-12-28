@@ -36,6 +36,7 @@ import {
     WASMOS_ERR_FS_BUSY,
     WASMOS_ERR_FS_NOT_FOUND,
     WASMOS_ERR_FS_PATH_TOO_LONG,
+    WASMOS_ERR_FS_SPAN_TOO_SMALL,
     WASMOS_ERR_XFER_BUFFER_NO_BACKING,
     WASMOS_ERR_XFER_BUFFER_RANGE,
     WASMOS_NOENT,
@@ -458,7 +459,9 @@ function testReadTakesTheTargetItsSizeCallsFor(): i32 {
     return 0;
 }
 
-/** readDir returns whole entries only, within maxLen. */
+/** readDir returns whole entries only, within maxLen: the chunk whose room
+ * takes not even the next entry is refused FS_SPAN_TOO_SMALL, which ends a
+ * listing that holds entries and fails one that holds none. */
 function testReadDirReturnsWholeEntries(): i32 {
     reset();
     fsDirEntry(10);
@@ -468,6 +471,7 @@ function testReadDirReturnsWholeEntries(): i32 {
     if (all === null || all.length != 30) return 2001;
     const some = fs.readDir(25);
     if (some === null || some.length != 20 || fsLast(LAST_RESULT_MAX) != 5) return 2002;
+    if (fs.readDir(8) !== null || fsLastError() != WASMOS_ERR_FS_SPAN_TOO_SMALL) return 2004;
 
     reset();
     for (let i = 0; i < 600; ++i) fsDirEntry(10);

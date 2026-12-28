@@ -306,6 +306,26 @@ fn read_dir_follows_the_cursor() {
     });
 }
 
+/// A listing longer than the buffer keeps the whole lines that fit: the
+/// backend refuses the chunk that takes not even the next line
+/// FS_SPAN_TOO_SMALL (wasmos/fs_listing.h), which ends the listing; a buffer
+/// that takes no line is the refusal.
+#[test]
+fn read_dir_longer_than_the_buffer_keeps_what_fits() {
+    in_child(|| {
+        set_file("alpha", b"");
+        set_file("bravo", b"");
+        set_file("charlie", b"");
+        let mut listing = [0xFFu8; 16];
+        assert_eq!(wasmos::fs::read_dir(&mut listing), Ok(12));
+        assert_eq!(&listing[..13], b"alpha\nbravo\n\0");
+        let mut all = [0u8; 64];
+        assert_eq!(wasmos::fs::read_dir(&mut all), Ok(20));
+        let mut tiny = [0u8; 4];
+        assert!(wasmos::fs::read_dir(&mut tiny).is_err());
+    });
+}
+
 #[test]
 fn an_fs_manager_that_ends_fails_the_call_peer_gone() {
     in_child(|| {

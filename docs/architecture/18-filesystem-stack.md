@@ -578,7 +578,11 @@ no name contains '/', so neither marker can be mistaken for part of one), a
 `arg1` = bytes, `arg2` = entries, `arg3` = the cursor to continue from, 0 once
 the directory is listed to its end (`wasmos/fs_listing.h` in C,
 `driver.FsListing` in Zig). A listing larger than the buffer takes several
-requests, never more than one reply each. (`FS_IPC_READ_APP` is retired along
+requests, never more than one reply each. A request whose capacity holds not
+even the next entry's line is refused `WASMOS_ERR_FS_SPAN_TOO_SMALL`, with
+nothing written; a client listing into a buffer of fixed size (libc's
+`listdir`, the language ports, keyring) ends the listing there with the lines
+it already holds, and reports the refusal only when it holds none. (`FS_IPC_READ_APP` is retired along
 with spawn-by-name.)
 
 ---

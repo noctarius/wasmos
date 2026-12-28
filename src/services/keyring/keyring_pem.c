@@ -429,3 +429,18 @@ uint32_t keyring_listing_usable(const char* listing, uint32_t len, int cut) {
     }
     return len;
 }
+
+int keyring_listing_chunk(int span_refused, int32_t bytes, int32_t next, uint32_t cap,
+                          uint32_t* held) {
+    if (span_refused) {
+        return *held > 0u ? KEYRING_LISTING_CUT : KEYRING_LISTING_BAD;
+    }
+    if (bytes < 0 || next < 0 || *held > cap || (uint32_t)bytes > cap - *held) {
+        return KEYRING_LISTING_BAD;
+    }
+    *held += (uint32_t)bytes;
+    if (next == 0) {
+        return KEYRING_LISTING_WHOLE;
+    }
+    return bytes == 0 || *held == cap ? KEYRING_LISTING_CUT : KEYRING_LISTING_MORE;
+}

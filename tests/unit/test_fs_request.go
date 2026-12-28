@@ -34,6 +34,10 @@ func fsfakeAnswer(status int32, r0 int32, r1 int32, r2 int32, r3 int32, result u
 //export fsfake_calls
 func fsfakeCalls() uint32
 
+//export fsfake_dir
+//go:noescape
+func fsfakeDir(lines unsafe.Pointer, length uint32)
+
 //export fsfake_last_opcode
 func fsfakeLastOpcode() uint32
 
@@ -73,6 +77,9 @@ func recordIs(pathLen uint32, flags uint32, secondLen uint32, tail string) bool 
 }
 
 var buffer [64]byte
+
+var dirLines = [...]byte{'a', 'l', 'p', 'h', 'a', '\n', 'b', 'r', 'a', 'v', 'o', '\n',
+	'c', 'h', 'a', 'r', 'l', 'i', 'e', '\n'}
 
 //go:wasmexport runTests
 func runTests() int32 {
@@ -170,6 +177,21 @@ func runTests() int32 {
 	answer(WASMOS_PEER_GONE, 0, 0, 0, "")
 	if _, err := fs.Stat("/data"); int32(err) != WASMOS_PEER_GONE {
 		return 19
+	}
+
+	// A listing longer than the buffer keeps the whole lines that fit: the
+	// chunk whose room takes not even the next line is refused
+	// FS_SPAN_TOO_SMALL, which ends the listing; a buffer that takes no
+	// line is the refusal.
+	fsfakeDir(unsafe.Pointer(&dirLines[0]), uint32(len(dirLines)))
+	if n, err := fs.ReadDir(buffer[:16]); err != ErrOK || n != 12 || string(buffer[:13]) != "alpha\nbravo\n\x00" {
+		return 21
+	}
+	if n, err := fs.ReadDir(buffer[:]); err != ErrOK || n != 20 {
+		return 22
+	}
+	if _, err := fs.ReadDir(buffer[:4]); int32(err) != WASMOS_ERR_FS_SPAN_TOO_SMALL {
+		return 23
 	}
 
 	if ipcSends() != 0 {

@@ -226,6 +226,32 @@ static void test_a_cut_listing_drops_its_partial_entry(void) {
           "a cut listing without a newline has no whole entry");
 }
 
+/* A listing longer than the keyring's buffer is cut where the backend refuses
+ * the chunk that takes not even the next line (FS_SPAN_TOO_SMALL), keeping the
+ * lines already read; a buffer that takes no line at all lists nothing. */
+static void test_a_listing_refused_for_room_is_cut_not_failed(void) {
+    uint32_t held = 0;
+    CHECK(keyring_listing_chunk(0, 100, 7, 128u, &held) == KEYRING_LISTING_MORE && held == 100u,
+          "a chunk that goes on asks for the next");
+    CHECK(keyring_listing_chunk(1, 0, 0, 128u, &held) == KEYRING_LISTING_CUT && held == 100u,
+          "a refusal for room after lines were read cuts the listing");
+    held = 0;
+    CHECK(keyring_listing_chunk(1, 0, 0, 128u, &held) == KEYRING_LISTING_BAD,
+          "a refusal for room with no line read lists nothing");
+    held = 0;
+    CHECK(keyring_listing_chunk(0, 128, 9, 128u, &held) == KEYRING_LISTING_CUT,
+          "a chunk that fills the buffer cuts the listing");
+    held = 0;
+    CHECK(keyring_listing_chunk(0, 40, 0, 128u, &held) == KEYRING_LISTING_WHOLE && held == 40u,
+          "a chunk with no cursor completes it");
+    held = 100;
+    CHECK(keyring_listing_chunk(0, 29, 9, 128u, &held) == KEYRING_LISTING_BAD,
+          "a chunk larger than the room left is out of range");
+    held = 0;
+    CHECK(keyring_listing_chunk(0, 0, 3, 128u, &held) == KEYRING_LISTING_CUT,
+          "a chunk that brings nothing would never end, so it cuts");
+}
+
 /* A bundle as a CA bundle file may hold it: certificates between blocks of
  * other labels, a certificate whose base64 is broken, and a BEGIN line with
  * no END line. */
@@ -386,6 +412,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_id_is_named_by_its_leading_hex_digits),
 
         WASMOS_TEST_CASE(test_a_cut_listing_drops_its_partial_entry),
+        WASMOS_TEST_CASE(test_a_listing_refused_for_room_is_cut_not_failed),
         WASMOS_TEST_CASE(test_a_rewrite_keeps_the_lines_the_keyring_does_not_own),
         WASMOS_TEST_CASE(test_a_bundle_yields_its_certificate_blocks_only),
         WASMOS_TEST_CASE(test_a_bundle_measures_as_it_decodes),

@@ -5,6 +5,7 @@ import {
     WASMOS_ERR_FS_BUFFER,
     WASMOS_ERR_FS_NOT_READY,
     WASMOS_ERR_FS_PATH_TOO_LONG,
+    WASMOS_ERR_FS_SPAN_TOO_SMALL,
     WASMOS_INVAL,
     WASMOS_NOENT,
     WASMOS_PEER_GONE,
@@ -1458,7 +1459,9 @@ export namespace fs {
      * The listing is fetched by READDIR requests from a cursor, each asking
      * for the room left of `maxLen` bytes (at most FS_IO_MAX); fs-manager
      * answers whole entries only. A listing that does not fit ends at the last
-     * whole entry that does, and the rest is not asked for.
+     * whole entry that does: the chunk whose room takes not even the next
+     * entry is refused WASMOS_ERR_FS_SPAN_TOO_SMALL, which ends a listing
+     * that holds entries and fails (null) one that holds none.
      */
     export function readDir(maxLen: i32 = 512): string | null {
         if (maxLen <= 1) {
@@ -1483,6 +1486,9 @@ export namespace fs {
                     out.dataStart + <usize>done,
                 ) != 0
             ) {
+                if (g_fsLastError == WASMOS_ERR_FS_SPAN_TOO_SMALL && done > 0) {
+                    break;
+                }
                 return null;
             }
             const bytes = g_fsCall.reply1;

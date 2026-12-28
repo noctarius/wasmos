@@ -14,6 +14,11 @@
  * other clients leaves fs-manager in (#1062). A client that reaches it only
  * through a channel never meets the refusal.
  *
+ * READDIR lists the stub's live files, in table order, as a backend's chunk
+ * (wasmos/fs_listing.h): whole lines up to the request's result_max, the
+ * cursor to go on from, and WASMOS_ERR_FS_SPAN_TOO_SMALL when not even the next
+ * line fits.
+ *
  * The stub can end (fsh_end, or at the next channel offer or request), and be
  * registered again at a new endpoint (fsh_restart); a file can be a stream
  * whose READs wait for input (fsh_file_stream, fsh_type); the next request can

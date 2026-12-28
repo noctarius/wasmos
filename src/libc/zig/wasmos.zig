@@ -824,8 +824,10 @@ pub const fs = struct {
     ///
     /// Each READDIR writes whole lines straight into the rest of `buffer` and
     /// names the cursor the next starts at. A `buffer` too small holds the
-    /// lines that fit, terminated; the rest is not asked for. An empty
-    /// `buffer` is `InvalidArgument`.
+    /// lines that fit, terminated: the chunk whose room takes not even the
+    /// next line is refused `FsSpanTooSmall`, which ends the listing once a
+    /// line is held and fails the call when none is. An empty `buffer` is
+    /// `InvalidArgument`.
     pub fn readDir(buffer: []u8) Error!usize {
         if (buffer.len == 0) return Error.InvalidArgument;
         var done: usize = 0;
@@ -833,11 +835,14 @@ pub const fs = struct {
         while (done < buffer.len - 1) {
             const room = @min(buffer.len - 1 - done, IO_MAX);
             const req = ReaddirReq{ .cursor = cursor };
-            const r = try call(FS_IPC_READDIR_REQ, std.mem.asBytes(&req), buffer[done .. done + room]);
+            const r = call(FS_IPC_READDIR_REQ, std.mem.asBytes(&req), buffer[done .. done + room]) catch |e| {
+                if (e == Error.FsSpanTooSmall and done > 0) break;
+                return e;
+            };
             if (r.arg1 < 0 or @as(usize, @intCast(r.arg1)) > room or r.arg3 < 0) return Error.BadResponse;
             done += @intCast(r.arg1);
-            // Done when the backend says so; a chunk that brought nothing
-            // while the listing goes on means the next line does not fit.
+            // Done when the backend says so; a chunk that brings nothing would
+            // never end the listing.
             if (r.arg3 == 0 or r.arg1 == 0) break;
             cursor = @intCast(r.arg3);
         }

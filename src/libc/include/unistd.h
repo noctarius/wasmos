@@ -124,10 +124,11 @@ int rmdir(const char* path);
  * a trailing "/@", fetched chunk by chunk (FS_IPC_READDIR_REQ), each chunk
  * written straight into the rest of `buf`. The result is always
  * NUL-terminated. Returns the number of bytes written excluding the terminator,
- * or the packed reason on a NULL or zero-length buffer or a failed request. A
+ * or the packed reason on a NULL or zero-length buffer, a failed request, or a
+ * buffer that holds not even the first line (WASMOS_ERR_FS_SPAN_TOO_SMALL). A
  * listing longer than `count` is truncated after the last whole line that
- * fits, and reported as the truncated length, not as an error. Returns once the listing is
- * complete. */
+ * fits, and reported as the truncated length, not as an error. Returns once
+ * the listing is complete. */
 ssize_t listdir(char* buf, size_t count);
 
 /* Block the calling thread for at least `seconds` seconds (the sched_sleep_ms

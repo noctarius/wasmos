@@ -124,6 +124,7 @@ const FS_IPC_READDIR_REQ = 0x410;
 const FS_IPC_SYMLINK_REQ = 0x416;
 const FS_IPC_READLINK_REQ = 0x417;
 const WASMOS_ERR_XFER_BUFFER_RANGE = -0x000b0015;
+const WASMOS_ERR_FS_SPAN_TOO_SMALL = -0x0004002c;
 const FS_MODE_OK = 0; /* answer every request */
 /* No answer: the request is held until the guest waits, then answered. */
 const FS_MODE_ON_WAIT = 1;
@@ -350,6 +351,11 @@ function answer(ch, req) {
       for (const e of parts) {
         out.set(e, at);
         at += e.length;
+      }
+      /* A backend refuses a chunk that takes not even the next line
+         (wasmos/fs_listing.h). */
+      if (entries === 0 && cursor < fsDirEntries.length) {
+        return [WASMOS_ERR_FS_SPAN_TOO_SMALL, [], null];
       }
       const next = cursor < fsDirEntries.length ? cursor : 0;
       return [0, [0, bytes, entries, next], out];

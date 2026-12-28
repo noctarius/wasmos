@@ -1444,8 +1444,9 @@ def build(b):
                 "test_wasm_coroutine_go",
             ],
         ]
-        # The FS request path, against the runner's fake fs-manager. The binding
-        # compiles with the generated error constants beside it, as in the SDK.
+        # The synchronous fs calls, against fs_call_fake.c in place of the
+        # libsys fs layer (fs_fake_target.py). The binding compiles with the
+        # generated error constants beside it, as in the SDK.
         fs_stage = "go_fs_request_test_src"
         steps += [
             ["mkdir", "-p", fs_stage],
@@ -1459,11 +1460,19 @@ def build(b):
                 f"{fs_stage}/",
             ],
             [
+                b.tools["python"],
+                unit / "go/fs_fake_target.py",
+                "wasmos-tinygo.json",
+                "wasmos-tinygo-fsfake.json",
+                unit / "go/fs_call_fake.c",
+                b.tools["tinygo"],
+            ],
+            [
                 "env",
                 "GO111MODULE=off",
                 b.tools["tinygo"],
                 "build",
-                "-target=wasmos-tinygo.json",
+                "-target=wasmos-tinygo-fsfake.json",
                 "-opt=z",
                 "-no-debug",
                 "-panic=trap",

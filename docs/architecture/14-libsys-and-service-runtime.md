@@ -251,10 +251,12 @@ libc's POSIX file calls (`open`, `read`, `write`, `close`, `lseek`, `stat`,
 `readlink`, `listdir`, ...; `src/libc/src/unistd.c`) and the `FILE` streams over
 them are requests of libc's synchronous fs client, which the libsys fs layer
 holds (`wasmos_sys_wasm_fs_call`, `wasmos_sys_wasm_fs_call_write`;
-`wasmos/libsys.h`, "The synchronous fs client"). The Rust port's synchronous
-file calls (`wasmos::fs`, `src/libc/rust/wasmos.rs`) are requests of the same
-client, so a process holds one synchronous fs channel whichever of them it
-uses:
+`wasmos/libsys.h`, "The synchronous fs client"). The Rust and Go ports'
+synchronous file calls (`wasmos::fs`, `src/libc/rust/wasmos.rs`; `fs`,
+`src/libc/go/wasmos.go`) are requests of the same client, so a process holds
+one synchronous fs channel whichever of them it uses. A Go module without
+libc compiles the layer from the SDK's `share/wasmos/go/c` (the TinyGo
+target names `fs_wasm.c` and `event_loop.c` among its extra files):
 
 - An endpoint the layer creates on first use, and a `wasmos_sys_event_loop_t`
   over it with its own select set: libc's private loop. The endpoint is the

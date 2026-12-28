@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FSC_PROBE
+    bool "fsc_probe"
+    default y

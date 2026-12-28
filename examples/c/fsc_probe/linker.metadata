@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "fsc-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = "all"
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Linear memory: room above the image for the channel's rings (4 KiB SQ, 32
+# slots of 32 + 256 bytes), its 64 KiB result buffer and the 8 KiB buffer it
+# attaches (docs/architecture/33-completion-ports.md, "Memory budget").
+[link]
+initial_memory = 262144
+max_memory = 1048576
+
+# No capabilities beyond IPC: the probe plays an ordinary process that looked
+# fs.vfs up by name (tests/test_fs_channel.py).
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

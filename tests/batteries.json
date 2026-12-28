@@ -344,6 +344,7 @@
         "test_sysfs.py",
         "test_fs_backend_channel.py",
         "test_fs_backend_link.py",
+        "test_fs_channel.py",
         "test_fsmgr_client_grant.py"
       ]
     },

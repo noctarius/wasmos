@@ -27,7 +27,7 @@ static const wasmos_sys_chan_params_t k_params_main = {
 static const wasmos_sys_chan_params_t k_params_stream = {
     4096u,
     64u,
-    256u,
+    FSMGR_LINK_STREAM_INLINE,
     1024u,
     0u,
     0u,
@@ -430,7 +430,12 @@ static void link_stream_drain(fsmgr_link_t* link) {
         sub->next = 0;
         sub->stream = s;
         s->subs++;
-        rc = sub_send(sub, &s->chan, sub->payload, sub->length, 0, &sub->target);
+        rc = sub_send(sub,
+                      &s->chan,
+                      sub->payload,
+                      sub->length,
+                      sub->result_max,
+                      sub->has_target ? &sub->target : 0);
         free(sub->payload);
         sub->payload = 0;
         if (rc != 0) {
@@ -492,12 +497,16 @@ fsmgr_sub_t* fsmgr_link_submit(fsmgr_link_t* link, fsmgr_link_kind_t kind, uint3
     sub->opcode = opcode;
     if (kind == FSMGR_LINK_STREAM) {
         fsmgr_stream_t* s = link_stream_room(link);
-        if (!target) {
+        if (!target && result_max > FSMGR_LINK_STREAM_INLINE) {
             free(sub);
             *out_status = WASMOS_INVAL;
             return 0;
         }
-        sub->target = *target;
+        if (target) {
+            sub->target = *target;
+            sub->has_target = 1;
+        }
+        sub->result_max = target ? 0u : result_max;
         if (!s || link->stream_wait_head) {
             /* Every pool channel is full (or READs wait already): wait in
              * order while the pool grows. */
@@ -532,7 +541,7 @@ fsmgr_sub_t* fsmgr_link_submit(fsmgr_link_t* link, fsmgr_link_kind_t kind, uint3
     if (!(flags & FSMGR_SUB_QUIESCE)) {
         link->inflight++;
     }
-    rc = sub->stream ? sub_send(sub, &sub->stream->chan, payload, length, 0, target)
+    rc = sub->stream ? sub_send(sub, &sub->stream->chan, payload, length, sub->result_max, target)
                      : sub_send(sub, link_chan(link, kind), payload, length, result_max, target);
     if (rc != 0) {
         if (sub->stream) {
@@ -575,13 +584,25 @@ int fsmgr_link_cancel(fsmgr_sub_t* sub) {
         return 1;
     }
     if (sub->state == FSMGR_SUB_SUBMITTED) {
+        const int waiting = fsmgr_link_waiting(sub);
+        wasmos_sys_chan_cancel(&sub->view);
+        return waiting;
+    }
+    return 0;
+}
+
+int fsmgr_link_waiting(const fsmgr_sub_t* sub) {
+    if (!sub) {
+        return 0;
+    }
+    if (sub->state == FSMGR_SUB_WAITING) {
+        return 1;
+    }
+    if (sub->state == FSMGR_SUB_SUBMITTED) {
         /* The record is a view; until the end the library's own op, its
          * peer, carries the queue state. */
         const wasmos_sys_chan_op_t* op = sub->view.peer ? sub->view.peer : &sub->view;
-        const int waiting =
-            op->state == WASMOS_SYS_CHAN_OP_WAIT || op->state == WASMOS_SYS_CHAN_OP_WAIT_SLICE;
-        wasmos_sys_chan_cancel(&sub->view);
-        return waiting;
+        return op->state == WASMOS_SYS_CHAN_OP_WAIT || op->state == WASMOS_SYS_CHAN_OP_WAIT_SLICE;
     }
     return 0;
 }

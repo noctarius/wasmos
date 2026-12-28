@@ -73,7 +73,7 @@ static void test_a_new_record_is_in_flight_with_nothing_attached(void) {
     assert(entry->backend == 40);
     assert(entry->step == FSMGR_STEP_FORWARD);
     /* Nothing lent, owned, submitted or answered until the caller says so. */
-    assert(entry->client == -1);
+    assert(entry->sink.kind == FSMGR_SINK_NONE && entry->dispatch.fd == -1);
     assert(entry->context == -1);
     assert(entry->client_grant == -1);
     assert(entry->client_buffer == -1);
@@ -192,8 +192,11 @@ static void test_a_reused_record_carries_nothing_over(void) {
     table_setup(&table);
     g_heap_left = 0; /* every record is a reserved one, reused in turn */
     fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_CHDIR_STAT, 40, 1);
-    entry->client = 100;
+    entry->sink = fsmgr_sink_ipc(100, 5, 9);
     entry->context = 9;
+    entry->from_chan = 1;
+    entry->target_kind = 2;
+    entry->result_max = 64;
     entry->client_fd = 3;
     entry->fd = 4;
     entry->result = 77;
@@ -209,8 +212,9 @@ static void test_a_reused_record_carries_nothing_over(void) {
     fsmgr_pending_free(&table, entry);
     fsmgr_pending_t* reused = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 41, 1);
     assert(reused == entry);
-    assert(reused->client == -1);
+    assert(reused->sink.kind == FSMGR_SINK_NONE);
     assert(reused->context == -1);
+    assert(!reused->from_chan && reused->target_kind == 0 && reused->result_max == 0);
     assert(reused->client_fd == -1);
     assert(reused->fd == -1);
     assert(reused->result == 0);
@@ -233,24 +237,55 @@ static void test_an_ended_client_leaves_its_records_in_flight_unanswered(void) {
     fsmgr_pending_t* gone = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
     fsmgr_pending_t* also_gone = fsmgr_pending_alloc(&table, FSMGR_STEP_READ_PATH_READ, 41, 0);
     fsmgr_pending_t* other = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
-    gone->client = 100;
+    gone->sink = fsmgr_sink_ipc(100, 1, 9);
     gone->context = 9;
     gone->client_grant = 5;
-    also_gone->client = 100;
+    also_gone->sink = fsmgr_sink_ipc(100, 2, 9);
     also_gone->context = 9;
-    other->client = 200;
+    other->sink = fsmgr_sink_ipc(200, 3, 10);
     other->context = 10;
     assert(fsmgr_pending_orphan_client(&table, 100) == 2u);
     assert(gone->in_use);
-    assert(gone->client == -1);
+    assert(gone->sink.orphaned);
     assert(gone->context == -1);
     assert(gone->client_grant == 5);
-    assert(also_gone->client == -1);
-    assert(other->client == 200);
+    assert(also_gone->sink.orphaned);
+    assert(!other->sink.orphaned);
     assert(other->context == 10);
+    /* Orphaned once: a second hangup of the endpoint finds nothing new. */
+    assert(fsmgr_pending_orphan_client(&table, 100) == 0u);
     /* No record answers nobody: the internal requests are not anyone's. */
     assert(fsmgr_pending_orphan_client(&table, -1) == 0u);
     assert(fsmgr_pending_count(&table) == 3u);
+    table_teardown(&table);
+}
+
+/* A context that ended (a context-watch hangup) marks every record whose sink
+ * names it orphaned, channel and IPC alike, and leaves them in flight;
+ * fs-manager's own records and other contexts' are untouched. */
+static void test_an_ended_context_orphans_its_channel_and_ipc_records(void) {
+    fsmgr_pending_table_t table;
+    wasmos_sys_chan_req_ref_t ref = {3, 1};
+    table_setup(&table);
+    fsmgr_pending_t* chan = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
+    fsmgr_pending_t* ipc = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
+    fsmgr_pending_t* other = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
+    fsmgr_pending_t* own = fsmgr_pending_alloc(&table, FSMGR_STEP_MKDIR, 40, 0);
+    chan->sink = fsmgr_sink_chan(ref, 9);
+    chan->context = 9;
+    ipc->sink = fsmgr_sink_ipc(100, 1, 9);
+    ipc->context = 9;
+    other->sink = fsmgr_sink_chan(ref, 10);
+    other->context = 10;
+    assert(fsmgr_pending_orphan_context(&table, 9) == 2u);
+    assert(chan->sink.orphaned && chan->in_use && chan->context == -1);
+    assert(chan->sink.kind == FSMGR_SINK_CHAN && chan->sink.context == 9);
+    assert(ipc->sink.orphaned && ipc->context == -1);
+    assert(!other->sink.orphaned && other->context == 10);
+    assert(own->sink.kind == FSMGR_SINK_NONE && !own->sink.orphaned);
+    assert(fsmgr_pending_orphan_context(&table, 9) == 0u);
+    assert(fsmgr_pending_orphan_context(&table, 0) == 0u);
+    assert(fsmgr_pending_orphan_context(&table, -1) == 0u);
     table_teardown(&table);
 }
 
@@ -385,6 +420,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_the_process_manager_draws_on_its_reserve_first),
         WASMOS_TEST_CASE(test_a_reused_record_carries_nothing_over),
         WASMOS_TEST_CASE(test_an_ended_client_leaves_its_records_in_flight_unanswered),
+        WASMOS_TEST_CASE(test_an_ended_context_orphans_its_channel_and_ipc_records),
         WASMOS_TEST_CASE(test_only_a_backends_records_between_steps_are_found),
         WASMOS_TEST_CASE(test_the_process_managers_requests_time_out_at_15_s),
         WASMOS_TEST_CASE(test_a_deadline_across_the_clock_wrap),

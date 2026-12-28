@@ -409,14 +409,24 @@ TESTS = [
     (RUN, 'test_fs_manager_backends', []),
     (CC, 'test_fs_manager_clients', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_clients.c'), R('src/services/fs_manager/fs_manager_clients.c')]),
     (RUN, 'test_fs_manager_clients', []),
-    (CC, 'test_fs_manager_pending', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c')]),
+    (CC, 'test_fs_manager_pending', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
     (RUN, 'test_fs_manager_pending', []),
     # ASan arm: a record's memory is the heap's once freed, and glibc (not the
     # macOS allocator) aborts on a second free of it.
-    (SAN, 'test_fs_manager_pending_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c')]),
+    (SAN, 'test_fs_manager_pending_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
     (RUN, 'test_fs_manager_pending_asan', []),
     (CC, 'test_fs_manager_units', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_units.c'), R('src/services/fs_manager/fs_manager_units.c')]),
     (RUN, 'test_fs_manager_units', []),
+    # Where fs-manager's answers go (fs_manager_sink.h) and when it takes a
+    # channel client's record (fs_manager_dispatch.h), each alone.
+    (CC, 'test_fs_manager_sink', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_sink.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
+    (RUN, 'test_fs_manager_sink', []),
+    (SAN, 'test_fs_manager_sink_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_sink.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
+    (RUN, 'test_fs_manager_sink_asan', []),
+    (CC, 'test_fs_manager_dispatch', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_dispatch.c'), R('src/services/fs_manager/fs_manager_dispatch.c')]),
+    (RUN, 'test_fs_manager_dispatch', []),
+    (SAN, 'test_fs_manager_dispatch_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_dispatch.c'), R('src/services/fs_manager/fs_manager_dispatch.c')]),
+    (RUN, 'test_fs_manager_dispatch_asan', []),
     (CC, 'test_cli_ls_order', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_ls_order.c'), R('src/services/cli/cli_ls_order.c')]),
     (RUN, 'test_cli_ls_order', []),
     (CC, 'test_cli_path', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_path.c'), R('src/services/cli/cli_path.c')]),
@@ -762,6 +772,12 @@ TESTS = [
     (RUN, 'test_fs_init_chan', []),
     (CC, 'test_fs_manager_link', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/services/fs_manager'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_manager_link.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_link.c')]),
     (RUN, 'test_fs_manager_link', []),
+    # fs-manager's budget for its clients' channel windows, as a channel
+    # service's on_open and on_drop over chan_sim's kernel.
+    (CC, 'test_fs_manager_budget', [*C11, "-I" + R('tests/unit'), "-I" + R('src/services/fs_manager'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_manager_budget.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_budget.c')]),
+    (RUN, 'test_fs_manager_budget', []),
+    (SAN, 'test_fs_manager_budget_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/services/fs_manager'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_manager_budget.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_budget.c')]),
+    (RUN, 'test_fs_manager_budget_asan', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
     (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES, *LOOP_WASM]),

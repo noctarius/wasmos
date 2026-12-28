@@ -1,0 +1,217 @@
+"""fs-manager serves completion channels (docs/architecture/33-completion-
+ports.md, "First User: fs-manager", "How fs-manager serves channels").
+
+examples/c/fsc_probe opens channels to fs.vfs as an ordinary process; its
+modes are described in its header. One session, the methods run by name:
+
+- a: the FS_IPC_* requests of the channel protocol against the tmpfs at
+  /home/user -- inline, slice and attached results and their boundary, a WRITE
+  from the record and one from an attached buffer at an offset, reply words,
+  READDIR cursors, CHDIR and READLINK RESULT_TOO_LARGE with the cwd unchanged,
+  per-descriptor order (READ, READ, SEEK, READ), a CLOSE behind a deferred
+  head, more requests than the per-context bound, BAD_REQUEST and BAD_FD;
+- b: sysfs streams: two waiting READs on two streams do not stop the same
+  client's feeding WRITE, a second READ on a stream is FS_BUSY, and a CLOSE
+  fails its descriptor's waiting READ;
+- c: a channel closed with a READ forwarded to a backend is acknowledged only
+  after that READ completed: the attached range it targets already holds the
+  file's bytes when the acknowledgement ends the request;
+- d: two channel clients keep the /user and /boot backends busy past every
+  bound and a plain-IPC client floods fs-manager, while process-manager
+  spawns by path from /boot and from /user and a third channel client are
+  served; no flood request fails;
+- e: a client exits with READs and OPENs in flight, and the next client's
+  channel is not completed by their late answers;
+- z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
+  client was gone when it was answered.
+"""
+
+import os
+import re
+import sys
+import time
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, default_config, requires_package
+
+PROMPT = b"wamos> "
+PROBE = "/boot/examples/fsc_probe"
+PROBE_WAP = "/boot/examples/fsc_probe.wap"
+SYSFS_PROBE = "/boot/examples/sysfs_probe.wap"
+SYSFS_UNIT = "sysfs-probe"
+USER_COPY = "/user/fscb.wap"
+STOP = "/home/user/fscstop"
+PROTO_STEPS = [
+    "open",
+    "winline",
+    "wattached",
+    "seek",
+    "rinline",
+    "rslice",
+    "rattached",
+    "boundary",
+    "stat",
+    "statmissing",
+    "ordered",
+    "closebehind",
+    "burst",
+    "chdir",
+    "chdirbig",
+    "readdir",
+    "readdirslice",
+    "readlink",
+    "readpath",
+    "badreq",
+    "close",
+]
+
+
+@requires_package("examples/fsc_probe.wap", "examples/sysfs_probe.wap")
+class FsChannelTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            try:
+                cls.session.send("halt")
+            except BrokenPipeError:
+                pass
+            cls.session.close()
+
+    def _run(self, cmd: str, timeout_s: int = 60) -> bytes:
+        """Run a shell command and return what it printed up to the prompt."""
+        start = self.session.send_command(cmd, timeout_s=timeout_s)
+        if not self.session.expect_from(start, PROMPT, timeout_s=timeout_s):
+            self.fail(f"Prompt not found after '{cmd}'.\n--- tail ---\n{self.session.tail()}\n")
+        return bytes(self.session.buf[start:])
+
+    def _syslog_wait(self, pattern: str, count: int = 1, timeout_s: float = 60) -> str:
+        """The kernel log once `pattern` (a regex) matches `count` times."""
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            log = self.session.syslog_tail(1 << 20)
+            if len(re.findall(pattern, log)) >= count:
+                return log
+            time.sleep(0.25)
+        self.fail(
+            f"kernel log never matched {pattern!r} x{count}.\n"
+            f"--- log ---\n{self.session.syslog_tail(8192)}\n"
+        )
+
+    def _steps_ok(self, out: bytes, steps: list) -> None:
+        for step in steps:
+            line = re.search(rb"\[fsc\] " + step.encode() + rb" status=\S+ (\S+)\r?\n", out)
+            self.assertIsNotNone(line, f"no line for step {step}\n{out.decode(errors='replace')}")
+            self.assertEqual(
+                line.group(1), b"ok", f"step {step}: {line.group(0).decode(errors='replace')}"
+            )
+        self.assertIn(b"[fsc] done ok", out)
+
+    def _proto(self) -> None:
+        start = self.session.send_command(f"{PROBE} proto /home/user", timeout_s=60)
+        if not self.session.expect_from(start, re.compile(rb"\[fsc\] done \w+\r?\n"), timeout_s=90):
+            self.fail(f"the probe did not finish\n--- tail ---\n{self.session.tail()}\n")
+        self._steps_ok(bytes(self.session.buf[start:]), PROTO_STEPS)
+
+    def test_a_the_channel_protocol_against_tmpfs(self):
+        self._proto()
+
+    def test_b_sysfs_streams(self):
+        trees = len(re.findall(r"\[sysfs-probe\] tree ok", self.session.syslog_tail(1 << 20)))
+        out = self._run(f"svc submit {SYSFS_UNIT} {SYSFS_PROBE} restart=never")
+        self.assertIn(f"svc: {SYSFS_UNIT} accepted".encode(), out)
+        self._syslog_wait(r"\[sysfs-probe\] tree ok", trees + 1)
+        try:
+            start = self.session.send_command(f"{PROBE} stream", timeout_s=60)
+            if not self.session.expect_from(
+                start, re.compile(rb"\[fsc\] done \w+\r?\n"), timeout_s=60
+            ):
+                self.fail(f"the stream mode did not finish\n--- tail ---\n{self.session.tail()}\n")
+            self._steps_ok(
+                bytes(self.session.buf[start:]), ["streambusy", "feed", "streamclose"]
+            )
+        finally:
+            self._run(f"svc kill {SYSFS_UNIT}")
+            self._run(f"svc retract {SYSFS_UNIT}")
+
+    def test_c_a_close_is_acknowledged_after_a_forwarded_read(self):
+        out = self._run(f"{PROBE} closeread {PROBE_WAP}")
+        m = re.search(rb"\[fsc\] closeread read=(\S+) range=(\w+) close=(\S+)", out)
+        self.assertIsNotNone(m, out.decode(errors="replace"))
+        # The library ends a request with an attached range at the close's
+        # acknowledgement (doc 33, "Closing"), with CLOSED.
+        self.assertEqual(m.group(1), b"chan.CLOSED", m.group(0))
+        self.assertEqual(m.group(2), b"match", m.group(0))
+        self.assertEqual(m.group(3), b"ok", m.group(0))
+
+    def test_d_floods_leave_spawns_and_other_clients_served(self):
+        out = self._run(f"{PROBE} copy {PROBE_WAP} {USER_COPY}")
+        self.assertRegex(out, rb"\[fsc\] copy bytes=\d+ ok", out.decode(errors="replace"))
+        log = self.session.syslog_tail(1 << 20)
+        before = {
+            tag: len(re.findall(rf"\[fsc\] (?:ipc)?flood tag={tag} running", log))
+            for tag in ("u", "b", "i")
+        }
+        floods = {
+            "fscu": f"flood {USER_COPY} u {STOP}",
+            "fscb": f"flood {PROBE_WAP} b {STOP}",
+            "fsci": f"ipcflood {USER_COPY} 24 i {STOP}",
+        }
+        for unit, args in floods.items():
+            out = self._run(f"svc submit {unit} {PROBE_WAP} restart=never -- {args}")
+            self.assertIn(f"svc: {unit} accepted".encode(), out)
+        try:
+            for tag in ("u", "b", "i"):
+                self._syslog_wait(rf"\[fsc\] (?:ipc)?flood tag={tag} running", before[tag] + 1)
+            # Spawns by path from /boot and from /user while the floods run.
+            self._proto()
+            out = self._run(f"{USER_COPY} copy {PROBE_WAP} /home/user/fscb2.wap")
+            self.assertRegex(out, rb"\[fsc\] copy bytes=\d+ ok", out.decode(errors="replace"))
+            log = self.session.syslog_tail(1 << 20)
+            for tag in ("u", "b", "i"):
+                self.assertNotRegex(
+                    log, rf"\[fsc\] (?:ipc)?flood tag={tag} done", f"{tag} stopped early"
+                )
+        finally:
+            self._run(f"mkdir {STOP}")
+        for tag in ("u", "b"):
+            log = self._syslog_wait(rf"\[fsc\] flood tag={tag} done", 1)
+            m = re.findall(rf"\[fsc\] flood tag={tag} done reads=(\d+) failed=(\d+)", log)[-1]
+            self.assertGreater(int(m[0]), 0, f"flood {tag}: no reads")
+            self.assertEqual(int(m[1]), 0, f"flood {tag}: {m[1]} requests failed")
+        log = self._syslog_wait(r"\[fsc\] ipcflood tag=i done", 1)
+        m = re.findall(
+            r"\[fsc\] ipcflood tag=i done rounds=(\d+) ok=(\d+) inflight=(\d+) other=(\d+)", log
+        )[-1]
+        self.assertGreater(int(m[1]), 0, "ipcflood: nothing answered")
+        self.assertEqual(int(m[3]), 0, f"ipcflood: {m[3]} other answers")
+        for unit in floods:
+            self._run(f"svc retract {unit}")
+
+    def test_e_a_client_exits_with_requests_in_flight(self):
+        out = self._run(f"{PROBE} exit {PROBE_WAP}")
+        self.assertIn(b"[fsc] exit submitted 32", out, out.decode(errors="replace"))
+        self._proto()
+
+    def test_z_user_unmounts_after_the_exited_clients(self):
+        out = self._run(f"{PROBE} exit {USER_COPY}")
+        self.assertIn(b"[fsc] exit submitted 32", out, out.decode(errors="replace"))
+        self._proto()
+        out = self._run("umount /user", timeout_s=40)
+        self.assertIn(b"umount: /user unmounted", out, out.decode(errors="replace"))
+
+
+if __name__ == "__main__":
+    unittest.main()

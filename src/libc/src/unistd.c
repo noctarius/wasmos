@@ -1,9 +1,10 @@
 /* unistd.c - POSIX file I/O on the libsys fs layer: open/read/write/close/
  * lseek/stat etc.; the FILE streams over them are stream.c.
- * Every file call is one request of the libsys fs layer (wasmos/libsys.h,
- * "The libsys fs layer") on libc's own event loop, waited on by polling that
- * loop, so each goes over the loop's fs channel to fs-manager
- * (docs/architecture/33-completion-ports.md, "First User: fs-manager"). The
+ * Every file call is one request of the libsys fs layer's synchronous fs
+ * client (wasmos/libsys.h, "The synchronous fs client"): the process's
+ * synchronous fs loop, waited on by polling that loop, so each goes over the
+ * loop's fs channel to fs-manager (docs/architecture/33-completion-ports.md,
+ * "First User: fs-manager"). The
  * three standard descriptors are the exception: read on STDIN_FILENO and
  * write on STDOUT_FILENO/STDERR_FILENO go straight to the console host calls
  * and never reach the FS manager.
@@ -24,97 +25,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* libc's filesystem client (docs/architecture/14-libsys-and-service-runtime.md,
- * "libc File Calls"): an endpoint libc owns, the libsys event loop over it,
- * and the one request in flight. The loop's fs channel is opened by its first
- * request. The endpoint is libc's alone, so the loop receives nothing but the
- * kernel's hangup of fs-manager, which ends the channel and fails the request
- * in flight with WASMOS_PEER_GONE: a message for any other purpose arrives on
- * an endpoint of the caller's and is never taken here. */
-static int32_t g_fs_reply_endpoint = -1;
-static wasmos_sys_event_loop_t g_fs_loop;
-static uint8_t g_fs_loop_ready;
-static wasmos_sys_wasm_fs_request_t g_fs_request;
-
-/* Create the endpoint and the loop on first use. Returns 0, or
- * WASMOS_ERR_FS_NOT_READY when the endpoint or the loop's select set cannot be
- * created: without the set the loop cannot park, and waiting would spin. A
- * failed attempt is made again by the next call; the endpoint is kept. */
-static int32_t libc_fs_client_ready(void) {
-    if (g_fs_loop_ready) {
-        return 0;
-    }
-    if (g_fs_reply_endpoint < 0) {
-        g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
-        if (g_fs_reply_endpoint < 0) {
-            g_fs_reply_endpoint = -1;
-            return WASMOS_ERR_FS_NOT_READY;
-        }
-    }
-    wasmos_sys_event_loop_init(&g_fs_loop, g_fs_reply_endpoint, 1);
-    if (g_fs_loop.select_id <= 0) {
-        return WASMOS_ERR_FS_NOT_READY;
-    }
-    g_fs_loop_ready = 1;
-    return 0;
-}
-
-/* Wait for the request a sender started on g_fs_request (NULL when the record
- * was refused) by polling libc's loop, which parks on its select set (the
- * fs channel's doorbell among it) until something arrives. Returns 0 with the
- * reply in *out_reply (may be NULL), or the packed code the request rejected
- * with: fs-manager's answer, WASMOS_PEER_GONE when fs-manager ends first, the
- * channel open's code. */
-static int libc_fs_wait(wasmos_future_t* future, wasmos_ipc_message_t* out_reply) {
-    int32_t status = 0;
-    uintptr_t value = 0;
-    if (!future) {
-        return WASMOS_ERR_FS_BAD_ARGS;
-    }
-    while (!wasmos_future_poll(future, &status, &value)) {
-        (void)wasmos_sys_event_loop_poll(&g_fs_loop, 1);
-    }
-    if (status != 0) {
-        return status;
-    }
-    if (out_reply) {
-        *out_reply = *wasmos_sys_wasm_fs_request_reply(&g_fs_request);
-    }
-    return 0;
-}
-
-/* Set up libc's client and name fs-manager's endpoint for a call. Returns the
- * endpoint, or WASMOS_ERR_FS_NOT_READY when there is no fs-manager or the
- * client cannot be set up. */
-static int32_t libc_fs_begin(void) {
-    const int32_t fs_endpoint = wasmos_fs_endpoint();
-    if (fs_endpoint < 0) {
-        return WASMOS_ERR_FS_NOT_READY;
-    }
-    int32_t rc = libc_fs_client_ready();
-    if (rc != 0) {
-        return rc;
-    }
-    /* What arrived since the last call -- a hangup -- is delivered first,
-     * with nothing in flight to take it. */
-    while (wasmos_sys_event_loop_drain(&g_fs_loop, 8) > 0) {
-    }
-    return fs_endpoint;
-}
-
 /* One request of `opcode` with `payload` (doc 33 "Request payloads") and a
- * result of at most `result_max` bytes into `dst`. Returns 0 with the reply in
+ * result of at most `result_max` bytes into `dst`, on the synchronous fs
+ * client of the libsys fs layer (wasmos/libsys.h, "The synchronous fs
+ * client"; doc 14, "libc File Calls"). Returns 0 with the reply in
  * *out_reply, or the packed reason. */
 static int libc_fs_call(uint32_t opcode, const void* payload, uint32_t length, void* dst,
                         uint32_t result_max, wasmos_ipc_message_t* out_reply) {
-    const int32_t fs_endpoint = libc_fs_begin();
-    if (fs_endpoint < 0) {
-        return fs_endpoint;
-    }
-    return libc_fs_wait(
-        wasmos_sys_wasm_fs_request_send(
-            &g_fs_loop, &g_fs_request, fs_endpoint, opcode, payload, length, dst, result_max),
-        out_reply);
+    return wasmos_sys_wasm_fs_call(opcode, payload, length, dst, result_max, out_reply);
 }
 
 /* A path request: a wasmos_fs_path_req_t (`flags`, and `second`, a RENAME's
@@ -211,15 +129,7 @@ ssize_t read(int fd, void* buf, size_t count) {
         if (chunk > WASMOS_SYS_FS_IO_MAX) {
             chunk = WASMOS_SYS_FS_IO_MAX;
         }
-        const int32_t fs_endpoint = libc_fs_begin();
-        if (fs_endpoint < 0) {
-            failed = fs_endpoint;
-            break;
-        }
-        failed = libc_fs_wait(
-            wasmos_sys_wasm_fs_read_async(
-                &g_fs_loop, &g_fs_request, fs_endpoint, fd, dst + done, (int32_t)chunk),
-            &reply);
+        failed = libc_fs_fd_call(FS_IPC_READ_REQ, fd, 0, 0, dst + done, (uint32_t)chunk, &reply);
         if (failed == 0 && (reply.arg0 < 0 || (size_t)reply.arg0 > chunk)) {
             failed = WASMOS_ERR_FS_BACKEND_IPC;
         }
@@ -264,15 +174,7 @@ ssize_t write(int fd, const void* buf, size_t count) {
         if (chunk > WASMOS_SYS_FS_IO_MAX) {
             chunk = WASMOS_SYS_FS_IO_MAX;
         }
-        const int32_t fs_endpoint = libc_fs_begin();
-        if (fs_endpoint < 0) {
-            failed = fs_endpoint;
-            break;
-        }
-        failed = libc_fs_wait(
-            wasmos_sys_wasm_fs_write_async(
-                &g_fs_loop, &g_fs_request, fs_endpoint, fd, src + done, (int32_t)chunk),
-            &reply);
+        failed = wasmos_sys_wasm_fs_call_write(fd, src + done, (uint32_t)chunk, &reply);
         if (failed == 0 && (reply.arg0 < 0 || (size_t)reply.arg0 > chunk)) {
             failed = WASMOS_ERR_FS_BACKEND_IPC;
         }

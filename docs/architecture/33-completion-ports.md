@@ -1289,9 +1289,10 @@ per channel, not the loop's 16 intents.
     endpoint is the loop's receiver endpoint), a pre-park hook and a
     deadline timer of that loop. A channel belongs to the loop it was opened
     on, and only that loop's client settles its futures: another loop's
-    park, hangup or deadline never touches them. A process whose libc file
-    calls (libc's private loop, doc 14 "libc File Calls") and whose own
-    loop both use files therefore holds two fs channels, two of the
+    park, hangup or deadline never touches them. A process whose
+    synchronous file calls (libc's private loop, doc 14 "libc File Calls",
+    which libc and the language ports' synchronous calls share) and whose
+    own loop both use files therefore holds two fs channels, two of the
     `limit_channels` fs-manager accepts per context. A client lives as long
     as its process: a select set has no removal, so its doorbell stays in
     its loop's set.
@@ -1739,8 +1740,10 @@ no IPC queue. This is the traffic the design exists for:
   first file call (one channel per loop, §"Futures and the Library"), with
   libc's own params: `sq_bytes` 4096, `cq_entries` 32, `inline_bytes` 256,
   `max_request` 4064, and a 16 KiB variable-slice result buffer. libc's
-  synchronous calls run on libc's private loop and so use its channel; an
-  application's asynchronous file calls use the channel of its own loop.
+  synchronous calls, and the language ports' synchronous calls that bind
+  libc's synchronous fs client, run on libc's private loop and so use its
+  channel; an application's asynchronous file calls use the channel of its
+  own loop.
 - The fs protocol's requests become SQ payloads, under the same `FS_IPC_*`
   opcodes, in the records of §"Request payloads".
 - **Inline:** stat results, readdir entries and small reads (up to

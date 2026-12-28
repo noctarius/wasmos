@@ -2933,7 +2933,8 @@ The fs request (`wasmos_sys_wasm_fs_request_t`, the libsys fs layer of
 on the fs channel of the event loop it is sent on (doc 33 §"First User:
 fs-manager"). The layer opens a loop's channel at that loop's first file call
 and keeps one channel per loop, so a future settles only through polls of its
-own loop; libc's file calls are this record on libc's own loop (doc 14, "libc
+own loop; libc's file calls are this record on libc's private loop, waited
+for by libc's synchronous fs client (`wasmos_sys_wasm_fs_call`; doc 14, "libc
 File Calls"). The future resolves when the request completes with status 0,
 the completion's reply words kept in the record, and rejects with the packed
 code the completion carries (`WASMOS_ERR_FS_BUSY` is final), with
@@ -2941,8 +2942,9 @@ code the completion carries (`WASMOS_ERR_FS_BUSY` is final), with
 own code. Nothing goes to fs-manager's message queue, so nothing is refused or
 sent again. A read's destination and a write's source stay live until the
 future settles, since the layer moves the bytes when the request completes.
-The Rust, Go and Zig shims keep a synchronous exchange of their own
-(`fsRequest`, #139); their additive async entry points (`fs.RequestAsync`,
+The Rust shim's synchronous calls (`wasmos::fs`) are requests of libc's
+synchronous fs client; the Go and Zig shims keep a synchronous exchange of
+their own (`fsRequest`, #139). Their additive async entry points (`fs.RequestAsync`,
 `wasmos::fs::request_async`, and `wasmos.fs.requestAsync`) submit one request
 of the layer through a caller-owned `FSRequest` and return its future.
 

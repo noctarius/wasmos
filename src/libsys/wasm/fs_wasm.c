@@ -592,3 +592,92 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
                                                int32_t flags) {
     return fs_path_send(loop, request, fs_endpoint, FS_IPC_STAT_REQ, path, flags);
 }
+
+/* The synchronous fs client (wasmos/libsys.h, "The synchronous fs client"):
+ * the endpoint the layer owns, the event loop over it, and the one request in
+ * flight. */
+static int32_t g_fs_sync_endpoint = -1;
+static wasmos_sys_event_loop_t g_fs_sync_loop;
+static uint8_t g_fs_sync_ready;
+static wasmos_sys_wasm_fs_request_t g_fs_sync_request;
+
+/* Name fs-manager's endpoint for a call, creating the endpoint and the loop
+ * on first use, and deliver what arrived since the last call -- a hangup --
+ * with nothing in flight to take it. Returns the endpoint, or
+ * WASMOS_ERR_FS_NOT_READY. The endpoint of a failed attempt is kept. */
+static int32_t fs_sync_begin(void) {
+    const int32_t fs_endpoint = wasmos_fs_endpoint();
+    if (fs_endpoint < 0) {
+        return WASMOS_ERR_FS_NOT_READY;
+    }
+    if (!g_fs_sync_ready) {
+        if (g_fs_sync_endpoint < 0) {
+            g_fs_sync_endpoint = wasmos_ipc_create_endpoint();
+            if (g_fs_sync_endpoint < 0) {
+                g_fs_sync_endpoint = -1;
+                return WASMOS_ERR_FS_NOT_READY;
+            }
+        }
+        wasmos_sys_event_loop_init(&g_fs_sync_loop, g_fs_sync_endpoint, 1);
+        if (g_fs_sync_loop.select_id <= 0) {
+            return WASMOS_ERR_FS_NOT_READY;
+        }
+        g_fs_sync_ready = 1;
+    }
+    while (wasmos_sys_event_loop_drain(&g_fs_sync_loop, 8) > 0) {
+    }
+    return fs_endpoint;
+}
+
+/* Poll the loop until `future` (g_fs_sync_request's, or NULL when the sender
+ * refused the record) settles. Returns 0 with the reply in *out_reply, or the
+ * packed code it rejected with. */
+static int32_t fs_sync_wait(wasmos_future_t* future, wasmos_ipc_message_t* out_reply) {
+    int32_t status = 0;
+    uintptr_t value = 0;
+    if (!future) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    while (!wasmos_future_poll(future, &status, &value)) {
+        (void)wasmos_sys_event_loop_poll(&g_fs_sync_loop, 1);
+    }
+    if (status != 0) {
+        return status;
+    }
+    if (out_reply) {
+        *out_reply = g_fs_sync_request.reply;
+    }
+    return 0;
+}
+
+int32_t wasmos_sys_wasm_fs_call(uint32_t opcode, const void* payload, uint32_t length, void* dst,
+                                uint32_t result_max, wasmos_ipc_message_t* out_reply) {
+    const int32_t fs_endpoint = fs_sync_begin();
+    if (fs_endpoint < 0) {
+        return fs_endpoint;
+    }
+    return fs_sync_wait(wasmos_sys_wasm_fs_request_send(&g_fs_sync_loop,
+                                                        &g_fs_sync_request,
+                                                        fs_endpoint,
+                                                        opcode,
+                                                        payload,
+                                                        length,
+                                                        dst,
+                                                        result_max),
+                        out_reply);
+}
+
+int32_t wasmos_sys_wasm_fs_call_write(int32_t fd, const void* src, uint32_t len,
+                                      wasmos_ipc_message_t* out_reply) {
+    const int32_t fs_endpoint = fs_sync_begin();
+    if (fs_endpoint < 0) {
+        return fs_endpoint;
+    }
+    if (len > (uint32_t)INT32_MAX) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    return fs_sync_wait(
+        wasmos_sys_wasm_fs_write_async(
+            &g_fs_sync_loop, &g_fs_sync_request, fs_endpoint, fd, src, (int32_t)len),
+        out_reply);
+}

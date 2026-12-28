@@ -56,6 +56,13 @@ extern int g_fsh_served[64];
 extern int g_fsh_requests;
 /* What wasmos_xfer_buffer_size reports (the kernel's transfer chunk). */
 extern int32_t g_fsh_xfer_size;
+/* The last request the stub received, answered or not: its opcode, its
+ * result_max, and its payload (at most FSH_PAYLOAD_MAX bytes of it). */
+#define FSH_PAYLOAD_MAX 4096u
+extern uint32_t g_fsh_last_opcode;
+extern uint32_t g_fsh_last_length;
+extern uint32_t g_fsh_last_result_max;
+extern uint8_t g_fsh_last_payload[FSH_PAYLOAD_MAX];
 
 /* A fresh kernel (host_reset) with the stub serving and an empty file table. */
 void fsh_reset(void);
@@ -83,6 +90,15 @@ void fsh_end_on_request(void);
 void fsh_restart(void);
 /* The next request the stub receives completes with `status`. */
 void fsh_fail_next(int32_t status);
+/* Queue an answer: the next request the stub receives with no answer queued
+ * before this one completes with status 0, the reply words r0..r3 and
+ * `length` result bytes from `result` (as many as its result_max takes),
+ * whatever its opcode, so a request the stub does not serve itself (SEEK,
+ * READDIR, READLINK, ...) gets the answer a test scripts. At most
+ * FSH_ANSWERS wait; one more is dropped. */
+#define FSH_ANSWERS 4
+void fsh_answer_next(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, const void* result,
+                     uint32_t length);
 
 /* Plain-IPC sends to the stub's endpoint taken by fsh_plain_accept. */
 extern int g_fsh_plain_accepted;

@@ -234,9 +234,8 @@ typedef struct {
  * other than the process manager at 16 requests in flight, and that code is
  * the one retryable fs code (docs/architecture/33-completion-ports.md, "Plain
  * IPC"). WASMOS_ERR_FS_BUSY is final and never retried. The synchronous
- * fsRequest twins of the AssemblyScript, Go, Zig and Rust ports share the
- * bound; the libsys fs layer below speaks the fs channel and never sees the
- * code. */
+ * fsRequest twins of the AssemblyScript, Go and Zig ports share the bound;
+ * the libsys fs layer below speaks the fs channel and never sees the code. */
 #define WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT 256
 
 /* The libsys fs layer (src/libsys/wasm/fs_wasm.c): filesystem requests on the
@@ -955,6 +954,33 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_sys_wasm_fs_request_t* request,
                                                int32_t fs_endpoint, const char* path,
                                                int32_t flags);
+
+/* The synchronous fs client: one request of the layer at a time on the
+ * process's synchronous fs loop, waited for before the call returns. The loop
+ * is a wasmos_sys_event_loop_t over an endpoint the layer creates at the first
+ * call, with its own select set; it receives only its fs channel's messages
+ * and the kernel's hangups, so a call never takes a message meant for the
+ * caller. libc's file calls (doc 14, "libc File Calls") and the synchronous
+ * file calls of the Rust, Go and Zig ports are its callers, so a process holds
+ * one synchronous fs channel whichever of them it uses (doc 33, "Futures and
+ * the Library": libc's private loop). Each call names fs-manager's endpoint
+ * (wasmos_fs_endpoint) when it starts, delivers what arrived since the last
+ * call (a hangup), and waits by polling the loop, which parks on its select
+ * set; the caller's thread runs nothing else meanwhile.
+ *
+ * wasmos_sys_wasm_fs_call is wasmos_sys_wasm_fs_request_send on that loop;
+ * wasmos_sys_wasm_fs_call_write is wasmos_sys_wasm_fs_write_async there.
+ * Each returns 0 with the completion's reply words in *out_reply (may be
+ * NULL), or the request's packed code: fs-manager's answer, WASMOS_PEER_GONE,
+ * the channel open's code, WASMOS_NOMEM, WASMOS_ERR_FS_BAD_ARGS for arguments
+ * the sender refuses or a call made while another waits, and
+ * WASMOS_ERR_FS_NOT_READY when there is no fs-manager or the endpoint or the
+ * loop's select set cannot be created (without the set the loop could not
+ * park; a later call tries again). */
+int32_t wasmos_sys_wasm_fs_call(uint32_t opcode, const void* payload, uint32_t length, void* dst,
+                                uint32_t result_max, wasmos_ipc_message_t* out_reply);
+int32_t wasmos_sys_wasm_fs_call_write(int32_t fd, const void* src, uint32_t len,
+                                      wasmos_ipc_message_t* out_reply);
 
 /* Deliver one received message: a WASMOS_IPC_HEALTH_REQ liveness probe is
  * answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint, and

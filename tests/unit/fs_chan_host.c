@@ -14,6 +14,10 @@ int g_fsh_opens;
 int g_fsh_served[64];
 int g_fsh_requests;
 int32_t g_fsh_xfer_size;
+uint32_t g_fsh_last_opcode;
+uint32_t g_fsh_last_length;
+uint32_t g_fsh_last_result_max;
+uint8_t g_fsh_last_payload[FSH_PAYLOAD_MAX];
 
 /* A READ of a stream file waiting for input: what it completes with later. */
 typedef struct {
@@ -42,6 +46,13 @@ static struct {
     int32_t fail_next;
     int plain_accept;             /* fsh_plain_accept */
     int32_t open_fail[FSH_FILES]; /* fsh_file_fail_open, per file; 0 opens */
+    struct {
+        uint32_t reply[4];
+        uint8_t result[FSH_PAYLOAD_MAX];
+        uint32_t length;
+    } answers[FSH_ANSWERS]; /* fsh_answer_next, in order */
+    int answers_head;
+    int answers_count;
 } g_fsh;
 
 int g_fsh_plain_accepted;
@@ -292,6 +303,10 @@ static int32_t fsh_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
     (void)svc;
     (void)user;
     g_fsh_requests++;
+    g_fsh_last_opcode = req->opcode;
+    g_fsh_last_result_max = req->result_max;
+    g_fsh_last_length = req->length < FSH_PAYLOAD_MAX ? req->length : FSH_PAYLOAD_MAX;
+    memcpy(g_fsh_last_payload, req->payload, g_fsh_last_length);
     if (g_fsh.end_on_request) {
         g_fsh.end_now = 1;
         return 0;
@@ -300,6 +315,16 @@ static int32_t fsh_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
         const int32_t status = g_fsh.fail_next;
         g_fsh.fail_next = 0;
         fsh_done(req, status, 0, 0, 0, 0);
+        return 0;
+    }
+    if (g_fsh.answers_count > 0) {
+        const int i = g_fsh.answers_head;
+        g_fsh.answers_head = (i + 1) % FSH_ANSWERS;
+        g_fsh.answers_count--;
+        const uint32_t n =
+            g_fsh.answers[i].length < req->result_max ? g_fsh.answers[i].length : req->result_max;
+        (void)wasmos_sys_chan_complete(
+            &g_fsh.svc, req->ref, 0, g_fsh.answers[i].reply, n ? g_fsh.answers[i].result : 0, n);
         return 0;
     }
     switch (req->opcode) {
@@ -399,6 +424,23 @@ void fsh_fail_next(int32_t status) {
     g_fsh.fail_next = status;
 }
 
+void fsh_answer_next(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, const void* result,
+                     uint32_t length) {
+    if (g_fsh.answers_count == FSH_ANSWERS) {
+        return;
+    }
+    const int i = (g_fsh.answers_head + g_fsh.answers_count) % FSH_ANSWERS;
+    g_fsh.answers_count++;
+    g_fsh.answers[i].reply[0] = r0;
+    g_fsh.answers[i].reply[1] = r1;
+    g_fsh.answers[i].reply[2] = r2;
+    g_fsh.answers[i].reply[3] = r3;
+    g_fsh.answers[i].length = length < FSH_PAYLOAD_MAX ? length : FSH_PAYLOAD_MAX;
+    if (g_fsh.answers[i].length) {
+        memcpy(g_fsh.answers[i].result, result, g_fsh.answers[i].length);
+    }
+}
+
 void fsh_plain_accept(void) {
     g_fsh.plain_accept = 1;
 }
@@ -476,6 +518,9 @@ void fsh_reset(void) {
     g_fsh_opens = 0;
     memset(g_fsh_served, 0, sizeof(g_fsh_served));
     g_fsh_requests = 0;
+    g_fsh_last_opcode = 0;
+    g_fsh_last_length = 0;
+    g_fsh_last_result_max = 0;
     g_fsh_xfer_size = 64 * 1024;
     fsh_serve(FSH_CTX);
     g_host_step = fsh_step;

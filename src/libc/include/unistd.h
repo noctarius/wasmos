@@ -64,9 +64,9 @@ int close(int fd);
  * reason for a NULL `buf`, a stdout/stderr descriptor, or a failure with
  * nothing read yet — a failure part-way through still reports the bytes
  * already delivered. count == 0 returns 0 without contacting the FS manager.
- * Waits on libc's loop for each chunk's answer. A read on STDIN_FILENO instead takes the console
- * path, which delivers at most one byte per call and returns 0 when no input is waiting — a 0 there
- * means "nothing buffered", not end of input. */
+ * Waits on libc's private loop for each chunk's answer. A read on STDIN_FILENO instead takes the
+ * console path, which delivers at most one byte per call and returns 0 when no input is waiting — a
+ * 0 there means "nothing buffered", not end of input. */
 ssize_t read(int fd, void* buf, size_t count);
 /* Write up to `count` bytes from `buf`, at most WASMOS_SYS_FS_IO_MAX per request.
  * `buf` is borrowed for the call. Returns the number of bytes accepted (a short

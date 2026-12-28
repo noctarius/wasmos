@@ -151,6 +151,9 @@ FS_CHAN_HOST = [
     R("src/libsys/wasm/chan_loop_wasm.c"),
     R("src/libsys/wasm/fs_wasm.c"),
 ]
+# FS_CHAN_HOST with the runtime it runs on as one archive, compiled once by
+# build() for the language bindings' fs tests.
+FS_LAYER_LIB = "unit_fs_layer.a"
 
 # The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
 # tree ships, which test_tinyvg converts.
@@ -1143,6 +1146,35 @@ def build(b):
         host.archive(archive, minizip_objs)
         built.append(archive)
 
+    # The libsys fs layer over the stub fs-manager (FS_CHAN_HOST) with the WASM
+    # coroutine runtime, the IPC futures and the event loop it runs on, for the
+    # language bindings' synchronous fs tests, which link it as C objects
+    # (test_fs_request.rs).
+    fs_layer_objs = host.compile(
+        [
+            *FS_CHAN_HOST,
+            *map(str, coroutines_sources.wasm(ROOT)),
+            R("src/libsys/wasm/ipc_future_wasm.c"),
+            R("src/shared/libsys/event_loop.c"),
+        ],
+        flags=[
+            *C11,
+            "-fno-builtin",
+            "-I" + R("src/libc/include"),
+            "-I" + R("src/libsys/wasm/include"),
+            "-I" + R("src/drivers/include"),
+            "-I" + R("abi/generated/c"),
+            "-iquote",
+            R("tests/unit"),
+            "-include",
+            R("src/libc/include/wasmos_cast.h"),
+            coroutines_sources.WASM_DEFINE,
+        ],
+        subdir="obj/unit_fs_layer",
+    )
+    host.archive(FS_LAYER_LIB, fs_layer_objs)
+    built.append(FS_LAYER_LIB)
+
     # The Rust coroutine binding's host test links the two objects of the WASM
     # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and
     # test_wasm_coroutine_rust_runtime.o); the table's RUN entry runs it.
@@ -1194,6 +1226,8 @@ def build(b):
             description=f"RUSTC[unit] {ipc_call_test}",
         )
         built.append(ipc_call_test)
+        # wasmos::fs against the stub fs-manager, over the libsys fs layer
+        # (FS_LAYER_LIB).
         fs_request_test = "test_fs_request_rust"
         b.command(
             [fs_request_test],
@@ -1203,11 +1237,14 @@ def build(b):
                 "2021",
                 "--test",
                 unit / "test_fs_request.rs",
+                "-C",
+                f"link-arg={FS_LAYER_LIB}",
                 "-o",
                 fs_request_test,
             ],
             inputs=[unit / "test_fs_request.rs"],
             implicit=[
+                FS_LAYER_LIB,
                 ROOT / "src/libc/rust/wasmos.rs",
                 ROOT / "src/libc/rust/coroutine.rs",
                 ROOT / "src/libc/rust/libcbor.rs",

@@ -249,22 +249,27 @@ truncated length is returned.
 
 libc's POSIX file calls (`open`, `read`, `write`, `close`, `lseek`, `stat`,
 `readlink`, `listdir`, ...; `src/libc/src/unistd.c`) and the `FILE` streams over
-them are libc's own filesystem client:
+them are requests of libc's synchronous fs client, which the libsys fs layer
+holds (`wasmos_sys_wasm_fs_call`, `wasmos_sys_wasm_fs_call_write`;
+`wasmos/libsys.h`, "The synchronous fs client"). The Rust port's synchronous
+file calls (`wasmos::fs`, `src/libc/rust/wasmos.rs`) are requests of the same
+client, so a process holds one synchronous fs channel whichever of them it
+uses:
 
-- An endpoint libc creates on first use, and a `wasmos_sys_event_loop_t` over it
-  with its own select set. The endpoint is libc's alone: its loop receives only
-  its fs channel's messages and the kernel's hangups. A file call never
-  receives from an endpoint of the caller's, so no message meant for the caller
-  is taken by it.
+- An endpoint the layer creates on first use, and a `wasmos_sys_event_loop_t`
+  over it with its own select set: libc's private loop. The endpoint is the
+  layer's alone: its loop receives only its fs channel's messages and the
+  kernel's hangups. A file call never receives from an endpoint of the
+  caller's, so no message meant for the caller is taken by it.
 - Each request is a request of the libsys fs layer (`wasmos/libsys.h`, "The
   libsys fs layer"; doc 33 §"First User: fs-manager") on the fs channel of
-  libc's loop, which the layer opens at the loop's first file call; nothing
-  goes to fs-manager's message queue, so a full queue refuses nothing. The
-  completion's packed code is the call's result, and `WASMOS_ERR_FS_BUSY` is
-  final. Results land straight in the caller's buffer: small ones inline or
+  libc's private loop, which the layer opens at the loop's first file call;
+  nothing goes to fs-manager's message queue, so a full queue refuses nothing.
+  The completion's packed code is the call's result, and `WASMOS_ERR_FS_BUSY`
+  is final. Results land straight in the caller's buffer: small ones inline or
   in a slice of the channel's result buffer, large ones through the loop's
   attached I/O buffers.
-- The call waits for the request's future by polling libc's loop, which parks
+- The call waits for the request's future by polling the loop, which parks
   on the loop's select set until something arrives. A call is a request and
   its wait, one at a time; a call that needs several requests (a `read` or
   `write` over `WASMOS_SYS_FS_IO_MAX`) makes them in turn.
@@ -274,8 +279,8 @@ them are libc's own filesystem client:
   nothing sent; a channel that ended, or one to an endpoint fs-manager no
   longer has (a restart), is replaced by one to the current endpoint at the
   next call.
-- Without fs-manager, or when libc's endpoint or select set cannot be created,
-  the call fails with `WASMOS_ERR_FS_NOT_READY`. Every failure is a packed code
+- Without fs-manager, or when the client's endpoint or select set cannot be
+  created, the call fails with `WASMOS_ERR_FS_NOT_READY`. Every failure is a packed code
   (`unistd.h`, "How failure is reported").
 
 The caller's thread does not run while a file call waits, so a program whose

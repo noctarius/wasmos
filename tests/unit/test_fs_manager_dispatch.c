@@ -117,7 +117,8 @@ static void test_exempt_always_taken(void) {
 }
 
 /* A request whose record could not be had is untaken and deferred; the next
- * freed record owes one resume. */
+ * freed record owes one resume. A context whose state could not be had is
+ * reported NOMEM, so the caller decides as for a record. */
 static void test_alloc_failure_defers(void) {
     fsmgr_dispatch_t d;
     fsmgr_dispatch_init(&d);
@@ -131,10 +132,13 @@ static void test_alloc_failure_defers(void) {
     CHECK(fsmgr_dispatch_record_freed(&d) == 0, "once");
 
     g_fail_alloc = 1;
-    CHECK(fsmgr_dispatch_take(&d, 9, &k_counted) == FSMGR_DISPATCH_DEFER,
-          "a context whose state cannot be had defers");
+    CHECK(fsmgr_dispatch_take(&d, 9, &k_counted) == FSMGR_DISPATCH_NOMEM,
+          "a context whose state cannot be had is NOMEM");
     g_fail_alloc = 0;
-    CHECK(fsmgr_dispatch_record_freed(&d) == 1, "and is resumed by the next freed record");
+    CHECK(fsmgr_dispatch_inflight(&d, 9) == 0u && g_live == 0, "with nothing counted");
+    CHECK(fsmgr_dispatch_record_freed(&d) == 0, "and nothing owed until the caller defers it");
+    fsmgr_dispatch_alloc_failed(&d);
+    CHECK(fsmgr_dispatch_record_freed(&d) == 1, "a deferral is resumed by the next freed record");
 }
 
 /* An ended context's state is forgotten; its records' late ends find none. */

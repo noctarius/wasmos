@@ -14,9 +14,11 @@
  *    SEEK on a descriptor that is not sysfs's), that descriptor has nothing
  *    ordered in flight: the backend never holds two of them, so POSIX offset
  *    semantics hold across both hops without the backend ordering anything;
- *  - and fs-manager can allocate its request record. A failed allocation
- *    defers the record (fsmgr_dispatch_alloc_failed), and the next record
- *    freed owes a resume (fsmgr_dispatch_record_freed).
+ *  - and fs-manager can allocate its request record and the context's state.
+ *    A failed allocation defers the record (fsmgr_dispatch_alloc_failed) while
+ *    a record is live, and the next record freed owes a resume
+ *    (fsmgr_dispatch_record_freed); with no record live nothing would resume
+ *    it, and the caller answers it WASMOS_NOMEM.
  *
  * A context that had a record deferred owes a resume
  * (wasmos_sys_chan_service_resume, by the caller) when its count falls or
@@ -40,6 +42,7 @@
 /* A decision on the record at the head of a client's SQ. */
 #define FSMGR_DISPATCH_TAKE 0
 #define FSMGR_DISPATCH_DEFER 1
+#define FSMGR_DISPATCH_NOMEM 2
 
 /* What the head record is. `fd` is the client's descriptor for an ordered
  * request, else -1; descriptors are below 32 (FSMGR_CLIENT_FD_CAP). */
@@ -72,8 +75,9 @@ void fsmgr_dispatch_init(fsmgr_dispatch_t* d);
 /* Decide on `req` at the head of a channel of `context` and, on TAKE, count
  * it: a counted request raises the context's count, an ordered one marks its
  * descriptor busy. A DEFER marks the context as owing a resume. A context
- * whose state cannot be allocated defers, as a failed record allocation does.
- * Returns FSMGR_DISPATCH_TAKE or FSMGR_DISPATCH_DEFER. */
+ * whose state cannot be allocated is FSMGR_DISPATCH_NOMEM, nothing counted or
+ * owed: the caller handles it as a failed record allocation. Returns
+ * FSMGR_DISPATCH_TAKE, FSMGR_DISPATCH_DEFER or FSMGR_DISPATCH_NOMEM. */
 int fsmgr_dispatch_take(fsmgr_dispatch_t* d, uint32_t context, const fsmgr_dispatch_req_t* req);
 
 /* Undo a TAKE whose record could not be allocated (it is deferred). */
@@ -84,7 +88,8 @@ void fsmgr_dispatch_untake(fsmgr_dispatch_t* d, uint32_t context, const fsmgr_di
  * which may now be taken. */
 int fsmgr_dispatch_end(fsmgr_dispatch_t* d, uint32_t context, const fsmgr_dispatch_req_t* req);
 
-/* A record allocation failed and its request was deferred. */
+/* A record allocation (or a context's state, FSMGR_DISPATCH_NOMEM) failed
+ * and its request was deferred: the next record freed owes a resume. */
 void fsmgr_dispatch_alloc_failed(fsmgr_dispatch_t* d);
 
 /* A record was freed. Returns 1 when a request was deferred for want of one:

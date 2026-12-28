@@ -4279,14 +4279,28 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
             d.fd = (int32_t)fd;
         }
     }
-    if (fsmgr_dispatch_take(&g_dispatch, (uint32_t)context, &d) != FSMGR_DISPATCH_TAKE) {
+    const int decision = fsmgr_dispatch_take(&g_dispatch, (uint32_t)context, &d);
+    if (decision == FSMGR_DISPATCH_DEFER) {
         return WASMOS_SYS_CHAN_DEFER;
     }
-    g_req_entry = fsmgr_pending_alloc(&g_pending, FSMGR_STEP_FORWARD, -1, 0);
+    if (decision == FSMGR_DISPATCH_TAKE) {
+        g_req_entry = fsmgr_pending_alloc(&g_pending, FSMGR_STEP_FORWARD, -1, 0);
+        if (!g_req_entry) {
+            fsmgr_dispatch_untake(&g_dispatch, (uint32_t)context, &d);
+        }
+    }
     if (!g_req_entry) {
-        fsmgr_dispatch_untake(&g_dispatch, (uint32_t)context, &d);
-        fsmgr_dispatch_alloc_failed(&g_dispatch);
-        return WASMOS_SYS_CHAN_DEFER;
+        /* Memory for the record or the context's state could not be had.
+         * The next record freed resumes the deferred request (pending_end);
+         * with no record live none will be, so the request is answered
+         * WASMOS_NOMEM, final, as a plain-IPC request whose record cannot
+         * be had. */
+        if (g_pending.live) {
+            fsmgr_dispatch_alloc_failed(&g_dispatch);
+            return WASMOS_SYS_CHAN_DEFER;
+        }
+        (void)sink_error(&sink, WASMOS_NOMEM);
+        return 0;
     }
     g_req_entry->from_chan = 1;
     g_req_entry->dispatch = d;
@@ -4313,11 +4327,12 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
     g_req_kind = saved_kind;
     g_req_count = saved_count;
     if (g_req_entry) {
-        fsmgr_pending_free(&g_pending, g_req_entry);
+        /* Answered without taking its record: the record ends like every
+         * other (pending_end), so a request deferred for want of memory is
+         * resumed by this free too. */
+        fsmgr_pending_t* unused = g_req_entry;
         g_req_entry = 0;
-        if (fsmgr_dispatch_end(&g_dispatch, (uint32_t)context, &d)) {
-            wasmos_sys_chan_service_resume(&g_svc);
-        }
+        pending_end(unused);
     }
     return 0;
 }

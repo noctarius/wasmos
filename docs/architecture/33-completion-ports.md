@@ -2339,8 +2339,13 @@ per pass. The record at the head of a client's SQ is taken when:
 - otherwise, the client's context has fewer than `FSMGR_CLIENT_INFLIGHT` (8)
   counted requests in flight, AND, for READ, WRITE and SEEK on a descriptor
   that is not sysfs's, that descriptor has nothing in flight;
-- and fs-manager can allocate its pending record. A failed allocation defers
-  the record, and fs-manager resumes the channel when a record is freed.
+- and fs-manager can allocate its pending record (and the context's pacing
+  state). A failed allocation defers the record while another record is
+  live, and fs-manager resumes the channel when a record is freed: every
+  record ends through one path (`pending_end`), a request answered without
+  taking its record included. With no record live nothing would be freed to
+  resume it, so the request completes at once with `WASMOS_NOMEM`, final, as a
+  plain-IPC request whose record cannot be allocated.
 
 "Always" applies at the head: a CLOSE or a stream READ queued behind a
 deferred head waits for that head, and the head waits only for the context's

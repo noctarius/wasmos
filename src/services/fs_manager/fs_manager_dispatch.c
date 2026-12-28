@@ -44,8 +44,7 @@ int fsmgr_dispatch_take(fsmgr_dispatch_t* d, uint32_t context, const fsmgr_dispa
     if (!c) {
         c = (fsmgr_dispatch_ctx_t*)fsmgr_dispatch_mem_alloc(sizeof(*c));
         if (!c) {
-            d->alloc_deferred = 1;
-            return FSMGR_DISPATCH_DEFER;
+            return FSMGR_DISPATCH_NOMEM;
         }
         memset(c, 0, sizeof(*c));
         c->context = context;

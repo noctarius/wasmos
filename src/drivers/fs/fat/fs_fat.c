@@ -18,7 +18,7 @@
  * File requests arrive on completion channels only
  * (docs/architecture/33-completion-ports.md, "How each backend serves"); one
  * arriving as IPC on the service endpoint is refused
- * WASMOS_ERR_FS_UNSUPPORTED. The channel service's doorbell is in the select set and
+ * WASMOS_ERR_FS_UNSUPPORTED with one send. The channel service's doorbell is in the select set and
  * every turn polls it; a channel record that finds the op pool full is
  * deferred, left in its submission queue, and taken again once an op frees, so
  * a channel client is never answered a capacity FS_BUSY. Which context is
@@ -308,10 +308,11 @@ static void fat_volume_claim(int32_t claim) {
  * failure: retry up to FAT_REPLY_SEND_RETRIES times, yielding between tries.
  *
  * The replies this backend sends on IPC -- a halt's or an unmount's DONE,
- * BACKEND_INFO, a refused request -- each answer a peer waiting on exactly
- * this message, so IPC_ERR_FULL discarded here would strand it. fs requests
- * travel on channels, where a completion cannot be refused (doc 33, "The
- * backend link").
+ * BACKEND_INFO, a pull refused before the volume is advertised -- each answer
+ * a peer waiting on exactly this message, so IPC_ERR_FULL discarded here
+ * would strand it. fs requests travel on channels, where a completion cannot
+ * be refused (doc 33, "The backend link"); one arriving as IPC is refused
+ * with a single send (fat_refuse_ipc).
  *
  * Returns the final send result; a caller with nowhere to report it may ignore
  * it, but exhausting the retries means the peer is stranded. */
@@ -1223,6 +1224,20 @@ static const fsbt_ops_t k_trust_ops = {fat_trust_answer, fat_trust_ready};
 /* One message from the service endpoint that is not a request: an offer to
  * the channel service, a hangup to it and to the trust rule. Returns 1 when
  * taken; neither is ever answered, and neither takes an op context. */
+/* fs requests travel on channels only (doc 33, "The backend link"): any
+ * other request arriving as IPC is answered WASMOS_ERR_FS_UNSUPPORTED with
+ * one send that is not retried -- the sender is no peer waiting on this
+ * backend, and a retry would hold the loop for a sender whose queue is full.
+ * A message only the kernel sends (abi/opcodes.yaml `sender: kernel`) is no
+ * request and is never answered. */
+static void fat_refuse_ipc(const wasmos_ipc_message_t* m) {
+    if (wasmos_opcode_kernel_only((uint32_t)m->type)) {
+        return;
+    }
+    (void)wasmos_ipc_send(
+        m->source, g_fs_endpoint, FS_IPC_ERROR, m->request_id, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
+}
+
 static int fat_on_kernel_message(const wasmos_ipc_message_t* m) {
     wasmos_sys_chan_msg_t cm;
     cm.type = (uint32_t)m->type;
@@ -1445,10 +1460,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 fat_accept_shutdown(m.source, m.request_id, m.arg0);
                 continue;
             }
-            /* fs requests travel on channels only (doc 33, "The backend
-             * link"): any other request arriving as IPC is refused once. */
-            (void)fat_send_reply(
-                m.source, FS_IPC_ERROR, (uint32_t)m.request_id, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
+            fat_refuse_ipc(&m);
         }
     }
     return 0;

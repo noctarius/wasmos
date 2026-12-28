@@ -227,6 +227,9 @@ static int32_t g_sync_waits[SYNC_WAIT_MAX];
 static int g_sync_wait_count;
 /* wasmos_sched_yield calls: a driver polling for something instead of waiting. */
 static int g_yields;
+/* An endpoint whose queue stays full: every send to it is WASMOS_FULL. */
+static int32_t g_full_dest;
+static int g_full_attempts;
 
 static uint32_t g_ticks;
 
@@ -844,6 +847,10 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     endpoint_t* from = ep_of(src);
     if (!peer_alive(dest)) {
         return WASMOS_NOENT;
+    }
+    if (g_full_dest != 0 && dest == g_full_dest) {
+        g_full_attempts++;
+        return WASMOS_FULL;
     }
     memset(&m, 0, sizeof(m));
     m.type = type;
@@ -1717,6 +1724,29 @@ typedef void (*case_fn)(void);
 
 /* Run one case in a child, since the driver's file-scope state cannot be
  * reset. Returns 1 when the case failed. */
+/* A plain-IPC client whose own queue stays full. */
+#define FULL_CLIENT_EP 40
+
+static int script_ipc_fs_request_from_a_full_client(int step) {
+    if (step == 0 && g_registered) {
+        g_full_dest = FULL_CLIENT_EP;
+        deliver(DRIVER_EP_BASE, FS_IPC_STAT_REQ, 91, FULL_CLIENT_EP, 0, 0, 0, 0);
+        return 1;
+    }
+    return 0;
+}
+
+/* fs requests travel on channels only: one arriving as IPC is refused
+ * UNSUPPORTED with one send, which a full queue at the sender does not turn
+ * into a retry loop. */
+static void test_an_ipc_fs_request_is_refused_with_one_send(void) {
+    fixture();
+    expect(run_driver(script_ipc_fs_request_from_a_full_client) == EXIT_IDLE,
+           "the driver ends up waiting in its loop");
+    expect(g_full_attempts == 1, "the refusal is sent once, not retried");
+    expect(g_yields == 0, "and nothing is yielded for it");
+}
+
 static int run_case(const char* name, case_fn fn) {
     int status = 0;
     pid_t pid;
@@ -1928,6 +1958,7 @@ int main(void) {
     RUN_CASE(test_an_offer_before_the_volume_is_advertised_is_served);
     RUN_CASE(test_fs_vfs_is_resolved_before_the_registration);
     RUN_CASE(test_a_stranger_is_served_only_backend_info);
+    RUN_CASE(test_an_ipc_fs_request_is_refused_with_one_send);
     RUN_CASE(test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma);
     RUN_CASE(test_a_channel_read_follows_a_chain_that_skips_a_cluster);
     printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);

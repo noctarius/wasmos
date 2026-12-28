@@ -68,7 +68,10 @@ def _linked_max_pages() -> int:
 # grows it a page at a time up to the main module's linked maximum (declared
 # 4 pages plus the channel allowance), one page past that is refused, and both
 # modules read the maximum (doc 41, "WARP: One Instance per Module").
-MEMORY_LINE = b"dylink_probe: memory -1 %d %d" % (_linked_max_pages(), _linked_max_pages())
+MEMORY_LINE = b"dylink_probe: memory -1 %d %d" % (
+    _linked_max_pages(),
+    _linked_max_pages(),
+)
 # examples/c/dylink_alone: a fixed-layout main module whose NEEDED list is
 # empty, a link set of one module. add3(4) through its table, then its memory
 # grown from 4 pages to 5 (doc 41, "Loading at Spawn").

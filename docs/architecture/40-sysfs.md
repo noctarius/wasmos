@@ -122,7 +122,8 @@ as does the test-only owner, `examples/c/sysfs_probe`.
   tty/                         vt:
     visible                      the visible slot's number
     serial                       the serial-bound slot's number
-    <n>/                         kind cols rows mode shell
+    <n>/                         kind cols rows mode shell, and for a pseudo
+                                 slot owner
 ```
 
 `/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs by
@@ -196,7 +197,8 @@ geometry, for a pseudo slot the size its master set; `mode` its line
 discipline, `cooked` or `raw`, then `echo on` or `echo off`, as
 `cooked, echo on`; `shell` the pid of the process owning the slot's reader
 endpoint, `0` when it has none or that endpoint is gone (vt-0's reader is the
-compositor). The nodes describe;
+compositor); and a pseudo slot's `owner` the pid of the master that opened it,
+taken from the source endpoint of its `VT_PTY_OPEN_REQ`. The nodes describe;
 none is a stream. A per-slot terminal (`/dev/tty1`, `/dev/pts/N`) is not
 served: sysfs relays no data path, and it has no permission model that would
 keep one session from reading another's keys. `devices/char/tty`, bound to the

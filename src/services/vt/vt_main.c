@@ -1999,6 +1999,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         }
         /* Registered before any path below can close it again, so every
          * close is matched by the unregister vt_pty_forget queues. */
+        slot->pty_owner_pid = vt_pid_of_endpoint(0, msg.source);
         vt_sysfs_publish_slot(slot);
         /* The kernel learns the owner before the master does, so the master's
          * first spawn pinned to the slot is accepted (pty_registry.h). A slot

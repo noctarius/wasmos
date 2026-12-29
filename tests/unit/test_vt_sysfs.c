@@ -3,14 +3,16 @@
  * vt registers tty/ with `visible` and `serial`, then one directory per live
  * slot, named by its number and attached by its path tty/<n> so each slot is
  * a REGISTER of its own (docs/architecture/40-sysfs.md, "`tty/`"). A slot's
- * directory holds kind, cols, rows, mode and shell. Every token is distinct,
- * and a slot's tokens carry its number, which is never given to another slot.
+ * directory holds kind, cols, rows, mode and shell, and a pseudo slot's also
+ * owner. Every token is distinct, and a slot's tokens carry its number, which
+ * is never given to another slot.
  *
  * Every leaf is rendered from the slot table as it is read: one line ending
  * in '\n'. `kind` is gui, text or pseudo; `cols` and `rows` the slot's
  * geometry; `mode` "cooked"/"raw" with ", echo on"/", echo off"; `shell` the
  * pid owning the slot's reader endpoint, 0 when it has none or the endpoint
- * is gone. A token of a closed slot, of a directory or of the /dev/tty stream
+ * is gone; `owner` the pid that opened a pseudo slot. A token of a closed
+ * slot, of a directory, of the /dev/tty stream, or `owner` of a fixed slot
  * renders "node gone"; a buffer too small for the line is refused.
  *
  * vt_sysfs.c is linked with vt_slots.c and its dependencies, as test_vt_slots
@@ -157,9 +159,16 @@ static void test_the_tree_holds_tty_its_two_leaves_and_every_slot(void) {
                       strcmp(leaf->name, fixed_attrs[a]) == 0,
                   "every slot has kind cols rows mode shell");
         }
+        const entry_t* owner = find_token(&log, vt_sysfs_slot_token(number, VT_SYSFS_OWNER));
+        if (n < VT_FIXED_SLOTS) {
+            CHECK(owner == NULL, "a fixed slot has no owner");
+        } else {
+            CHECK(owner && owner->parent == dir && strcmp(owner->name, "owner") == 0,
+                  "a pseudo slot has an owner");
+        }
     }
-    /* 3 + 5 slots x 6 */
-    CHECK(log.n == 3u + 5u * 6u, "nothing else is registered");
+    /* 3 + 4 fixed slots x 6 + one pseudo slot x 7 */
+    CHECK(log.n == 3u + 4u * 6u + 7u, "nothing else is registered");
     for (uint32_t i = 0; i < log.n; ++i) {
         CHECK(log.e[i].token != 0u, "no token is 0");
         CHECK(log.e[i].token != VT_SYSFS_TOKEN_DEV_TTY, "no token is /dev/tty's");
@@ -192,7 +201,7 @@ static void test_a_slot_is_added_alone_and_a_refused_directory_stops_it(void) {
     log_t log;
     memset(&log, 0, sizeof(log));
     CHECK(vt_sysfs_add_slot(pty, record_add, &log) == 0, "added");
-    CHECK(log.n == 6u && log.e[0].kind == SYSFS_NODE_DIR, "directory then five attributes");
+    CHECK(log.n == 7u && log.e[0].kind == SYSFS_NODE_DIR, "directory then six attributes");
     memset(&log, 0, sizeof(log));
     CHECK(vt_sysfs_add_slot(pty, refuse_add, &log) == WASMOS_NOMEM, "the refusal is returned");
     CHECK(log.n == 1u, "nothing below a refused directory");
@@ -250,7 +259,7 @@ static void test_a_slots_leaves_render_its_live_state(void) {
     vt_slots_destroy(&slots);
 }
 
-static void test_a_pseudo_slot_renders_until_it_closes(void) {
+static void test_a_pseudo_slot_renders_its_owner_until_it_closes(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     vt_sysfs_view_t v = view_of(&slots);
@@ -262,7 +271,11 @@ static void test_a_pseudo_slot_renders_until_it_closes(void) {
         return;
     }
     uint32_t number = pty->number;
+    CHECK(renders(&v, vt_sysfs_slot_token(number, VT_SYSFS_OWNER), "0\n"),
+          "an owner the kernel did not name renders 0");
+    pty->pty_owner_pid = 77u;
     CHECK(renders(&v, vt_sysfs_slot_token(number, VT_SYSFS_KIND), "pseudo\n"), "kind pseudo");
+    CHECK(renders(&v, vt_sysfs_slot_token(number, VT_SYSFS_OWNER), "77\n"), "owner pid");
 
     vt_slots_close_pseudo(&slots, pty, NULL);
     char out[64];
@@ -271,7 +284,7 @@ static void test_a_pseudo_slot_renders_until_it_closes(void) {
           "a closed slot's leaf is gone");
     vt_slot_t* next = vt_slots_open_pseudo(&slots, MASTER_CONTEXT, &status);
     CHECK(next && next->number != number, "the next pseudo slot has a new number");
-    CHECK(vt_sysfs_render(&v, vt_sysfs_slot_token(number, VT_SYSFS_MODE), out, sizeof(out)) ==
+    CHECK(vt_sysfs_render(&v, vt_sysfs_slot_token(number, VT_SYSFS_OWNER), out, sizeof(out)) ==
               WASMOS_ERR_SYSFS_NODE_GONE,
           "the closed slot's token names nothing later");
     vt_slots_destroy(&slots);
@@ -282,6 +295,9 @@ static void test_tokens_that_name_no_leaf_are_gone(void) {
     init_fixed(&slots);
     vt_sysfs_view_t v = view_of(&slots);
     char out[64];
+    CHECK(vt_sysfs_render(&v, vt_sysfs_slot_token(1, VT_SYSFS_OWNER), out, sizeof(out)) ==
+              WASMOS_ERR_SYSFS_NODE_GONE,
+          "a text slot has no owner");
     CHECK(vt_sysfs_render(&v, vt_sysfs_slot_token(1, VT_SYSFS_SLOT_DIR), out, sizeof(out)) ==
               WASMOS_ERR_SYSFS_NODE_GONE,
           "a directory renders nothing");
@@ -307,7 +323,7 @@ int main(void) {
     test_a_slot_is_added_alone_and_a_refused_directory_stops_it();
     test_visible_and_serial_render_the_vt_globals();
     test_a_slots_leaves_render_its_live_state();
-    test_a_pseudo_slot_renders_until_it_closes();
+    test_a_pseudo_slot_renders_its_owner_until_it_closes();
     test_tokens_that_name_no_leaf_are_gone();
     if (g_failures) {
         printf("test_vt_sysfs: %d failure(s)\n", g_failures);

@@ -15,8 +15,8 @@ instead:
   the window, with the shell as its parent.
 - /sys/tty on the serial console (docs/architecture/40-sysfs.md, "`tty/`"):
   vt registers the pseudo slot's directory when the terminal opens it -- kind
-  `pseudo`, the window's geometry, the shell as its reader -- and removes it
-  when the session ends.
+  `pseudo`, the window's geometry, the shell as its reader and the terminal as
+  its owner -- and removes it when the session ends.
 
 Keys are typed with the monitor's `sendkey`: the keyboard reaches the vt, the
 vt forwards it to the compositor while the GUI slot is visible, and the
@@ -75,6 +75,12 @@ def ps_row(pid: int, name: str) -> "re.Pattern[bytes]":
 def ps_child(ppid: int, name: str) -> "re.Pattern[bytes]":
     """A `ps` table row for a process named `name` whose parent is `ppid`."""
     return re.compile(rb"(?m)^\s*\d+\s+%d\s.*\s%s\r?$" % (ppid, name.encode()))
+
+
+def ps_pid_of(listing: bytes, name: str) -> int:
+    """The pid of the first `ps` row named `name`, 0 when there is none."""
+    match = re.search(rb"(?m)^\s*(\d+)\s+\d+\s.*\s%s\r?$" % name.encode(), listing)
+    return int(match.group(1)) if match else 0
 
 
 def sendkey_names(text: str) -> list:
@@ -238,8 +244,8 @@ class TerminalTest(unittest.TestCase):
         )
 
     def test_sys_tty_describes_the_pseudo_slot(self):
-        """/sys/tty/<n> for the session's slot: kind pseudo, a geometry, and
-        the shell's pid as its reader."""
+        """/sys/tty/<n> for the session's slot: kind pseudo, a geometry, the
+        shell's pid as its reader, and the terminal's pid as its owner."""
         self._require_session()
         slot = self._slot_dir()
         number = slot.rsplit("/", 1)[1].encode()
@@ -256,6 +262,9 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(
             self._console(f"cat {slot}/shell"), str(self.shell_pid).encode()
         )
+        terminal = ps_pid_of(self._console("ps"), "terminal")
+        self.assertGreater(terminal, 0, "ps lists no terminal")
+        self.assertEqual(self._console(f"cat {slot}/owner"), str(terminal).encode())
 
     def test_the_wheel_moves_the_view(self):
         """The mouse wheel over the window views earlier output: a notch up

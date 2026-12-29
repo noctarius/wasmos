@@ -11,7 +11,7 @@ uint64_t vt_sysfs_slot_token(uint32_t number, vt_sysfs_attr_t attr) {
            (uint64_t)((uint32_t)attr & 0xFFu);
 }
 
-static const char* const k_attr_names[] = {0, "kind", "cols", "rows", "mode", "shell"};
+static const char* const k_attr_names[] = {0, "kind", "cols", "rows", "mode", "shell", "owner"};
 
 int32_t vt_sysfs_add_slot(const vt_slot_t* slot, vt_sysfs_add_fn add, void* user) {
     char path[24];
@@ -21,7 +21,8 @@ int32_t vt_sysfs_add_slot(const vt_slot_t* slot, vt_sysfs_add_fn add, void* user
     if (rc != 0) {
         return rc;
     }
-    for (uint32_t a = VT_SYSFS_KIND; a <= (uint32_t)VT_SYSFS_SHELL; ++a) {
+    vt_sysfs_attr_t last = slot->kind == VT_SLOT_PSEUDO ? VT_SYSFS_OWNER : VT_SYSFS_SHELL;
+    for (uint32_t a = VT_SYSFS_KIND; a <= (uint32_t)last; ++a) {
         (void)add(user,
                   self,
                   vt_sysfs_slot_token(slot->number, (vt_sysfs_attr_t)a),
@@ -109,6 +110,12 @@ int32_t vt_sysfs_render(const vt_sysfs_view_t* view, uint64_t token, char* out, 
             break;
         case VT_SYSFS_SHELL:
             n = snprintf(out, cap, "%u\n", (unsigned)pid_of(view, slot->reader_ep));
+            break;
+        case VT_SYSFS_OWNER:
+            if (slot->kind != VT_SLOT_PSEUDO) {
+                return WASMOS_ERR_SYSFS_NODE_GONE;
+            }
+            n = snprintf(out, cap, "%u\n", (unsigned)slot->pty_owner_pid);
             break;
         default:
             return WASMOS_ERR_SYSFS_NODE_GONE;

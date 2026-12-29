@@ -10,6 +10,7 @@
  *       cols rows  the slot's geometry
  *       mode       "cooked" or "raw", then ", echo on" or ", echo off"
  *       shell      pid of the process owning the slot's reader endpoint, 0 for none
+ *       owner      pseudo slots only: pid of the master that opened it
  *
  * Every leaf is one line ending in '\n', rendered from the slot table when it
  * is read; nothing is cached here. This module holds no IPC: what it registers
@@ -49,6 +50,7 @@ typedef enum {
     VT_SYSFS_ROWS = 3,
     VT_SYSFS_MODE = 4,
     VT_SYSFS_SHELL = 5,
+    VT_SYSFS_OWNER = 6,
 } vt_sysfs_attr_t;
 
 /* The token of slot `number`'s directory (VT_SYSFS_SLOT_DIR) or attribute. */
@@ -59,10 +61,10 @@ uint64_t vt_sysfs_slot_token(uint32_t number, vt_sysfs_attr_t attr);
 typedef int32_t (*vt_sysfs_add_fn)(void* user, uint64_t parent_token, uint64_t token, uint8_t kind,
                                    const char* name);
 
-/* Queue `slot`'s directory and its attributes. The directory attaches by its
- * path, tty/<n>, so the owner helper sends it as a REGISTER of its own and a
- * refusal costs this slot alone. Returns 0, or the add's code for the
- * directory, in which case nothing below it is queued. */
+/* Queue `slot`'s directory and its attributes, `owner` for a pseudo slot only.
+ * The directory attaches by its path, tty/<n>, so the owner helper sends it as
+ * a REGISTER of its own and a refusal costs this slot alone. Returns 0, or the
+ * add's code for the directory, in which case nothing below it is queued. */
 int32_t vt_sysfs_add_slot(const vt_slot_t* slot, vt_sysfs_add_fn add, void* user);
 
 /* Queue the whole subtree: tty/ with visible and serial, then every live slot
@@ -81,8 +83,9 @@ typedef struct {
 
 /* Render the leaf `token` names into `out` (`cap` bytes), newline-terminated.
  * Returns its length; WASMOS_ERR_SYSFS_NODE_GONE for a token that names no
- * leaf of a live slot (a closed slot, a directory, the stream);
- * WASMOS_ERR_SYSFS_BAD_REQUEST when `cap` cannot hold the line. */
+ * leaf of a live slot (a closed slot, a directory, the stream, `owner` of a
+ * slot that is not pseudo); WASMOS_ERR_SYSFS_BAD_REQUEST when `cap` cannot
+ * hold the line. */
 int32_t vt_sysfs_render(const vt_sysfs_view_t* view, uint64_t token, char* out, uint32_t cap);
 
 #endif

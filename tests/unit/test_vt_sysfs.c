@@ -3,17 +3,17 @@
  * vt registers tty/ with `visible` and `serial`, then one directory per live
  * slot, named by its number and attached by its path tty/<n> so each slot is
  * a REGISTER of its own (docs/architecture/40-sysfs.md, "`tty/`"). A slot's
- * directory holds kind, cols, rows, mode and shell, and a pseudo slot's also
- * owner. Every token is distinct, and a slot's tokens carry its number, which
- * is never given to another slot.
+ * directory holds kind, cols, rows, mode and shell -- the GUI slot's no cols
+ * or rows, as it has no text grid -- and a pseudo slot's also owner. Every token is distinct, and a
+ * slot's tokens carry its number, which is never given to another slot.
  *
  * Every leaf is rendered from the slot table as it is read: one line ending
  * in '\n'. `kind` is gui, text or pseudo; `cols` and `rows` the slot's
  * geometry; `mode` "cooked"/"raw" with ", echo on"/", echo off"; `shell` the
  * pid owning the slot's reader endpoint, 0 when it has none or the endpoint
  * is gone; `owner` the pid that opened a pseudo slot. A token of a closed
- * slot, of a directory, of the /dev/tty stream, or `owner` of a fixed slot
- * renders "node gone"; a buffer too small for the line is refused.
+ * slot, of a directory, of the /dev/tty stream, `owner` of a fixed slot, or
+ * `cols`/`rows` of the GUI slot renders "node gone"; a buffer too small for the line is refused.
  *
  * vt_sysfs.c is linked with vt_slots.c and its dependencies, as test_vt_slots
  * is.
@@ -155,9 +155,13 @@ static void test_the_tree_holds_tty_its_two_leaves_and_every_slot(void) {
         for (uint32_t a = 0; a < 5u; ++a) {
             const entry_t* leaf =
                 find_token(&log, vt_sysfs_slot_token(number, (vt_sysfs_attr_t)(a + 1u)));
+            if (number == 0u && (a + 1u == VT_SYSFS_COLS || a + 1u == VT_SYSFS_ROWS)) {
+                CHECK(leaf == NULL, "the GUI slot has no cols or rows");
+                continue;
+            }
             CHECK(leaf && leaf->parent == dir && leaf->kind == SYSFS_NODE_LEAF &&
                       strcmp(leaf->name, fixed_attrs[a]) == 0,
-                  "every slot has kind cols rows mode shell");
+                  "every text and pseudo slot has kind cols rows mode shell");
         }
         const entry_t* owner = find_token(&log, vt_sysfs_slot_token(number, VT_SYSFS_OWNER));
         if (n < VT_FIXED_SLOTS) {
@@ -167,8 +171,8 @@ static void test_the_tree_holds_tty_its_two_leaves_and_every_slot(void) {
                   "a pseudo slot has an owner");
         }
     }
-    /* 3 + 4 fixed slots x 6 + one pseudo slot x 7 */
-    CHECK(log.n == 3u + 4u * 6u + 7u, "nothing else is registered");
+    /* 3 + the GUI slot x 4 + 3 text slots x 6 + one pseudo slot x 7 */
+    CHECK(log.n == 3u + 4u + 3u * 6u + 7u, "nothing else is registered");
     for (uint32_t i = 0; i < log.n; ++i) {
         CHECK(log.e[i].token != 0u, "no token is 0");
         CHECK(log.e[i].token != VT_SYSFS_TOKEN_DEV_TTY, "no token is /dev/tty's");
@@ -226,6 +230,13 @@ static void test_a_slots_leaves_render_its_live_state(void) {
     init_fixed(&slots);
     vt_sysfs_view_t v = view_of(&slots);
     CHECK(renders(&v, vt_sysfs_slot_token(0, VT_SYSFS_KIND), "gui\n"), "vt-0 is gui");
+    char buf[64];
+    CHECK(vt_sysfs_render(&v, vt_sysfs_slot_token(0, VT_SYSFS_COLS), buf, sizeof(buf)) ==
+              WASMOS_ERR_SYSFS_NODE_GONE,
+          "vt-0 has no cols");
+    CHECK(vt_sysfs_render(&v, vt_sysfs_slot_token(0, VT_SYSFS_ROWS), buf, sizeof(buf)) ==
+              WASMOS_ERR_SYSFS_NODE_GONE,
+          "vt-0 has no rows");
     CHECK(renders(&v, vt_sysfs_slot_token(1, VT_SYSFS_KIND), "text\n"), "vt-1 is text");
     CHECK(renders(&v, vt_sysfs_slot_token(2, VT_SYSFS_COLS), "80\n"), "default cols");
     CHECK(renders(&v, vt_sysfs_slot_token(2, VT_SYSFS_ROWS), "25\n"), "default rows");

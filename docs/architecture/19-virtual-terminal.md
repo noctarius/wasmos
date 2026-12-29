@@ -893,7 +893,8 @@ the select set of the vt's loop, which drains it after every poll.
 
 **`/sys/tty`.** Through the same owner endpoint vt describes its slot table
 ([sysfs](40-sysfs.md), "vt's `tty/`"; `src/services/vt/vt_sysfs.c`): the
-visible and serial-bound slots, and per slot its kind, geometry, line
+visible and serial-bound slots, and per slot its kind, text geometry (none
+on the GUI slot), line
 discipline mode, its reader's pid and, for a pseudo slot, its master's pid,
 which vt records at `VT_PTY_OPEN_REQ` (`vt_slot_t.pty_owner_pid`). Every value
 is rendered from the table when it is read. A pseudo slot's directory comes

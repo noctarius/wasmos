@@ -23,6 +23,9 @@ int32_t vt_sysfs_add_slot(const vt_slot_t* slot, vt_sysfs_add_fn add, void* user
     }
     vt_sysfs_attr_t last = slot->kind == VT_SLOT_PSEUDO ? VT_SYSFS_OWNER : VT_SYSFS_SHELL;
     for (uint32_t a = VT_SYSFS_KIND; a <= (uint32_t)last; ++a) {
+        if (slot->kind == VT_SLOT_GUI && (a == VT_SYSFS_COLS || a == VT_SYSFS_ROWS)) {
+            continue;
+        }
         (void)add(user,
                   self,
                   vt_sysfs_slot_token(slot->number, (vt_sysfs_attr_t)a),
@@ -57,9 +60,13 @@ static const char* kind_name(vt_slot_kind_t kind) {
 }
 
 /* The geometry `cols` and `rows` show: the slot's text geometry, which for a
- * pseudo slot is the size its master set. Returns WASMOS_OK, or a code for a
- * slot that has no geometry to show, whose leaves then render "node gone". */
+ * pseudo slot is the size its master set. Returns WASMOS_OK, or
+ * WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for the GUI slot, which has no text grid and
+ * registers neither leaf; a token for one renders "node gone". */
 static int slot_geometry(const vt_slot_t* slot, uint16_t* cols, uint16_t* rows) {
+    if (slot->kind == VT_SLOT_GUI) {
+        return WASMOS_ERR_VT_NO_TTY_FOR_SOURCE;
+    }
     *cols = slot->tty.cols;
     *rows = slot->tty.rows;
     return WASMOS_OK;

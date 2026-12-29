@@ -596,6 +596,8 @@ class SysfsTest(unittest.TestCase):
         self.assertIn(self._value("/sys/tty/visible"), (b"0", b"1"))
         self.assertEqual(self._value("/sys/tty/serial"), b"1")
         self.assertEqual(self._value("/sys/tty/0/kind"), b"gui")
+        # The GUI slot has no text grid, so no geometry.
+        self.assertEqual(set(self._names("/sys/tty/0")), {b"kind", b"mode", b"shell"})
         for n in ("1", "2", "3"):
             self.assertEqual(self._value(f"/sys/tty/{n}/kind"), b"text", n)
         slot = "/sys/tty/1"

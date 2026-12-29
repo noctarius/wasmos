@@ -7,7 +7,7 @@
  *     serial       the serial-bound slot's number
  *     <n>/         one directory per live slot, named by its number
  *       kind       gui | text | pseudo
- *       cols rows  the slot's geometry
+ *       cols rows  the slot's text geometry; not on the GUI slot, which has none
  *       mode       "cooked" or "raw", then ", echo on" or ", echo off"
  *       shell      pid of the process owning the slot's reader endpoint, 0 for none
  *       owner      pseudo slots only: pid of the master that opened it

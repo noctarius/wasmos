@@ -122,8 +122,8 @@ as does the test-only owner, `examples/c/sysfs_probe`.
   tty/                         vt:
     visible                      the visible slot's number
     serial                       the serial-bound slot's number
-    <n>/                         kind cols rows mode shell, and for a pseudo
-                                 slot owner
+    <n>/                         kind cols rows mode shell (the GUI slot:
+                                 no cols rows), and for a pseudo slot owner
 ```
 
 `/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs by
@@ -193,7 +193,8 @@ in `tests/unit/test_vt_sysfs.c`). `visible` and `serial` are the numbers of the
 visible and the serial-bound slot. Each live slot, text and pseudo alike, is a
 directory named by its number, which is never given to another slot, as a pid
 names a process: `kind` is `gui`, `text` or `pseudo`; `cols` and `rows` its
-geometry, for a pseudo slot the size its master set; `mode` its line
+text geometry, for a pseudo slot the size its master set, and absent on the GUI
+slot, which has no text grid; `mode` its line
 discipline, `cooked` or `raw`, then `echo on` or `echo off`, as
 `cooked, echo on`; `shell` the pid of the process owning the slot's reader
 endpoint, `0` when it has none or that endpoint is gone (vt-0's reader is the

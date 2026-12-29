@@ -7,10 +7,11 @@
  * The probe opens the file (FS_IPC_OPEN_REQ), reads from its start
  * (FS_IPC_READ_REQ) until wasmos_wap_cap_mask has every capability record --
  * the header, name, entry and dependency records come first -- and closes it.
- * One request is in flight at a time, as an intent on `loop`, from
- * `reply_endpoint`, through a transfer buffer the probe owns and lends
- * fs-manager READ|WRITE; everything is released when it ends.
- * docs/architecture/18-filesystem-stack.md is the protocol. */
+ * One request is in flight at a time, a request of the libsys fs layer on
+ * `loop`'s fs channel (wasmos/libsys.h, "The libsys fs layer"; callback
+ * form), its bytes read straight into the probe's own memory; everything is
+ * released when it ends. docs/architecture/18-filesystem-stack.md is the
+ * protocol. */
 #include <stdint.h>
 #include "wasmos/libsys.h"
 
@@ -23,8 +24,8 @@ typedef void (*pkg_probe_done_fn)(void* user, int32_t status, uint32_t cap_mask)
 /* Start probing `path` (copied). WASMOS_ERR_NONE when it has begun (`done`
  * reports, never before this returns), else the code it could not start with
  * (`done` is not called). */
-int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, int32_t fs_endpoint,
-                        const char* path, pkg_probe_done_fn done, void* user);
+int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, const char* path,
+                        pkg_probe_done_fn done, void* user);
 
 /* An assets probe reads from the package's start through the end of its asset
  * table (wasmos_wap_read_header; just the header when it has no assets) and
@@ -37,14 +38,12 @@ typedef void (*pkg_probe_assets_fn)(void* user, int32_t status, uint32_t cap_mas
                                     const uint8_t* bytes, uint32_t len);
 
 /* Start an assets probe of `path` (copied); returns as pkg_probe_start. */
-int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
-                               int32_t fs_endpoint, const char* path, pkg_probe_assets_fn done,
-                               void* user);
+int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint,
+                               const char* path, pkg_probe_assets_fn done, void* user);
 
 /* Drive the probes' timers; call it from the owner's loop on every pass. A
- * request refused FS_CLIENT_INFLIGHT is sent again once its pause is over, and
- * one that has waited more than `stall_ticks` scheduler ticks is given up: its
- * probe ends with WASMOS_TIMEOUT. */
+ * request that has waited more than `stall_ticks` scheduler ticks is given up
+ * (wasmos_sys_wasm_fs_request_cancel): its probe ends with WASMOS_TIMEOUT. */
 void pkg_probe_tick(int32_t now_ticks, int32_t stall_ticks);
 
 #endif /* WORKBENCH_PKG_PROBE_H */

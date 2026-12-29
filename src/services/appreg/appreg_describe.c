@@ -210,7 +210,7 @@ int32_t appreg_describe_start(appreg_describe_t* job, wasmos_sys_event_loop_t* l
     job->done = done;
     job->user = user;
     job->verify_request = 0;
-    const int32_t rc = pkg_probe_assets_start(loop, endpoint, fs_endpoint, path, on_read, job);
+    const int32_t rc = pkg_probe_assets_start(loop, fs_endpoint, path, on_read, job);
     if (rc != WASMOS_ERR_NONE) {
         entry_clear(e);
         return rc;

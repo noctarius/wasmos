@@ -25,8 +25,9 @@
  *                          non-blocking poll, not a wait).  The first caller
  *                          claims the slot's reader role.
  *   VT_IPC_SET_ATTR_REQ    arg0=fg, arg1=bg, arg2=attr (low byte of each); a
- *                          colour above 15 is ignored, attr is taken as-is.
- *                          RESP arg0=0.
+ *                          colour above 15 is ignored, and of attr only bit 0
+ *                          (bold) is honoured, which draws colours 0-7 in
+ *                          their bright variants.  RESP arg0=0.
  *   VT_IPC_SWITCH_TTY      arg0=slot.  RESP arg0=the new switch generation,
  *                          arg1=the now-visible slot.
  *   VT_IPC_GET_ACTIVE_TTY  RESP arg0=switch generation, arg1=visible slot.
@@ -486,6 +487,10 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
         return 0;
     }
 
+    /* TODO(#1200): the per-batch repaint (reliable=0) clears the framebuffer
+     * and rewrites every non-blank cell, so without the blit grid the console
+     * flickers on every batch of output and costs a write per non-blank cell
+     * instead of one per changed cell. */
     uint32_t dropped_cells = 0;
     if (!reliable) {
         (void)vt_fb_send(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0);

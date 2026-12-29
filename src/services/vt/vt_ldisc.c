@@ -25,7 +25,10 @@ static void vt_ldisc_echo(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch) {
 }
 
 /* Show the erase of the character before the cursor: "\b \b" (ECHOE), since
- * a terminal's backspace only moves the cursor. */
+ * a terminal's backspace only moves the cursor.
+ * TODO(#1199): from a pending wrap (a character in the row's last column) the
+ * terminal's "\b" lands on the column before the last, so the erased character
+ * stays visible and the next one is drawn a column to its left. */
 static void vt_ldisc_echo_erase(const vt_ldisc_t* ld, vt_tty_t* tty) {
     vt_ldisc_echo(ld, tty, '\b');
     vt_ldisc_echo(ld, tty, ' ');

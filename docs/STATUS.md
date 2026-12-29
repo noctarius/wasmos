@@ -3329,18 +3329,27 @@ linked feature documents for rationale and rollout plans.
   line, prints, and repaints it). `VT_IPC_WRITE_REQ` is retired.
 - Every vt text and pseudo slot's output is interpreted by a libterm terminal
   (`libterm.wlp`: libtsm v4.3.0 from `libs/libtsm`, unmodified, plus the glue
-  in `src/libterm`; doc 19, "Escape Sequence Parser"); the vt's own parser,
-  cell code and history are gone (#834 step 1). The vt is a `-pie` module
-  (`-lterm`, `max_memory` 16 MiB). Output is fed with ONLCR; the ldisc echoes
-  erases as `\b \b`; the visible slot is drawn and blitted whole once per
-  output batch (`FBTEXT_IPC_SCROLL_REQ` unused). Colours map to the CGA palette
-  by ANSI order (SGR 31 is red: the old parser showed it blue), 256-colour and
-  truecolour as the nearest of 16; attributes are not drawn (#1193). Raw-mode
-  keys are encoded by the terminal (DECCKM, xterm modifiers); device-attribute
-  and cursor-position queries are answered into the slot's input. Host suites:
-  `tests/unit/test_libterm.c` (plain and ASan/UBSan), `test_vt_slots.c`,
-  `test_vt_outmux.c`, `test_vt_ldisc.c`. Open: byte-stream pseudo slots with
-  libterm in the master (#834), a Zig binding (TODO #834).
+  in `src/libterm`; doc 19, "Escape Sequence Parser"), which holds the screen,
+  the scrollback and the cursor (#834 step 1). The vt is a `-pie` module
+  (`-lterm`, `max_memory` 32 MiB; at most `VT_PTY_SLOTS_MAX` pseudo slots, 4
+  per master). Output is fed with ONLCR; the ldisc echoes erases as `\b \b`
+  (pending-wrap case #1199); the visible slot is drawn and blitted whole once
+  per output batch (`FBTEXT_IPC_SCROLL_REQ` unused; the non-blit fallback
+  clears per batch, #1200). Colours map to the CGA palette by ANSI order (SGR
+  31 is red), 256-colour and truecolour as the nearest of 16; attributes are
+  not drawn (#1193). Raw-mode keys are encoded by the terminal (DECCKM, xterm
+  modifiers); device-attribute and cursor-position queries are answered into
+  the slot's input. Host suites: `tests/unit/test_libterm.c` (plain and
+  ASan/UBSan), `test_libterm_nomem.c`, `test_vt_slots.c`, `test_vt_outmux.c`,
+  `test_vt_ldisc.c`. Open: byte-stream pseudo slots with libterm in the master
+  (#834), a Zig binding (TODO #834).
+- The wasm libc heap (`src/libc/src/stdlib.c`) keeps blocks in address order
+  with a separate free list: `malloc` is first fit over free blocks only,
+  `free` merges with both neighbours in constant time, `realloc` grows into a
+  free neighbour in place (`tests/unit/test_libc_heap.c`, plain and ASan).
+- A WARP ring-3 linear-memory extension request covers the whole 4 KiB page
+  the faulting access needs (`warp_r3_linmem_request_len`,
+  `src/kernel/include/warp_ring3.h`; #1198), not just the bytes it touches.
 - The bootloader passes `\kernel.cmdline` from the ESP (optional, 255 bytes,
   `boot_info_t.cmdline`, `BOOT_INFO_VERSION` 6); the kernel publishes its
   `key=value` tokens into kenv first thing in `kmain`. The shipped file sets

@@ -80,3 +80,16 @@ def build(b):
             lang="go",
         )
         install(c, "examples/liblzma_go.wap", wap)
+    with b.component("WASMOS_PROBE_LIBCOMPRESS_GO") as c:
+        # A fixed-layout main module that compresses and writes and reads a
+        # zip archive with libcompress.wlp, which brings the codec libraries
+        # it needs (docs/architecture/41-dynamic-libraries.md, "Consumers in
+        # Other Languages").
+        wap = guest(
+            c,
+            "libcompress_go",
+            [c.src("libcompress_go/libcompress_go.go")],
+            manifest=c.src("libcompress_go/linker.metadata"),
+            lang="go",
+        )
+        install(c, "examples/libcompress_go.wap", wap)

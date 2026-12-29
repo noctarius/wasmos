@@ -1,0 +1,5 @@
+config WASMOS_PROBE_LIBCOMPRESS_GO
+    bool "libcompress_go (a Go main module that compresses and reads zip archives with libcompress.wlp)"
+    default y
+    depends on GO_ENABLE
+    depends on WASMOS_LIB_COMPRESS

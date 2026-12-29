@@ -9,7 +9,8 @@
 > unless they opt in, and Explorer does. The Zig, Rust, TinyGo and AssemblyScript drivers build
 > fixed-layout main modules that load them. Step 8, `dlopen`, is in place for
 > WARP. Step 9 has `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp`,
-> `libbz2.wlp` and `liblzma.wlp` with bindings in every language, and
+> `libbz2.wlp`, `liblzma.wlp` and `libcompress.wlp` with bindings in every
+> language, and
 > `libtls.wlp`'s crypto API and TLS client (Native-Backed Libraries).
 > Proposals: `pkg install` of a library into `/user/lib` and the app
 > registry's `library` kind (Naming and Search), and a per-library
@@ -60,9 +61,13 @@ architecture like any package, so a consumer pays no JIT cost for it.
   the same way, as `libcbor.wlp` and `libvg.wlp`, and so do deflate, zlib and
   gzip (zlib-ng in zlib-compat mode) as `libz.wlp`, Zstandard (zstd) as
   `libzstd.wlp`, bzip2 (libbzip2) as `libbz2.wlp` and LZMA/XZ (xz-utils'
-  liblzma) as `liblzma.wlp`, libraries a Kconfig switch can leave out
-  (`WASMOS_LIB_ZLIB`, `WASMOS_LIB_ZSTD`, `WASMOS_LIB_BZIP2`,
-  `WASMOS_LIB_LZMA`, menu "Libraries").
+  liblzma) as `liblzma.wlp`, and one API over all of them with zip archives
+  (minizip-ng) as `libcompress.wlp`, libraries a Kconfig switch can leave
+  out (`WASMOS_LIB_ZLIB`, `WASMOS_LIB_ZSTD`, `WASMOS_LIB_BZIP2`,
+  `WASMOS_LIB_LZMA`, `WASMOS_LIB_COMPRESS`, menu "Libraries").
+  `libcompress.wlp` NEEDS `libz.wlp` and the codec libraries the build
+  switches on, so a program that names it gets those methods and no others;
+  nothing is loaded optionally.
   `libc.wlp` needs no other
   library: everything it calls, its file layer's event loop and request
   futures included, it defines itself, so any link set that holds it loads.
@@ -352,10 +357,15 @@ AssemblyScript files of the same name) is bound the same way and exports
 zstd's own API (`zstd.h`), and so are `libbz2.wlp` (`wasmos/libbz2.h`,
 `libbz2.zig`, `mod libbz2;`), which exports libbzip2's (`bzlib.h`), and
 `liblzma.wlp` (`wasmos/liblzma.h`, `liblzma.zig`, `mod liblzma;`), which
-exports liblzma's (`lzma.h`).
+exports liblzma's (`lzma.h`). `libcompress.wlp` (`wasmos/libcompress.h`,
+`libcompress.zig`, `mod libcompress;`, and the Go and AssemblyScript files of
+the same name) exports its own API only, not minizip-ng's.
 A library region holds each library's data and its 64 KiB shadow stack:
 `libc.wlp`, `libcbor.wlp` and `libvg.wlp` together take about 244 KiB, and the
-`dylink_*` examples reserve 384 KiB.
+`dylink_*` examples reserve 384 KiB. A region holds the whole link set, the
+libraries a named library needs included: the `libcompress_*` examples name
+`libc.wlp` and `libcompress.wlp` and reserve 768 KiB for those two, `libz.wlp`,
+`libzstd.wlp`, `libbz2.wlp` and `liblzma.wlp`.
 
 ### Loading at Spawn
 
@@ -924,4 +934,5 @@ None. The two questions the design started with are settled:
 9. Libraries beyond libc and libui, with consumers in each language:
    `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`
    (#835): the crypto API, then the TLS client; `libz.wlp` (#826),
-   `libzstd.wlp` (#825), `libbz2.wlp` (#1164) and `liblzma.wlp` (#1165).
+   `libzstd.wlp` (#825), `libbz2.wlp` (#1164), `liblzma.wlp` (#1165) and
+   `libcompress.wlp` (#1166).

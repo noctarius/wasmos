@@ -38,18 +38,21 @@ LIBRARY_INCLUDE_DIRS = {
     "libzstd": ["src/libzstd/include"],
     "libbz2": ["src/libbz2/include"],
     "liblzma": ["src/liblzma/include"],
+    "libcompress": ["src/libcompress/include"],
 }
 LIBRARY_INCLUDE_FILES = {
     "libz": [],
     "libzstd": ["libs/zstd/lib/zstd.h", "libs/zstd/lib/zstd_errors.h"],
     "libbz2": ["libs/bzip2/bzlib.h"],
     "liblzma": ["libs/xz/src/liblzma/api/lzma.h"],
+    "libcompress": [],
 }
 LIBRARY_INCLUDE_SUBDIRS = {
     "libz": [],
     "libzstd": [],
     "libbz2": [],
     "liblzma": ["libs/xz/src/liblzma/api/lzma"],
+    "libcompress": [],
 }
 
 

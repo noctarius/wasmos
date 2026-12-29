@@ -17,6 +17,7 @@ from pathlib import Path
 import bzip2_sources
 import coroutines_sources
 import mbedtls_modules
+import minizip_sources
 import openlibm_sources
 import xz_sources
 import zlib_sources
@@ -267,6 +268,31 @@ XZ_LIB = 'unit_xz.a'
 # liblzma.c allocates through test_liblzma.c's recording pair.
 LIBLZMA = ['-iquote', R('src/liblzma/include'), '-iquote', R('src/libc/include'), *xz_sources.include(ROOT),
            '-DLIBLZMA_MALLOC=test_lzma_malloc', '-DLIBLZMA_FREE=test_lzma_free']
+# minizip-ng in libcompress.wlp's configuration (scripts/buildgen/
+# minizip_sources.py), compiled once by build() outside -Werror: with every
+# codec (MINIZIP_LIB) and with deflate alone (MINIZIP_ZLIB_LIB), the build with
+# WASMOS_LIB_ZSTD, _BZIP2 and _LZMA off.
+MINIZIP_LIB = 'unit_minizip.a'
+MINIZIP_ZLIB_LIB = 'unit_minizip_zlib.a'
+LIBCOMPRESS_SOURCES = [R('src/libcompress/codec.c'), R('src/libcompress/zip_codec.c'), R('src/libcompress/zip.c')]
+# libcompress and the codec libraries' wrappers allocate through
+# test_libcompress.c's recording pair.
+LIBCOMPRESS_HOOKS = ['-DLIBCOMPRESS_MALLOC=test_cmp_malloc', '-DLIBCOMPRESS_FREE=test_cmp_free',
+                     '-DLIBZSTD_MALLOC=test_cmp_malloc', '-DLIBZSTD_FREE=test_cmp_free',
+                     '-DLIBBZ2_MALLOC=test_cmp_malloc', '-DLIBBZ2_FREE=test_cmp_free',
+                     '-DLIBLZMA_MALLOC=test_cmp_malloc', '-DLIBLZMA_FREE=test_cmp_free']
+LIBCOMPRESS_ZLIB = ['-iquote', R('src/libcompress/include'), *minizip_sources.include(ROOT),
+                    *minizip_sources.BASE_DEFINES, *LIBZ, '-DLIBCOMPRESS_TEST_ZLIB_ONLY',
+                    # A 16 MiB cap on archives written in memory, which
+                    # test_zip_mem_cap reaches; the classic 4 GiB is not.
+                    '-DLC_ZIP_MEM_MAX=16777216u',
+                    *LIBCOMPRESS_HOOKS]
+LIBCOMPRESS = ['-iquote', R('src/libcompress/include'), *minizip_sources.include(ROOT),
+               *minizip_sources.defines(), *LIBZ,
+               '-iquote', R('src/libzstd/include'), "-I" + R(zstd_sources.DIR),
+               '-iquote', R('src/libbz2/include'), "-I" + R(bzip2_sources.DIR), *bzip2_sources.DEFINES,
+               '-iquote', R('src/liblzma/include'), *xz_sources.include(ROOT), *LIBCOMPRESS_HOOKS]
+LIBCOMPRESS_WRAPPERS = [R('src/libz/libz.c'), R('src/libzstd/libzstd.c'), R('src/libbz2/libbz2.c'), R('src/liblzma/liblzma.c')]
 KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
@@ -697,6 +723,12 @@ TESTS = [
     (RUN, 'test_libc_fs', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c'), R('src/libc/src/mem.c')]),
     (RUN, 'test_libc_string', []),
+    # The calendar conversions of time.h, compiled on their own with their
+    # names renamed so the suite checks them against the host's timegm and
+    # gmtime_r.
+    (CC, 'test_libc_time_impl.o', [*C11, '-iquote', R('src/libc/include'), '-Dtimegm=libc_timegm', '-Dmktime=libc_mktime', '-Dgmtime_r=libc_gmtime_r', '-Dlocaltime_r=libc_localtime_r', '-c', R('src/libc/src/time.c')]),
+    (CC, 'test_libc_time', [*C11, R('tests/unit/test_libc_time.c'), 'test_libc_time_impl.o']),
+    (RUN, 'test_libc_time', []),
     (CC, 'test_libc_startup_argv', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), "-I" + R('src/drivers/include'), "-I" + R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_startup_argv.c'), R('src/libc/src/spawn_info.c')]),
     (RUN, 'test_libc_startup_argv', []),
     (CC, 'test_libc_args', [*C11, "-I" + R('src/libc/include'), "-I" + R('tests/unit'), R('tests/unit/test_libc_args.c'), R('src/libc/src/args.c')]),
@@ -774,6 +806,19 @@ TESTS = [
     (RUN, 'test_liblzma', []),
     (SAN, 'test_liblzma_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBLZMA, *xz_sources.DEFINES, *xz_sources.internal_include(ROOT), R('tests/unit/test_liblzma.c'), R('src/liblzma/liblzma.c'), *[str(p) for p in xz_sources.sources(ROOT)]]),
     (RUN, 'test_liblzma_asan', []),
+    # libcompress (wasmos/libcompress.h): every method one shot and streamed,
+    # detection, the refusals, the memory limits, and zip archives -- mixed
+    # methods, ZIP64, encrypted entries, truncated and miscounted central
+    # directories, CRC and size mismatches, bombs and zip slip; then the
+    # same under AddressSanitizer/UBSan, since the decoders and the zip
+    # reader read untrusted bytes; then the deflate-only build
+    # (WASMOS_LIB_ZSTD, _BZIP2 and _LZMA off).
+    (CC, 'test_libcompress', [*C11, *LIBCOMPRESS, R('tests/unit/test_libcompress.c'), *LIBCOMPRESS_SOURCES, *LIBCOMPRESS_WRAPPERS, MINIZIP_LIB, ZLIB_LIB, ZSTD_LIB, BZIP2_LIB, XZ_LIB]),
+    (RUN, 'test_libcompress', []),
+    (SAN, 'test_libcompress_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBCOMPRESS, *zlib_sources.DEFINES, *zstd_sources.DEFINES, *xz_sources.DEFINES, *xz_sources.internal_include(ROOT), R('tests/unit/test_libcompress.c'), *LIBCOMPRESS_SOURCES, *LIBCOMPRESS_WRAPPERS, *[str(p) for p in minizip_sources.sources(ROOT)], *[str(p) for p in zlib_sources.sources(ROOT)], *[str(p) for p in zstd_sources.sources(ROOT)], *[str(p) for p in bzip2_sources.sources(ROOT)], *[str(p) for p in xz_sources.sources(ROOT)]]),
+    (RUN, 'test_libcompress_asan', []),
+    (CC, 'test_libcompress_zlib', [*C11, *LIBCOMPRESS_ZLIB, R('tests/unit/test_libcompress.c'), *LIBCOMPRESS_SOURCES, R('src/libz/libz.c'), MINIZIP_ZLIB_LIB, ZLIB_LIB]),
+    (RUN, 'test_libcompress_zlib', []),
     # TinyVG against the reference renderer's output and the shipped icons
     # (every SVG icon must convert; tinyvg.h).
     (CC, 'test_tinyvg', [*C11, "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
@@ -1029,6 +1074,20 @@ def build(b):
     )
     host.archive(XZ_LIB, xz_objs)
     built.append(XZ_LIB)
+
+    # minizip-ng for test_libcompress (MINIZIP_LIB) and test_libcompress_zlib
+    # (MINIZIP_ZLIB_LIB): mz_zip.c's methods follow the HAVE_* defines.
+    for archive, defines, subdir in (
+        (MINIZIP_LIB, minizip_sources.defines(), "obj/unit_minizip"),
+        (MINIZIP_ZLIB_LIB, minizip_sources.BASE_DEFINES, "obj/unit_minizip_zlib"),
+    ):
+        minizip_objs = host.compile(
+            minizip_sources.sources(ROOT),
+            flags=[*defines, *minizip_sources.include(ROOT), *zlib_include, "-w"],
+            subdir=subdir,
+        )
+        host.archive(archive, minizip_objs)
+        built.append(archive)
 
     # The Rust coroutine binding's host test links the two objects of the WASM
     # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and

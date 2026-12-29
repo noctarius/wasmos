@@ -436,6 +436,11 @@ def build(b):
         _simple(
             c, "liblzma_probe", flags=lzma.get("include", []), pie=True, libs=["-llzma"]
         )
+    with b.component(switch("libcompress_probe")) as c:
+        # Checks of libcompress.wlp's streams and zip archives, a -pie module
+        # that takes the library from the sysroot (-lcompress); the codec
+        # libraries come with it (its NEEDED list).
+        _simple(c, "libcompress_probe", pie=True, libs=["-lcompress"])
     with b.component(switch("libtls_client")) as c:
         # An HTTPS GET through libtls.wlp's TLS client over a net-stack TCP
         # socket (tests/test_libtls_client_e2e.py).

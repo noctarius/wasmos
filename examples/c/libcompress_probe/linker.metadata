@@ -1,0 +1,22 @@
+version = 1
+
+[package]
+name = "libcompress-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Decoding xz's default preset holds its 8 MiB dictionary, a bzip2 level 9
+# decoder about 3.6 MiB (wasmos/libcompress.h, "Memory").
+[link]
+initial_memory = 262144
+max_memory = 67108864
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

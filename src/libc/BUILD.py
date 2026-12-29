@@ -29,6 +29,7 @@ SOURCES = [
     "stdlib.c",
     "stream.c",
     "string.c",
+    "time.c",
     "unistd.c",
     "wasm_fp.c",
 ]

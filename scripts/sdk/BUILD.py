@@ -40,6 +40,7 @@ SWITCHED_LIBRARIES = {
     "libzstd": "WASMOS_LIB_ZSTD",
     "libbz2": "WASMOS_LIB_BZIP2",
     "liblzma": "WASMOS_LIB_LZMA",
+    "libcompress": "WASMOS_LIB_COMPRESS",
 }
 AS_SOURCES = [
     "src/libc/assemblyscript/wasmos.ts",
@@ -107,6 +108,7 @@ def build(b):
         root / "src/libc/assemblyscript/library/libzstd.ts",
         root / "src/libc/assemblyscript/library/libbz2.ts",
         root / "src/libc/assemblyscript/library/liblzma.ts",
+        root / "src/libc/assemblyscript/library/libcompress.ts",
         root / "scripts/wasm_inspect.py",
         root / "scripts/wasm_stack_check.py",
         root / "scripts/sdk_needed.py",

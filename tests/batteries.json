@@ -443,6 +443,7 @@
         "test_libzstd.py",
         "test_libbz2.py",
         "test_liblzma.py",
+        "test_libcompress.py",
         "test_dylink_probe.py",
         "test_wasm_atomics.py",
         "test_wasm_atomic_rmw.py",

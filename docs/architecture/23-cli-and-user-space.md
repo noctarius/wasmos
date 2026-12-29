@@ -607,7 +607,12 @@ is told. The first pass waits for `/user` to be mounted
 (`FSMGR_IPC_MOUNT_WAIT_REQ`, doc 18), five seconds at most; when `/user` is
 mounted after a pass has begun without it, one more pass runs. A pass also runs
 on each `APPREG_IPC_REFRESH_REQ`, which is answered once a pass begun after it
-has ended; requests arriving during a pass share the next one. A trust change
+has ended; requests arriving during a pass share the next one. A pass takes as
+long as there are packages to read and verify, so while it moves on, every
+REFRESH, INSTALL and REMOVE it will answer gets `APPREG_IPC_PROGRESS` (the
+pass's step count: filesystem answers to its scan, then packages verified) at
+most once a second; a full queue drops one, and the next carries the newer
+count. A trust change
 (`trust allow`, a key added or removed) starts no pass: a listing shows it after
 the next refresh.
 
@@ -681,7 +686,8 @@ tab: `renamed`, `unchecked`, `icon` (the icon is served), `withheld` or
 `<role>\t<trust>\t<name>\t<path>` and the notes; `pkg describe <absolute
 path>` prints one line as `pkg list` does, for any package file; `pkg refresh`
 has the
-registry run a pass and prints the generation it ended with; `pkg watch` waits
+registry run a pass and prints the generation it ended with, waiting as long
+as the registry reports progress and giving up after 30 s without any; `pkg watch` waits
 for the listing to change, five minutes at most. `pkg install <absolute path>` and
 `pkg remove <file>` (`name.wap`, `name`, or its path in `/user/apps`) make the
 two changes; `pkg` declares `apps.install`, which follows the requester, so it

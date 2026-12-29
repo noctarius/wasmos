@@ -88,6 +88,9 @@
 /* Before the first listing exists, a pass that failed is run again after this
  * many scheduler ticks. */
 #define APPREG_RETRY_TICKS 1000
+/* While a pass that answers a REFRESH, INSTALL or REMOVE moves on, each of
+ * those requesters is told so (APPREG_IPC_PROGRESS) at most this often. */
+#define APPREG_PROGRESS_TICKS WASMOS_SCHED_TICK_HZ
 /* A watcher whose queue stays full this long is dropped. */
 #define APPREG_WATCH_DROP_TICKS (30 * WASMOS_SCHED_TICK_HZ)
 /* The first pass waits this long for /user to be mounted. */
@@ -113,6 +116,12 @@ static app_scan_t* g_scan;
 static int g_pass_running;
 static app_catalog_t g_pass; /* what the pass's scan found */
 static uint32_t g_verify_at; /* the entry being verified */
+/* The pass's progress: app_scan_steps when it began, and the packages it has
+ * verified or given up on; the last progress told its waiters, and when. */
+static uint32_t g_pass_scan_base;
+static uint32_t g_pass_verified;
+static uint32_t g_progress_told;
+static int32_t g_progress_at;
 static wasmos_app_verify_t g_verify;
 static int32_t g_verify_request; /* the verify in flight, 0 for none */
 static int32_t g_verify_sent_at; /* the tick it was sent at */
@@ -420,6 +429,7 @@ static void on_verified(void* user, const wasmos_ipc_message_t* msg) {
     wasmos_app_verify_release(&g_verify);
     verify_record(status, &d);
     g_verify_at++;
+    g_pass_verified++;
     verify_next();
 }
 
@@ -546,6 +556,7 @@ static void verify_tick(int32_t now) {
     wasmos_app_verify_release(&g_verify);
     verify_record(WASMOS_TIMEOUT, NULL);
     g_verify_at++;
+    g_pass_verified++;
     verify_next();
 }
 
@@ -610,11 +621,44 @@ static void pass_scan(void) {
         pass_end(rc);
 }
 
+/* The steps the running pass has taken: filesystem answers to its scan, then
+ * packages verified. Only grows during a pass. */
+static uint32_t pass_steps(void) {
+    return app_scan_steps(g_scan) - g_pass_scan_base + g_pass_verified;
+}
+
+/* Tell every requester the running pass answers that it moved on, at most
+ * once per APPREG_PROGRESS_TICKS and only when it did. Request id 0: the
+ * notice answers nothing. A full queue drops it; the next carries the newer
+ * count. */
+static void progress_tick(int32_t now) {
+    if (g_this_pass.count == 0 || now - g_progress_at < APPREG_PROGRESS_TICKS)
+        return;
+    const uint32_t steps = pass_steps();
+    if (steps == g_progress_told)
+        return;
+    g_progress_told = steps;
+    g_progress_at = now;
+    for (uint32_t i = 0; i < g_this_pass.count; ++i)
+        (void)wasmos_ipc_send(g_this_pass.items[i].source,
+                              g_endpoint,
+                              APPREG_IPC_PROGRESS,
+                              0,
+                              g_this_pass.items[i].request_id,
+                              (int32_t)steps,
+                              0,
+                              0);
+}
+
 static void pass_start(void) {
     /* Running before the scan starts: it may end, and call pass_end, before
      * app_scan_start returns. */
     g_pass_running = 1;
     g_first_pass_at = 0;
+    g_pass_scan_base = app_scan_steps(g_scan);
+    g_pass_verified = 0;
+    g_progress_told = 0;
+    g_progress_at = wasmos_sched_ticks();
     poll_update();
     if (g_catalog_state == CATALOG_READING) {
         g_pass_waits_catalog = 1; /* catalog_end starts the scan */
@@ -1395,6 +1439,7 @@ int32_t initialize(void) {
         } else if (g_pass_running) {
             app_scan_tick(g_scan, now, APPREG_STALL_TICKS);
             verify_tick(now);
+            progress_tick(now);
         } else if (g_retry_at != 0 && now - g_retry_at >= 0) {
             g_retry_at = 0;
             pass_start();

@@ -58,6 +58,7 @@ struct app_scan {
 
     uint32_t what;     /* APP_SCAN_* */
     int apps_dropped;  /* app_scan_drop_apps: the search path is not wanted */
+    uint32_t steps;    /* answers taken since app_scan_create (app_scan_steps) */
     char* path;        /* the search path, empty when the apps are not asked for */
     size_t path_at;    /* where the next directory starts in it */
     char* desktop_dir; /* the desktop directory, NULL when not asked for */
@@ -535,6 +536,7 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     app_scan_t* s = (app_scan_t*)user;
     const int ok = msg->type == FS_IPC_RESP && msg->arg0 >= 0;
     s->request_id = 0;
+    s->steps++;
     if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
         if (++s->inflight_retries > SCAN_FS_INFLIGHT_RETRIES) {
             fail(s, WASMOS_ERR_FS_CLIENT_INFLIGHT);
@@ -715,6 +717,10 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
     scan->step = SCAN_CHDIR; /* not idle while the first request is set up */
     next_directory(scan);
     return WASMOS_ERR_NONE;
+}
+
+uint32_t app_scan_steps(const app_scan_t* scan) {
+    return scan ? scan->steps : 0u;
 }
 
 void app_scan_drop_apps(app_scan_t* scan) {

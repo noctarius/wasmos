@@ -42,8 +42,8 @@
  * A client of the app registry ("appreg", APPREG_IPC_*; wasmos_driver_abi.h,
  * docs/architecture/23-cli-and-user-space.md, "App Registry"). Nothing waits on
  * a reply: the requests are intents on this process's event loop, which parks
- * between messages, and a deadline bounds the whole run. A LIST's or an
- * OPENERS' descriptor, the file name, and the records it is answered with share
+ * between messages, and an idle deadline the registry's progress renews bounds
+ * the run. A LIST's or an OPENERS' descriptor, the file name, and the records it is answered with share
  * one transfer buffer this process owns and lends the registry READ|WRITE. A listing read in
  * several requests is started over when its generation changes between them. An INSTALL's or a
  * REMOVE's descriptor and path are in the same buffer.
@@ -63,11 +63,15 @@
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 
-/* The whole run may take DEADLINE_POLLS idle polls (each parks up to POLL_MS
- * with nothing arriving): the registry may not be registered yet, or still be
- * in its first pass, in which case its NOT_READY is asked again after an idle
- * poll. An install or a remove may take CHANGE_DEADLINE_POLLS: it is answered
- * after the copy and a whole pass, which verifies every package again. */
+/* The run ends after DEADLINE_POLLS idle polls (each parks up to POLL_MS with
+ * nothing arriving) since it began or since the registry last reported
+ * progress (APPREG_IPC_PROGRESS) on the pass that answers it: the registry may
+ * not be registered yet, or still be in its first pass, in which case its
+ * NOT_READY is asked again after an idle poll. A refresh is answered after a
+ * whole pass, which reads and verifies every package and takes as long as
+ * there are packages; the pass's progress, not its length, keeps it waited
+ * for. An install or a remove may take CHANGE_DEADLINE_POLLS: the copy before
+ * its pass reports no progress. */
 #define POLL_MS 250
 #define DEADLINE_POLLS 120
 #define CHANGE_DEADLINE_POLLS 1200
@@ -101,6 +105,7 @@ static char g_target[sizeof(WASMOS_APPREG_INSTALL_DIR) + sizeof(g_path)];
 static uint32_t g_cursor = 0;
 static uint32_t g_generation = 0; /* of the listing being read; 0 before the first part */
 static int g_not_ready = 0;       /* a NOT_READY answer waits for the next poll */
+static int g_progressed = 0;      /* an APPREG_IPC_PROGRESS came since the last poll */
 static uint8_t* g_records;        /* LIST, OPENERS: an answer's records, LIST_CAP bytes */
 
 static void send_request(void);
@@ -276,6 +281,13 @@ static void on_changed_notify(void* user, const wasmos_ipc_message_t* msg) {
     finish(WASMOS_ERR_NONE);
 }
 
+/* APPREG_IPC_PROGRESS: the pass that answers this run's request moved on. */
+static void on_progress(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->source == g_registry)
+        g_progressed = 1;
+}
+
 static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if (msg->type == APPREG_IPC_ERROR && msg->arg0 == WASMOS_ERR_APPREG_NOT_READY) {
@@ -448,7 +460,8 @@ int main(int argc, char** argv) {
         return g_endpoint;
     wasmos_sys_event_loop_init(&g_loop, g_endpoint, 0x100);
     g_loop.poll_timeout_ms = POLL_MS;
-    if (wasmos_sys_event_register(&g_loop, APPREG_IPC_CHANGED, on_changed_notify, NULL) != 0)
+    if (wasmos_sys_event_register(&g_loop, APPREG_IPC_CHANGED, on_changed_notify, NULL) != 0 ||
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_PROGRESS, on_progress, NULL) != 0)
         return WASMOS_NOMEM;
     memset(&g_watch, 0, sizeof(g_watch));
     if (wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint) != 0 ||
@@ -462,8 +475,13 @@ int main(int argc, char** argv) {
         return WASMOS_PEER_GONE;
 
     for (int idle = 0; !g_done && idle < deadline;) {
-        if (wasmos_sys_event_loop_poll(&g_loop, 8) > 0)
+        if (wasmos_sys_event_loop_poll(&g_loop, 8) > 0) {
+            if (g_progressed) {
+                g_progressed = 0;
+                idle = 0;
+            }
             continue;
+        }
         idle++;
         wasmos_sys_svc_watch_set_expire(&g_watches);
         if (g_not_ready && !g_done) {

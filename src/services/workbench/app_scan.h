@@ -125,6 +125,11 @@ int app_scan_busy(const app_scan_t* scan);
  * path, or it has moved on to the desktop directory. */
 void app_scan_drop_apps(app_scan_t* scan);
 
+/* The filesystem answers the scan record has taken since app_scan_create,
+ * over all its scans: a count that only grows (wrapping at 2^32), for an owner
+ * that reports how far a scan has come. */
+uint32_t app_scan_steps(const app_scan_t* scan);
+
 /* Drive the scan's timers; call it from the owner's loop on every pass. A
  * request refused FS_CLIENT_INFLIGHT is sent again once its pause is over, and
  * a request that has waited more than `stall_ticks` scheduler ticks (the

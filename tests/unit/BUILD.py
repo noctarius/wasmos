@@ -573,6 +573,8 @@ TESTS = [
     (RUN, 'test_libc_script_runner', []),
     (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/shared/libsys/svc_watch.c'), R('src/shared/libsys/event_loop.c'), *CORO_WASM]),
     (RUN, 'test_libsys_svc_watch', []),
+    (CC, 'test_pkg_wait', [*C11, '-iquote', R('src/utils/pkg'), '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_pkg_wait.c'), R('src/shared/libsys/event_loop.c'), *CORO_WASM]),
+    (RUN, 'test_pkg_wait', []),
     (CC, 'test_libsys_sysfs_owner', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libsys_sysfs_owner.c'), R('src/shared/libsys/sysfs_owner.c'), R('src/shared/libsys/event_loop.c'), coroutines_sources.WASM_DEFINE]),
     (RUN, 'test_libsys_sysfs_owner', []),
     (CC, 'test_libsys_sysfs_owner_native', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_libsys_sysfs_owner_native.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/shared/libsys/sysfs_owner.c'), R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),

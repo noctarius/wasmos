@@ -2348,6 +2348,16 @@ enum {
      * WASMOS_APPREG_ENTRY_UNCHECKED.
      */
     APPREG_IPC_DESCRIBE_REQ = 0x1807,
+    /* A pass that will answer the receiver's REFRESH, INSTALL or REMOVE
+     * is still running and has moved on since the last notice: arg0 = the
+     * waiting request's request id, arg1 = the steps the pass has taken
+     * (filesystem answers to its scan and package verifications), which
+     * only grows. Sent with request id 0, so it answers nothing, at most
+     * once a second per waiting request while the pass advances. A full
+     * queue drops it; the next carries the newer count. A client bounds
+     * its wait by the time since the last notice, not since its request.
+     */
+    APPREG_IPC_PROGRESS = 0x1808,
     /* arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*; DESCRIBE: arg1 = 1, arg2 = bytes. */
     APPREG_IPC_RESP = 0x1880,
     /* arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's). */
@@ -2964,6 +2974,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1805: return "APPREG_IPC_WATCH_REQ";
         case 0x1806: return "APPREG_IPC_CHANGED";
         case 0x1807: return "APPREG_IPC_DESCRIBE_REQ";
+        case 0x1808: return "APPREG_IPC_PROGRESS";
         case 0x1880: return "APPREG_IPC_RESP";
         case 0x18FF: return "APPREG_IPC_ERROR";
         default: return "UNKNOWN";

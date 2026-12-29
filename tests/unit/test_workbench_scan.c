@@ -468,6 +468,7 @@ static void test_lists_the_apps_of_every_directory(void) {
     expect(g_opens == 3, "only the *.wap entries are opened");
     expect(strcmp(g_cwd, "/") == 0 && g_chdirs_to_root == 1,
            "the working directory is the root again");
+    expect(app_scan_steps(g_scan) == (uint32_t)g_answered, "every answer counts as a step");
     finish_case();
 }
 

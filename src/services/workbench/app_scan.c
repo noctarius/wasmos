@@ -740,6 +740,18 @@ void app_scan_tick(app_scan_t* scan, int32_t now_ticks, int32_t stall_ticks) {
     if (scan->retry_at != 0) {
         if (now_ticks - scan->retry_at < 0)
             return;
+        if (in_dropped_path(scan) && (scan->step == SCAN_CHDIR || scan->step == SCAN_LIST ||
+                                      scan->step == SCAN_OPEN || scan->step == SCAN_READ)) {
+            /* The search path was dropped while the request waited: it is not
+             * asked again. A package the READ was for is still closed. */
+            scan->retry_at = 0;
+            scan->inflight_retries = 0;
+            if (scan->step == SCAN_READ)
+                close_package(scan);
+            else
+                next_directory(scan);
+            return;
+        }
         const int32_t rc = resend(scan);
         if (rc != WASMOS_ERR_NONE)
             fail(scan, rc);

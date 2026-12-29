@@ -790,7 +790,7 @@ static void dropped_with_in_flight(int32_t type, int opens_before) {
     expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan ends without an error");
     expect(g_what == APP_SCAN_DESKTOP, "its result holds the desktop part only");
     expect(g_result.count == 0, "and no catalog of the search path");
-    expect(g_opens == (type == FS_IPC_READDIR_REQ ? 1 : 2),
+    expect(g_opens == opens_before + (type == FS_IPC_OPEN_REQ ? 1 : 0) + 1,
            "no package of the search path is opened after the drop; the desktop's is");
     expect(g_open_fd < 0, "the package the request in flight opened is closed");
     expect(g_desktop.found == 1 && g_desktop.packages.count == 1 &&
@@ -811,6 +811,45 @@ static void test_dropped_during_a_read(void) {
 
 static void test_dropped_during_a_listing(void) {
     dropped_with_in_flight(FS_IPC_READDIR_REQ, 0);
+}
+
+static void test_dropped_during_a_chdir(void) {
+    dropped_with_in_flight(FS_IPC_CHDIR_REQ, 0);
+}
+
+static void test_dropped_during_a_close(void) {
+    dropped_with_in_flight(FS_IPC_CLOSE_REQ, 1);
+}
+
+/* An OPEN refused WASMOS_ERR_FS_CLIENT_INFLIGHT waits for its pause before it
+ * is sent again; a drop in that pause sends it no more. */
+static void test_dropped_while_a_refused_open_waits_to_be_asked_again(void) {
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/apps";
+    g_dirs[g_dir_count++] = "/desk";
+    add_package("/apps/one.wap", "One", "Games", 0);
+    add_package("/desk/game.wap", "Game", "Games", 0);
+    g_refuse_type = FS_IPC_OPEN_REQ;
+    g_refuse_left = 1;
+    start_scan(APP_SCAN_APPS | APP_SCAN_DESKTOP, "/apps", "/desk");
+    expect(pump_to(FS_IPC_OPEN_REQ), "the scan reaches the package's OPEN");
+    const wasmos_ipc_message_t req = g_sent[g_answered++];
+    const wasmos_ipc_message_t r = answer(&req);
+    wasmos_sys_event_loop_dispatch(&g_loop, &r);
+    expect(g_answered == g_sent_count, "the refused OPEN waits for its pause, unsent");
+    const int sent_at_drop = g_sent_count;
+    app_scan_drop_apps(g_scan);
+    pump(100);
+    int opens_after = 0;
+    for (int i = sent_at_drop; i < g_sent_count; ++i) {
+        if (g_sent[i].type == FS_IPC_OPEN_REQ && g_sent[i].arg0 == (int32_t)strlen("/apps/one.wap"))
+            opens_after++;
+    }
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan ends without an error");
+    expect(opens_after == 0, "the refused OPEN is not sent again after the drop");
+    expect(g_opens == 1 && g_desktop.packages.count == 1, "only the desktop's package is opened");
+    expect(strcmp(g_cwd, "/") == 0, "the working directory is the root again");
+    finish_case();
 }
 
 int main(void) {
@@ -839,6 +878,12 @@ int main(void) {
          test_dropped_during_a_read},
         {"a scan dropped during a listing opens nothing more of the search path",
          test_dropped_during_a_listing},
+        {"a scan dropped during a CHDIR of the search path lists only the desktop",
+         test_dropped_during_a_chdir},
+        {"a scan dropped during a CLOSE lists only the desktop after it",
+         test_dropped_during_a_close},
+        {"a scan dropped while a refused OPEN waits sends it no more",
+         test_dropped_while_a_refused_open_waits_to_be_asked_again},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_scan: %d checks, %d failures\n", g_checks, g_failures);

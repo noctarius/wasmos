@@ -33,6 +33,12 @@ void vt_slot_sync(vt_slot_t* slot) {
     slot->tty.cursor_visible = cursor.visible;
 }
 
+void vt_slot_key(vt_slot_t* slot, uint32_t key, uint32_t mods) {
+    if (slot->tty.term && wasmos_term_key(slot->tty.term, key, mods) == WASMOS_OK) {
+        slot->dirty = 1;
+    }
+}
+
 void vt_slot_reset(vt_slot_t* slot) {
     vt_cell_t* cells = slot->tty.cells;
     wasmos_term_t* term = slot->tty.term;

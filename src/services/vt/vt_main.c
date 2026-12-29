@@ -975,7 +975,10 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
             if (g_vt_nav_keys[i].scancode == (uint8_t)scancode) {
                 uint32_t mods = (g_shift_down ? WASMOS_TERM_MOD_SHIFT : 0u) |
                                 (g_ctrl_down ? WASMOS_TERM_MOD_CTRL : 0u);
-                (void)wasmos_term_key(tty->term, g_vt_nav_keys[i].key, mods);
+                vt_slot_t* slot = vt_slots_get(&g_slots, g_active_tty);
+                if (slot) {
+                    vt_slot_key(slot, g_vt_nav_keys[i].key, mods);
+                }
                 return;
             }
         }

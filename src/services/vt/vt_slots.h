@@ -77,8 +77,8 @@ typedef struct {
     uint32_t pty_generation;
     /* Non-zero while a VT_PTY_DIRTY has been sent and not yet fetched. */
     uint8_t pty_dirty_sent;
-    /* Non-zero once output has reached the terminal since its last draw
-     * (vt_slot_sync clears it). */
+    /* Non-zero once output or a locally echoed key has reached the terminal
+     * since its last draw (vt_slot_sync clears it). */
     uint8_t dirty;
 } vt_slot_t;
 
@@ -326,6 +326,11 @@ int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t re
  * cursor home and visible) and draw its blank grid, keeping the allocations,
  * the geometry, the slot number and the reader/writer registration. */
 void vt_slot_reset(vt_slot_t* slot);
+
+/* Send a key the slot's terminal encodes (wasmos_term_key): the bytes go to
+ * the slot's reply hook, and, when the program turned local echo on, through
+ * its screen as well, so the slot is marked `dirty`. */
+void vt_slot_key(vt_slot_t* slot, uint32_t key, uint32_t mods);
 
 /* Draw the slot's live screen into tty.cells and its cursor into the tty's
  * cursor fields, and clear `dirty`. A slot without a terminal keeps its grid. */

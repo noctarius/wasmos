@@ -99,6 +99,26 @@ static void term_write(vt_slot_t* slot, const char* text) {
     vt_slot_sync(slot);
 }
 
+/* A key the terminal encodes reaches the screen too when the program turned
+ * local echo on (SRM reset, CSI 12 l), so the slot is due a draw. */
+static void test_a_locally_echoed_key_marks_the_slot_for_drawing(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_get(&slots, 1u);
+    if (!slot) {
+        CHECK(0, "slot 1");
+        vt_slots_destroy(&slots);
+        return;
+    }
+    term_write(slot, "\x1b[12l\x1b[3;1H");
+    CHECK(slot->dirty == 0u && slot->tty.cursor_row == 2u, "drawn, cursor on row 2");
+    vt_slot_key(slot, WASMOS_TERM_KEY_UP, 0u);
+    CHECK(slot->dirty != 0u, "the echoed key marks the slot");
+    vt_slot_sync(slot);
+    CHECK(slot->tty.cursor_row == 1u, "the echoed cursor-up moved the cursor");
+    vt_slots_destroy(&slots);
+}
+
 static void test_the_fixed_slots_exist_under_their_numbers(void) {
     vt_slots_t slots;
     init_fixed(&slots);
@@ -1298,6 +1318,7 @@ int main(void) {
     test_a_pseudo_request_is_refused_unless_it_names_an_owned_pseudo_slot();
     test_a_master_holds_at_most_its_quota();
     test_the_masters_together_hold_at_most_the_vt_wide_limit();
+    test_a_locally_echoed_key_marks_the_slot_for_drawing();
     test_the_fixed_slots_do_not_count_against_a_master();
     test_closing_frees_the_slot_and_hangs_up_reader_and_writer();
     test_a_shell_that_reads_and_writes_is_hung_up_once();

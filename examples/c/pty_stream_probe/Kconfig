@@ -1,0 +1,3 @@
+config WASMOS_PROBE_PTY_STREAM_PROBE
+    bool "pty_stream_probe"
+    default y

@@ -316,11 +316,12 @@
     },
     {
       "name": "virtual-terminals",
-      "description": "Console ownership and the virtual terminals: serial binding, typeahead, mode changes and tty switching.",
+      "description": "Console ownership and the virtual terminals: serial binding, typeahead, mode changes, tty switching and pseudo-slot byte streams.",
       "needs_qemu": true,
       "files": [
         "test_console_claim.py",
         "test_console_flood.py",
+        "test_pty_stream.py",
         "test_vt_cli_lockup.py",
         "test_vt_framebuffer_ownership.py",
         "test_vt_mode_regrid.py",

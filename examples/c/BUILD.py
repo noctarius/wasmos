@@ -52,6 +52,7 @@ SIMPLE = [
     "pm_reply_probe",
     "priv_deputy",
     "priv_probe",
+    "pty_stream_probe",
     "random_probe",
     "sleep_probe",
     "spawn_refusal",

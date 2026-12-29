@@ -11,30 +11,54 @@
  * rare enough that a small chunk wastes nothing. */
 #define VT_SLOTS_CHUNK 4u
 
+/* A cell of a grid nothing has drawn: empty, in the default colours. */
+static const vt_cell_t g_blank_cell = {
+    .ch = 0u, .fg = WASMOS_TERM_DEFAULT_FG, .bg = WASMOS_TERM_DEFAULT_BG, .attr = 0u, .pad = 0u};
+
+static void vt_cells_blank(vt_cell_t* cells, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        cells[i] = g_blank_cell;
+    }
+}
+
+void vt_slot_sync(vt_slot_t* slot) {
+    slot->dirty = 0;
+    if (!slot->tty.term || !slot->tty.cells) {
+        return;
+    }
+    wasmos_term_cursor_t cursor;
+    (void)wasmos_term_draw(slot->tty.term, 0u, slot->tty.cells, &cursor);
+    slot->tty.cursor_col = cursor.col;
+    slot->tty.cursor_row = cursor.row;
+    slot->tty.cursor_visible = cursor.visible;
+}
+
+void vt_slot_key(vt_slot_t* slot, uint32_t key, uint32_t mods) {
+    if (slot->tty.term && wasmos_term_key(slot->tty.term, key, mods) == WASMOS_OK &&
+        (wasmos_term_modes(slot->tty.term) & WASMOS_TERM_MODE_LOCAL_ECHO)) {
+        slot->dirty = 1;
+    }
+}
+
 void vt_slot_reset(vt_slot_t* slot) {
     vt_cell_t* cells = slot->tty.cells;
+    wasmos_term_t* term = slot->tty.term;
     uint16_t cols = slot->tty.cols;
     uint16_t rows = slot->tty.rows;
-    struct vt_history* history = slot->tty.history;
     memset(&slot->tty, 0, sizeof(slot->tty));
     slot->tty.slot = slot->number;
     slot->tty.cols = cols;
     slot->tty.rows = rows;
     slot->tty.cells = cells;
-    slot->tty.history = history;
-    if (history) {
-        vt_history_clear(history);
-    }
-    slot->tty.fg = 15;
+    slot->tty.term = term;
     slot->tty.cursor_visible = 1;
     slot->tty.input_history_nav = -1;
     vt_outmux_init(&slot->outmux);
+    wasmos_term_reset(term);
     if (cells) {
-        memset(cells, 0, VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
-        for (uint32_t i = 0; i < VT_SLOT_CELLS; ++i) {
-            cells[i].fg = 15;
-        }
+        vt_cells_blank(cells, VT_SLOT_CELLS);
     }
+    vt_slot_sync(slot);
 }
 
 vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_kind_t kind,
@@ -47,7 +71,21 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
         }
         return NULL;
     }
+    slot->number = slot->header.id - 1u;
     vt_cell_t* cells = (vt_cell_t*)malloc(VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
+    wasmos_term_t* term = NULL;
+    /* The terminal's answers name the slot by number, which stays valid for
+     * the slot's life and is never handed out again. */
+    if (cells && kind != VT_SLOT_GUI &&
+        wasmos_term_open(&term,
+                         VT_COLS_DEFAULT,
+                         VT_ROWS_DEFAULT,
+                         kind == VT_SLOT_PSEUDO ? VT_PTY_HISTORY_LINES : 0u,
+                         slots->reply,
+                         (void*)(uintptr_t)slot->number) != WASMOS_OK) {
+        free(cells);
+        cells = NULL;
+    }
     if (!cells) {
         (void)idtable_free(&slots->table, slot->header.id);
         if (out_status) {
@@ -55,11 +93,9 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
         }
         return NULL;
     }
-    slot->number = slot->header.id - 1u;
     slot->kind = kind;
     slot->tty.cells = cells;
-    vt_history_init(&slot->history, kind == VT_SLOT_PSEUDO ? VT_PTY_HISTORY_LINES : 0u);
-    slot->tty.history = kind == VT_SLOT_PSEUDO ? &slot->history : NULL;
+    slot->tty.term = term;
     slot->tty.cols = VT_COLS_DEFAULT;
     slot->tty.rows = VT_ROWS_DEFAULT;
     slot->reader_ep = -1;
@@ -74,7 +110,9 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     return slot;
 }
 
-int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id) {
+int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id,
+                  wasmos_term_reply_fn reply) {
+    slots->reply = reply;
     /* No per-owner quota: the fixed slots belong to the vt for its lifetime. */
     int status = idtable_init(&slots->table, (uint32_t)sizeof(vt_slot_t), VT_SLOTS_CHUNK, 0u);
     if (status != WASMOS_OK) {
@@ -102,7 +140,8 @@ void vt_slots_destroy(vt_slots_t* slots) {
     for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
         free(slot->tty.cells);
         slot->tty.cells = NULL;
-        vt_history_clear(&slot->history);
+        wasmos_term_close(slot->tty.term);
+        slot->tty.term = NULL;
     }
     idtable_destroy(&slots->table);
 }
@@ -123,7 +162,8 @@ int vt_slots_free(vt_slots_t* slots, uint32_t number) {
     }
     free(slot->tty.cells);
     slot->tty.cells = NULL;
-    vt_history_clear(&slot->history);
+    wasmos_term_close(slot->tty.term);
+    slot->tty.term = NULL;
     return idtable_free(&slots->table, slot->header.id);
 }
 
@@ -168,50 +208,29 @@ int vt_slot_wants_lazy_cli(const vt_slot_t* slot) {
     return slot->kind == VT_SLOT_TEXT && !slot->cli_spawned && slot->writer_ep < 0;
 }
 
-/* A narrower stride copies forward (every destination index is at or below its
- * source), a wider one backward (at or above), so no cell is overwritten before
- * it is read. */
 int vt_slot_regrid(vt_slot_t* slot, uint16_t cols, uint16_t rows) {
     if (cols == 0u || rows == 0u || cols > VT_MAX_COLS || rows > VT_MAX_ROWS) {
         return WASMOS_INVAL;
     }
     vt_tty_t* tty = &slot->tty;
-    uint16_t old_cols = tty->cols;
-    uint16_t old_rows = tty->rows;
-    if (cols == old_cols && rows == old_rows) {
+    if (cols == tty->cols && rows == tty->rows) {
         return WASMOS_OK;
     }
-    uint16_t keep_rows = rows < old_rows ? rows : old_rows;
-    uint16_t keep_cols = cols < old_cols ? cols : old_cols;
-    vt_cell_t blank = {.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
-    vt_cell_t* cells = tty->cells;
-    if (cells) {
-        if (cols <= old_cols) {
-            for (uint32_t r = 0; r < keep_rows; ++r) {
-                for (uint32_t c = 0; c < cols; ++c) {
-                    cells[r * cols + c] = cells[r * old_cols + c];
-                }
-            }
-        } else {
-            for (uint32_t r = keep_rows; r-- > 0;) {
-                for (uint32_t c = cols; c-- > 0;) {
-                    cells[r * cols + c] = c < keep_cols ? cells[r * old_cols + c] : blank;
-                }
-            }
-        }
-        for (uint32_t i = (uint32_t)keep_rows * cols; i < (uint32_t)rows * cols; ++i) {
-            cells[i] = blank;
-        }
+    if (tty->term && wasmos_term_resize(tty->term, cols, rows) != WASMOS_OK) {
+        vt_slot_sync(slot);
+        return WASMOS_NOMEM;
     }
-    if (tty->cursor_row >= rows) {
-        tty->cursor_row = (uint16_t)(rows - 1u);
-    }
-    if (tty->cursor_col >= cols) {
-        tty->cursor_col = (uint16_t)(cols - 1u);
-    }
-    tty->cursor_saved_valid = 0;
     tty->cols = cols;
     tty->rows = rows;
+    if (tty->term) {
+        vt_slot_sync(slot);
+        return WASMOS_OK;
+    }
+    if (tty->cells) {
+        vt_cells_blank(tty->cells, (uint32_t)cols * rows);
+    }
+    tty->cursor_col = 0;
+    tty->cursor_row = 0;
     return WASMOS_OK;
 }
 
@@ -234,14 +253,18 @@ int vt_slots_follow_framebuffer(vt_slots_t* slots, uint16_t cols, uint16_t rows)
 
 vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status) {
     uint32_t held = 0;
+    uint32_t open = 0;
     list_iter_t it;
     for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
-        if (slot->kind == VT_SLOT_PSEUDO && slot->header.owner_context_id == owner_context_id) {
-            held++;
+        if (slot->kind == VT_SLOT_PSEUDO) {
+            open++;
+            if (slot->header.owner_context_id == owner_context_id) {
+                held++;
+            }
         }
     }
     vt_slot_t* slot = NULL;
-    if (owner_context_id != 0u && held < VT_PTY_PER_OWNER_MAX) {
+    if (owner_context_id != 0u && held < VT_PTY_PER_OWNER_MAX && open < VT_PTY_SLOTS_MAX) {
         slot = vt_slots_alloc(slots, owner_context_id, VT_SLOT_PSEUDO, NULL);
     }
     if (out_status) {
@@ -480,61 +503,6 @@ int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t r
     return vt_slot_pty_attach(slot, buffer, master_ep, &hdr);
 }
 
-/* Write `rows` screen rows starting at screen row `first` of the slot's view
- * into its grid buffer, at view row `at`. Returns 0 or the xfer status. */
-static int vt_pty_write_live(const vt_pty_xfer_t* xfer, const vt_slot_t* slot, uint32_t first,
-                             uint32_t at, uint32_t rows) {
-    const uint32_t cols = slot->tty.cols;
-    if (rows == 0u) {
-        return 0;
-    }
-    /* The grid's row stride is its width (vt_cell_index), so screen rows are
-     * contiguous in the buffer's layout. */
-    return xfer->write(xfer->user,
-                       slot->pty_grid_buffer,
-                       slot->tty.cells + first * cols,
-                       rows * cols * (uint32_t)sizeof(vt_cell_t),
-                       (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t)));
-}
-
-/* A row of blank cells to pad history lines with. Static, not on the stack:
- * the vt's shadow stack is 4 KiB (its link-time default), and a row of the
- * widest grid is a third of it. */
-static vt_cell_t s_blank_row[VT_MAX_COLS];
-static int s_blank_row_ready;
-
-/* Write history line `back` (vt_history_line) cut or blank-padded to the
- * slot's width at view row `at`. Returns 0, or -1 when a write failed. */
-static int vt_pty_write_history(const vt_pty_xfer_t* xfer, const vt_slot_t* slot, uint32_t back,
-                                uint32_t at) {
-    if (!s_blank_row_ready) {
-        for (uint32_t c = 0; c < VT_MAX_COLS; ++c) {
-            s_blank_row[c] = (vt_cell_t){.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
-        }
-        s_blank_row_ready = 1;
-    }
-    const uint32_t cols = slot->tty.cols;
-    const vt_history_line_t* line = vt_history_line(&slot->history, back);
-    const uint32_t keep = line ? (line->cols < cols ? line->cols : cols) : 0u;
-    const int32_t row_at =
-        (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t));
-    if (keep && xfer->write(xfer->user,
-                            slot->pty_grid_buffer,
-                            line->cells,
-                            keep * (uint32_t)sizeof(vt_cell_t),
-                            row_at) != 0) {
-        return -1;
-    }
-    if (keep < cols && xfer->write(xfer->user,
-                                   slot->pty_grid_buffer,
-                                   s_blank_row,
-                                   (cols - keep) * (uint32_t)sizeof(vt_cell_t),
-                                   row_at + (int32_t)(keep * (uint32_t)sizeof(vt_cell_t))) != 0) {
-        return -1;
-    }
-    return 0;
-}
-
 int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
                        int32_t slot_word, uint32_t view, uint32_t* out_generation,
                        uint32_t* out_view) {
@@ -551,32 +519,32 @@ int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t re
         0) {
         return WASMOS_ERR_VT_PTY_NOT_LENT;
     }
-    const uint32_t rows = slot->tty.rows;
-    if (view > slot->history.count) {
-        view = slot->history.count;
-    }
-    const uint32_t from_history = view < rows ? view : rows;
+    /* The view is drawn into the slot's grid and cursor, which a pseudo slot
+     * uses for nothing else; a view other than the live screen leaves them
+     * dirty. */
+    wasmos_term_cursor_t cursor = {0u, 0u, 0u};
+    view = wasmos_term_draw(slot->tty.term, view, slot->tty.cells, &cursor);
+    slot->tty.cursor_col = cursor.col;
+    slot->tty.cursor_row = cursor.row;
+    slot->tty.cursor_visible = cursor.visible;
+    slot->dirty = view != 0u;
     uint32_t generation = vt_slot_pty_fetched(slot);
     vt_pty_grid_header_t hdr;
     vt_slot_pty_fill_header(slot, &hdr);
-    if ((uint32_t)hdr.cursor_row + view < rows) {
-        hdr.cursor_row = (uint16_t)(hdr.cursor_row + view);
-    } else {
-        hdr.flags &= ~VT_PTY_GRID_CURSOR_VISIBLE;
-    }
-    int failed = 0;
-    for (uint32_t r = 0; r < from_history && !failed; ++r) {
-        failed = vt_pty_write_history(xfer, slot, view - r, r) != 0;
-    }
-    if (!failed) {
-        failed = vt_pty_write_live(xfer, slot, 0u, from_history, rows - from_history) != 0;
-    }
+    /* The grid's row stride is its width, so the rows are contiguous in the
+     * buffer's layout. */
+    const uint32_t cells = (uint32_t)slot->tty.cols * slot->tty.rows;
     const uint32_t vt_fields = (uint32_t)offsetof(vt_pty_grid_header_t, cursor_col);
-    if (failed || xfer->write(xfer->user,
-                              slot->pty_grid_buffer,
-                              (const uint8_t*)&hdr + vt_fields,
-                              (uint32_t)sizeof(hdr) - vt_fields,
-                              (int32_t)vt_fields) != 0) {
+    if (xfer->write(xfer->user,
+                    slot->pty_grid_buffer,
+                    slot->tty.cells,
+                    cells * (uint32_t)sizeof(vt_cell_t),
+                    (int32_t)slot->pty_header_size) != 0 ||
+        xfer->write(xfer->user,
+                    slot->pty_grid_buffer,
+                    (const uint8_t*)&hdr + vt_fields,
+                    (uint32_t)sizeof(hdr) - vt_fields,
+                    (int32_t)vt_fields) != 0) {
         return WASMOS_ERR_VT_PTY_BAD_GRID;
     }
     *out_generation = generation;

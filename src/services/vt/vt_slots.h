@@ -30,6 +30,11 @@
  *           slot itself. Never visible on the framebuffer, never bound to
  *           serial, and its shell is started by its master, not by the vt.
  *
+ * Every slot but the GUI slot has a terminal (wasmos/libterm.h, libterm.wlp)
+ * that its output is fed into; its `tty.cells` and cursor fields are what the
+ * terminal last drew (vt_slot_sync). A pseudo slot's terminal keeps
+ * VT_PTY_HISTORY_LINES lines of scrollback for its master's view.
+ *
  * The table holds no lock; the vt is single-threaded.
  */
 #ifndef WASMOS_VT_SLOTS_H
@@ -40,7 +45,6 @@
 #include "idtable.h"
 #include "vt_ldisc.h"
 #include "vt_outmux.h"
-#include "vt_history.h"
 #include "vt_types.h"
 #include "wasmos/vt_pty.h"
 
@@ -54,7 +58,7 @@ typedef struct {
     idtable_header_t header; /* first member (idtable.h); header.id == number + 1 */
     uint32_t number;
     vt_slot_kind_t kind;
-    vt_tty_t tty; /* tty.cells is owned by the slot, VT_SLOT_CELLS cells */
+    vt_tty_t tty; /* tty.cells and tty.term are owned by the slot */
     vt_outmux_t outmux;
     /* Endpoint that claimed the reader role with the first VT_IPC_READ_REQ, or
      * -1. For vt-0 it is the compositor's key/visibility sink. */
@@ -73,32 +77,39 @@ typedef struct {
     uint32_t pty_generation;
     /* Non-zero while a VT_PTY_DIRTY has been sent and not yet fetched. */
     uint8_t pty_dirty_sent;
-    /* Pseudo slots only: the lines that scrolled off (tty.history points
-     * here), VT_PTY_HISTORY_LINES of them at most. */
-    vt_history_t history;
+    /* Non-zero once output or a locally echoed key has reached the terminal
+     * since its last draw (vt_slot_sync clears it). */
+    uint8_t dirty;
 } vt_slot_t;
 
 typedef struct {
     idtable_t table;
+    /* Receives what a slot's terminal answers its program (wasmos/libterm.h,
+     * wasmos_term_reply_fn), with the slot's number as `user`; NULL drops the
+     * answers. */
+    wasmos_term_reply_fn reply;
 } vt_slots_t;
 
-/* Every grid is allocated for the maximum geometry: the framebuffer may report
- * its real geometry only after the vt is serving, and vt_regrid then changes
- * only the row stride. */
+/* Every drawn grid is allocated for the maximum geometry: the framebuffer may
+ * report its real geometry only after the vt is serving, and vt_slot_regrid
+ * then changes only the row stride. */
 #define VT_SLOT_CELLS ((uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS)
 
 /* Prepare an empty table and allocate the fixed slots 0..fixed_count-1, owned
- * by `owner_context_id`: slot 0 GUI, the rest TEXT. Returns WASMOS_OK, or the
- * status of the allocation that failed (the table is destroyed again then). */
-int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id);
+ * by `owner_context_id`: slot 0 GUI, the rest TEXT. `reply` receives every
+ * slot's terminal answers (vt_slots_t.reply). Returns WASMOS_OK, or the status
+ * of the allocation that failed (the table is destroyed again then). */
+int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id,
+                  wasmos_term_reply_fn reply);
 
 /* Free every slot and the table itself. */
 void vt_slots_destroy(vt_slots_t* slots);
 
 /* Allocate a slot of `kind` with the next unused number, its tty reset, its
- * grid blank and its geometry VT_COLS_DEFAULT x VT_ROWS_DEFAULT. Returns the slot, or NULL with
- * *out_status set: WASMOS_FULL when the table cannot grow, WASMOS_NOMEM when the grid cannot be
- * allocated. */
+ * grid blank and its geometry VT_COLS_DEFAULT x VT_ROWS_DEFAULT, with a
+ * terminal of that geometry unless it is the GUI slot. Returns the slot, or
+ * NULL with *out_status set: WASMOS_FULL when the table cannot grow,
+ * WASMOS_NOMEM when the grid or the terminal cannot be allocated. */
 vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_kind_t kind,
                           int* out_status);
 
@@ -130,10 +141,19 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
  * fixed slots, which the vt creates under its own owner id, are never a
  * master's. docs/architecture/19-virtual-terminal.md, "Pseudo Slots". */
 
-/* Pseudo slots one master holds open at once. A starvation bound, not a
- * capacity: each slot costs the vt a full grid (VT_SLOT_CELLS cells), so one
- * master must not take the memory every other master would use. */
-#define VT_PTY_PER_OWNER_MAX 8u
+/* Pseudo slots one master holds open at once. A starvation bound, below
+ * VT_PTY_SLOTS_MAX: one master must not take every pseudo slot the vt has room
+ * for. */
+#define VT_PTY_PER_OWNER_MAX 4u
+
+/* Pseudo slots open at once, all masters together: the bound that keeps the
+ * vt's memory inside its max_memory (linker.metadata). A pseudo slot at
+ * 160x64 with VT_PTY_HISTORY_LINES of scrollback holds about 2.5 MiB --
+ * VT_SLOT_CELLS cells of grid (80 KiB), its terminal's two screens (0.5 MiB)
+ * and 500 scrollback lines of 160 libtsm cells (1.9 MiB) -- so these take at
+ * most about 20 MiB, beside the text slots and the link set. A heap the vt
+ * exhausts fails every later allocation, the fixed slots' included. */
+#define VT_PTY_SLOTS_MAX 8u
 
 /* What closing a pseudo slot tells the rest of the vt. Either hook may be
  * NULL. */
@@ -149,7 +169,8 @@ typedef struct {
 /* Open a pseudo slot owned by `owner_context_id`, at the default geometry and
  * with no reader or writer. Returns it, or NULL with *out_status set to
  * WASMOS_ERR_VT_PTY_NO_SLOT for context 0, an owner already holding
- * VT_PTY_PER_OWNER_MAX pseudo slots, or a table or heap that cannot grow. */
+ * VT_PTY_PER_OWNER_MAX pseudo slots, VT_PTY_SLOTS_MAX pseudo slots open in
+ * all, or a table or heap that cannot grow. */
 vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status);
 
 /* The pseudo slot a VT_PTY_* request names by its IPC word, when
@@ -289,9 +310,10 @@ int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t r
  * must still be the requester's, with WRITE (else WASMOS_ERR_VT_PTY_NOT_LENT).
  *
  * `view` is how many lines back from the live screen the view starts, capped
- * at the lines the slot's history holds: the top `view` rows are history
- * lines, oldest first, each cut or blank-padded to the slot's width, and the
- * live screen's top rows follow. The cursor moves down with the screen and is
+ * at the lines the slot's terminal holds in its scrollback: the top `view`
+ * rows are scrollback lines, oldest first, each cut or blank-padded to the
+ * slot's width, and the live screen's top rows follow (wasmos_term_draw, which
+ * leaves the view in tty.cells). The cursor moves down with the screen and is
  * hidden once it falls below the view. Returns WASMOS_OK with
  * *out_generation and *out_view (the view applied) set, or the vt code to
  * answer with. */
@@ -299,11 +321,21 @@ int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t re
                        int32_t slot_word, uint32_t view, uint32_t* out_generation,
                        uint32_t* out_view);
 
-/* Reset a slot's tty to its initial state (white on black, cursor visible,
- * cooked mode off, empty queues and history) and blank its grid, keeping the
- * grid allocation, the geometry, the slot number and the reader/writer
- * registration. */
+/* Reset a slot's tty to its initial state (cooked mode off, empty queues, the
+ * terminal hard-reset: default colours and modes, empty screen and scrollback,
+ * cursor home and visible) and draw its blank grid, keeping the allocations,
+ * the geometry, the slot number and the reader/writer registration. */
 void vt_slot_reset(vt_slot_t* slot);
+
+/* Send a key the slot's terminal encodes (wasmos_term_key): the bytes go to
+ * the slot's reply hook, and, when the program turned local echo on
+ * (WASMOS_TERM_MODE_LOCAL_ECHO), through its screen as well, and only then is
+ * the slot marked `dirty`. */
+void vt_slot_key(vt_slot_t* slot, uint32_t key, uint32_t mods);
+
+/* Draw the slot's live screen into tty.cells and its cursor into the tty's
+ * cursor fields, and clear `dirty`. A slot without a terminal keeps its grid. */
+void vt_slot_sync(vt_slot_t* slot);
 
 /* Whether `slot` may become the visible slot (VT_IPC_SWITCH_TTY, the
  * Ctrl+Shift+Fn hotkeys): WASMOS_OK for GUI and TEXT,
@@ -315,12 +347,16 @@ int vt_slot_may_show(const vt_slot_t* slot);
  * WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO for a pseudo slot. */
 int vt_slot_may_bind_serial(const vt_slot_t* slot);
 
-/* Re-lay one slot's grid out for `cols` x `rows`, in place. The grid has
- * VT_SLOT_CELLS capacity, so only the row stride changes: the top-left
- * min(rows) x min(cols) is kept, the rest is blank, the cursor is clamped and
- * a saved cursor is dropped. Returns WASMOS_OK, or WASMOS_INVAL for a
- * dimension of 0 or beyond VT_MAX_COLS / VT_MAX_ROWS (the slot is unchanged
- * then). */
+/* Give one slot the geometry `cols` x `rows`: its terminal is resized
+ * (wasmos_term_resize: a screen that loses rows keeps them down to the
+ * cursor's, scrolling the top ones off only as far as the cursor's row needs;
+ * columns are cut or padded on the right) and drawn into
+ * the grid, whose VT_SLOT_CELLS capacity holds any geometry, so only its row
+ * stride changes. A slot without a terminal gets a blank grid. Returns
+ * WASMOS_OK; WASMOS_INVAL for a dimension of 0 or beyond VT_MAX_COLS /
+ * VT_MAX_ROWS, or WASMOS_NOMEM when the terminal could not grow: the slot
+ * keeps its geometry then, and its grid shows the terminal as the failed
+ * resize left it (wasmos_term_resize). */
 int vt_slot_regrid(vt_slot_t* slot, uint16_t cols, uint16_t rows);
 
 /* Whether `slot` takes the framebuffer's geometry when it changes: the slots

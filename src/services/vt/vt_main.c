@@ -1,5 +1,6 @@
 /* vt_main.c - virtual terminal service: owns the slot table (vt_slots.h),
- * each slot a terminal with VT100/ANSI emulation; decodes every keyboard event
+ * each text and pseudo slot a libterm terminal (wasmos/libterm.h, libterm.wlp);
+ * decodes every keyboard event
  * for the system (the single keymap decoder); and renders the visible slot
  * through the "fb" framebuffer driver.  Slot vt-0 belongs to the gfx
  * compositor: for that slot the vt forwards decoded keys (VT_IPC_KEY_FORWARD)
@@ -24,8 +25,9 @@
  *                          non-blocking poll, not a wait).  The first caller
  *                          claims the slot's reader role.
  *   VT_IPC_SET_ATTR_REQ    arg0=fg, arg1=bg, arg2=attr (low byte of each); a
- *                          colour above 15 is ignored, attr is taken as-is.
- *                          RESP arg0=0.
+ *                          colour above 15 is ignored, and of attr only bit 0
+ *                          (bold) is honoured, which draws colours 0-7 in
+ *                          their bright variants.  RESP arg0=0.
  *   VT_IPC_SWITCH_TTY      arg0=slot.  RESP arg0=the new switch generation,
  *                          arg1=the now-visible slot.
  *   VT_IPC_GET_ACTIVE_TTY  RESP arg0=switch generation, arg1=visible slot.
@@ -56,6 +58,7 @@
 #include "vt_ldisc.h"
 #include "vt_slots.h"
 #include "vt_ttydev.h"
+#include "wasmos/libterm.h"
 
 #ifndef WASMOS_TRACE
 #define WASMOS_TRACE 0
@@ -107,10 +110,6 @@ static wasmos_sys_sysfs_owner_t g_sysfs_owner;
 static vt_ttydevs_t g_ttydevs;
 static uint32_t g_switch_generation = 1;
 static uint8_t g_switch_barrier = 0;
-/* Suppresses per-cell rendering while a batch of bytes is written to a slot.  The
- * caller repaints the whole grid with one blit afterwards, which is what keeps a
- * klog burst from becoming one IPC per character. */
-static uint8_t g_render_defer = 0;
 static uint8_t g_ctrl_down = 0;
 static uint8_t g_shift_down = 0;
 static uint8_t g_altgr_down = 0;
@@ -200,16 +199,6 @@ static vt_tty_t* vt_tty_of(uint32_t number) {
 static int32_t vt_gfx_sink(void) {
     vt_slot_t* slot = vt_slots_get(&g_slots, 0);
     return slot ? slot->reader_ep : -1;
-}
-
-static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col);
-static void vt_draw_tty0_hint(void);
-
-/* Whether a write to `tty_index` should paint the framebuffer as it goes: only
- * the visible slot renders, never during a switch (the replay repaints it), and
- * never while a batch is deferring to a closing blit. */
-static uint8_t vt_render_live(uint32_t tty_index) {
-    return (uint8_t)((tty_index == g_active_tty) && !g_switch_barrier && !g_render_defer);
 }
 
 /* Wake a slot's registered reader so it drains the input queue (push model),
@@ -350,255 +339,6 @@ static void vt_fb_set_cursor(const vt_tty_t* tty) {
         FBTEXT_IPC_CURSOR_SET_REQ, (int32_t)tty->cursor_col, (int32_t)tty->cursor_row, 0, 0);
 }
 
-static void vt_store_cell(vt_tty_t* tty, uint16_t row, uint16_t col, uint32_t ch) {
-    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
-        return;
-    }
-    uint32_t idx = vt_cell_index(tty, row, col);
-    tty->cells[idx].ch = ch;
-    tty->cells[idx].fg = tty->fg;
-    tty->cells[idx].bg = tty->bg;
-    tty->cells[idx].attr = tty->attr;
-}
-
-static uint16_t vt_clamp_row(const vt_tty_t* tty, int32_t row) {
-    if (row < 0) {
-        return 0;
-    }
-    if (row >= (int32_t)tty->rows) {
-        return (uint16_t)(tty->rows - 1u);
-    }
-    return (uint16_t)row;
-}
-
-static uint16_t vt_clamp_col(const vt_tty_t* tty, int32_t col) {
-    if (col < 0) {
-        return 0;
-    }
-    if (col >= (int32_t)tty->cols) {
-        return (uint16_t)(tty->cols - 1u);
-    }
-    return (uint16_t)col;
-}
-
-static void vt_csi_reset(vt_tty_t* tty) {
-    if (!tty) {
-        return;
-    }
-    tty->csi_count = 0;
-    tty->csi_current = 0;
-    tty->csi_have_current = 0;
-    tty->csi_private = 0;
-}
-
-static void vt_csi_push_param(vt_tty_t* tty) {
-    if (!tty) {
-        return;
-    }
-    if (tty->csi_count >= sizeof(tty->csi_params) / sizeof(tty->csi_params[0])) {
-        tty->csi_current = 0;
-        tty->csi_have_current = 0;
-        return;
-    }
-    tty->csi_params[tty->csi_count++] = tty->csi_current;
-    tty->csi_current = 0;
-    tty->csi_have_current = 0;
-}
-
-static uint16_t vt_csi_param(vt_tty_t* tty, uint8_t index, uint16_t def) {
-    if (!tty) {
-        return def;
-    }
-    if (index < tty->csi_count) {
-        uint16_t v = tty->csi_params[index];
-        return v == 0 ? def : v;
-    }
-    return def;
-}
-
-static void vt_clear_cell(vt_tty_t* tty, uint16_t row, uint16_t col, uint8_t render_now) {
-    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
-        return;
-    }
-    vt_store_cell(tty, row, col, ' ');
-    if (render_now) {
-        vt_render_cell(tty, row, col);
-    }
-}
-
-static void vt_apply_sgr(vt_tty_t* tty, uint16_t code) {
-    if (!tty) {
-        return;
-    }
-    if (code == 0) {
-        tty->fg = 15;
-        tty->bg = 0;
-        tty->attr = 0;
-        return;
-    }
-    if (code == 1) {
-        tty->attr |= 0x01u;
-        return;
-    }
-    if (code == 22) {
-        tty->attr &= (uint8_t)~0x01u;
-        return;
-    }
-    if (code >= 30 && code <= 37) {
-        tty->fg = (uint8_t)(code - 30);
-        return;
-    }
-    if (code >= 90 && code <= 97) {
-        tty->fg = (uint8_t)(8 + (code - 90));
-        return;
-    }
-    if (code == 39) {
-        tty->fg = 15;
-        return;
-    }
-    if (code >= 40 && code <= 47) {
-        tty->bg = (uint8_t)(code - 40);
-        return;
-    }
-    if (code >= 100 && code <= 107) {
-        tty->bg = (uint8_t)(8 + (code - 100));
-        return;
-    }
-    if (code == 49) {
-        tty->bg = 0;
-        return;
-    }
-}
-
-static void vt_apply_private_csi(uint32_t tty_index, vt_tty_t* tty, uint8_t final) {
-    if (!tty || (final != 'h' && final != 'l')) {
-        return;
-    }
-
-    uint8_t has_cursor_param = 0;
-    for (uint8_t i = 0; i < tty->csi_count; ++i) {
-        if (tty->csi_params[i] == 25u) {
-            has_cursor_param = 1u;
-            break;
-        }
-    }
-    if (!has_cursor_param) {
-        return;
-    }
-
-    tty->cursor_visible = (final == 'h') ? 1u : 0u;
-    if ((tty_index != 0u) && vt_render_live(tty_index) && tty->cursor_visible) {
-        vt_fb_set_cursor(tty);
-    }
-}
-
-static void vt_apply_csi(uint32_t tty_index, vt_tty_t* tty, uint8_t final) {
-    if (!tty) {
-        return;
-    }
-    uint8_t render_now = (tty_index != 0) && vt_render_live(tty_index);
-    switch (final) {
-    case 'A': {
-        uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_row = vt_clamp_row(tty, (int32_t)tty->cursor_row - (int32_t)n);
-        break;
-    }
-    case 'B': {
-        uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_row = vt_clamp_row(tty, (int32_t)tty->cursor_row + (int32_t)n);
-        break;
-    }
-    case 'C': {
-        uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_col = vt_clamp_col(tty, (int32_t)tty->cursor_col + (int32_t)n);
-        break;
-    }
-    case 'D': {
-        uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_col = vt_clamp_col(tty, (int32_t)tty->cursor_col - (int32_t)n);
-        break;
-    }
-    case 'H':
-    case 'f': {
-        uint16_t row = vt_csi_param(tty, 0, 1);
-        uint16_t col = vt_csi_param(tty, 1, 1);
-        tty->cursor_row = vt_clamp_row(tty, (int32_t)row - 1);
-        tty->cursor_col = vt_clamp_col(tty, (int32_t)col - 1);
-        break;
-    }
-    case 'J': {
-        uint16_t mode = (tty->csi_count > 0) ? tty->csi_params[0] : 0;
-        if (mode == 2) {
-            for (uint16_t r = 0; r < tty->rows; ++r) {
-                for (uint16_t c = 0; c < tty->cols; ++c) {
-                    vt_clear_cell(tty, r, c, render_now);
-                }
-            }
-        } else if (mode == 1) {
-            for (uint16_t r = 0; r <= tty->cursor_row; ++r) {
-                uint16_t max_col =
-                    (r == tty->cursor_row) ? tty->cursor_col : (uint16_t)(tty->cols - 1u);
-                for (uint16_t c = 0; c <= max_col; ++c) {
-                    vt_clear_cell(tty, r, c, render_now);
-                }
-            }
-        } else {
-            for (uint16_t r = tty->cursor_row; r < tty->rows; ++r) {
-                uint16_t start_col = (r == tty->cursor_row) ? tty->cursor_col : 0;
-                for (uint16_t c = start_col; c < tty->cols; ++c) {
-                    vt_clear_cell(tty, r, c, render_now);
-                }
-            }
-        }
-        break;
-    }
-    case 'K': {
-        uint16_t mode = (tty->csi_count > 0) ? tty->csi_params[0] : 0;
-        if (mode == 2) {
-            for (uint16_t c = 0; c < tty->cols; ++c) {
-                vt_clear_cell(tty, tty->cursor_row, c, render_now);
-            }
-        } else if (mode == 1) {
-            for (uint16_t c = 0; c <= tty->cursor_col; ++c) {
-                vt_clear_cell(tty, tty->cursor_row, c, render_now);
-            }
-        } else {
-            for (uint16_t c = tty->cursor_col; c < tty->cols; ++c) {
-                vt_clear_cell(tty, tty->cursor_row, c, render_now);
-            }
-        }
-        break;
-    }
-    case 'm': {
-        if (tty->csi_count == 0) {
-            vt_apply_sgr(tty, 0);
-            break;
-        }
-        for (uint8_t i = 0; i < tty->csi_count; ++i) {
-            vt_apply_sgr(tty, tty->csi_params[i]);
-        }
-        break;
-    }
-    case 's':
-        tty->cursor_saved_row = tty->cursor_row;
-        tty->cursor_saved_col = tty->cursor_col;
-        tty->cursor_saved_valid = 1u;
-        break;
-    case 'u':
-        if (tty->cursor_saved_valid) {
-            tty->cursor_row = tty->cursor_saved_row;
-            tty->cursor_col = tty->cursor_saved_col;
-        }
-        break;
-    default:
-        break;
-    }
-
-    if (render_now) {
-        vt_fb_set_cursor(tty);
-    }
-}
-
 static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col) {
     if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
         return;
@@ -621,213 +361,6 @@ static int32_t vt_render_cell_switch(const vt_tty_t* tty, uint16_t row, uint16_t
         FBTEXT_IPC_CELL_WRITE_REQ, (int32_t)col, (int32_t)row, (int32_t)cell->ch, (int32_t)packed);
 }
 
-static void vt_scroll_up(vt_tty_t* tty, uint8_t render_now) {
-    if (!tty || !tty->cells) {
-        return;
-    }
-    /* The top row leaves the screen; a pseudo slot keeps it for its master's
-     * view. A line the history has no memory for is lost, as it was before
-     * there was a history. */
-    if (tty->history) {
-        (void)vt_history_push(tty->history, tty->cells, tty->cols);
-    }
-
-    for (uint16_t row = 1; row < tty->rows; ++row) {
-        for (uint16_t col = 0; col < tty->cols; ++col) {
-            uint32_t dst = vt_cell_index(tty, (uint16_t)(row - 1u), col);
-            uint32_t src = vt_cell_index(tty, row, col);
-            tty->cells[dst] = tty->cells[src];
-        }
-    }
-    for (uint16_t col = 0; col < tty->cols; ++col) {
-        uint32_t idx = vt_cell_index(tty, (uint16_t)(tty->rows - 1u), col);
-        tty->cells[idx].ch = ' ';
-        tty->cells[idx].fg = tty->fg;
-        tty->cells[idx].bg = tty->bg;
-        tty->cells[idx].attr = tty->attr;
-    }
-
-    if (render_now) {
-        (void)vt_fb_send(FBTEXT_IPC_SCROLL_REQ, 1, 0, 0, 0);
-    }
-}
-
-static void vt_put_char_tty0(vt_tty_t* tty, uint8_t ch) {
-    char c = (char)ch;
-    if (tty) {
-        if (c == '\r') {
-            tty->cursor_col = 0;
-        } else if (c == '\n') {
-            tty->cursor_col = 0;
-            if (tty->cursor_row + 1u >= tty->rows) {
-                vt_scroll_up(tty, 0);
-                tty->cursor_row = (uint16_t)(tty->rows - 1u);
-            } else {
-                tty->cursor_row++;
-            }
-        } else if (c == '\b') {
-            if (tty->cursor_col > 0) {
-                tty->cursor_col--;
-            }
-            vt_store_cell(tty, tty->cursor_row, tty->cursor_col, ' ');
-        } else {
-            vt_store_cell(tty, tty->cursor_row, tty->cursor_col, (uint32_t)c);
-            tty->cursor_col++;
-            if (tty->cursor_col >= tty->cols) {
-                tty->cursor_col = 0;
-                if (tty->cursor_row + 1u >= tty->rows) {
-                    vt_scroll_up(tty, 0);
-                    tty->cursor_row = (uint16_t)(tty->rows - 1u);
-                } else {
-                    tty->cursor_row++;
-                }
-            }
-        }
-    }
-    (void)wasmos_console_write(addr_cast(int32_t, &c), 1);
-}
-
-static void vt_put_char_virtual(vt_tty_t* tty, uint32_t tty_index, uint8_t ch) {
-    if (!tty) {
-        return;
-    }
-    uint8_t render_now = vt_render_live(tty_index);
-
-    if (ch == '\r') {
-        tty->cursor_col = 0;
-        if (render_now) {
-            vt_fb_set_cursor(tty);
-        }
-        return;
-    }
-    if (ch == '\n') {
-        tty->cursor_col = 0;
-        if (tty->cursor_row + 1u >= tty->rows) {
-            vt_scroll_up(tty, render_now);
-            tty->cursor_row = (uint16_t)(tty->rows - 1u);
-        } else {
-            tty->cursor_row++;
-        }
-        if (render_now) {
-            vt_fb_set_cursor(tty);
-        }
-        return;
-    }
-    if (ch == '\b') {
-        if (tty->cursor_col > 0) {
-            tty->cursor_col--;
-        }
-        vt_store_cell(tty, tty->cursor_row, tty->cursor_col, ' ');
-        if (render_now) {
-            vt_render_cell(tty, tty->cursor_row, tty->cursor_col);
-            vt_fb_set_cursor(tty);
-        }
-        return;
-    }
-    if (ch == '\t') {
-        uint16_t next = (uint16_t)((tty->cursor_col + 8u) & ~7u);
-        while (tty->cursor_col < next) {
-            vt_put_char_virtual(tty, tty_index, ' ');
-        }
-        return;
-    }
-
-    vt_store_cell(tty, tty->cursor_row, tty->cursor_col, (uint32_t)ch);
-    if (render_now) {
-        vt_render_cell(tty, tty->cursor_row, tty->cursor_col);
-    }
-
-    tty->cursor_col++;
-    if (tty->cursor_col >= tty->cols) {
-        tty->cursor_col = 0;
-        if (tty->cursor_row + 1u >= tty->rows) {
-            vt_scroll_up(tty, render_now);
-            tty->cursor_row = (uint16_t)(tty->rows - 1u);
-        } else {
-            tty->cursor_row++;
-        }
-    }
-    if (render_now) {
-        vt_fb_set_cursor(tty);
-    }
-}
-
-static void vt_draw_tty0_hint(void) {
-    vt_tty_t* tty = vt_tty_of(0);
-    if (!tty) {
-        return;
-    }
-    tty->fg = 14;
-    tty->bg = 0;
-    tty->attr = 0;
-    tty->cursor_row = 0;
-    tty->cursor_col = 0;
-    const char* line0 = "tty0 system console (read-only)";
-    const char* line1 = "press F2/F3/F4 or Ctrl+Shift+F2/F3/F4";
-    while (*line0) {
-        vt_put_char_virtual(tty, 0, (uint8_t)*line0++);
-    }
-    vt_put_char_virtual(tty, 0, (uint8_t)'\n');
-    while (*line1) {
-        vt_put_char_virtual(tty, 0, (uint8_t)*line1++);
-    }
-    vt_put_char_virtual(tty, 0, (uint8_t)'\n');
-    tty->fg = 15;
-}
-
-static void vt_process_byte(uint32_t tty_index, vt_tty_t* tty, uint8_t c) {
-    if (!tty) {
-        return;
-    }
-    switch (tty->esc) {
-    case ESC_NORMAL:
-        if (c == 0x1B) {
-            tty->esc = ESC_ESC;
-        } else if (tty_index == 0) {
-            vt_put_char_tty0(tty, c);
-        } else {
-            vt_put_char_virtual(tty, tty_index, c);
-        }
-        break;
-    case ESC_ESC:
-        if (c == '[') {
-            tty->esc = ESC_CSI;
-            vt_csi_reset(tty);
-        } else {
-            tty->esc = ESC_NORMAL;
-        }
-        break;
-    case ESC_CSI:
-        if (c == '?') {
-            tty->csi_private = 1;
-            break;
-        }
-        if (c >= '0' && c <= '9') {
-            uint32_t next = (uint32_t)tty->csi_current * 10u + (uint32_t)(c - '0');
-            tty->csi_current = next > 0xFFFFu ? 0xFFFFu : (uint16_t)next;
-            tty->csi_have_current = 1;
-            break;
-        }
-        if (c == ';') {
-            vt_csi_push_param(tty);
-            break;
-        }
-        if (c >= 0x40 && c <= 0x7E) {
-            if (tty->csi_have_current || tty->csi_count > 0) {
-                vt_csi_push_param(tty);
-            }
-            if (tty->csi_private) {
-                vt_apply_private_csi(tty_index, tty, c);
-            } else {
-                vt_apply_csi(tty_index, tty, c);
-            }
-            tty->esc = ESC_NORMAL;
-            vt_csi_reset(tty);
-        }
-        break;
-    }
-}
-
 static void vt_serial_flush(void) {
     if (g_serial_out_len == 0) {
         return;
@@ -836,13 +369,51 @@ static void vt_serial_flush(void) {
     g_serial_out_len = 0;
 }
 
-/* Sink of a slot's merged output stream (vt_outmux.h): every byte is rendered
- * into the slot, and the serial-bound slot's bytes are also queued for serial.
- * Serial is mirrored only once the console ring is registered, because until
- * then the kernel still transmits console output itself. */
+/* Output on its way into a slot's terminal (wasmos/libterm.h): bytes are
+ * collected and fed in runs, since each feed is a call into libterm.wlp.
+ * Every writer of a run flushes it before it returns (vt_slot_write, the
+ * console-ring drain), so a run never outlives the message that produced it
+ * and never names a slot that has since been freed. */
+static vt_slot_t* g_feed_slot = 0;
+static uint8_t g_feed[256];
+static uint32_t g_feed_len = 0;
+
+static void vt_feed_flush(void) {
+    if (g_feed_len != 0u && g_feed_slot && g_feed_slot->tty.term) {
+        wasmos_term_input(g_feed_slot->tty.term, g_feed, g_feed_len);
+    }
+    g_feed_len = 0;
+}
+
+/* Queue one output byte for `slot`'s terminal. A line feed is fed as CR LF
+ * (ONLCR, the Unix tty output default): a program's "\n" ends its line and
+ * returns the carriage, whereas the terminal's own line feed only moves down.
+ * Translated here rather than by putting the terminal in line-feed/new-line
+ * mode, which a program can switch off and which also changes what Enter
+ * sends. */
+static void vt_feed_byte(vt_slot_t* slot, uint8_t byte) {
+    if (slot != g_feed_slot) {
+        vt_feed_flush();
+        g_feed_slot = slot;
+    }
+    if (g_feed_len + 2u > (uint32_t)sizeof(g_feed)) {
+        vt_feed_flush();
+    }
+    if (byte == '\n') {
+        g_feed[g_feed_len++] = '\r';
+    }
+    g_feed[g_feed_len++] = byte;
+}
+
+/* Sink of a slot's merged output stream (vt_outmux.h): every byte goes to the
+ * slot's terminal, which marks the slot for the next draw, and the
+ * serial-bound slot's bytes are also queued for serial as they are. Serial is
+ * mirrored only once the console ring is registered, because until then the
+ * kernel still transmits console output itself. */
 static void vt_slot_sink(void* user, uint8_t byte) {
     vt_slot_t* slot = (vt_slot_t*)user;
-    vt_process_byte(slot->number, &slot->tty, byte);
+    vt_feed_byte(slot, byte);
+    slot->dirty = 1;
     if (slot->kind == VT_SLOT_PSEUDO && vt_slot_pty_touch(slot)) {
         /* One edge per fetch (vt_slot_pty_touch); one the master's queue
          * refuses is asked for again by the next byte. */
@@ -869,6 +440,7 @@ static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
     }
     vt_outmux_set_cols(&slot->outmux, slot->tty.cols);
     vt_outmux_write(&slot->outmux, bytes, len, vt_slot_sink, slot);
+    vt_feed_flush();
 }
 
 /* A cell that matches the framebuffer's cleared state (a blank space on the
@@ -881,18 +453,25 @@ static int vt_cell_is_blank(const vt_cell_t* cell) {
     return (cell->ch == (uint32_t)' ' || cell->ch == 0u) && cell->bg == 0u;
 }
 
-/* Repaint tty_index onto the framebuffer.  With the shared blit grid attached
- * this is a single FBTEXT_IPC_BLIT_GRID_REQ for the whole grid; otherwise it
- * falls back to per-cell writes that skip already-blank cells.  reliable=1 (the
- * tty-switch path) sends through vt_fb_send_switch, which retries up to
- * VT_FB_SWITCH_CELL_RETRIES and yields between rows; reliable=0 uses the plain
- * best-effort send.  Cells dropped under sustained backpressure are tolerated in
- * both paths.  Returns 0, or -1 for an invalid slot or an unallocated grid. */
+/* Repaint tty_index onto the framebuffer, drawing its terminal first when
+ * output reached it since its last draw (vt_slot_sync).  The terminal reports
+ * no scroll or damage events, so a repaint is always the whole grid: with the
+ * shared blit grid attached a single FBTEXT_IPC_BLIT_GRID_REQ; otherwise
+ * per-cell writes that skip blank cells of a cleared framebuffer.  reliable=1
+ * (the tty-switch path, which has cleared the framebuffer itself) sends
+ * through vt_fb_send_switch, which retries up to VT_FB_SWITCH_CELL_RETRIES and
+ * yields between rows; reliable=0 clears and sends best-effort.  Cells dropped
+ * under sustained backpressure are tolerated in both paths.  Returns 0, or -1
+ * for an invalid slot or an unallocated grid. */
 static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
-    vt_tty_t* tty = vt_tty_of(tty_index);
-    if (!tty || !tty->cells) {
+    vt_slot_t* slot = vt_slots_get(&g_slots, tty_index);
+    if (!slot || !slot->tty.cells) {
         return -1;
     }
+    if (slot->dirty) {
+        vt_slot_sync(slot);
+    }
+    vt_tty_t* tty = &slot->tty;
 
     /* Fast path: copy the whole grid into the shared blit buffer and repaint it
      * with a single IPC.  No per-cell loop, no yield, no queue storm. */
@@ -908,7 +487,14 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
         return 0;
     }
 
+    /* TODO(#1200): the per-batch repaint (reliable=0) clears the framebuffer
+     * and rewrites every non-blank cell, so without the blit grid the console
+     * flickers on every batch of output and costs a write per non-blank cell
+     * instead of one per changed cell. */
     uint32_t dropped_cells = 0;
+    if (!reliable) {
+        (void)vt_fb_send(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0);
+    }
 
     for (uint16_t row = 0; row < tty->rows; ++row) {
         for (uint16_t col = 0; col < tty->cols; ++col) {
@@ -938,6 +524,19 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
     (void)dropped_cells;
     vt_fb_set_cursor(tty);
     return 0;
+}
+
+/* Repaint the visible text slot when output has reached it since its last
+ * draw. Runs once a batch of output is in -- after a console-ring drain and
+ * after every message the loop handles -- so a burst of output costs one
+ * repaint, not one per byte. Never during a switch, whose replay repaints, and
+ * never for vt-0, which the compositor draws. */
+static void vt_render_active(void) {
+    vt_slot_t* slot = vt_slots_get(&g_slots, g_active_tty);
+    if (!slot || !slot->dirty || g_active_tty == 0u || g_switch_barrier) {
+        return;
+    }
+    (void)vt_replay_tty(g_active_tty, 0);
 }
 
 static void vt_init_ttys(void) {
@@ -1256,14 +855,19 @@ static void vt_ldisc_committed(void* user, vt_tty_t* tty, uint8_t ch) {
 static const vt_ldisc_t g_ldisc = {
     vt_ldisc_echo_to_slot, vt_ldisc_wake_reader, vt_ldisc_committed, 0};
 
-static int vt_input_q_push(vt_tty_t* tty, uint8_t ch) {
-    return vt_ldisc_push(&g_ldisc, tty, ch);
-}
-
-static void vt_input_q_push_escape(vt_tty_t* tty, uint8_t final) {
-    (void)vt_input_q_push(tty, 0x1B); /* ESC */
-    (void)vt_input_q_push(tty, '[');
-    (void)vt_input_q_push(tty, final);
+/* What a slot's terminal sends its program (vt_slots_t.reply): an encoded key
+ * (wasmos_term_key) or the answer to a query the program wrote (device
+ * attributes, cursor position). It enters the slot's input queue as typed
+ * bytes do, past line editing and echo, as a terminal's answer reaches a
+ * program through a pty. `user` is the slot's number. */
+static void vt_term_reply(void* user, const uint8_t* bytes, uint32_t len) {
+    vt_tty_t* tty = vt_tty_of((uint32_t)(uintptr_t)user);
+    if (!tty) {
+        return;
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        (void)vt_ldisc_push(&g_ldisc, tty, bytes[i]);
+    }
 }
 
 static void vt_input_handle_char(uint32_t tty_index, uint8_t ch) {
@@ -1287,6 +891,24 @@ static void vt_forward_key_to_compositor(int32_t scancode, int32_t keyup, int32_
                     (g_ctrl_down ? 8 : 0) | (g_altgr_down ? 16 : 0);
     (void)wasmos_ipc_send(sink, g_vt_ep, VT_IPC_KEY_FORWARD, 0, (int32_t)ascii, scancode, flags, 0);
 }
+
+/* The extended set-1 keys of the navigation and edit cluster and the keys
+ * wasmos_term_key encodes them as. */
+static const struct {
+    uint8_t scancode;
+    uint32_t key;
+} g_vt_nav_keys[] = {
+    {0x48, WASMOS_TERM_KEY_UP},
+    {0x50, WASMOS_TERM_KEY_DOWN},
+    {0x4D, WASMOS_TERM_KEY_RIGHT},
+    {0x4B, WASMOS_TERM_KEY_LEFT},
+    {0x47, WASMOS_TERM_KEY_HOME},
+    {0x4F, WASMOS_TERM_KEY_END},
+    {0x49, WASMOS_TERM_KEY_PAGE_UP},
+    {0x51, WASMOS_TERM_KEY_PAGE_DOWN},
+    {0x52, WASMOS_TERM_KEY_INSERT},
+    {0x53, WASMOS_TERM_KEY_DELETE},
+};
 
 static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extended) {
     /* Modifiers update the vt's own state and produce no text. On vt-0 they are
@@ -1351,52 +973,19 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
             return;
         }
 
-        if (scancode == 0x48) { /* Up */
-            vt_input_q_push_escape(tty, 'A');
-            return;
-        } else if (scancode == 0x50) { /* Down */
-            vt_input_q_push_escape(tty, 'B');
-            return;
-        } else if (scancode == 0x4D) { /* Right */
-            vt_input_q_push_escape(tty, 'C');
-            return;
-        } else if (scancode == 0x4B) { /* Left */
-            vt_input_q_push_escape(tty, 'D');
-            return;
-        } else if (scancode == 0x47) { /* Home */
-            (void)vt_input_q_push(tty, 0x1B);
-            (void)vt_input_q_push(tty, '[');
-            (void)vt_input_q_push(tty, 'H');
-            return;
-        } else if (scancode == 0x4F) { /* End */
-            (void)vt_input_q_push(tty, 0x1B);
-            (void)vt_input_q_push(tty, '[');
-            (void)vt_input_q_push(tty, 'F');
-            return;
-        } else if (scancode == 0x49) { /* Page Up */
-            (void)vt_input_q_push(tty, 0x1B);
-            (void)vt_input_q_push(tty, '[');
-            (void)vt_input_q_push(tty, '5');
-            (void)vt_input_q_push(tty, '~');
-            return;
-        } else if (scancode == 0x51) { /* Page Down */
-            (void)vt_input_q_push(tty, 0x1B);
-            (void)vt_input_q_push(tty, '[');
-            (void)vt_input_q_push(tty, '6');
-            (void)vt_input_q_push(tty, '~');
-            return;
-        } else if (scancode == 0x52) { /* Insert */
-            (void)vt_input_q_push(tty, 0x1B);
-            (void)vt_input_q_push(tty, '[');
-            (void)vt_input_q_push(tty, '2');
-            (void)vt_input_q_push(tty, '~');
-            return;
-        } else if (scancode == 0x53) { /* Delete */
-            (void)vt_input_q_push(tty, 0x1B);
-            (void)vt_input_q_push(tty, '[');
-            (void)vt_input_q_push(tty, '3');
-            (void)vt_input_q_push(tty, '~');
-            return;
+        /* Raw mode: the terminal encodes the key as its modes ask (DECCKM
+         * cursor keys, wasmos_term_key) and the bytes enter the queue through
+         * vt_term_reply. */
+        for (uint32_t i = 0; i < sizeof(g_vt_nav_keys) / sizeof(g_vt_nav_keys[0]); ++i) {
+            if (g_vt_nav_keys[i].scancode == (uint8_t)scancode) {
+                uint32_t mods = (g_shift_down ? WASMOS_TERM_MOD_SHIFT : 0u) |
+                                (g_ctrl_down ? WASMOS_TERM_MOD_CTRL : 0u);
+                vt_slot_t* slot = vt_slots_get(&g_slots, g_active_tty);
+                if (slot) {
+                    vt_slot_key(slot, g_vt_nav_keys[i].key, mods);
+                }
+                return;
+            }
         }
     }
 
@@ -1475,15 +1064,14 @@ static void vt_klog_ring_init(void) {
 
 /* Drain every pending console record: kernel log into VT_KLOG_TTY, a process's
  * console output into its controlling slot, both through that slot's merge
- * (vt_outmux.h).  Kernel log never targets vt-0, whose byte path calls
- * wasmos_console_write and would loop back into the ring; a record naming a slot
- * the VT does not have is shown as kernel log rather than dropped.
+ * (vt_outmux.h).  Kernel log never targets vt-0, which shows no text; a record
+ * naming a slot the table does not hold is dropped.
  *
- * Rendering is deferred for the whole drain and the visible slot, if it received
- * anything, is closed with one full-grid blit.  Per-cell rendering would issue
+ * The visible slot, if it received anything, is repainted once at the end
+ * with one full-grid blit (vt_render_active).  Per-cell rendering would issue
  * one framebuffer IPC per character, and the ring delivers bursts of whole lines
  * -- thousands of cells during boot -- which is the same queue-flooding shape
- * that wedged tty switches before the blit path existed.  The grid is
+ * that wedged tty switches before the blit path existed.  The terminal is
  * authoritative, so a batch repaint loses nothing. */
 static void vt_drain_klog_ring(void) {
     if (!g_klog_ring_ready) {
@@ -1492,10 +1080,8 @@ static void vt_drain_klog_ring(void) {
     /* Zeroed once per drain: every record read fills what it reports, and the
      * analyzer cannot see through the ring read to know that. */
     uint8_t record[VT_CONSOLE_RECORD_MAX] = {0};
-    uint8_t active_touched = 0;
     uint32_t consumed = 0;
     uint32_t consumed_bytes = 0;
-    g_render_defer = 1;
     for (;;) {
         uint32_t len = 0;
         int32_t n =
@@ -1543,23 +1129,19 @@ static void vt_drain_klog_ring(void) {
             if (klog) {
                 vt_outmux_set_cols(&klog->outmux, klog->tty.cols);
                 vt_outmux_log(&klog->outmux, text, text_len, vt_slot_sink, klog);
+                vt_feed_flush();
             }
-            active_touched |= (uint8_t)(g_active_tty == VT_KLOG_TTY);
         } else {
             vt_slot_write(slot, text, text_len);
-            active_touched |= (uint8_t)(g_active_tty == slot);
         }
     }
-    g_render_defer = 0;
     /* The read index has moved past every record taken above, so a writer the
      * kernel parked on a full ring (console_write) now finds room. Told before
      * the repaint, so the writer runs while this slot is redrawn. */
     if (consumed) {
         (void)wasmos_console_ring_consumed();
     }
-    if (active_touched && !g_switch_barrier) {
-        (void)vt_replay_tty(g_active_tty, 0);
-    }
+    vt_render_active();
 }
 
 /* Set up the shared cell-grid blit buffer: acquire an xfer-buffer, map it into
@@ -2004,7 +1586,8 @@ static void vt_tty_open(const wasmos_sys_sysfs_stream_t* req) {
 
 /* WRITE puts the bytes on the descriptor's slot as its writer's console output
  * goes: after what the console ring already holds, and rendered as a console
- * drain renders, the grid repainted once afterwards rather than cell by cell. */
+ * drain renders, the grid repainted once afterwards (vt_render_active, from
+ * the loop) rather than cell by cell. */
 static void vt_tty_write(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req) {
     uint8_t chunk[128];
     uint32_t done = 0;
@@ -2014,7 +1597,6 @@ static void vt_tty_write(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req)
         return;
     }
     vt_drain_klog_ring();
-    g_render_defer = 1;
     while (done < req->len) {
         uint32_t n = req->len - done < sizeof(chunk) ? req->len - done : (uint32_t)sizeof(chunk);
         if (wasmos_xfer_buffer_read(req->data_buffer, chunk, (int32_t)n, (int32_t)done) != 0) {
@@ -2023,10 +1605,6 @@ static void vt_tty_write(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req)
         }
         vt_slot_write(dev->slot, chunk, n);
         done += n;
-    }
-    g_render_defer = 0;
-    if (done > 0u && dev->slot == g_active_tty && !g_switch_barrier) {
-        (void)vt_replay_tty(g_active_tty, 0);
     }
     (void)vt_tty_answer(req, code, done);
 }
@@ -2137,6 +1715,34 @@ static int vt_xfer_lent_by(void* user, int32_t buffer, uint32_t lender_context, 
 
 static const vt_pty_xfer_t g_pty_xfer = {vt_xfer_read, vt_xfer_write, vt_xfer_lent_by, 0};
 
+/* The SGR colour parameter of palette index `index` (0..15, the renderers'
+ * CGA order) for a foreground (base 30) or background (base 40): the palette
+ * and ANSI orders differ in red/blue and yellow/cyan, and indices 8..15 are
+ * the bright colours, 60 above. */
+static uint32_t vt_sgr_colour(uint8_t index, uint32_t base) {
+    static const uint8_t palette_to_ansi[8] = {0, 4, 2, 6, 1, 5, 3, 7};
+    return base + palette_to_ansi[index & 7u] + (index >= 8u ? 60u : 0u);
+}
+
+/* VT_IPC_SET_ATTR_REQ: the colours and attributes the slot's next output is
+ * drawn in, set as the program would set them, with an SGR fed to its
+ * terminal: bold from attr bit 0 (WASMOS_TERM_ATTR_BOLD), a colour above 15
+ * left as it is. The SGR goes to the terminal only, not to serial: it is the
+ * slot's state, not output. */
+static void vt_slot_set_attr(vt_slot_t* slot, uint8_t fg, uint8_t bg, uint8_t attr) {
+    char sgr[24];
+    int n = snprintf(sgr, sizeof(sgr), "\x1b[%u", (attr & WASMOS_TERM_ATTR_BOLD) ? 1u : 22u);
+    if (fg <= 15u) {
+        n += snprintf(sgr + n, sizeof(sgr) - (size_t)n, ";%u", (unsigned)vt_sgr_colour(fg, 30u));
+    }
+    if (bg <= 15u) {
+        n += snprintf(sgr + n, sizeof(sgr) - (size_t)n, ";%u", (unsigned)vt_sgr_colour(bg, 40u));
+    }
+    n += snprintf(sgr + n, sizeof(sgr) - (size_t)n, "m");
+    vt_feed_flush();
+    wasmos_term_input(slot->tty.term, (const uint8_t*)sgr, (uint32_t)n);
+}
+
 /* Every message no intent or watch claims: client requests and notifications.
  * The console ring is drained first, so kernel output that preceded a message is
  * rendered before whatever the message produces. */
@@ -2173,17 +1779,10 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             }
             break;
         }
-        vt_tty_t* tty = &source_slot->tty;
-        uint8_t fg = (uint8_t)(msg.arg0 & 0xFF);
-        uint8_t bg = (uint8_t)(msg.arg1 & 0xFF);
-        uint8_t attr = (uint8_t)(msg.arg2 & 0xFF);
-        if (fg <= 15u) {
-            tty->fg = fg;
-        }
-        if (bg <= 15u) {
-            tty->bg = bg;
-        }
-        tty->attr = attr;
+        vt_slot_set_attr(source_slot,
+                         (uint8_t)(msg.arg0 & 0xFF),
+                         (uint8_t)(msg.arg1 & 0xFF),
+                         (uint8_t)(msg.arg2 & 0xFF));
         if (msg.source >= 0 && msg.request_id != 0) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, 0, 0);
         }
@@ -2515,7 +2114,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     /* Grids first, at the default geometry: output can arrive before the
      * framebuffer reports its own. */
-    int32_t slots_rc = vt_slots_init(&g_slots, VT_FIXED_SLOTS, 0u);
+    int32_t slots_rc = vt_slots_init(&g_slots, VT_FIXED_SLOTS, 0u, vt_term_reply);
     if (slots_rc != WASMOS_OK) {
         printf("[vt] cannot allocate the slot table: %d\n", (int)slots_rc);
         return slots_rc;
@@ -2560,6 +2159,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 1);
         vt_drain_klog_ring();
         vt_tty_poll();
+        vt_render_active();
         vt_serial_flush();
     }
 }

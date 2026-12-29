@@ -179,6 +179,7 @@ def build(b):
         "src/libbz2",
         "src/liblzma",
         "src/libcompress",
+        "src/libterm",
         "src/libui",
         "src/tools/warp_aot",
         "scripts/sdk",

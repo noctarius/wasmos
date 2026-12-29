@@ -16,6 +16,7 @@ from pathlib import Path
 
 import bzip2_sources
 import coroutines_sources
+import libtsm_sources
 import mbedtls_modules
 import minizip_sources
 import openlibm_sources
@@ -272,6 +273,16 @@ ZSTD_LIB = 'unit_zstd.a'
 # libzstd.c allocates through test_libzstd.c's recording pair.
 LIBZSTD = ['-iquote', R('src/libzstd/include'), '-iquote', R('src/libc/include'), "-I" + R(zstd_sources.DIR),
            '-DLIBZSTD_MALLOC=test_zstd_malloc', '-DLIBZSTD_FREE=test_zstd_free']
+LIBC_HEAP = ['-DWASMOS_LIBC_HEAP_TEST_SEAMS=1', '-Dmalloc=heap_malloc', '-Dfree=heap_free',
+             '-Drealloc=heap_realloc', '-Dcalloc=heap_calloc', '-iquote', R('src/libc/include'),
+             '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h')]
+# libtsm in libterm.wlp's configuration (scripts/buildgen/libtsm_sources.py),
+# compiled once by build() outside -Werror. A test binary is never
+# distributed, so libtsm's LGPL hash table is linked into it statically
+# (libterm.wlp is its only shipped form).
+LIBTSM_LIB = 'unit_libtsm.a'
+LIBTERM = ['-iquote', R('src/libterm/include'), '-iquote', R('src/libc/include'),
+           *libtsm_sources.include(ROOT)]
 # libbzip2 in libbz2.wlp's configuration (scripts/buildgen/bzip2_sources.py),
 # compiled once by build() outside -Werror.
 BZIP2_LIB = 'unit_bzip2.a'
@@ -457,10 +468,20 @@ TESTS = [
     (RUN, 'test_cli_file_chan_asan', []),
     (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
     (RUN, 'test_vt_outmux', []),
-    (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_history.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c')]),
+    (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
     (RUN, 'test_vt_slots', []),
-    (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
+    (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), *LIBTERM, R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
+    # libterm.wlp's API over libtsm (wasmos/libterm.h): cells, colours, the
+    # cursor, scrollback views, resize, answers and key encoding.
+    (CC, 'test_libterm', [*C11, *LIBTERM, R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
+    (RUN, 'test_libterm', []),
+    (SAN, 'test_libterm_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, *libtsm_sources.defines(), R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
+    (RUN, 'test_libterm_asan', []),
+    # A resize that cannot allocate: libtsm and libterm.c with the suite's
+    # failing allocator in place of malloc, calloc and realloc.
+    (SAN, 'test_libterm_nomem', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, *libtsm_sources.defines(), '-Dmalloc=nomem_malloc', '-Dcalloc=nomem_calloc', '-Drealloc=nomem_realloc', R('tests/unit/test_libterm_nomem.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
+    (RUN, 'test_libterm_nomem', []),
     (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
     (RUN, 'test_vt_ttydev', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),
@@ -625,6 +646,8 @@ TESTS = [
     (RUN, 'test_physmem', []),
     (CC, 'test_linmem_slots', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_linmem_slots.c'), R('src/kernel/linmem_slots.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_linmem_slots', []),
+    (CC, 'test_warp_r3_linmem_request', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_warp_r3_linmem_request.c')]),
+    (RUN, 'test_warp_r3_linmem_request', []),
     (CXX, 'test_warp_aot_host_mem', ['-std=c++14', '-Wall', '-Wno-unused-parameter', '-Wno-macro-redefined', '-Wno-c++20-extensions', '-Wno-deprecated', '-DJIT_TARGET_X86_64', '-DVB_POSIX', '-DVB_WIN32_OR_POSIX', '-DNVALGRIND', '-I', R('libs/warp'), '-I', R('libs/warp/src'), R('tests/unit/test_warp_aot_host_mem.cpp'), R('src/tools/warp_aot/host_mem_utils.cpp')]),
     (RUN, 'test_warp_aot_host_mem', []),
     (CC, 'test_pm_shutdown', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), R('tests/unit/test_pm_shutdown.c'), R('src/kernel/process_manager_shutdown.c'), R('src/kernel/shutdown_order.c')]),
@@ -785,6 +808,14 @@ TESTS = [
     (RUN, 'test_libc_args', []),
     (CC, 'test_libc_stdlib', [*C11, '-Wno-error=implicit-function-declaration', '-Wno-sign-compare', '-D__builtin_wasm_memory_size(x)=((int)(0))', '-D__builtin_wasm_memory_grow(x,y)=((int)(-1))', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdlib.c'), R('tests/unit/stubs_wasm_stdlib.c'), R('src/libc/src/stdlib.c'), R('src/libc/src/qsort.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stdlib', []),
+    # The wasm libc allocator (stdlib.c malloc/free/calloc/realloc) over a host
+    # arena: WASMOS_LIBC_HEAP_TEST_SEAMS supplies the heap range and
+    # memory.size/grow, and the renames keep the host's allocator for the C
+    # runtime.
+    (CC, 'test_libc_heap', [*C11, *LIBC_HEAP, R('tests/unit/test_libc_heap.c'), R('src/libc/src/stdlib.c')]),
+    (RUN, 'test_libc_heap', []),
+    (SAN, 'test_libc_heap_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBC_HEAP, R('tests/unit/test_libc_heap.c'), R('src/libc/src/stdlib.c')]),
+    (RUN, 'test_libc_heap_asan', []),
     (CC, 'test_midi_synth', [*C11, "-I" + R('src/services/midi'), '-DMIDI_TEST_FONT="' + R('libs/tinysoundfont/examples/florestan-subset.sf2') + '"', R('tests/unit/test_midi_synth.c'), R('src/services/midi/midi_synth.c'), '-lm']),
     (RUN, 'test_midi_synth', []),
     # libaudiocodec's decoders, compiled unmodified from libs/stb and libs/dr_libs
@@ -1123,6 +1154,15 @@ def build(b):
     )
     host.archive(ZSTD_LIB, zstd_objs)
     built.append(ZSTD_LIB)
+
+    # libtsm for test_libterm and test_vt_slots (LIBTSM_LIB).
+    libtsm_objs = host.compile(
+        libtsm_sources.sources(ROOT),
+        flags=[*libtsm_sources.include(ROOT), *libtsm_sources.defines(), "-w"],
+        subdir="obj/unit_libtsm",
+    )
+    host.archive(LIBTSM_LIB, libtsm_objs)
+    built.append(LIBTSM_LIB)
 
     # libbzip2 for test_libbz2 (BZIP2_LIB).
     bzip2_objs = host.compile(

@@ -1,0 +1,11 @@
+version = 1
+
+# libterm.wlp, a terminal emulator over libtsm behind the API of
+# wasmos/libterm.h as a shared library (docs/architecture/41-dynamic-libraries.md):
+# staged in /boot/system/lib, NEEDS libc.wlp. Shared only: libtsm's hash
+# table is LGPL-2.1-or-later, so no static archive exists (#834).
+[package]
+name = "libterm"
+kind = "library"
+native = false
+aot = true

@@ -11,7 +11,8 @@
  * the history, Ctrl+C discards the line and queues 0x03) and queues it with a
  * trailing '\n' on Enter; other control bytes are ignored and a full line
  * takes no more. Raw mode queues every byte. Echo, in either mode, writes what
- * the user sees back to the slot. A full queue drops the byte.
+ * the user sees back to the slot; an erased character is echoed as "\b \b"
+ * (ECHOE). A full queue drops the byte.
  *
  * docs/architecture/19-virtual-terminal.md, "Line Discipline". */
 #ifndef WASMOS_VT_LDISC_H
@@ -25,7 +26,7 @@
  * `slot` names it. */
 typedef struct {
     /* Show one echoed byte on the slot (it goes through the slot's output, so
-     * '\b' moves the cursor back and '\n' starts a line). */
+     * '\b' moves the cursor back without erasing and '\n' starts a line). */
     void (*echo)(void* user, vt_tty_t* tty, uint8_t ch);
     /* The input queue went from empty to non-empty: the slot's reader is to be
      * woken (VT_IPC_INPUT_NOTIFY). Edge-triggered, because the reader drains

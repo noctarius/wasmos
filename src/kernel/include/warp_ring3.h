@@ -160,6 +160,23 @@ int warp_r3_setup(uint64_t* out_user_root, uint64_t* out_stack_phys);
  * CR3. */
 void warp_r3_teardown(uint64_t user_root, uint64_t stack_phys);
 
+/* The linear-memory length a ring-3 guest's extension request asks WARP for
+ * (warp_r3_memory_helper): the length its access needs, rounded up to the
+ * 4 KiB page. WARP extends the instance's usable length to exactly the length
+ * asked (ActiveMemoryManager::ensureLinearSize), and every access past it is
+ * one more request -- a trap out of the guest -- so asking for the bytes alone
+ * makes a module that writes fresh memory sequentially trap every few bytes;
+ * the kernel commits whole pages anyway (warp_linmem_grow). A length within
+ * the memory stays within it after rounding, since a wasm memory is a whole
+ * number of 64 KiB pages, and a length past the memory stays past it, so the
+ * request is refused exactly when the unrounded one would be. */
+static inline uint64_t warp_r3_linmem_request_len(uint64_t min_linmem_len) {
+    if (min_linmem_len > UINT64_MAX - 0xFFFull) {
+        return min_linmem_len;
+    }
+    return (min_linmem_len + 0xFFFull) & ~0xFFFull;
+}
+
 /* link.cpp (exposed as C for syscall.c).
  * frame is syscall_frame_t* but declared void* to avoid circular include. */
 #ifdef __cplusplus

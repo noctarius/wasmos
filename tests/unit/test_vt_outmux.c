@@ -202,6 +202,92 @@ static void test_an_open_line_with_an_escape_is_not_repainted(void) {
     CHECK(strcmp(s.buf, "\n[x] y\n") == 0, "no erase and no repaint");
 }
 
+/* The vt's terminal defers the wrap: a line that fills the last column of its
+ * row leaves the cursor on that row. Erasing it is a one-row erase, not a move
+ * up into the line above. */
+static void test_a_line_filling_its_row_is_still_on_that_row(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 20);
+    writer(&mux, &s, "/ wamos> ");
+    type(&mux, &s, "0123456789a");
+    s.len = 0;
+    s.buf[0] = '\0';
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf, "\r\x1b[K[x] y\n/ wamos> 0123456789a") == 0,
+          "a row-filling line is erased on its own row and repainted");
+}
+
+/* A backspace from a deferred wrap lands on the column before the last, as the
+ * terminal moves it, and the repaint puts the cursor back there. */
+static void test_a_backspace_from_a_deferred_wrap(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 20);
+    writer(&mux, &s, "/ wamos> 0123456789a\b");
+    s.len = 0;
+    s.buf[0] = '\0';
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf, "\r\x1b[K[x] y\n/ wamos> 0123456789a\x1b[1D") == 0,
+          "the cursor returns to column 18");
+}
+
+/* A carriage return on a wrapped line returns to the start of the cursor's
+ * row, not of the line, so what follows overwrites that row. */
+static void test_a_carriage_return_returns_to_its_row(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 10);
+    writer(&mux, &s, "0123456789abcde\rAB");
+    s.len = 0;
+    s.buf[0] = '\0';
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf, "\r\x1b[1A\x1b[J[x] y\n0123456789ABcde\x1b[3D") == 0,
+          "the second row was overwritten and the cursor is back on column 2");
+}
+
+/* A line laid out at one width is not modeled at another: after the slot is
+ * re-laid out, a log line leaves the open line standing and goes below it,
+ * whether the line ended on a deferred wrap or mid-row, and moves the cursor
+ * nowhere above it. */
+static void test_an_open_line_across_a_width_change_is_left_standing(void) {
+    static const char* lines[] = {"0123456789", "0123456789abc", "0123"};
+    for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+        vt_outmux_t mux;
+        sink_t s = {0};
+        vt_outmux_init(&mux);
+        vt_outmux_set_cols(&mux, 10);
+        writer(&mux, &s, lines[i]);
+        vt_outmux_set_cols(&mux, 20);
+        s.len = 0;
+        s.buf[0] = '\0';
+        klog(&mux, &s, "[x] y\n");
+        CHECK(strcmp(s.buf, "\n[x] y\n") == 0, "the log line goes below the open line");
+        s.len = 0;
+        s.buf[0] = '\0';
+        writer(&mux, &s, "\r");
+        klog(&mux, &s, "[x] z\n");
+        CHECK(strcmp(s.buf, "\r[x] z\n") == 0, "a fresh line is modeled again");
+    }
+}
+
+/* Setting the width a slot already has keeps the open line modeled. */
+static void test_the_same_width_keeps_the_open_line(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 20);
+    writer(&mux, &s, "/ wamos> ls");
+    vt_outmux_set_cols(&mux, 20);
+    s.len = 0;
+    s.buf[0] = '\0';
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf, "\r\x1b[K[x] y\n/ wamos> ls") == 0, "the prompt is repainted");
+}
+
 int main(void) {
     test_a_log_line_does_not_split_a_typed_command();
     test_a_log_line_on_an_idle_prompt_repaints_the_prompt();
@@ -213,6 +299,11 @@ int main(void) {
     test_a_wrapped_open_line_is_erased_whole();
     test_the_cursor_is_restored_after_the_repaint();
     test_an_open_line_with_an_escape_is_not_repainted();
+    test_a_line_filling_its_row_is_still_on_that_row();
+    test_a_backspace_from_a_deferred_wrap();
+    test_a_carriage_return_returns_to_its_row();
+    test_an_open_line_across_a_width_change_is_left_standing();
+    test_the_same_width_keeps_the_open_line();
     if (g_failures != 0) {
         printf("test_vt_outmux: %d failure(s)\n", g_failures);
         return 1;

@@ -24,6 +24,17 @@ static void vt_ldisc_echo(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch) {
     }
 }
 
+/* Show the erase of the character before the cursor: "\b \b" (ECHOE), since
+ * a terminal's backspace only moves the cursor.
+ * TODO(#1199): from a pending wrap (a character in the row's last column) the
+ * terminal's "\b" lands on the column before the last, so the erased character
+ * stays visible and the next one is drawn a column to its left. */
+static void vt_ldisc_echo_erase(const vt_ldisc_t* ld, vt_tty_t* tty) {
+    vt_ldisc_echo(ld, tty, '\b');
+    vt_ldisc_echo(ld, tty, ' ');
+    vt_ldisc_echo(ld, tty, '\b');
+}
+
 int vt_ldisc_push(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch) {
     if (!tty) {
         return -1;
@@ -97,7 +108,7 @@ static void vt_ldisc_replace_line(const vt_ldisc_t* ld, vt_tty_t* tty, const uin
         tty->input_line_len--;
         tty->input_line_cursor = tty->input_line_len;
         if (tty->input_echo) {
-            vt_ldisc_echo(ld, tty, '\b');
+            vt_ldisc_echo_erase(ld, tty);
         }
     }
     for (uint16_t i = 0; i < len; ++i) {
@@ -187,7 +198,7 @@ void vt_ldisc_input(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch) {
             tty->input_line_len--;
             tty->input_line_cursor = tty->input_line_len;
             if (tty->input_echo) {
-                vt_ldisc_echo(ld, tty, '\b');
+                vt_ldisc_echo_erase(ld, tty);
             }
         }
         tty->input_history_nav = -1;

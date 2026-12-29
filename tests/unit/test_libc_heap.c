@@ -282,6 +282,59 @@ static int test_a_refused_grow_never_hands_out_a_window(void) {
     return 0;
 }
 
+/* A block freed twice is freed once: the second free is ignored, so two
+ * allocations never share it. */
+static int test_a_repeated_free_is_ignored(void) {
+    arena_init();
+    uint8_t* a = heap_malloc(256u);
+    uint8_t* guard = heap_malloc(64u);
+    if (!a || !guard)
+        return __LINE__;
+    heap_free(a);
+    heap_free(a);
+    uint8_t* x = heap_malloc(256u);
+    uint8_t* y = heap_malloc(256u);
+    if (!x || !y || x == y)
+        return __LINE__;
+    fill(x, 256u, 1u);
+    fill(y, 256u, 2u);
+    if (!check(x, 256u, 1u) || !check(y, 256u, 2u))
+        return __LINE__;
+    heap_free(x);
+    heap_free(y);
+    heap_free(guard);
+    return 0;
+}
+
+/* A block freed again after it merged into its free neighbour is ignored as
+ * well, as long as its old header has not been overwritten. */
+static int test_a_repeated_free_of_a_merged_block_is_ignored(void) {
+    arena_init();
+    uint8_t* a = heap_malloc(256u);
+    uint8_t* b = heap_malloc(256u);
+    uint8_t* guard = heap_malloc(64u);
+    if (!a || !b || !guard)
+        return __LINE__;
+    heap_free(a);
+    heap_free(b); /* merges into a */
+    heap_free(b);
+    uint8_t* x = heap_malloc(256u);
+    uint8_t* y = heap_malloc(256u);
+    uint8_t* z = heap_malloc(256u);
+    if (!x || !y || !z)
+        return __LINE__;
+    fill(x, 256u, 1u);
+    fill(y, 256u, 2u);
+    fill(z, 256u, 3u);
+    if (!check(x, 256u, 1u) || !check(y, 256u, 2u) || !check(z, 256u, 3u))
+        return __LINE__;
+    heap_free(x);
+    heap_free(y);
+    heap_free(z);
+    heap_free(guard);
+    return 0;
+}
+
 /* Many blocks of mixed sizes, freed and reallocated out of order: contents
  * stay intact and the heap stays usable (each block is filled with its own
  * pattern and checked before it is freed). */
@@ -372,6 +425,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_calloc_zeroes_a_reused_block),
         WASMOS_TEST_CASE(test_foreign_memory_is_skipped_and_never_merged),
         WASMOS_TEST_CASE(test_a_refused_grow_never_hands_out_a_window),
+        WASMOS_TEST_CASE(test_a_repeated_free_is_ignored),
+        WASMOS_TEST_CASE(test_a_repeated_free_of_a_merged_block_is_ignored),
         WASMOS_TEST_CASE(test_mixed_churn_keeps_every_block_intact),
         WASMOS_TEST_CASE(test_steady_free_and_allocate_does_not_grow),
     };

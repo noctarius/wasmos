@@ -21,8 +21,10 @@ extern "C" {
  * grow. size == 0 allocates one byte rather than returning NULL, so the result
  * is always a distinct freeable pointer. Contents are uninitialized. */
 void* malloc(size_t size);
-/* Marks the block back as free and coalesces neighbours. NULL is a no-op.
- * Freeing memory not obtained from this allocator corrupts the heap. */
+/* Marks the block back as free and coalesces it with its free address
+ * neighbours. NULL is a no-op, and so is freeing a block again while its header
+ * is intact. Freeing memory not obtained from this allocator corrupts the
+ * heap. */
 void free(void* ptr);
 /* Zero-filled malloc(nmemb * size). Returns NULL if the product overflows
  * size_t; a zero `nmemb` or `size` yields a one-byte allocation whose single

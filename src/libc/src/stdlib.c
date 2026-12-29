@@ -204,12 +204,14 @@ static void heap_link_after(heap_block_t* blk, heap_block_t* nb) {
 
 /* Absorb the block after `blk` into `blk` when that block is free and touches
  * it; the absorbed block leaves the free list. `blk` keeps its own free-list
- * membership. */
+ * membership. The absorbed header keeps `free` set, so a repeated free of its
+ * payload is ignored (free) until the memory is handed out and overwritten. */
 static void heap_absorb_next(heap_block_t* blk) {
     heap_block_t* nb = blk->next;
     if (!nb || !nb->free || !heap_adjacent(blk))
         return;
     free_list_remove(nb);
+    nb->free = 1;
     blk->size += sizeof(heap_block_t) + nb->size;
     blk->next = nb->next;
     if (nb->next)
@@ -295,6 +297,10 @@ void free(void* ptr) {
     }
     uint8_t* p = (uint8_t*)ptr;
     heap_block_t* blk = (heap_block_t*)(void*)(p - sizeof(heap_block_t));
+    /* A repeated free: linking the block a second time would corrupt the free
+     * list and hand it out twice. */
+    if (blk->free)
+        return;
     free_list_push(blk);
     heap_absorb_next(blk);
     heap_block_t* prev = blk->prev;

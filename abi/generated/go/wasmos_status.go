@@ -285,13 +285,15 @@ const (
 	WASMOS_ERR_VT_PTY_NO_SLOT int32 = -0x0008000C // no pseudo slot could be allocated: the slot table or the vt's memory is exhausted
 	WASMOS_ERR_VT_PTY_NOT_OWNER int32 = -0x0008000D // the sender is not the master that opened this pseudo slot
 	WASMOS_ERR_VT_PTY_NOT_PSEUDO int32 = -0x0008000E // the slot exists but is not a pseudo slot
-	WASMOS_ERR_VT_PTY_BAD_GRID int32 = -0x0008000F // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
-	WASMOS_ERR_VT_PTY_NOT_ATTACHED int32 = -0x00080010 // the pseudo slot has no grid buffer attached
+	WASMOS_ERR_VT_PTY_BAD_GRID int32 = -0x0008000F // deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)
+	WASMOS_ERR_VT_PTY_NOT_ATTACHED int32 = -0x00080010 // deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)
 	WASMOS_ERR_VT_PTY_BAD_INPUT int32 = -0x00080011 // the input descriptor cannot be read or does not fit the size it was sent with
 	WASMOS_ERR_VT_PTY_NOT_CTTY int32 = -0x00080012 // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
 	WASMOS_ERR_VT_PTY_NOT_LENT int32 = -0x00080013 // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 	WASMOS_ERR_VT_TTY_NO_MEMORY int32 = -0x00080014 // no /dev/tty descriptor could be recorded: the vt's memory is exhausted
 	WASMOS_ERR_VT_TTY_HUNG_UP int32 = -0x00080015 // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
+	WASMOS_ERR_VT_PTY_BAD_STREAM int32 = -0x00080016 // the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung
+	WASMOS_ERR_VT_PTY_BAD_WINSIZE int32 = -0x00080017 // the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
 	WASMOS_ERR_CHARDEV_BAD_REPLY int32 = -0x00090003 // a chardev reply of the wrong type, request or byte
@@ -1272,9 +1274,9 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_VT_PTY_NOT_PSEUDO:
 		return "the slot exists but is not a pseudo slot"
 	case WASMOS_ERR_VT_PTY_BAD_GRID:
-		return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry"
+		return "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)"
 	case WASMOS_ERR_VT_PTY_NOT_ATTACHED:
-		return "the pseudo slot has no grid buffer attached"
+		return "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)"
 	case WASMOS_ERR_VT_PTY_BAD_INPUT:
 		return "the input descriptor cannot be read or does not fit the size it was sent with"
 	case WASMOS_ERR_VT_PTY_NOT_CTTY:
@@ -1285,6 +1287,10 @@ func WasmosStrerror(c int32) string {
 		return "no /dev/tty descriptor could be recorded: the vt's memory is exhausted"
 	case WASMOS_ERR_VT_TTY_HUNG_UP:
 		return "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output"
+	case WASMOS_ERR_VT_PTY_BAD_STREAM:
+		return "the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung"
+	case WASMOS_ERR_VT_PTY_BAD_WINSIZE:
+		return "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS"
 	case WASMOS_ERR_CHARDEV_NO_DATA:
 		return "no byte is buffered yet (retryable)"
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:

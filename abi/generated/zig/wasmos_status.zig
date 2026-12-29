@@ -274,13 +274,15 @@ pub const WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO: i32 = -0x0008000B; // a pseudo slot 
 pub const WASMOS_ERR_VT_PTY_NO_SLOT: i32 = -0x0008000C; // no pseudo slot could be allocated: the slot table or the vt's memory is exhausted
 pub const WASMOS_ERR_VT_PTY_NOT_OWNER: i32 = -0x0008000D; // the sender is not the master that opened this pseudo slot
 pub const WASMOS_ERR_VT_PTY_NOT_PSEUDO: i32 = -0x0008000E; // the slot exists but is not a pseudo slot
-pub const WASMOS_ERR_VT_PTY_BAD_GRID: i32 = -0x0008000F; // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
-pub const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // the pseudo slot has no grid buffer attached
+pub const WASMOS_ERR_VT_PTY_BAD_GRID: i32 = -0x0008000F; // deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)
+pub const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)
 pub const WASMOS_ERR_VT_PTY_BAD_INPUT: i32 = -0x00080011; // the input descriptor cannot be read or does not fit the size it was sent with
 pub const WASMOS_ERR_VT_PTY_NOT_CTTY: i32 = -0x00080012; // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
 pub const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080013; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 pub const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty descriptor could be recorded: the vt's memory is exhausted
 pub const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
+pub const WASMOS_ERR_VT_PTY_BAD_STREAM: i32 = -0x00080016; // the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung
+pub const WASMOS_ERR_VT_PTY_BAD_WINSIZE: i32 = -0x00080017; // the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 pub const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
@@ -998,6 +1000,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VT_PTY_NOT_LENT => "vt.PTY_NOT_LENT",
         WASMOS_ERR_VT_TTY_NO_MEMORY => "vt.TTY_NO_MEMORY",
         WASMOS_ERR_VT_TTY_HUNG_UP => "vt.TTY_HUNG_UP",
+        WASMOS_ERR_VT_PTY_BAD_STREAM => "vt.PTY_BAD_STREAM",
+        WASMOS_ERR_VT_PTY_BAD_WINSIZE => "vt.PTY_BAD_WINSIZE",
         WASMOS_ERR_CHARDEV_NO_DATA => "chardev.NO_DATA",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "chardev.UNSUPPORTED_REQUEST",
         WASMOS_ERR_CHARDEV_BAD_REPLY => "chardev.BAD_REPLY",
@@ -1622,13 +1626,15 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VT_PTY_NO_SLOT => "no pseudo slot could be allocated: the slot table or the vt's memory is exhausted",
         WASMOS_ERR_VT_PTY_NOT_OWNER => "the sender is not the master that opened this pseudo slot",
         WASMOS_ERR_VT_PTY_NOT_PSEUDO => "the slot exists but is not a pseudo slot",
-        WASMOS_ERR_VT_PTY_BAD_GRID => "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry",
-        WASMOS_ERR_VT_PTY_NOT_ATTACHED => "the pseudo slot has no grid buffer attached",
+        WASMOS_ERR_VT_PTY_BAD_GRID => "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)",
+        WASMOS_ERR_VT_PTY_NOT_ATTACHED => "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)",
         WASMOS_ERR_VT_PTY_BAD_INPUT => "the input descriptor cannot be read or does not fit the size it was sent with",
         WASMOS_ERR_VT_PTY_NOT_CTTY => "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer",
         WASMOS_ERR_VT_PTY_NOT_LENT => "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs",
         WASMOS_ERR_VT_TTY_NO_MEMORY => "no /dev/tty descriptor could be recorded: the vt's memory is exhausted",
         WASMOS_ERR_VT_TTY_HUNG_UP => "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output",
+        WASMOS_ERR_VT_PTY_BAD_STREAM => "the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung",
+        WASMOS_ERR_VT_PTY_BAD_WINSIZE => "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",
         WASMOS_ERR_CHARDEV_BAD_REPLY => "a chardev reply of the wrong type, request or byte",
@@ -2737,6 +2743,8 @@ pub const VtError = error{
     VtPtyNotLent,
     VtTtyNoMemory,
     VtTtyHungUp,
+    VtPtyBadStream,
+    VtPtyBadWinsize,
 };
 /// The `VtError` a packed `vt` code names, or null for any other code.
 pub fn vtErrorFromCode(c: i32) ?VtError {
@@ -2762,6 +2770,8 @@ pub fn vtErrorFromCode(c: i32) ?VtError {
         WASMOS_ERR_VT_PTY_NOT_LENT => error.VtPtyNotLent,
         WASMOS_ERR_VT_TTY_NO_MEMORY => error.VtTtyNoMemory,
         WASMOS_ERR_VT_TTY_HUNG_UP => error.VtTtyHungUp,
+        WASMOS_ERR_VT_PTY_BAD_STREAM => error.VtPtyBadStream,
+        WASMOS_ERR_VT_PTY_BAD_WINSIZE => error.VtPtyBadWinsize,
         else => null,
     };
 }
@@ -2789,6 +2799,8 @@ pub fn vtErrorCode(e: anyerror) ?i32 {
         error.VtPtyNotLent => WASMOS_ERR_VT_PTY_NOT_LENT,
         error.VtTtyNoMemory => WASMOS_ERR_VT_TTY_NO_MEMORY,
         error.VtTtyHungUp => WASMOS_ERR_VT_TTY_HUNG_UP,
+        error.VtPtyBadStream => WASMOS_ERR_VT_PTY_BAD_STREAM,
+        error.VtPtyBadWinsize => WASMOS_ERR_VT_PTY_BAD_WINSIZE,
         else => null,
     };
 }

@@ -280,8 +280,10 @@ static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, i
         if (rc != IPC_ERR_FULL) {
             return rc;
         }
-        /* FIXME: persistent queue-full means framebuffer service is stalled;
-         * drop this update so VT input handling stays responsive. */
+        /* TODO(#1062): a full queue (IPC_ERR_FULL) has no event for room, so
+         * the vt spends up to VT_FB_SEND_RETRIES yields on one update and then
+         * drops it, where a send that waited for room would neither spin nor
+         * lose the update. */
         if (++tries >= VT_FB_SEND_RETRIES) {
             return IPC_ERR_FULL;
         }
@@ -323,8 +325,10 @@ static int vt_ipc_reply_retry(int32_t reply_endpoint, int32_t type, int32_t requ
         if (rc != IPC_ERR_FULL) {
             return rc;
         }
-        /* FIXME: if client queues stay saturated, drop the reply so VT keeps
-         * servicing input/output rather than blocking indefinitely. */
+        /* TODO(#1062): a full client queue (IPC_ERR_FULL) has no event for
+         * room, so the vt spends up to VT_IPC_REPLY_RETRIES yields on one
+         * reply and then drops it, and the client waits for an answer that
+         * never comes. */
         if (++tries >= VT_IPC_REPLY_RETRIES) {
             return IPC_ERR_FULL;
         }
@@ -1153,80 +1157,63 @@ static int vt_parse_keymap(const char* data, uint32_t len) {
 #endif
 #define VT_KEYMAP_MAX 4096u
 
-/* Keymap read state: the transfer buffer the filesystem writes the file into,
- * held from the request until its reply, and whether a read has been started
- * (the layout is loaded once; a restarted filesystem does not reload it). */
-static int32_t g_keymap_bid = -1;
-static int32_t g_keymap_req = 0; /* the read's intent id while it is in flight */
+/* Keymap read state: the READ_PATH request, a request of the libsys fs
+ * layer's callback form on the vt's loop (wasmos/libsys.h, "The libsys fs
+ * layer"), the file's bytes it reads, and whether a read has been started (the
+ * layout is loaded once; a restarted filesystem does not reload it). */
+static wasmos_sys_wasm_fs_request_t g_keymap_req;
+static char g_keymap_buf[VT_KEYMAP_MAX];
 static uint8_t g_keymap_started = 0;
 
-static void vt_keymap_read_done(void* user, const wasmos_ipc_message_t* msg) {
-    static char km_buf[VT_KEYMAP_MAX];
-    int32_t total = msg->type == FS_IPC_RESP ? msg->arg0 : -1;
+/* The read ended (wasmos_sys_wasm_fs_done_fn). A read the vt cancelled ends
+ * nothing more; one the filesystem's end failed (WASMOS_PEER_GONE) is read
+ * again from the next filesystem the watch reports. A file longer than
+ * VT_KEYMAP_MAX comes back cut there (READ_PATH returns at most result_max
+ * bytes), and its rows up to the cut are taken. */
+static void vt_keymap_read_done(void* user, wasmos_sys_wasm_fs_request_t* request,
+                                int32_t status) {
+    const int32_t total = status == 0 ? (int32_t)request->reply.arg0 : -1;
     (void)user;
-    if (total <= 0 || (uint32_t)total > sizeof(km_buf) ||
-        wasmos_xfer_buffer_read(g_keymap_bid, km_buf, total, 0) != 0) {
+    if (status == WASMOS_ERR_CHAN_CANCELLED) {
+        return;
+    }
+    if (status == WASMOS_PEER_GONE) {
+        g_keymap_started = 0;
+        return;
+    }
+    if (total <= 0 || (uint32_t)total > sizeof(g_keymap_buf)) {
         printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
     } else {
-        int rows = vt_parse_keymap(km_buf, (uint32_t)total);
+        int rows = vt_parse_keymap(g_keymap_buf, (uint32_t)total);
         printf("[vt] keymap loaded: %s (%d rows)\n", VT_KEYMAP_PATH, rows);
     }
-    (void)wasmos_xfer_buffer_release(g_keymap_bid);
-    g_keymap_bid = -1;
-    g_keymap_req = 0;
 }
 
 /* The filesystem ended with the read in flight: drop it, and read again from
  * the next filesystem the watch reports. */
 static void vt_keymap_read_abandon(void) {
-    if (g_keymap_bid < 0) {
-        return;
-    }
-    wasmos_sys_intent_cancel(&g_loop, g_keymap_req);
-    (void)wasmos_xfer_buffer_release(g_keymap_bid);
-    g_keymap_bid = -1;
-    g_keymap_req = 0;
+    wasmos_sys_wasm_fs_request_cancel(&g_keymap_req);
     g_keymap_started = 0;
 }
 
-/* Start reading the layout file through the filesystem: the vt owns the buffer
- * (path at offset 0) and grants the filesystem read+write; the filesystem writes
- * the contents back and replies. Releasing the buffer on the reply revokes the
- * grant. */
+/* Start reading the layout file through the filesystem (FS_IPC_READ_PATH_REQ):
+ * the file's bytes land in g_keymap_buf. */
 static void vt_keymap_read_start(void) {
-    static const char path[] = VT_KEYMAP_PATH;
-    uint32_t plen = (uint32_t)sizeof(path) - 1u;
-    int32_t grant;
-
     if (g_keymap_started || g_fs_ep < 0) {
         return;
     }
     g_keymap_started = 1;
-    g_keymap_bid = wasmos_xfer_buffer_acquire((int32_t)VT_KEYMAP_MAX);
-    if (g_keymap_bid < 0) {
-        g_keymap_bid = -1;
-        printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
-        return;
-    }
-    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
-     * serves only up to its client cap and refuses with WASMOS_FULL when its
-     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-    grant = wasmos_xfer_buffer_borrow(
-        g_fs_ep, g_keymap_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (wasmos_xfer_buffer_write(g_keymap_bid, path, (int32_t)plen, 0) != 0 || grant < 0 ||
-        wasmos_sys_intent_send(&g_loop,
-                               g_fs_ep,
-                               g_vt_ep,
-                               FS_IPC_READ_PATH_REQ,
-                               (int32_t)plen,
-                               0,
-                               g_keymap_bid,
-                               grant,
-                               vt_keymap_read_done,
-                               0,
-                               &g_keymap_req) != 0) {
-        (void)wasmos_xfer_buffer_release(g_keymap_bid);
-        g_keymap_bid = -1;
+    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(&g_loop,
+                                                       &g_keymap_req,
+                                                       g_fs_ep,
+                                                       FS_IPC_READ_PATH_REQ,
+                                                       VT_KEYMAP_PATH,
+                                                       0,
+                                                       g_keymap_buf,
+                                                       (uint32_t)sizeof(g_keymap_buf),
+                                                       vt_keymap_read_done,
+                                                       0);
+    if (rc != 0) {
         printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
     }
 }

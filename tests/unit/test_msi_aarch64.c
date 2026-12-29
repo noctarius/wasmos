@@ -5,15 +5,18 @@
  * up for a platform, observed through the msi_alloc contract a driver sees: the
  * doorbell address and data it is handed, or WASMOS_ERR_MSI_UNSUPPORTED. The
  * GIC version and the MSI controller are independent: QEMU virt builds a GICv3
- * with an ITS under TCG, a GICv3 with a GICv2m frame and no ITS under HVF
- * (msi=auto, an accelerator GIC without an ITS), and a GICv2 with a GICv2m
- * frame. See docs/architecture/38-aarch64-platform.md §Interrupts.
+ * with an ITS under TCG or KVM, a GICv3 with a GICv2m frame and no ITS under
+ * HVF (QEMU 11.2, msi=auto), and a GICv2 with a GICv2m frame. See
+ * docs/architecture/38-aarch64-platform.md §Interrupts.
  *
  * msi_aarch64.c and msi_vectors.c are linked in; the GIC, the ITS, the GICv2m
  * frame, IPC and the PCI function lookup are this file's stubs, configured per
- * case by set_platform(). A controller the platform does not describe is never
- * initialised: on QEMU virt its registers are unmapped, and a read of them is a
- * synchronous external abort, so the stubs count such a call as a failure. */
+ * case by set_platform(). On QEMU virt the registers of a controller the
+ * platform does not describe are unmapped, and a read of them is a synchronous
+ * external abort. The stubs count an init call for such a controller in
+ * g_absent_controller_inits; where the other controller is present, a case
+ * asserts there is none. With neither present, gicv2m_init is called and
+ * returns before any read, as the real one does when the MADT names no frame. */
 #include <stdio.h>
 
 #include "test_shuffle.h"

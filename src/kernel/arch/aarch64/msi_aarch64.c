@@ -1,8 +1,9 @@
 /* msi_aarch64.c - message-signalled interrupts through the GICv3 ITS or a
  * GICv2m MSI frame, whichever MSI controller the platform describes. The GIC
- * version does not decide it: QEMU virt builds a GICv3 with an ITS under TCG,
- * a GICv3 with a GICv2m frame under HVF, and a GICv2 with a GICv2m
- * frame. Implements msi.h on the neutral vector table (msi_vectors.h).
+ * version does not decide it: QEMU virt builds a GICv3 with an ITS under TCG
+ * or KVM, a GICv3 with a GICv2m frame and no ITS under HVF (QEMU 11.2), and a
+ * GICv2 with a GICv2m frame. Implements msi.h on the neutral vector table
+ * (msi_vectors.h).
  *
  * ITS: slot `index` of the vector table is EventID `index` of the caller's PCI
  * function and LPI GIC_LPI_BASE + index. The device identity the ITS needs
@@ -14,7 +15,7 @@
  * triggered and routed to the boot CPU; the message is that SPI's INTID
  * written to MSI_SETSPI_NS, whatever the device. A slot past the frame's SPI
  * count is not handed out. The caller must still drive a PCI function, as with
- * the ITS, so msi_alloc refuses the same callers on either GIC.
+ * the ITS, so msi_alloc refuses the same callers with either controller.
  *
  * The vector number handed back keeps the msi.h numbering (MSI_VECTOR_BASE +
  * index): drivers see the index in an event's arg0 on every architecture.
@@ -66,10 +67,14 @@ void msi_init(void) {
 
 /* Bring up the platform's MSI controller: the ITS on a GICv3 that has one (an
  * ITS is a GICv3 component, IHI 0069 chapter 5), else the GICv2m frame. An
- * ITS is preferred over a frame the platform also names, since LPIs are not
- * bounded by the frame's SPI count. A controller the platform does not
- * describe is never initialised: its registers may be unmapped, and reading
- * them is a synchronous external abort. Called from irq_late_init after
+ * ITS is chosen over a frame the platform also names, since LPIs are not
+ * bounded by the frame's SPI count; an ITS that fails to initialise leaves
+ * MSIs unsupported rather than falling back to the frame, whose address is
+ * QEMU virt's default when no MADT names one. The registers of a controller
+ * the platform does not describe are never read, since they may be unmapped
+ * and a read is a synchronous external abort: no GICv2 is probed for an ITS,
+ * no GICv3 with an ITS for a frame, and gicv2m_init returns before any read
+ * when the MADT names no frame. Called from irq_late_init after
  * gic_init, once the frame allocator can provide the ITS's tables. Until it
  * succeeds msi_alloc reports UNSUPPORTED. */
 void aarch64_msi_late_init(void) {

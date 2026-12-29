@@ -177,13 +177,13 @@ the kernel the line is read as on x86_64.
 
 MSI and MSI-X go through the MSI controller the MADT describes
 (`msi_aarch64.c`), which the GIC version does not decide: QEMU `virt` builds a
-GICv3 with an ITS under TCG, a GICv3 with a GICv2m frame and no ITS under HVF,
-and a GICv2 with a GICv2m frame. On a GICv3 that has one it is the ITS
+GICv3 with an ITS under TCG or KVM, a GICv3 with a GICv2m frame and no ITS
+under HVF (QEMU 11.2), and a GICv2 with a GICv2m frame. On a GICv3 that has one it is the ITS
 (`its_aarch64.c`): vector slot
 `i` is EventID `i` and LPI 8192 + `i`, and the DeviceID is the requester id of
 the PCI function the calling driver's spawn profile names
-(`pci_function_of_context`). An ITS is preferred to a frame the MADT also
-names. Otherwise it is the GICv2m MSI frame the MADT
+(`pci_function_of_context`). An ITS is chosen over a frame the MADT also
+names, and one that fails to initialise leaves MSIs unsupported. Otherwise it is the GICv2m MSI frame the MADT
 names (`gicv2m_aarch64.c`; the GIC MSI frame entry, with the SPI range from the
 entry when its flags select it, else from the frame's `MSI_TYPER`): slot `i` is
 the frame's SPI `first + i`, edge-triggered and routed to the boot CPU, and the

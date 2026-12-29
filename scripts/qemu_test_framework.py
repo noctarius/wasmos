@@ -140,8 +140,9 @@ class QemuConfig:
     gic_version: str = ""
     # The MSI controller QEMU virt builds beside its GIC on aarch64: "its" or
     # "gicv2m", passed as virt's msi= property (11.2 has it, 10.0 and 8.2 do
-    # not; see qemu_virt_takes_msi). Empty leaves the machine's own choice, which is an
-    # ITS on a GICv3 under TCG and a GICv2m frame on a GICv3 under HVF.
+    # not; see qemu_virt_takes_msi). Empty leaves the machine's own choice,
+    # which is an ITS on a GICv3 under TCG or KVM and a GICv2m frame on a
+    # GICv3 under HVF.
     msi_controller: str = ""
     # QEMU CPU properties appended to the -cpu model, e.g. "rdrand=off" for an
     # x86_64 CPU without RDRAND. Empty adds none.

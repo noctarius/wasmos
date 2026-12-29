@@ -55,6 +55,7 @@
 #include "vt_outmux.h"
 #include "vt_ldisc.h"
 #include "vt_slots.h"
+#include "vt_keymap_load.h"
 #include "vt_ttydev.h"
 
 #ifndef WASMOS_TRACE
@@ -1042,8 +1043,8 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
 
 /* Active keyboard keymap (single decoder for the whole system).  Three layers,
  * indexed by PS/2 set-1 scancode 0..57.  Built-in default is US QWERTY (AltGr
- * layer all zero); vt_load_keymap() replaces it at init with a layout loaded
- * from /boot/system/keymaps, falling back to this built-in on any failure. */
+ * layer all zero); the layout vt_keymap_load reads from /boot/system/keymaps
+ * replaces it (vt_parse_keymap), and on any failure this built-in stays. */
 static uint8_t g_km_plain[58] = {0,   0x1B, '1',  '2',  '3',  '4', '5', '6',  '7', '8', '9', '0',
                                  '-', '=',  '\b', '\t', 'q',  'w', 'e', 'r',  't', 'y', 'u', 'i',
                                  'o', 'p',  '[',  ']',  '\n', 0,   'a', 's',  'd', 'f', 'g', 'h',
@@ -1148,82 +1149,14 @@ static int vt_parse_keymap(const char* data, uint32_t len) {
     return rows;
 }
 
-/* The active layout, read from the filesystem once fs.vfs is first reported.
- * Until then, and for good if the read fails, the built-in US layout decodes, so
- * keyboard input always works. The build names the file (Kconfig "Keyboard
- * layout", src/services/vt/BUILD.py). */
+/* The active layout's file, read through vt_keymap_load once fs.vfs is
+ * reported. The build names the file (Kconfig "Keyboard layout",
+ * src/services/vt/BUILD.py). */
 #ifndef VT_KEYMAP_PATH
 #define VT_KEYMAP_PATH "/boot/system/keymaps/us-qwerty.kmap"
 #endif
-#define VT_KEYMAP_MAX 4096u
 
-/* Keymap read state: the READ_PATH request, a request of the libsys fs
- * layer's callback form on the vt's loop (wasmos/libsys.h, "The libsys fs
- * layer"), the file's bytes it reads, whether a read has been started (the
- * layout is loaded once; a restarted filesystem does not reload it), and
- * whether that read is in flight. */
-static wasmos_sys_wasm_fs_request_t g_keymap_req;
-static char g_keymap_buf[VT_KEYMAP_MAX];
-static uint8_t g_keymap_started = 0;
-static uint8_t g_keymap_pending = 0;
-
-/* The read ended (wasmos_sys_wasm_fs_done_fn). A read the vt cancelled ends
- * nothing more; one the filesystem's end failed (WASMOS_PEER_GONE) is read
- * again from the next filesystem the watch reports. A file longer than
- * VT_KEYMAP_MAX comes back cut there (READ_PATH returns at most result_max
- * bytes), and its rows up to the cut are taken. */
-static void vt_keymap_read_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
-    const int32_t total = status == 0 ? (int32_t)request->reply.arg0 : -1;
-    (void)user;
-    g_keymap_pending = 0;
-    if (status == WASMOS_ERR_CHAN_CANCELLED) {
-        return;
-    }
-    if (status == WASMOS_PEER_GONE) {
-        g_keymap_started = 0;
-        return;
-    }
-    if (total <= 0 || (uint32_t)total > sizeof(g_keymap_buf)) {
-        printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
-    } else {
-        int rows = vt_parse_keymap(g_keymap_buf, (uint32_t)total);
-        printf("[vt] keymap loaded: %s (%d rows)\n", VT_KEYMAP_PATH, rows);
-    }
-}
-
-/* The filesystem ended: a read still in flight is dropped and read again
- * from the next filesystem the watch reports; a read that ended stays done. */
-static void vt_keymap_read_abandon(void) {
-    if (!g_keymap_pending) {
-        return;
-    }
-    wasmos_sys_wasm_fs_request_cancel(&g_keymap_req);
-    g_keymap_started = 0;
-}
-
-/* Start reading the layout file through the filesystem (FS_IPC_READ_PATH_REQ):
- * the file's bytes land in g_keymap_buf. */
-static void vt_keymap_read_start(void) {
-    if (g_keymap_started || g_fs_ep < 0) {
-        return;
-    }
-    g_keymap_started = 1;
-    g_keymap_pending = 1;
-    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(&g_loop,
-                                                       &g_keymap_req,
-                                                       g_fs_ep,
-                                                       FS_IPC_READ_PATH_REQ,
-                                                       VT_KEYMAP_PATH,
-                                                       0,
-                                                       g_keymap_buf,
-                                                       (uint32_t)sizeof(g_keymap_buf),
-                                                       vt_keymap_read_done,
-                                                       0);
-    if (rc != 0) {
-        g_keymap_pending = 0;
-        printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
-    }
-}
+static vt_keymap_load_t g_keymap;
 
 /* Echo a typed byte into its slot (VT_INPUT_MODE_ECHO).  It is writer output of
  * that slot like any other, so it lands in the slot's grid whether or not the
@@ -1761,7 +1694,7 @@ static void vt_on_fs_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t en
     (void)user;
     (void)watch;
     g_fs_ep = endpoint;
-    vt_keymap_read_start();
+    vt_keymap_load_start(&g_keymap, g_fs_ep);
 }
 
 /* A watch ends on its own only when the process manager refuses a request; the
@@ -1806,7 +1739,7 @@ static void vt_on_peer_gone(int32_t endpoint) {
     }
     if (endpoint == g_fs_ep) {
         g_fs_ep = -1;
-        vt_keymap_read_abandon();
+        vt_keymap_load_abandon(&g_keymap);
         wasmos_sys_svc_watch_forget(&g_watch_fs);
     }
 }
@@ -2528,6 +2461,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_start_watch(&g_watch_fb, "fb", vt_on_fb_bound);
     vt_start_watch(&g_watch_kbd, "kbd", vt_on_kbd_bound);
     vt_start_watch(&g_watch_sin, "sin", vt_on_sin_bound);
+    vt_keymap_load_init(&g_keymap, &g_loop, VT_KEYMAP_PATH, vt_parse_keymap);
     vt_start_watch(&g_watch_fs, "fs.vfs", vt_on_fs_bound);
     vt_tty_init(proc_endpoint);
 

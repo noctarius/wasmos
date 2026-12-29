@@ -10,16 +10,8 @@
 #include "wasmos/ipc.h"
 #include "wasmos_driver_abi.h"
 
-/* The job's transfer buffer: one READ/WRITE chunk, and every path a request
- * names (RENAME names two, NUL-separated). */
+/* One READ/WRITE chunk of the copy. */
 #define JOB_CHUNK 16384
-/* Times a request answered WASMOS_ERR_FS_CLIENT_INFLIGHT (the one retryable fs
- * code: this process already has 16 plain-IPC requests in flight,
- * docs/architecture/33-completion-ports.md, "Plain IPC") is sent again, each
- * after JOB_INFLIGHT_PAUSE_TICKS scheduler ticks, before the job fails.
- * WASMOS_ERR_FS_BUSY is final. */
-#define JOB_FS_INFLIGHT_RETRIES 8
-#define JOB_INFLIGHT_PAUSE_TICKS 10
 #define PART_SUFFIX ".part"
 
 typedef enum {
@@ -49,13 +41,11 @@ struct appreg_job {
     void* user;
 
     job_step_t step;
-    int32_t request_id;       /* the intent in flight, 0 for none */
-    int32_t sent_at;          /* scheduler tick it was sent at */
-    int32_t inflight_retries; /* FS_CLIENT_INFLIGHT answers to the current request */
-    int32_t retry_at;         /* tick to send it again at, 0 when not waiting */
+    wasmos_sys_wasm_fs_request_t req; /* the filesystem request in flight */
+    int pending;                      /* req is in flight */
+    int32_t request_id;               /* the verify intent in flight, 0 for none */
+    int32_t sent_at;                  /* scheduler tick either was sent at */
 
-    int32_t buffer; /* the transfer buffer, -1 when none */
-    int32_t grant;  /* fs-manager's READ|WRITE borrow of it */
     wasmos_app_verify_t verify;
 
     char* dir;    /* the install directory */
@@ -72,13 +62,12 @@ struct appreg_job {
     int32_t chunk_len, chunk_done;
 };
 
-static void on_reply(void* user, const wasmos_ipc_message_t* msg);
+static void on_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status);
 static void undo(appreg_job_t* j);
 
 appreg_job_t* appreg_job_create(void) {
     appreg_job_t* j = (appreg_job_t*)calloc(1, sizeof(*j));
     if (j) {
-        j->buffer = -1;
         j->verify.bid = -1;
         j->src_fd = j->part_fd = j->closing_fd = -1;
     }
@@ -108,10 +97,6 @@ static int ends_with_wap(const char* name) {
 
 /* Release everything the job holds and make it idle. */
 static void reset(appreg_job_t* j) {
-    if (j->buffer >= 0)
-        (void)wasmos_xfer_buffer_release(j->buffer); /* also ends fs-manager's grant */
-    j->buffer = -1;
-    j->grant = 0;
     wasmos_app_verify_release(&j->verify);
     free(j->dir);
     free(j->source);
@@ -120,9 +105,8 @@ static void reset(appreg_job_t* j) {
     j->dir = j->source = j->target = j->part = NULL;
     j->src_fd = j->part_fd = j->closing_fd = -1;
     j->part_made = 0;
+    j->pending = 0;
     j->request_id = 0;
-    j->retry_at = 0;
-    j->inflight_retries = 0;
     j->step = JOB_IDLE;
 }
 
@@ -134,71 +118,96 @@ static void finish(appreg_job_t* j, int32_t status) {
     done(user, status, trust);
 }
 
-/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
- * serves only up to its client cap and refuses with WASMOS_FULL when its
- * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-static int32_t send(appreg_job_t* j, job_step_t step, int32_t type, int32_t a0, int32_t a1,
-                    int32_t a2, int32_t a3) {
-    j->step = step;
-    j->sent_at = wasmos_sched_ticks();
-    j->retry_at = 0;
-    if (wasmos_sys_intent_send(j->loop,
-                               j->fs_endpoint,
-                               j->reply_endpoint,
-                               type,
-                               a0,
-                               a1,
-                               a2,
-                               a3,
-                               on_reply,
-                               j,
-                               &j->request_id) != 0) {
-        j->request_id = 0;
-        return WASMOS_PEER_GONE;
+/* The request of `step` was taken (`rc` 0): it is in flight from now. */
+static int32_t sent(appreg_job_t* j, job_step_t step, int32_t rc) {
+    if (rc == WASMOS_ERR_NONE) {
+        j->step = step;
+        j->pending = 1;
+        j->sent_at = wasmos_sched_ticks();
     }
-    return WASMOS_ERR_NONE;
+    return rc;
 }
 
-/* Put `path` (unterminated; its length goes in arg0) in the buffer and send
- * `type` naming it, with `a1`. */
-static int32_t send_path(appreg_job_t* j, job_step_t step, int32_t type, const char* path,
-                         int32_t a1) {
-    const int32_t len = (int32_t)strlen(path);
-    if (len <= 0 || len >= JOB_CHUNK)
-        return WASMOS_ERR_APPREG_BAD_REQUEST;
-    if (wasmos_xfer_buffer_write(j->buffer, path, len, 0) != 0)
-        return WASMOS_ERR_FS_BUFFER;
-    return send(j, step, type, len, a1, j->buffer, j->grant);
+/* Send `opcode` naming `path`, with the OPEN flags `flags` (0 otherwise). */
+static int32_t send_path(appreg_job_t* j, job_step_t step, uint32_t opcode, const char* path,
+                         int32_t flags) {
+    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(
+        j->loop, &j->req, j->fs_endpoint, opcode, path, flags, NULL, 0, on_done, j);
+    return sent(
+        j, step, rc == WASMOS_ERR_FS_BAD_ARGS || rc == WASMOS_ERR_FS_PATH_TOO_LONG
+                     ? WASMOS_ERR_APPREG_BAD_REQUEST
+                     : rc);
 }
 
-/* RENAME <part> to <target>: the two paths at 0 and at strlen(part) + 1. */
+/* RENAME <part> to <target>: the record, then <part>, a NUL and <target>
+ * (docs/architecture/33-completion-ports.md, "Request payloads"). The record
+ * is built in static storage, not on the small guest stack; the fs layer
+ * copies it before the send returns. */
 static int32_t send_rename(appreg_job_t* j) {
-    const int32_t from = (int32_t)strlen(j->part), to = (int32_t)strlen(j->target);
-    if (from + to + 2 > JOB_CHUNK)
+    static uint8_t rec[WASMOS_SYS_FS_CHAN_MAX_REQUEST];
+    const size_t from = strlen(j->part), to = strlen(j->target);
+    if (sizeof(wasmos_fs_path_req_t) + from + 1u + to > sizeof(rec))
         return WASMOS_ERR_APPREG_BAD_REQUEST;
-    if (wasmos_xfer_buffer_write(j->buffer, j->part, from + 1, 0) != 0 ||
-        wasmos_xfer_buffer_write(j->buffer, j->target, to + 1, from + 1) != 0)
-        return WASMOS_ERR_FS_BUFFER;
-    return send(j, JOB_RENAME, FS_IPC_RENAME_REQ, from, to, j->buffer, j->grant);
+    const wasmos_fs_path_req_t p = {
+        .path_len = (uint32_t)from, .flags = 0, .second_len = (uint32_t)to, .opener_context = 0};
+    memcpy(rec, &p, sizeof(p));
+    memcpy(rec + sizeof(p), j->part, from + 1u);
+    memcpy(rec + sizeof(p) + from + 1u, j->target, to);
+    return sent(j,
+                JOB_RENAME,
+                wasmos_sys_wasm_fs_request_send_cb(j->loop,
+                                                   &j->req,
+                                                   j->fs_endpoint,
+                                                   FS_IPC_RENAME_REQ,
+                                                   rec,
+                                                   (uint32_t)(sizeof(p) + from + 1u + to),
+                                                   NULL,
+                                                   0,
+                                                   on_done,
+                                                   j));
 }
 
-/* CLOSE `fd`, which the caller no longer counts as open: kept in closing_fd
- * for a resend. */
+/* Send an fd request of `step` naming `fd`, its result (a READ's) to the
+ * chunk. */
+static int32_t send_fd(appreg_job_t* j, job_step_t step, uint32_t opcode, int32_t fd) {
+    const wasmos_fs_fd_req_t rd = {.fd = (uint32_t)fd};
+    const int is_read = opcode == FS_IPC_READ_REQ;
+    return sent(j,
+                step,
+                wasmos_sys_wasm_fs_request_send_cb(j->loop,
+                                                   &j->req,
+                                                   j->fs_endpoint,
+                                                   opcode,
+                                                   &rd,
+                                                   (uint32_t)sizeof(rd),
+                                                   is_read ? j->chunk : NULL,
+                                                   is_read ? (uint32_t)JOB_CHUNK : 0u,
+                                                   on_done,
+                                                   j));
+}
+
+/* CLOSE `fd`, which the caller no longer counts as open. */
 static int32_t send_close(appreg_job_t* j, job_step_t step, int32_t fd) {
     j->closing_fd = fd;
-    return send(j, step, FS_IPC_CLOSE_REQ, fd, 0, 0, 0);
+    return send_fd(j, step, FS_IPC_CLOSE_REQ, fd);
 }
 
 static int32_t send_read(appreg_job_t* j) {
-    return send(j, JOB_READ, FS_IPC_READ_REQ, j->src_fd, JOB_CHUNK, j->buffer, j->grant);
+    return send_fd(j, JOB_READ, FS_IPC_READ_REQ, j->src_fd);
 }
 
-/* WRITE the part of the chunk not yet written; it goes at the buffer's start. */
+/* WRITE the part of the chunk not yet written. */
 static int32_t send_write(appreg_job_t* j) {
-    const int32_t left = j->chunk_len - j->chunk_done;
-    if (wasmos_xfer_buffer_write(j->buffer, j->chunk + j->chunk_done, left, 0) != 0)
-        return WASMOS_ERR_FS_BUFFER;
-    return send(j, JOB_WRITE, FS_IPC_WRITE_REQ, j->part_fd, left, j->buffer, j->grant);
+    return sent(j,
+                JOB_WRITE,
+                wasmos_sys_wasm_fs_write_cb(j->loop,
+                                            &j->req,
+                                            j->fs_endpoint,
+                                            j->part_fd,
+                                            j->chunk + j->chunk_done,
+                                            (uint32_t)(j->chunk_len - j->chunk_done),
+                                            on_done,
+                                            j));
 }
 
 static void on_verified(void* user, const wasmos_ipc_message_t* msg);
@@ -229,37 +238,6 @@ static int32_t send_verify(appreg_job_t* j) {
     return WASMOS_ERR_NONE;
 }
 
-/* The current step's request, again (after FS_CLIENT_INFLIGHT). */
-static int32_t resend(appreg_job_t* j) {
-    switch (j->step) {
-    case JOB_MKDIR:
-        return send_path(j, JOB_MKDIR, FS_IPC_MKDIR_REQ, j->dir, 0);
-    case JOB_OPEN_SRC:
-        return send_path(j, JOB_OPEN_SRC, FS_IPC_OPEN_REQ, j->source, O_RDONLY);
-    case JOB_OPEN_PART:
-        return send_path(j, JOB_OPEN_PART, FS_IPC_OPEN_REQ, j->part, O_WRONLY | O_CREAT | O_TRUNC);
-    case JOB_READ:
-        return send_read(j);
-    case JOB_WRITE:
-        return send_write(j);
-    case JOB_CLOSE_SRC:
-    case JOB_UNDO_SRC:
-    case JOB_CLOSE_PART:
-    case JOB_UNDO_PART:
-        return send_close(j, j->step, j->closing_fd);
-    case JOB_RENAME:
-        return send_rename(j);
-    case JOB_UNLINK:
-        return send_path(j, JOB_UNLINK, FS_IPC_UNLINK_REQ, j->target, 0);
-    case JOB_UNDO_UNLINK:
-        return send_path(j, JOB_UNDO_UNLINK, FS_IPC_UNLINK_REQ, j->part, 0);
-    case JOB_VERIFY:
-    case JOB_IDLE:
-        break;
-    }
-    return WASMOS_INVAL;
-}
-
 /* A failed install ends with `status` once undone. */
 static void fail(appreg_job_t* j, int32_t status) {
     j->status = status;
@@ -270,7 +248,6 @@ static void fail(appreg_job_t* j, int32_t status) {
  * <target>.part, then unlink <target>.part. A step that cannot be sent is
  * passed over. */
 static void undo(appreg_job_t* j) {
-    j->inflight_retries = 0;
     if (j->src_fd >= 0) {
         const int32_t fd = j->src_fd;
         j->src_fd = -1;
@@ -318,30 +295,16 @@ static void on_verified(void* user, const wasmos_ipc_message_t* msg) {
     go(j, send_rename(j));
 }
 
-static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
+/* The filesystem request in flight ended (wasmos_sys_wasm_fs_done_fn). A
+ * request appreg_job_tick cancelled is ended there. */
+static void on_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     appreg_job_t* j = (appreg_job_t*)user;
-    const int ok = msg->type == FS_IPC_RESP && msg->arg0 >= 0;
-    const int32_t code =
-        ok ? WASMOS_ERR_NONE
-           : (msg->type == FS_IPC_ERROR && msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_FS_IO);
-    j->request_id = 0;
-    if (code == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
-        if (++j->inflight_retries > JOB_FS_INFLIGHT_RETRIES) {
-            if (j->step >= JOB_UNDO_SRC)
-                undo(j);
-            else if (j->step == JOB_UNLINK)
-                finish(j, code);
-            else
-                fail(j, code);
-            return;
-        }
-        /* Sent again by appreg_job_tick once the pause is over. */
-        j->retry_at = wasmos_sched_ticks() + JOB_INFLIGHT_PAUSE_TICKS;
-        if (j->retry_at == 0)
-            j->retry_at = 1;
+    const wasmos_ipc_message_t* msg = &request->reply;
+    if (status == WASMOS_ERR_CHAN_CANCELLED)
         return;
-    }
-    j->inflight_retries = 0;
+    const int ok = status == WASMOS_ERR_NONE && msg->arg0 >= 0;
+    const int32_t code = ok ? WASMOS_ERR_NONE : (status < 0 ? status : WASMOS_ERR_FS_IO);
+    j->pending = 0;
     switch (j->step) {
     case JOB_MKDIR: {
         if (!ok && code != WASMOS_ERR_FS_EXISTS) {
@@ -372,8 +335,7 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
         return;
     case JOB_READ: {
         const int32_t got = ok ? msg->arg0 : -1;
-        if (got < 0 || got > JOB_CHUNK ||
-            (got > 0 && wasmos_xfer_buffer_read(j->buffer, j->chunk, got, 0) != 0)) {
+        if (got < 0 || got > JOB_CHUNK) {
             fail(j, ok ? WASMOS_ERR_FS_IO : code);
             return;
         }
@@ -439,7 +401,7 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-/* Take the parameters every job has, and the transfer buffer. */
+/* Take the parameters every job has. */
 static int32_t begin(appreg_job_t* j, wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
                      int32_t fs_endpoint, int32_t proc_endpoint, const char* dir, const char* file,
                      appreg_job_done_fn done, void* user) {
@@ -463,17 +425,6 @@ static int32_t begin(appreg_job_t* j, wasmos_sys_event_loop_t* loop, int32_t rep
     if (!j->dir || !j->target) {
         reset(j);
         return WASMOS_NOMEM;
-    }
-    j->buffer = wasmos_xfer_buffer_acquire(JOB_CHUNK);
-    if (j->buffer < 0) {
-        reset(j);
-        return WASMOS_NOMEM;
-    }
-    j->grant = wasmos_xfer_buffer_borrow(
-        fs_endpoint, j->buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (j->grant < 0) {
-        reset(j);
-        return WASMOS_ERR_FS_BUFFER;
     }
     return WASMOS_ERR_NONE;
 }
@@ -519,31 +470,21 @@ int32_t appreg_job_remove(appreg_job_t* job, wasmos_sys_event_loop_t* loop, int3
 }
 
 void appreg_job_tick(appreg_job_t* j, int32_t now, int32_t stall_ticks) {
-    if (!j || j->step == JOB_IDLE)
+    if (!j || j->step == JOB_IDLE || (!j->pending && j->request_id <= 0) ||
+        now - j->sent_at <= stall_ticks)
         return;
-    if (j->retry_at != 0) {
-        if (now - j->retry_at < 0)
-            return;
-        j->retry_at = 0;
-        const int32_t rc = resend(j);
-        if (rc == WASMOS_ERR_NONE)
-            return;
-        if (j->step >= JOB_UNDO_SRC)
-            undo(j);
-        else if (j->step == JOB_MKDIR || j->step == JOB_OPEN_SRC || j->step == JOB_UNLINK)
-            finish(j, rc);
-        else
-            fail(j, rc);
-        return;
+    /* TODO(#623): the cancel only stops waiting for the request, and
+     * fs-manager may still carry it out: a late OPEN leaves an fd nothing
+     * closes (or a .part file after the undo's UNLINK), a stalled CLOSE is not
+     * sent again, and a late RENAME installs a package this job reports as
+     * timed out. */
+    if (j->pending) {
+        wasmos_sys_wasm_fs_request_cancel(&j->req);
+        j->pending = 0;
+    } else {
+        wasmos_sys_intent_cancel(j->loop, j->request_id);
+        j->request_id = 0;
     }
-    if (j->request_id <= 0 || now - j->sent_at <= stall_ticks)
-        return;
-    /* TODO(#623): the cancel only stops tracking the request, and fs-manager
-     * may still carry it out: a late OPEN leaves an fd nothing closes (or a
-     * .part file after the undo's UNLINK), a stalled CLOSE is not sent again,
-     * and a late RENAME installs a package this job reports as timed out. */
-    wasmos_sys_intent_cancel(j->loop, j->request_id);
-    j->request_id = 0;
     if (j->step == JOB_VERIFY)
         wasmos_app_verify_release(&j->verify);
     if (j->step >= JOB_UNDO_SRC)

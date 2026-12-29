@@ -1488,20 +1488,19 @@ static void net_stack_fs_opened(void* user, int32_t status) {
     }
 }
 
-/* Whether the fs channel is open to g_fs_endpoint, opening it when it is
+/* Whether the fs channel is open, opening it to g_fs_endpoint when it is
  * not: a record never opened, or one CLOSED with nothing of its requests
  * outstanding (no loader pending, nothing admitted, no slice held), is opened
  * afresh, and the answer comes from a later poll. A refused open costs every
- * waiting loader an attempt. */
+ * waiting loader an attempt. An open channel serves whatever endpoint was
+ * looked up since: the endpoint is looked up again only after the channel's
+ * fs-manager ended, which closes the channel. */
 static int net_stack_fs_chan_ready(void) {
     if (!g_fs_client_ready || g_fs_endpoint == 0 || g_fs_chan_opening) {
         return 0;
     }
     if (g_fs_chan.state == WASMOS_SYS_CHAN_OPEN) {
-        if (g_fs_chan.service_ep == (uint32_t)g_fs_endpoint) {
-            return 1;
-        }
-        return 0;
+        return 1;
     }
     if (g_fs_chan.state != 0u &&
         (g_fs_chan.state != WASMOS_SYS_CHAN_CLOSED || g_fs_chan.admitted ||

@@ -138,6 +138,11 @@ class QemuConfig:
     # WASMOS_QEMU_GIC_VERSION, else the machine's own (gic-version=3 in
     # toolchains.ARCHES). Refused on an architecture without a GIC.
     gic_version: str = ""
+    # The MSI controller QEMU virt builds beside its GIC on aarch64: "its" or
+    # "gicv2m", passed as virt's msi= property (11.2 has it, 10.0 and 8.2 do
+    # not; see qemu_virt_takes_msi). Empty leaves the machine's own choice, which is an
+    # ITS on a GICv3 under TCG and a GICv2m frame on a GICv3 under HVF.
+    msi_controller: str = ""
     # QEMU CPU properties appended to the -cpu model, e.g. "rdrand=off" for an
     # x86_64 CPU without RDRAND. Empty adds none.
     cpu_props: str = ""
@@ -178,6 +183,13 @@ class QemuConfig:
                 )
             if not any("gic-version=" in a for a in ARCHES[self.arch].qemu_machine):
                 raise ValueError(f"gic_version needs a GIC; {self.arch} has none")
+        if self.msi_controller:
+            if self.msi_controller not in ("its", "gicv2m"):
+                raise ValueError(
+                    f"msi_controller {self.msi_controller!r}: QEMU virt takes its or gicv2m"
+                )
+            if not any("gic-version=" in a for a in ARCHES[self.arch].qemu_machine):
+                raise ValueError(f"msi_controller needs a GIC; {self.arch} has none")
         if not self.qemu_binary:
             self.qemu_binary = os.environ.get("WASMOS_QEMU", f"qemu-system-{self.arch}")
         if not self.wfs_virtio_image:
@@ -874,14 +886,46 @@ def default_accel(guest_arch: str) -> str:
     return "tcg"
 
 
-def qemu_machine_args(machine: tuple, gic_version: str) -> list:
+def qemu_machine_args(
+    machine: tuple, gic_version: str, msi_controller: str = ""
+) -> list:
     """The ARCHES machine arguments, with QEMU virt's gic-version=N replaced by
-    gic_version when one is given (QemuConfig.gic_version)."""
-    if not gic_version:
-        return list(machine)
-    return [
-        re.sub(r"gic-version=\w+", f"gic-version={gic_version}", a) for a in machine
-    ]
+    gic_version when one is given (QemuConfig.gic_version), and msi=X appended
+    to the machine when msi_controller is (QemuConfig.msi_controller)."""
+    args = list(machine)
+    if gic_version:
+        args = [
+            re.sub(r"gic-version=\w+", f"gic-version={gic_version}", a) for a in args
+        ]
+    if msi_controller:
+        args = [f"{a},msi={msi_controller}" if "gic-version=" in a else a for a in args]
+    return args
+
+
+_virt_msi_probe_cache: dict = {}
+
+
+def qemu_virt_takes_msi(qemu_binary: str) -> bool:
+    """Whether `qemu_binary`'s virt machine has the msi= property
+    (QemuConfig.msi_controller). QEMU 8.2's and 10.0's do not: they build an
+    ITS on a GICv3 and a GICv2m frame on a GICv2, with no way to ask for the
+    other.
+    Asked of the binary's virt,help and cached per binary for the process."""
+    if qemu_binary in _virt_msi_probe_cache:
+        return _virt_msi_probe_cache[qemu_binary]
+    found = False
+    try:
+        proc = subprocess.run(
+            [qemu_binary, "-M", "virt,help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        found = any(ln.strip().startswith("msi=") for ln in proc.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        found = False
+    _virt_msi_probe_cache[qemu_binary] = found
+    return found
 
 
 # QEMU virt's second PL011 (base, INTID), the diagnosis doorbell's UART on
@@ -953,7 +997,7 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
         cpu += "," + cfg.cpu_props
     cmd = [
         cfg.qemu_binary or f"qemu-system-{arch.name}",
-        *qemu_machine_args(arch.qemu_machine, cfg.gic_version),
+        *qemu_machine_args(arch.qemu_machine, cfg.gic_version, cfg.msi_controller),
         *(arch.qemu_display if cfg.display_devices is None else cfg.display_devices),
         *arch.qemu_input,
         "-m",

@@ -10,6 +10,10 @@
  * direct map's device GiB -- the ITS is then treated as absent. */
 int its_set_base(uint64_t phys);
 
+/* Whether the platform describes an ITS: one the MADT names, or QEMU virt's
+ * when no MADT names a GIC. An absent ITS's registers must not be read. */
+int its_present(void);
+
 /* Program the ITS tables and command queue, map collection 0 to the boot CPU's
  * redistributor, and enable LPIs there. Returns 0, or -1 when the machine has
  * no usable ITS or a table could not be allocated; MSIs are then unsupported.

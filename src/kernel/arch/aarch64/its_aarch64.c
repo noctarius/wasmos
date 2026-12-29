@@ -9,7 +9,8 @@
  * coherently; it is never freed.
  *
  * The ITS is the one the ACPI MADT names (its_set_base, from irq_late_init),
- * QEMU virt's until then; a MADT without one leaves MSIs unsupported.
+ * QEMU virt's until then. A MADT without one leaves the GICv2m frame as the
+ * MSI controller, when it names one (msi_aarch64.c).
  * TODO: take the DeviceID mapping from the IORT instead of assuming DeviceID ==
  * requester id; route collections to more than one CPU; map an ITS above the
  * direct map's device GiB instead of refusing it. */
@@ -161,6 +162,10 @@ int its_set_base(uint64_t phys) {
     }
     g_gits_phys = phys;
     return 0;
+}
+
+int its_present(void) {
+    return g_gits_phys != 0u;
 }
 
 int its_init(void) {

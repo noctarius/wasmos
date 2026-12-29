@@ -10,8 +10,9 @@
  * msi_aarch64.c.
  *
  * The frame is the one the ACPI MADT names (gicv2m_set_frame, from
- * irq_late_init), QEMU virt's until then; a MADT without one leaves MSIs
- * unsupported on a GICv2.
+ * irq_late_init), QEMU virt's until then. It is the MSI controller of a GICv2,
+ * and of a GICv3 without an ITS (QEMU virt under HVF); a MADT that names
+ * neither leaves MSIs unsupported.
  * TODO(#381): a frame above the direct map's device GiB is refused rather
  * than mapped.
  * TODO(#746): only the first frame the MADT lists is used, so MSI vectors are

@@ -1,6 +1,8 @@
 /* msi_aarch64.c - message-signalled interrupts through the GICv3 ITS or a
- * GICv2's GICv2m MSI frame, whichever the GIC has (gic_version). Implements
- * msi.h on the neutral vector table (msi_vectors.h).
+ * GICv2m MSI frame, whichever MSI controller the platform describes. The GIC
+ * version does not decide it: QEMU virt builds a GICv3 with an ITS under TCG,
+ * a GICv3 with a GICv2m frame under HVF, and a GICv2 with a GICv2m
+ * frame. Implements msi.h on the neutral vector table (msi_vectors.h).
  *
  * ITS: slot `index` of the vector table is EventID `index` of the caller's PCI
  * function and LPI GIC_LPI_BASE + index. The device identity the ITS needs
@@ -62,15 +64,19 @@ void msi_init(void) {
     msi_vectors_init(g_msi_vectors, MSI_VECTOR_COUNT);
 }
 
-/* Bring up the GIC's MSI controller: the ITS on a GICv3, the GICv2m frame on
- * a GICv2. Called from irq_late_init after gic_init, once the frame allocator
- * can provide the ITS's tables. Until it succeeds msi_alloc reports
- * UNSUPPORTED. */
+/* Bring up the platform's MSI controller: the ITS on a GICv3 that has one (an
+ * ITS is a GICv3 component, IHI 0069 chapter 5), else the GICv2m frame. An
+ * ITS is preferred over a frame the platform also names, since LPIs are not
+ * bounded by the frame's SPI count. A controller the platform does not
+ * describe is never initialised: its registers may be unmapped, and reading
+ * them is a synchronous external abort. Called from irq_late_init after
+ * gic_init, once the frame allocator can provide the ITS's tables. Until it
+ * succeeds msi_alloc reports UNSUPPORTED. */
 void aarch64_msi_late_init(void) {
-    if (gic_version() == 2u) {
-        g_msi_backend = gicv2m_init() == 0 ? MSI_BACKEND_GICV2M : MSI_BACKEND_NONE;
-    } else {
+    if (gic_version() == 3u && its_present()) {
         g_msi_backend = its_init() == 0 ? MSI_BACKEND_ITS : MSI_BACKEND_NONE;
+    } else {
+        g_msi_backend = gicv2m_init() == 0 ? MSI_BACKEND_GICV2M : MSI_BACKEND_NONE;
     }
 }
 

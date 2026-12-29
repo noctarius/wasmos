@@ -1,8 +1,8 @@
 /* gicv2m_aarch64.h - the GICv2m MSI frame, which turns a device's message write
  * of an SPI number into that SPI: the MSI controller of a GICv2, which has no
- * ITS (Arm Server Base System Architecture, GICv2m appendix; ACPI 6.5,
- * 5.2.12.16). Private to arch/aarch64; msi_aarch64.c serialises every call
- * but the dispatch-time range check. */
+ * ITS, and of a GICv3 built without one (Arm Server Base System Architecture,
+ * GICv2m appendix; ACPI 6.5, 5.2.12.16). Private to arch/aarch64;
+ * msi_aarch64.c serialises every call but the dispatch-time range check. */
 #pragma once
 
 #include <stdint.h>

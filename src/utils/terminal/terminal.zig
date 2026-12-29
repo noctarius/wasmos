@@ -79,6 +79,28 @@ const errs = @import("wasmos_status.zig");
 const grid = @import("grid.zig");
 const keys = @import("keys.zig");
 
+// keys.zig answers with libterm's keysyms and modifier bits; it keeps its own
+// copies so its host test needs no libterm, and they must stay libterm's.
+comptime {
+    const pairs = [_][2]u32{
+        .{ keys.TERM_KEY_HOME, libterm.key_home },
+        .{ keys.TERM_KEY_LEFT, libterm.key_left },
+        .{ keys.TERM_KEY_UP, libterm.key_up },
+        .{ keys.TERM_KEY_RIGHT, libterm.key_right },
+        .{ keys.TERM_KEY_DOWN, libterm.key_down },
+        .{ keys.TERM_KEY_PAGE_UP, libterm.key_page_up },
+        .{ keys.TERM_KEY_PAGE_DOWN, libterm.key_page_down },
+        .{ keys.TERM_KEY_END, libterm.key_end },
+        .{ keys.TERM_KEY_INSERT, libterm.key_insert },
+        .{ keys.TERM_KEY_DELETE, libterm.key_delete },
+        .{ keys.TERM_MOD_SHIFT, libterm.mod_shift },
+        .{ keys.TERM_MOD_CTRL, libterm.mod_ctrl },
+    };
+    for (pairs) |p| {
+        if (p[0] != p[1]) @compileError("keys.zig and libterm.zig disagree on a key or modifier");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Wire layouts (vt_pty.h, wasmos_driver_abi.h)
 // ---------------------------------------------------------------------------
@@ -385,6 +407,8 @@ fn onStreamAttached(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c
     }
     g_vt_bell = msg.arg0;
     setWinsize(g_geom);
+    // Answers the terminal queued before the stream existed go out now.
+    sendInput();
     spawnShell();
 }
 
@@ -434,7 +458,7 @@ fn onBell(user: ?*anyopaque) callconv(.c) void {
         libterm.wasmos_term_input(g_term, &g_drain, n);
         fed = true;
     }
-    if (g_ring.spaceWaiter() and g_vt_bell >= 0) _ = imp.ipc_notify(g_vt_bell);
+    if (g_vt_bell >= 0 and g_ring.spaceWaiter()) _ = imp.ipc_notify(g_vt_bell);
     sendInput();
     if (fed) {
         // Output scrolls the view along when it is paged back; the view still

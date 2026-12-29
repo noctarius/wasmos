@@ -3345,8 +3345,10 @@ linked feature documents for rationale and rollout plans.
   (#834), a Zig binding (TODO #834).
 - The wasm libc heap (`src/libc/src/stdlib.c`) keeps blocks in address order
   with a separate free list: `malloc` is first fit over free blocks only,
-  `free` merges with both neighbours in constant time, `realloc` grows into a
-  free neighbour in place (`tests/unit/test_libc_heap.c`, plain and ASan).
+  `free` merges with both neighbours in constant time and ignores a repeated
+  free, `realloc` grows into a free neighbour in place; a refused
+  `memory.grow` leaves a window above the heap outside it (#1203)
+  (`tests/unit/test_libc_heap.c`, plain and ASan).
 - A WARP ring-3 linear-memory extension request covers the whole 4 KiB page
   the faulting access needs (`warp_r3_linmem_request_len`,
   `src/kernel/include/warp_ring3.h`; #1198), not just the bytes it touches.

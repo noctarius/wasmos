@@ -593,7 +593,13 @@ call that reaches a range past the live size (`warp_mem` in
 matters because the guest's bounds check then reads the grown live size and
 asks for nothing: without the re-publish it would reach a page that is
 committed but unmapped for ring 3, on the bytes the host call just wrote
-(`tests/test_linmem_host_write.py`). `warp_mem` brings the view up to the
+(`tests/test_linmem_host_write.py`). The guest's grow request asks WARP for
+the whole 4 KiB page its access needs (`warp_r3_linmem_request_len`,
+`src/kernel/include/warp_ring3.h`): WARP extends the live size to exactly the
+length it is asked for, and a byte-exact length would make the next write
+past it trap again, every few bytes through fresh memory (#1198). The rounded
+length stays inside the formal size whenever the exact one does, since that
+is a whole number of 64 KiB wasm pages. `warp_mem` brings the view up to the
 committed size on every successful lookup, not only on one that grew, so a
 publish that failed part-way is completed by the next lookup rather than
 leaving a grown live size over unmapped pages; the publish is incremental.

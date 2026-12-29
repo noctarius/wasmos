@@ -565,9 +565,10 @@ static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t ar
  * Returns the USER VA of the allocation start (linMem base minus basedata) that the
  * guest must reload, 0 on refusal, and ~0 when WARP's own helper signals that outcome.
  * A request already covered by the committed size returns the existing base without
- * growing.  On a real growth the new allocation is republished into the CURRENT user
- * root and the instance's proxy slot is rewritten, because that slot is what the JIT's
- * bounds-check reload dereferences.  The instance is the one whose linear-memory window
+ * growing; a growth extends to the whole page the access needs
+ * (warp_r3_linmem_request_len).  On a real growth the new allocation is republished
+ * into the CURRENT user root and the instance's proxy slot is rewritten, because that
+ * slot is what the JIT's bounds-check reload dereferences.  The instance is the one whose linear-memory window
  * holds `original_linmem_user_va`: the single module, or a link set's main module, at
  * WARP_R3_LINMEM_BASE with its proxy at WARP_R3_STACK_BASE; link-set library k in its
  * member window with its proxy among WARP_R3_FRAME_MEMBER_PROXIES (warp_ring3.h).
@@ -587,8 +588,8 @@ extern "C" uint64_t warp_r3_memory_helper(uint64_t min_linmem_len, uint32_t base
         return original_linmem_user_va - static_cast<uint64_t>(basedata_len);
     }
 
-    uint8_t* new_memory_base =
-        vb::MemoryHelper::extensionRequest(min_linmem_len, basedata_len, linmem_user);
+    uint8_t* new_memory_base = vb::MemoryHelper::extensionRequest(
+        warp_r3_linmem_request_len(min_linmem_len), basedata_len, linmem_user);
     if (!new_memory_base) {
         return 0;
     }

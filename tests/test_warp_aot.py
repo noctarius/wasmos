@@ -13,6 +13,10 @@ from qemu_test_framework import QemuSession, build_config_enabled, default_confi
 
 AOT_USED = "[warp-driver] using AOT binary for "
 AOT_MEMBER_USED = "[warp-driver] link set: using AOT binary for "
+# A link-set member WARP compiled at load: its AOT binary was skipped
+# ("<reason>, compiling <member> at load") or does not serve the link set.
+AOT_MEMBER_SKIPPED = ", compiling {} at load\n"
+AOT_MEMBER_UNSERVED = "[warp-driver] link set: {} compiled at load"
 AOT_FAILED = "[warp-driver] AOT load failed for "
 NO_AOT_HERE = "[warp-driver] no AOT binary for this architecture, compiling "
 UNTRUSTED = (
@@ -26,7 +30,9 @@ PROBE_OK = b"[test] aot-probe ok sum=5050"
 BOOT_AOT_MODULES = ("supervisor", "device-manager", "fs-manager", "cli")
 # Position-independent boot services (doc 41) and their link sets: every
 # member, the main module and each library it NEEDS, loads its own AOT binary,
-# logged per member.
+# logged per member. The member lines do not name their link set, and a
+# library shared by many sets (libc.wlp) logs one per set, so each member is
+# also checked never to have been compiled at load in any set.
 BOOT_AOT_LINK_SETS = (("vt", ("vt", "libterm.wlp", "libc.wlp")),)
 # Supervised boot units sysinit.rc starts when their component is built, each
 # packed with `aot = true`: a unit has the supervisor's readiness deadline to
@@ -124,6 +130,13 @@ class WarpAotLoadTest(unittest.TestCase):
                     f"{member} of {service}'s link set was compiled at load instead"
                     f" of loading its AOT binary\n--- kernel log ---\n{log[-4096:]}",
                 )
+                for compiled in (AOT_MEMBER_SKIPPED, AOT_MEMBER_UNSERVED):
+                    self.assertNotIn(
+                        compiled.format(member),
+                        log,
+                        f"{member} was compiled at load in a link set"
+                        f"\n--- kernel log ---\n{log[-4096:]}",
+                    )
 
     def _spawn_probe(self, path: str) -> str:
         start = self.session.send_command(f"spawn {path}", timeout_s=30)

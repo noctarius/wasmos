@@ -2890,9 +2890,9 @@ linked feature documents for rationale and rollout plans.
   and refuses writes (`vt.TTY_HUNG_UP`).
   `tty/` (#1205): vt registers its slot table under `/sys/tty` (`visible`,
   `serial`, and per slot `kind cols rows mode shell`, no `cols rows` on the
-  GUI slot, `owner` for a pseudo slot), rendered at read time by `src/services/vt/vt_sysfs.c`; a pseudo
-  slot's directory is registered at `VT_PTY_OPEN_REQ` and unregistered on its
-  close. Tests: `tests/unit/test_vt_sysfs.c`, `tests/test_sysfs.py`
+  GUI slot, `owner` for a pseudo slot), rendered at read time by
+  `src/services/vt/vt_sysfs.c`; a pseudo slot's directory is registered at
+  `VT_PTY_OPEN_REQ` and unregistered on its close. Tests: `tests/unit/test_vt_sysfs.c`, `tests/test_sysfs.py`
   (`test_9g`, text slots), `tests/test_terminal.py` (a pseudo slot's
   directory, its shell and owner pids, gone after the session).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH

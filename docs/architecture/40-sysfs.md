@@ -7,8 +7,9 @@
 > the supervisor's `units/` and the process manager's `services/`, `class/`
 > and `proc/` (Implementation Order, steps 1-5) are implemented, as are owner
 > streams, the opener fs-manager names and vt's `tty` (step 6, but for
-> writable leaves), and vt's slot table under `tty/`. Of hotplug (step 7), block devices and volumes follow their
-> records; removal of PCI and ACPI devices and writable leaves are proposed.
+> writable leaves), and vt's slot table under `tty/`. Of hotplug (step 7),
+> block devices and volumes follow their records; removal of PCI and ACPI
+> devices and writable leaves are proposed.
 > The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,

@@ -4,8 +4,9 @@
  * slot, named by its number and attached by its path tty/<n> so each slot is
  * a REGISTER of its own (docs/architecture/40-sysfs.md, "`tty/`"). A slot's
  * directory holds kind, cols, rows, mode and shell -- the GUI slot's no cols
- * or rows, as it has no text grid -- and a pseudo slot's also owner. Every token is distinct, and a
- * slot's tokens carry its number, which is never given to another slot.
+ * or rows, as it has no text grid -- and a pseudo slot's also owner. Every
+ * token is distinct, and a slot's tokens carry its number, which is never
+ * given to another slot.
  *
  * Every leaf is rendered from the slot table as it is read: one line ending
  * in '\n'. `kind` is gui, text or pseudo; `cols` and `rows` the slot's
@@ -13,7 +14,8 @@
  * pid owning the slot's reader endpoint, 0 when it has none or the endpoint
  * is gone; `owner` the pid that opened a pseudo slot. A token of a closed
  * slot, of a directory, of the /dev/tty stream, `owner` of a fixed slot, or
- * `cols`/`rows` of the GUI slot renders "node gone"; a buffer too small for the line is refused.
+ * `cols`/`rows` of the GUI slot renders "node gone"; a buffer too small for
+ * the line is refused.
  *
  * vt_sysfs.c is linked with vt_slots.c and its dependencies, as test_vt_slots
  * is.

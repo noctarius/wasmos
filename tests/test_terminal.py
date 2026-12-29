@@ -331,16 +331,27 @@ class TerminalTest(unittest.TestCase):
             f"--- tail ---\n{self.session.tail()}\n",
         )
 
-        # The slot closed with the session, and its directory with it.
+        # The slot closed with the session, and vt unregistered its directory:
+        # /sys/tty no longer lists it. A leaf of a closed slot reads "node
+        # gone" whether or not the directory is unregistered, so only the
+        # listing shows the unregister.
         slot = self._slot_dir()
+        number = slot.rsplit("/", 1)[1].encode()
         gone = False
+        listed = b""
         for _ in range(20):
-            if b"failed" in self._console(f"cat {slot}/kind"):
+            self._console("cd /sys/tty")
+            listed = self._console("ls")
+            self._console("cd /")
+            names = [t.rstrip(b"/") for t in listed.split()]
+            if b"visible" in names and number not in names:
                 gone = True
                 break
             self.session._pump(0.5)
         self.assertTrue(
-            gone, f"{slot} outlived the session\n--- tail ---\n{self.session.tail()}\n"
+            gone,
+            f"/sys/tty still lists {slot} after the session ended: {listed!r}\n"
+            f"--- tail ---\n{self.session.tail()}\n",
         )
 
 

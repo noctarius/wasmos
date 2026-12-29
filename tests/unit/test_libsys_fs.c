@@ -1119,8 +1119,7 @@ static void test_a_send_naming_the_old_endpoint_leaves_the_live_channel(void) {
     spin(&loop, 4);
     CHECK(tty.state == WASMOS_SYS_FS_REQUEST_SUBMITTED, "the READ waits on the live channel");
     wasmos_future_t* fs = wasmos_sys_wasm_fs_stat_async(&loop, &stale, old_ep, "/file", 0);
-    CHECK(settle(&loop, fs) &&
-              wasmos_sys_wasm_fs_request_result(&stale, NULL) == WASMOS_PEER_GONE,
+    CHECK(settle(&loop, fs) && wasmos_sys_wasm_fs_request_result(&stale, NULL) == WASMOS_PEER_GONE,
           "the send naming the old endpoint is refused PEER_GONE");
     fsh_type("/tty", "k", 1);
     CHECK(settle(&loop, ft) && wasmos_sys_wasm_fs_request_result(&tty, NULL) == 1 && got[0] == 'k',

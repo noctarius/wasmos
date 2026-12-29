@@ -24,7 +24,7 @@ static size_t fs_path_len(const char* path) {
 /* The two I/O buffers of a loop's fs channel (fs_link_t.io). */
 #define FS_IO_READ 0u  /* results above WASMOS_SYS_FS_SLICE_MAX; attached WRITE */
 #define FS_IO_WRITE 1u /* write data above WASMOS_SYS_FS_WRITE_INLINE_MAX; attached READ */
-/* wasmos_sys_wasm_fs_request_t.holds: none, or 1 + the FS_IO_* held. */
+/* fs_op_t.holds: none, or 1 + the FS_IO_* held. */
 #define FS_HOLDS_NONE 0u
 
 /* One I/O buffer: a transfer buffer the layer owns, acquired with the host
@@ -64,18 +64,97 @@ typedef struct fs_link {
     uint8_t replaced; /* retired for another fs-manager endpoint: the old one ended */
 } fs_link_t;
 
+/* One submission on a channel: the channel library's record of it (the
+ * futures form of wasmos_sys_chan_submit_cb, which wasmos_sys_chan_cancel
+ * takes), the request it carries, and the I/O buffer it holds. A cancel
+ * detaches the request (`request` NULL) and settles it at once; the record
+ * stays until the channel library ends the submission, which for one holding
+ * an I/O buffer is when fs-manager can no longer touch that buffer. */
+typedef struct {
+    wasmos_sys_chan_op_t op;
+    wasmos_sys_wasm_fs_request_t* request;
+    fs_link_t* link;
+    uint32_t holds;
+} fs_op_t;
+
 static fs_link_t* g_fs_links;
 
+/* Callback-form requests that ended and whose callbacks have not run, in the
+ * order they ended. A callback runs only once the layer's outermost entry
+ * (a send, a cancel, a channel callback) has finished with its own state
+ * (fs_leave), so a callback may send, cancel and end loops freely. */
+static wasmos_sys_wasm_fs_request_t* g_fs_ended_head;
+static wasmos_sys_wasm_fs_request_t* g_fs_ended_tail;
+static uint32_t g_fs_depth;
+
+static void fs_enter(void) {
+    ++g_fs_depth;
+}
+
+/* Leave a layer entry; the outermost one runs the ended callbacks, each with
+ * its record idle again. */
+static void fs_leave(void) {
+    if (--g_fs_depth != 0u) {
+        return;
+    }
+    while (g_fs_ended_head) {
+        wasmos_sys_wasm_fs_request_t* r = g_fs_ended_head;
+        g_fs_ended_head = r->next;
+        if (!g_fs_ended_head) {
+            g_fs_ended_tail = 0;
+        }
+        r->next = 0;
+        r->state = WASMOS_SYS_FS_REQUEST_IDLE;
+        int32_t status = 0;
+        uintptr_t value = 0;
+        (void)wasmos_future_poll(&r->future, &status, &value);
+        r->done(r->user, r, status);
+    }
+}
+
+/* Take `r` off the ended list: its end is its send's return. */
+static void fs_ended_remove(wasmos_sys_wasm_fs_request_t* r) {
+    wasmos_sys_wasm_fs_request_t* prev = 0;
+    for (wasmos_sys_wasm_fs_request_t* at = g_fs_ended_head; at; prev = at, at = at->next) {
+        if (at == r) {
+            if (prev) {
+                prev->next = r->next;
+            } else {
+                g_fs_ended_head = r->next;
+            }
+            if (g_fs_ended_tail == r) {
+                g_fs_ended_tail = prev;
+            }
+            r->next = 0;
+            return;
+        }
+    }
+}
+
+/* End `r` with `status`: its future settles now, and a callback-form
+ * request's callback runs at the outermost fs_leave. */
 static void fs_settle(wasmos_sys_wasm_fs_request_t* r, int32_t status) {
-    r->active = 0;
     free(r->payload);
     r->payload = 0;
+    r->op = 0;
     if (status == 0) {
         (void)wasmos_promise_resolve(&r->promise, (uintptr_t)&r->reply);
     } else {
         (void)wasmos_promise_reject(&r->promise,
                                     status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS);
     }
+    if (!r->done) {
+        r->state = WASMOS_SYS_FS_REQUEST_IDLE;
+        return;
+    }
+    r->state = WASMOS_SYS_FS_REQUEST_ENDED;
+    r->next = 0;
+    if (g_fs_ended_tail) {
+        g_fs_ended_tail->next = r;
+    } else {
+        g_fs_ended_head = r;
+    }
+    g_fs_ended_tail = r;
 }
 
 static void fs_link_unlist(fs_link_t* l) {
@@ -145,12 +224,44 @@ static int32_t fs_link_status(const fs_link_t* l, int32_t status) {
 
 static void fs_wait_push(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r) {
     r->next = 0;
+    r->state = WASMOS_SYS_FS_REQUEST_WAITING;
     if (l->wait_tail) {
         l->wait_tail->next = r;
     } else {
         l->wait_head = r;
     }
     l->wait_tail = r;
+}
+
+/* The first waiting request of `l`, taken off the list; NULL when none. */
+static wasmos_sys_wasm_fs_request_t* fs_wait_pop(fs_link_t* l) {
+    wasmos_sys_wasm_fs_request_t* r = l->wait_head;
+    if (r) {
+        l->wait_head = r->next;
+        if (!l->wait_head) {
+            l->wait_tail = 0;
+        }
+        r->next = 0;
+    }
+    return r;
+}
+
+static void fs_wait_remove(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r) {
+    wasmos_sys_wasm_fs_request_t* prev = 0;
+    for (wasmos_sys_wasm_fs_request_t* at = l->wait_head; at; prev = at, at = at->next) {
+        if (at == r) {
+            if (prev) {
+                prev->next = r->next;
+            } else {
+                l->wait_head = r->next;
+            }
+            if (l->wait_tail == r) {
+                l->wait_tail = prev;
+            }
+            r->next = 0;
+            return;
+        }
+    }
 }
 
 /* Make I/O buffer `which` hold at least `n` bytes (n <= WASMOS_SYS_FS_IO_MAX),
@@ -184,14 +295,18 @@ static int32_t fs_io_ensure(fs_link_t* l, uint32_t which, uint32_t n, uint32_t r
 static void fs_link_pump(fs_link_t* l);
 
 /* A submission's end (wasmos_sys_chan_cb): the reply words into the record,
- * the result into its dst, the I/O buffer it held given back, and the record
- * settled. Requests waiting for that buffer are tried again afterwards. */
+ * the result into its dst, the result and the I/O buffer it held given back,
+ * and the record settled. A cancelled submission's request settled at the
+ * cancel; only what the submission held is given back. Requests waiting for
+ * that buffer are tried again afterwards. */
 static void fs_done(void* user, wasmos_sys_chan_op_t* op) {
-    wasmos_sys_wasm_fs_request_t* r = user;
-    fs_link_t* l = r->link;
-    const uint32_t holds = r->holds;
+    fs_op_t* o = user;
+    fs_link_t* l = o->link;
+    wasmos_sys_wasm_fs_request_t* r = o->request;
+    const uint32_t holds = o->holds;
     int32_t status = fs_link_status(l, op->status);
-    if (status == 0) {
+    fs_enter();
+    if (r && status == 0) {
         r->reply = (wasmos_ipc_message_t){.type = FS_IPC_RESP,
                                           .arg0 = (int32_t)op->reply[0],
                                           .arg1 = (int32_t)op->reply[1],
@@ -212,17 +327,20 @@ static void fs_done(void* user, wasmos_sys_chan_op_t* op) {
             }
         }
     }
-    if (op->holds_slice) {
-        wasmos_sys_chan_release_result(&l->chan, op);
-    }
-    r->holds = FS_HOLDS_NONE;
+    /* The record is the submission's caller record: this gives back its slice
+     * and its inline copy (wasmos/chan.h), so it may go. */
+    wasmos_sys_chan_release_result(&l->chan, op);
+    free(o);
     if (holds != FS_HOLDS_NONE) {
         l->io[holds - 1u].held = 0;
     }
-    fs_settle(r, status);
+    if (r) {
+        fs_settle(r, status);
+    }
     if (holds != FS_HOLDS_NONE) {
         fs_link_pump(l);
     }
+    fs_leave();
 }
 
 /* Submit `r` on its link's open channel, with `payload` its request record
@@ -240,6 +358,17 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
         fs_settle(r, rc);
         return 1;
     }
+    if (r->opcode != FS_IPC_WRITE_REQ && r->result_max > WASMOS_SYS_FS_SLICE_MAX &&
+        l->io[FS_IO_READ].held && !r->may_shorten) {
+        return 0;
+    }
+    fs_op_t* o = calloc(1, sizeof(*o));
+    if (!o) {
+        fs_settle(r, WASMOS_NOMEM);
+        return 1;
+    }
+    o->request = r;
+    o->link = l;
     if (r->opcode == FS_IPC_WRITE_REQ) {
         uint32_t n = r->length;
         if (n > WASMOS_SYS_FS_WRITE_INLINE_MAX &&
@@ -256,6 +385,7 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
         if (n <= WASMOS_SYS_FS_WRITE_INLINE_MAX) {
             uint8_t* rec = malloc(sizeof(wasmos_fs_write_req_t) + n);
             if (!rec) {
+                free(o);
                 fs_settle(r, WASMOS_NOMEM);
                 return 1;
             }
@@ -265,11 +395,12 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
                 memcpy(rec + sizeof(w), r->src, n);
             }
             rc = wasmos_sys_chan_submit_cb(
-                chan, 0, FS_IPC_WRITE_REQ, rec, (uint32_t)sizeof(w) + n, 0, 0, 0, fs_done, r);
+                chan, &o->op, FS_IPC_WRITE_REQ, rec, (uint32_t)sizeof(w) + n, 0, 0, 0, fs_done, o);
             free(rec);
         } else {
             fs_io_t* io = &l->io[FS_IO_WRITE];
             if (wasmos_xfer_buffer_write((int32_t)io->id, r->src, (int32_t)n, 0) != 0) {
+                free(o);
                 fs_settle(r, WASMOS_ERR_FS_BUFFER);
                 return 1;
             }
@@ -278,17 +409,16 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
             const wasmos_sys_chan_target_t input = {
                 .buffer_id = io->id, .offset = 0, .capacity = n, .rights = WASMOS_SYS_CHAN_READ};
             io->held = 1;
-            r->holds = FS_HOLDS_NONE + 1u + FS_IO_WRITE;
+            o->holds = FS_HOLDS_NONE + 1u + FS_IO_WRITE;
             rc = wasmos_sys_chan_submit_to_cb(
-                chan, 0, FS_IPC_WRITE_REQ, &w, (uint32_t)sizeof(w), &input, 0, 0, fs_done, r);
+                chan, &o->op, FS_IPC_WRITE_REQ, &w, (uint32_t)sizeof(w), &input, 0, 0, fs_done, o);
             if (rc != 0) {
                 io->held = 0;
-                r->holds = FS_HOLDS_NONE;
             }
         }
     } else if (r->result_max <= WASMOS_SYS_FS_SLICE_MAX) {
         rc = wasmos_sys_chan_submit_cb(
-            chan, 0, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, r);
+            chan, &o->op, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, o);
     } else if (!l->io[FS_IO_READ].held) {
         uint32_t n = r->result_max < WASMOS_SYS_FS_IO_MAX ? r->result_max : WASMOS_SYS_FS_IO_MAX;
         rc = fs_io_ensure(l, FS_IO_READ, n, WASMOS_SYS_CHAN_WRITE);
@@ -296,68 +426,60 @@ static int fs_submit(fs_link_t* l, wasmos_sys_wasm_fs_request_t* r, const uint8_
             /* No read buffer to be had: what a slice holds. */
             r->result_max = WASMOS_SYS_FS_SLICE_MAX;
             rc = wasmos_sys_chan_submit_cb(
-                chan, 0, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, r);
+                chan, &o->op, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, o);
         } else if (rc == 0) {
             const wasmos_sys_chan_target_t target = {.buffer_id = l->io[FS_IO_READ].id,
                                                      .offset = 0,
                                                      .capacity = n,
                                                      .rights = WASMOS_SYS_CHAN_WRITE};
             l->io[FS_IO_READ].held = 1;
-            r->holds = FS_HOLDS_NONE + 1u + FS_IO_READ;
+            o->holds = FS_HOLDS_NONE + 1u + FS_IO_READ;
             r->result_max = n;
             rc = wasmos_sys_chan_submit_to_cb(
-                chan, 0, r->opcode, payload, r->length, &target, 0, 0, fs_done, r);
+                chan, &o->op, r->opcode, payload, r->length, &target, 0, 0, fs_done, o);
             if (rc != 0) {
                 l->io[FS_IO_READ].held = 0;
-                r->holds = FS_HOLDS_NONE;
             }
         }
-    } else if (r->may_shorten) {
+    } else {
         r->result_max = WASMOS_SYS_FS_SLICE_MAX;
         rc = wasmos_sys_chan_submit_cb(
-            chan, 0, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, r);
-    } else {
-        return 0;
+            chan, &o->op, r->opcode, payload, r->length, r->result_max, 0, 0, fs_done, o);
     }
     if (rc != 0) {
+        free(o);
         fs_settle(r, rc);
         return 1;
     }
     free(r->payload);
     r->payload = 0;
+    r->op = o;
+    r->state = WASMOS_SYS_FS_REQUEST_SUBMITTED;
     return 1;
 }
 
 /* Submit every waiting request that can go now, in order; one that needs the
- * read buffer while it is held stays, and the requests behind it are tried
- * all the same. */
+ * read buffer while it is held stays in its place, and the requests behind it
+ * are tried all the same. */
 static void fs_link_pump(fs_link_t* l) {
-    wasmos_sys_wasm_fs_request_t* keep_head = 0;
-    wasmos_sys_wasm_fs_request_t* keep_tail = 0;
-    wasmos_sys_wasm_fs_request_t* r = l->wait_head;
-    l->wait_head = 0;
-    l->wait_tail = 0;
-    while (r) {
-        wasmos_sys_wasm_fs_request_t* next = r->next;
+    wasmos_sys_wasm_fs_request_t* prev = 0;
+    wasmos_sys_wasm_fs_request_t** at = &l->wait_head;
+    while (*at) {
+        wasmos_sys_wasm_fs_request_t* r = *at;
+        *at = r->next;
+        if (l->wait_tail == r) {
+            l->wait_tail = prev;
+        }
         r->next = 0;
         if (!fs_submit(l, r, r->payload)) {
-            if (keep_tail) {
-                keep_tail->next = r;
-            } else {
-                keep_head = r;
+            r->next = *at;
+            *at = r;
+            if (!r->next) {
+                l->wait_tail = r;
             }
-            keep_tail = r;
+            prev = r;
+            at = &r->next;
         }
-        r = next;
-    }
-    /* Requests a callback above added while the list was detached follow the
-     * ones kept. */
-    if (keep_tail) {
-        keep_tail->next = l->wait_head;
-        if (!l->wait_head) {
-            l->wait_tail = keep_tail;
-        }
-        l->wait_head = keep_head;
     }
 }
 
@@ -382,19 +504,15 @@ static void fs_link_opened(void* user, int32_t status) {
         }
         return;
     }
+    fs_enter();
     if (status == 0) {
         fs_link_pump(l);
-        return;
-    }
-    while (l->wait_head) {
-        wasmos_sys_wasm_fs_request_t* r = l->wait_head;
-        l->wait_head = r->next;
-        if (!l->wait_head) {
-            l->wait_tail = 0;
+    } else {
+        for (wasmos_sys_wasm_fs_request_t* r = fs_wait_pop(l); r; r = fs_wait_pop(l)) {
+            fs_settle(r, status);
         }
-        r->next = 0;
-        fs_settle(r, status);
     }
+    fs_leave();
 }
 
 /* Retire `l`, no longer its loop's link: settle what waits on it with
@@ -405,13 +523,9 @@ static void fs_link_opened(void* user, int32_t status) {
 static void fs_link_retire(fs_link_t* l, int32_t status) {
     l->retired = 1;
     l->loop = 0;
-    while (l->wait_head) {
-        wasmos_sys_wasm_fs_request_t* r = l->wait_head;
-        l->wait_head = r->next;
-        r->next = 0;
+    for (wasmos_sys_wasm_fs_request_t* r = fs_wait_pop(l); r; r = fs_wait_pop(l)) {
         fs_settle(r, status);
     }
-    l->wait_tail = 0;
     for (uint32_t i = 0; i < 2u; ++i) {
         if (!l->io[i].held) {
             fs_io_drop(l, i);
@@ -490,9 +604,9 @@ static int32_t fs_link_for(wasmos_sys_event_loop_t* loop, uint32_t endpoint, fs_
 }
 
 /* Arm `r` for one request: a fresh future, and the request's fields. Returns
- * the future, or NULL for a NULL record or one still in flight. */
+ * the future, or NULL for a NULL record or one not idle. */
 static wasmos_future_t* fs_begin(wasmos_sys_wasm_fs_request_t* r, uint32_t opcode) {
-    if (!r || r->active) {
+    if (!r || r->state != WASMOS_SYS_FS_REQUEST_IDLE) {
         return 0;
     }
     wasmos_sys_wasm_fs_request_init(r);
@@ -514,7 +628,6 @@ static void fs_start(wasmos_sys_event_loop_t* loop, wasmos_sys_wasm_fs_request_t
         return;
     }
     r->link = l;
-    r->active = 1;
     /* fs_submit settles a request on a channel past OPEN at once. */
     if (l->chan.state != WASMOS_SYS_CHAN_OPENING && fs_submit(l, r, payload)) {
         return;
@@ -538,6 +651,94 @@ void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request) {
     wasmos_future_init(&request->future, &request->promise);
 }
 
+/* Send armed request `r` with `payload` as its record, the result to `dst`. */
+static void fs_send(wasmos_sys_event_loop_t* loop, wasmos_sys_wasm_fs_request_t* r,
+                    int32_t fs_endpoint, const void* payload, uint32_t length, void* dst,
+                    uint32_t result_max) {
+    if (length > WASMOS_SYS_FS_CHAN_MAX_REQUEST || (length && !payload) || (result_max && !dst)) {
+        fs_settle(r, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    r->length = length;
+    r->dst = dst;
+    r->result_max = result_max;
+    fs_start(loop, r, fs_endpoint, payload);
+}
+
+/* Send armed request `r` as a path request: a wasmos_fs_path_req_t with
+ * `flags`, then the path. */
+static void fs_path_send(wasmos_sys_event_loop_t* loop, wasmos_sys_wasm_fs_request_t* r,
+                         int32_t fs_endpoint, const char* path, int32_t flags, void* dst,
+                         uint32_t result_max) {
+    const size_t len = fs_path_len(path);
+    if (len == 0u || (result_max && !dst)) {
+        fs_settle(r, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    if (len > WASMOS_SYS_FS_CHAN_MAX_REQUEST - sizeof(wasmos_fs_path_req_t)) {
+        fs_settle(r, WASMOS_ERR_FS_PATH_TOO_LONG);
+        return;
+    }
+    /* The record lives on the heap, not the stack: a module's shadow stack may
+     * be 4 KiB, the size of the largest record. fs_submit or fs_settle frees
+     * it. */
+    const wasmos_fs_path_req_t p = {.path_len = (uint32_t)len, .flags = (uint32_t)flags};
+    r->length = (uint32_t)(sizeof(p) + len);
+    r->dst = dst;
+    r->result_max = result_max;
+    r->payload = malloc(r->length);
+    if (!r->payload) {
+        fs_settle(r, WASMOS_NOMEM);
+        return;
+    }
+    memcpy(r->payload, &p, sizeof(p));
+    memcpy(r->payload + sizeof(p), path, len);
+    fs_start(loop, r, fs_endpoint, r->payload);
+}
+
+/* Send armed WRITE `r` of `len` bytes from `src` to `fd`. */
+static void fs_write_send(wasmos_sys_event_loop_t* loop, wasmos_sys_wasm_fs_request_t* r,
+                          int32_t fs_endpoint, int32_t fd, const void* src, int32_t len) {
+    if (len < 0 || (len > 0 && !src)) {
+        fs_settle(r, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    r->fd = (uint32_t)fd;
+    r->src = src;
+    r->length = (uint32_t)len;
+    fs_start(loop, r, fs_endpoint, 0);
+}
+
+/* Arm `r` as a callback-form request of `opcode`, for the send that follows
+ * (fs_cb_end). Returns 0 or WASMOS_ERR_FS_BAD_ARGS. */
+static int32_t fs_cb_begin(wasmos_sys_event_loop_t* loop, wasmos_sys_wasm_fs_request_t* r,
+                           int32_t fs_endpoint, uint32_t opcode, wasmos_sys_wasm_fs_done_fn done,
+                           void* user) {
+    if (!loop || fs_endpoint < 0 || !done || !fs_begin(r, opcode)) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    r->done = done;
+    r->user = user;
+    fs_enter();
+    return 0;
+}
+
+/* Finish a callback-form send: a request that ended inside it is refused
+ * with its code, and its callback does not run. */
+static int32_t fs_cb_end(wasmos_sys_wasm_fs_request_t* r) {
+    int32_t status = 0;
+    if (r->state == WASMOS_SYS_FS_REQUEST_ENDED) {
+        uintptr_t value = 0;
+        (void)wasmos_future_poll(&r->future, &status, &value);
+        if (status != 0) {
+            fs_ended_remove(r);
+            r->state = WASMOS_SYS_FS_REQUEST_IDLE;
+        }
+    }
+    fs_leave();
+    return status;
+}
+
 wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  wasmos_sys_wasm_fs_request_t* request,
                                                  int32_t fs_endpoint, uint32_t opcode,
@@ -550,15 +751,69 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
     if (!future) {
         return 0;
     }
-    if (length > WASMOS_SYS_FS_CHAN_MAX_REQUEST || (length && !payload) || (result_max && !dst)) {
-        fs_settle(request, WASMOS_ERR_FS_BAD_ARGS);
-        return future;
-    }
-    request->length = length;
-    request->dst = dst;
-    request->result_max = result_max;
-    fs_start(loop, request, fs_endpoint, payload);
+    fs_enter();
+    fs_send(loop, request, fs_endpoint, payload, length, dst, result_max);
+    fs_leave();
     return future;
+}
+
+int32_t wasmos_sys_wasm_fs_request_send_cb(wasmos_sys_event_loop_t* loop,
+                                           wasmos_sys_wasm_fs_request_t* request,
+                                           int32_t fs_endpoint, uint32_t opcode,
+                                           const void* payload, uint32_t length, void* dst,
+                                           uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                           void* user) {
+    if (opcode == FS_IPC_WRITE_REQ ||
+        fs_cb_begin(loop, request, fs_endpoint, opcode, done, user) != 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    fs_send(loop, request, fs_endpoint, payload, length, dst, result_max);
+    return fs_cb_end(request);
+}
+
+int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
+                                        wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                        uint32_t opcode, const char* path, int32_t flags,
+                                        void* dst, uint32_t result_max,
+                                        wasmos_sys_wasm_fs_done_fn done, void* user) {
+    if (fs_cb_begin(loop, request, fs_endpoint, opcode, done, user) != 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    fs_path_send(loop, request, fs_endpoint, path, flags, dst, result_max);
+    return fs_cb_end(request);
+}
+
+int32_t wasmos_sys_wasm_fs_write_cb(wasmos_sys_event_loop_t* loop,
+                                    wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                    int32_t fd, const void* src, int32_t len,
+                                    wasmos_sys_wasm_fs_done_fn done, void* user) {
+    if (fs_cb_begin(loop, request, fs_endpoint, FS_IPC_WRITE_REQ, done, user) != 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    fs_write_send(loop, request, fs_endpoint, fd, src, len);
+    return fs_cb_end(request);
+}
+
+void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request) {
+    if (!request || (request->state != WASMOS_SYS_FS_REQUEST_WAITING &&
+                     request->state != WASMOS_SYS_FS_REQUEST_SUBMITTED)) {
+        return;
+    }
+    fs_enter();
+    fs_op_t* o = request->op;
+    if (o) {
+        /* Detached first: an INLINE or SLICE submission ends inside the
+         * cancel (fs_done), one holding an I/O buffer once fs-manager can no
+         * longer touch it. */
+        o->request = 0;
+        request->op = 0;
+        fs_settle(request, WASMOS_ERR_CHAN_CANCELLED);
+        wasmos_sys_chan_cancel(&o->op);
+    } else {
+        fs_wait_remove(request->link, request);
+        fs_settle(request, WASMOS_ERR_CHAN_CANCELLED);
+    }
+    fs_leave();
 }
 
 const wasmos_ipc_message_t*
@@ -582,10 +837,10 @@ int32_t wasmos_sys_wasm_fs_request_result(const wasmos_sys_wasm_fs_request_t* re
     return status < 0 ? status : request->reply.arg0;
 }
 
-/* A path request: a wasmos_fs_path_req_t with `flags`, then the path. */
-static wasmos_future_t* fs_path_send(wasmos_sys_event_loop_t* loop,
-                                     wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
-                                     uint32_t opcode, const char* path, int32_t flags) {
+/* A futures-form path request. */
+static wasmos_future_t* fs_path_async(wasmos_sys_event_loop_t* loop,
+                                      wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                      uint32_t opcode, const char* path, int32_t flags) {
     if (!loop || fs_endpoint < 0) {
         return 0;
     }
@@ -593,28 +848,9 @@ static wasmos_future_t* fs_path_send(wasmos_sys_event_loop_t* loop,
     if (!future) {
         return 0;
     }
-    const size_t len = fs_path_len(path);
-    if (len == 0u) {
-        fs_settle(request, WASMOS_ERR_FS_BAD_ARGS);
-        return future;
-    }
-    if (len > WASMOS_SYS_FS_CHAN_MAX_REQUEST - sizeof(wasmos_fs_path_req_t)) {
-        fs_settle(request, WASMOS_ERR_FS_PATH_TOO_LONG);
-        return future;
-    }
-    /* The record lives on the heap, not the stack: a module's shadow stack may
-     * be 4 KiB, the size of the largest record. fs_submit or fs_settle frees
-     * it. */
-    const wasmos_fs_path_req_t p = {.path_len = (uint32_t)len, .flags = (uint32_t)flags};
-    request->length = (uint32_t)(sizeof(p) + len);
-    request->payload = malloc(request->length);
-    if (!request->payload) {
-        fs_settle(request, WASMOS_NOMEM);
-        return future;
-    }
-    memcpy(request->payload, &p, sizeof(p));
-    memcpy(request->payload + sizeof(p), path, len);
-    fs_start(loop, request, fs_endpoint, request->payload);
+    fs_enter();
+    fs_path_send(loop, request, fs_endpoint, path, flags, 0, 0);
+    fs_leave();
     return future;
 }
 
@@ -632,7 +868,7 @@ wasmos_future_t* wasmos_sys_wasm_fs_open_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_sys_wasm_fs_request_t* request,
                                                int32_t fs_endpoint, const char* path,
                                                int32_t flags) {
-    return fs_path_send(loop, request, fs_endpoint, FS_IPC_OPEN_REQ, path, flags);
+    return fs_path_async(loop, request, fs_endpoint, FS_IPC_OPEN_REQ, path, flags);
 }
 
 wasmos_future_t* wasmos_sys_wasm_fs_read_async(wasmos_sys_event_loop_t* loop,
@@ -661,14 +897,9 @@ wasmos_future_t* wasmos_sys_wasm_fs_write_async(wasmos_sys_event_loop_t* loop,
     if (!future) {
         return 0;
     }
-    if (len < 0 || (len > 0 && !src)) {
-        fs_settle(request, WASMOS_ERR_FS_BAD_ARGS);
-        return future;
-    }
-    request->fd = (uint32_t)fd;
-    request->src = src;
-    request->length = (uint32_t)len;
-    fs_start(loop, request, fs_endpoint, 0);
+    fs_enter();
+    fs_write_send(loop, request, fs_endpoint, fd, src, len);
+    fs_leave();
     return future;
 }
 
@@ -681,14 +912,14 @@ wasmos_future_t* wasmos_sys_wasm_fs_close_async(wasmos_sys_event_loop_t* loop,
 wasmos_future_t* wasmos_sys_wasm_fs_unlink_async(wasmos_sys_event_loop_t* loop,
                                                  wasmos_sys_wasm_fs_request_t* request,
                                                  int32_t fs_endpoint, const char* path) {
-    return fs_path_send(loop, request, fs_endpoint, FS_IPC_UNLINK_REQ, path, 0);
+    return fs_path_async(loop, request, fs_endpoint, FS_IPC_UNLINK_REQ, path, 0);
 }
 
 wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_sys_wasm_fs_request_t* request,
                                                int32_t fs_endpoint, const char* path,
                                                int32_t flags) {
-    return fs_path_send(loop, request, fs_endpoint, FS_IPC_STAT_REQ, path, flags);
+    return fs_path_async(loop, request, fs_endpoint, FS_IPC_STAT_REQ, path, flags);
 }
 
 /* The synchronous fs client (wasmos/libsys.h, "The synchronous fs client"):

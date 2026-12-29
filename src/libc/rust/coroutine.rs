@@ -353,28 +353,31 @@ pub struct FsRequest {
     reply_storage: IpcMessage,
     next: *mut c_void,
     link: *mut c_void,
+    op: *mut c_void,
     payload: *mut u8,
     src: *const c_void,
     dst: *mut c_void,
+    done: *const c_void,
+    user: *mut c_void,
     opcode: u32,
     length: u32,
     result_max: u32,
     fd: u32,
-    holds: u8,
-    active: u8,
+    state: u8,
     may_shorten: u8,
-    reserved: u8,
+    reserved: [u8; 2],
 }
 
 // wasmos_sys_wasm_fs_request_t's layout on wasm32 (wasmos/libsys.h), which the
 // C layer reads and writes through this record.
 #[cfg(target_arch = "wasm32")]
 const _: () = {
-    assert!(core::mem::size_of::<FsRequest>() == 100);
+    assert!(core::mem::size_of::<FsRequest>() == 112);
     assert!(core::mem::offset_of!(FsRequest, reply_storage) == 28);
     assert!(core::mem::offset_of!(FsRequest, next) == 60);
-    assert!(core::mem::offset_of!(FsRequest, opcode) == 80);
-    assert!(core::mem::offset_of!(FsRequest, holds) == 96);
+    assert!(core::mem::offset_of!(FsRequest, done) == 84);
+    assert!(core::mem::offset_of!(FsRequest, opcode) == 92);
+    assert!(core::mem::offset_of!(FsRequest, state) == 108);
 };
 
 unsafe extern "C" {
@@ -486,6 +489,7 @@ unsafe extern "C" {
         request: *const FsRequest,
         out_reply: *mut IpcMessage,
     ) -> i32;
+    fn wasmos_sys_wasm_fs_request_cancel(request: *mut FsRequest);
 }
 
 impl Runtime {
@@ -948,6 +952,12 @@ impl FsRequest {
     /// `WASMOS_AGAIN` while it has not settled.
     pub fn result(&self) -> i32 {
         unsafe { wasmos_sys_wasm_fs_request_result(self, core::ptr::null_mut()) }
+    }
+    /// Ends the request early with `WASMOS_ERR_CHAN_CANCELLED`: the future
+    /// rejects before the call returns, and the record, its `dst` and its
+    /// source are the caller's again. An ended or idle record is left as it is.
+    pub fn cancel(&mut self) {
+        unsafe { wasmos_sys_wasm_fs_request_cancel(self) }
     }
 }
 

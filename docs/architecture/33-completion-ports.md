@@ -1818,6 +1818,21 @@ no IPC queue. This is the traffic the design exists for:
   or by fs-manager's hangup. A backend waiting out its disk driver's restart
   answers within `WASMOS_BLOCK_HOLD_MS`, with the data or with
   `WASMOS_ERR_BLOCK_DEV_GONE`.
+- **Callbacks and cancel.** A loop with no coroutine runtime uses the
+  layer's callback form (`wasmos_sys_wasm_fs_request_send_cb`,
+  `wasmos_sys_wasm_fs_path_send_cb`, `wasmos_sys_wasm_fs_write_cb`): the
+  request's callback runs once, from a poll of its loop, never inside the
+  send; a send the layer refuses returns its code and runs none. A client
+  that gives up on a request -- the stall scans of the workbench's scans and
+  appreg's install, which keep their own deadlines -- ends it with
+  `wasmos_sys_wasm_fs_request_cancel`: one waiting for its channel is
+  removed, one on the channel is cancelled there through the channel
+  library's op the layer keeps for it (`wasmos_sys_chan_cancel`). Either
+  settles `WASMOS_ERR_CHAN_CANCELLED` before the cancel returns, and the
+  record, its destination and its source are the caller's again; a late
+  completion reaches only the loop's I/O buffer the request held, which the
+  layer gives back when fs-manager can no longer touch it. The layer keeps
+  no deadline of its own.
 - **Batching.** libc does not batch explicitly in this change; every call
   submits and waits. Calls issued from several coroutines in one loop turn
   still share a flush if they pass `NO_RING`. Vectored I/O

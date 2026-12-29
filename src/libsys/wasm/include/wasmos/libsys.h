@@ -259,7 +259,8 @@ typedef struct {
  * undone (an unborrow the kernel refuses while it is DMA mapped is retried at
  * later polls of the loop's channel client). No
  * request carries a deadline: one ends by its completion, by the fd's CLOSE,
- * or by fs-manager's end (doc 33 "No deadline on fd I/O"). */
+ * by its caller's cancel (wasmos_sys_wasm_fs_request_cancel), or by
+ * fs-manager's end (doc 33 "No deadline on fd I/O"). */
 #define WASMOS_SYS_FS_CHAN_SQ_BYTES 4096u
 #define WASMOS_SYS_FS_CHAN_CQ_ENTRIES 32u
 #define WASMOS_SYS_FS_CHAN_INLINE_BYTES 256u
@@ -278,34 +279,52 @@ typedef struct {
 
 typedef struct wasmos_sys_wasm_fs_request wasmos_sys_wasm_fs_request_t;
 
-/* One filesystem request, caller-owned and live until its future settles.
+/* A callback-form request's end (wasmos_sys_wasm_fs_request_send_cb): run
+ * once, from a later poll of the request's loop or from the cancel that ended
+ * it, with 0 when the request completed (its reply words in request->reply)
+ * or the packed code it ended with. The record is idle when it runs, so the
+ * callback may send it again or free it. */
+typedef void (*wasmos_sys_wasm_fs_done_fn)(void* user, wasmos_sys_wasm_fs_request_t* request,
+                                           int32_t status);
+
+/* One filesystem request, caller-owned and live until it settles: its future
+ * settles, or, in the callback form, its callback runs.
  * The future resolves with (uintptr_t)&reply once the request completes with
  * status 0: `reply` holds the completion's four reply words in arg0..arg3
  * (abi/opcodes.yaml, the FS_IPC_* completions: OPEN's fd, READ's and WRITE's
  * byte count, STAT's size and mode, READDIR's bytes, entries and cursor in
  * arg1..arg3), with type FS_IPC_RESP. It rejects with the completion's packed
  * code, or with the channel's: WASMOS_PEER_GONE when fs-manager ends first,
- * the open's code when the loop's fs channel cannot be opened, WASMOS_NOMEM.
+ * the open's code when the loop's fs channel cannot be opened, WASMOS_NOMEM,
+ * WASMOS_ERR_CHAN_CANCELLED when its caller cancelled it.
  * The fields after `reply` are the layer's. */
 struct wasmos_sys_wasm_fs_request {
     wasmos_future_t future;
     wasmos_promise_t promise;
     wasmos_ipc_message_t reply;
     /* ---- */
-    wasmos_sys_wasm_fs_request_t* next; /* the channel's waiting list */
+    wasmos_sys_wasm_fs_request_t* next; /* the channel's waiting list, or the ended list */
     void* link;                         /* the loop's fs channel */
+    void* op;                           /* SUBMITTED: the layer's record of the submission */
     uint8_t* payload;                   /* the request record, library heap, until submitted */
     const void* src;                    /* WRITE: the data */
     void* dst;                          /* where the result is copied */
+    wasmos_sys_wasm_fs_done_fn done;    /* the callback form's callback; NULL: the future */
+    void* user;                         /* done's argument */
     uint32_t opcode;
     uint32_t length;     /* payload bytes; WRITE: data bytes */
     uint32_t result_max; /* the result's capacity at dst */
     uint32_t fd;         /* WRITE */
-    uint8_t holds;       /* the I/O buffer it holds, if any */
-    uint8_t active;      /* submitted or waiting, not settled */
+    uint8_t state;       /* WASMOS_SYS_FS_REQUEST_* */
     uint8_t may_shorten; /* READ, READDIR, WRITE: asks for less when its buffer is held */
-    uint8_t reserved;
+    uint8_t reserved[2];
 };
+
+/* wasmos_sys_wasm_fs_request_t.state. */
+#define WASMOS_SYS_FS_REQUEST_IDLE 0u      /* settled, or never sent */
+#define WASMOS_SYS_FS_REQUEST_WAITING 1u   /* on its channel's waiting list */
+#define WASMOS_SYS_FS_REQUEST_SUBMITTED 2u /* on the channel */
+#define WASMOS_SYS_FS_REQUEST_ENDED 3u     /* ended; its callback has not run yet */
 
 typedef struct wasmos_sys_random_request wasmos_sys_random_request_t;
 /* Runs once per entropy request, with the packed hrng status (0 on success).
@@ -889,8 +908,8 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation);
 void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request);
 /* Send one fs request on `loop`'s fs channel to fs-manager at `fs_endpoint`
  * (wasmos_fs_endpoint(), resolved by the caller) and return its future, or
- * NULL for a NULL record, a record still in flight, a NULL loop or a negative
- * endpoint. `payload` is the request record of `opcode` with what follows it
+ * NULL for a NULL record, a record not idle (in flight, or a callback-form
+ * request whose callback has not run), a NULL loop or a negative endpoint. `payload` is the request record of `opcode` with what follows it
  * (doc 33 "Request payloads": a wasmos_fs_path_req_t and the path, a
  * wasmos_fs_fd_req_t, a wasmos_fs_readdir_req_t), at most
  * WASMOS_SYS_FS_CHAN_MAX_REQUEST bytes, copied before the call returns. The
@@ -950,6 +969,48 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
                                                wasmos_sys_wasm_fs_request_t* request,
                                                int32_t fs_endpoint, const char* path,
                                                int32_t flags);
+
+/* The callback form, for a loop with no coroutine runtime to run a future's
+ * continuation: as wasmos_sys_wasm_fs_request_send, wasmos_sys_wasm_fs_write_async
+ * and a path request, with `done` (non-NULL) run once with the request's end
+ * (wasmos_sys_wasm_fs_done_fn) in place of a future the caller polls. The
+ * future is settled as well, before `done` runs. Each returns 0 once the
+ * request is taken, and `done` then runs from a later poll of `loop` -- never
+ * inside the send -- or from the request's cancel. A request the layer cannot
+ * take returns its code and `done` does not run: WASMOS_ERR_FS_BAD_ARGS for a
+ * NULL loop, record or callback, a negative endpoint, a record not idle, a
+ * payload too long or a result without a dst; WASMOS_ERR_FS_PATH_TOO_LONG;
+ * WASMOS_NOMEM; the open's code; WASMOS_PEER_GONE.
+ * wasmos_sys_wasm_fs_path_send_cb sends `opcode` with a wasmos_fs_path_req_t
+ * of `flags` and `path` (OPEN, STAT, UNLINK, READ_PATH, READLINK, CHDIR, ...),
+ * the result to `dst` as in wasmos_sys_wasm_fs_request_send. */
+int32_t wasmos_sys_wasm_fs_request_send_cb(wasmos_sys_event_loop_t* loop,
+                                           wasmos_sys_wasm_fs_request_t* request,
+                                           int32_t fs_endpoint, uint32_t opcode,
+                                           const void* payload, uint32_t length, void* dst,
+                                           uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                           void* user);
+int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
+                                        wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                        uint32_t opcode, const char* path, int32_t flags,
+                                        void* dst, uint32_t result_max,
+                                        wasmos_sys_wasm_fs_done_fn done, void* user);
+int32_t wasmos_sys_wasm_fs_write_cb(wasmos_sys_event_loop_t* loop,
+                                    wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                    int32_t fd, const void* src, int32_t len,
+                                    wasmos_sys_wasm_fs_done_fn done, void* user);
+
+/* End a request early with WASMOS_ERR_CHAN_CANCELLED: one waiting for its
+ * channel is removed, one on the channel is cancelled there
+ * (wasmos_sys_chan_cancel). The record settles before the call returns -- its
+ * future rejects, and a callback-form request's callback runs -- and is the
+ * caller's again, with its dst and src: a late completion of a request that
+ * held one of the loop's I/O buffers reaches only that buffer, which the
+ * layer keeps until fs-manager can no longer touch it. A request that has
+ * already ended, an idle record and NULL change nothing. A cancelled request
+ * fs-manager already took may still take effect there (an OPEN's fd stays
+ * open, a WRITE's data may be written). */
+void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request);
 
 /* The synchronous fs client: one request of the layer at a time on the
  * process's synchronous fs loop, waited for before the call returns. The loop

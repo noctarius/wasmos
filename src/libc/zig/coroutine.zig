@@ -532,17 +532,19 @@ pub const FsRequest = extern struct {
     reply_storage: IpcMessage = undefined,
     next: ?*anyopaque = null,
     link: ?*anyopaque = null,
+    op: ?*anyopaque = null,
     payload: ?*anyopaque = null,
     src: ?*const anyopaque = null,
     dst: ?*anyopaque = null,
+    done: ?*const anyopaque = null,
+    user: ?*anyopaque = null,
     opcode: u32 = 0,
     length: u32 = 0,
     result_max: u32 = 0,
     fd: u32 = 0,
-    holds: u8 = 0,
-    active: u8 = 0,
+    state: u8 = 0,
     may_shorten: u8 = 0,
-    reserved: u8 = 0,
+    reserved: [2]u8 = .{ 0, 0 },
 
     /// Resets the record to idle; the senders re-run it themselves.
     pub fn init(self: *FsRequest) void {
@@ -567,17 +569,24 @@ pub const FsRequest = extern struct {
     pub fn result(self: *const FsRequest, out_reply: ?*IpcMessage) i32 {
         return wasmos_sys_wasm_fs_request_result(self, out_reply);
     }
+    /// Ends the request early with WASMOS_ERR_CHAN_CANCELLED: the future
+    /// rejects before the call returns, and the record, its `dst` and its
+    /// source are the caller's again. An ended or idle record is left as it is.
+    pub fn cancel(self: *FsRequest) void {
+        wasmos_sys_wasm_fs_request_cancel(self);
+    }
 };
 
 // wasmos_sys_wasm_fs_request_t's layout on wasm32 (wasmos/libsys.h), which the
 // C layer reads and writes through this record.
 comptime {
     if (@import("builtin").cpu.arch == .wasm32) {
-        if (@sizeOf(FsRequest) != 100) @compileError("FsRequest size disagrees with wasmos_sys_wasm_fs_request_t");
+        if (@sizeOf(FsRequest) != 112) @compileError("FsRequest size disagrees with wasmos_sys_wasm_fs_request_t");
         if (@offsetOf(FsRequest, "reply_storage") != 28) @compileError("FsRequest reply moved");
         if (@offsetOf(FsRequest, "next") != 60) @compileError("FsRequest next moved");
-        if (@offsetOf(FsRequest, "opcode") != 80) @compileError("FsRequest opcode moved");
-        if (@offsetOf(FsRequest, "holds") != 96) @compileError("FsRequest holds moved");
+        if (@offsetOf(FsRequest, "done") != 84) @compileError("FsRequest done moved");
+        if (@offsetOf(FsRequest, "opcode") != 92) @compileError("FsRequest opcode moved");
+        if (@offsetOf(FsRequest, "state") != 108) @compileError("FsRequest state moved");
     }
 }
 
@@ -667,6 +676,7 @@ extern fn wasmos_sys_wasm_fs_request_init(*FsRequest) void;
 extern fn wasmos_sys_wasm_fs_request_send(*EventLoop, *FsRequest, i32, u32, ?*const anyopaque, u32, ?*anyopaque, u32) ?*Future;
 extern fn wasmos_sys_wasm_fs_request_reply(*const FsRequest) *const IpcMessage;
 extern fn wasmos_sys_wasm_fs_request_result(*const FsRequest, ?*IpcMessage) i32;
+extern fn wasmos_sys_wasm_fs_request_cancel(*FsRequest) void;
 
 // ============================================================================
 // Typed asynchronous filesystem operations and the C-owned application wrapper.

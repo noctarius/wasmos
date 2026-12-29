@@ -58,7 +58,7 @@ type Timer struct{ storage [5]uint32 }
 type HangupHook struct{ storage [3]uint32 }
 type ParkHook struct{ storage [3]uint32 }
 type IPCFuture struct{ storage [20]uint32 }
-type FSRequest struct{ storage [25]uint32 }
+type FSRequest struct{ storage [28]uint32 }
 
 // AsyncFSOperation owns the ABI operation, continuation records, and path
 // storage needed by one typed filesystem thenable.
@@ -227,6 +227,9 @@ func wasmFSRequestReply(*FSRequest) *IPCFutureReply
 
 //export wasmos_sys_wasm_fs_request_result
 func wasmFSRequestResult(*FSRequest, *IPCFutureReply) int32
+
+//export wasmos_sys_wasm_fs_request_cancel
+func wasmFSRequestCancel(*FSRequest)
 
 //export wasmos_sys_wasm_fs_open_async
 func wasmFSOpenAsync(*EventLoop, *FSRequest, int32, *byte, int32) *Future
@@ -822,6 +825,16 @@ func (request *FSRequest) Result(reply *IPCFutureReply) int32 {
 		return WASMOS_ERR_FS_BAD_ARGS
 	}
 	return wasmFSRequestResult(request, reply)
+}
+
+// Cancel ends the request early with WASMOS_ERR_CHAN_CANCELLED: its future
+// rejects before the call returns, and the record, its dst and its source are
+// the caller's again. An ended or idle record, and a nil one, are left as they
+// are.
+func (request *FSRequest) Cancel() {
+	if request != nil {
+		wasmFSRequestCancel(request)
+	}
 }
 
 // Result returns the operation's status or byte count; see FSRequest.Result.

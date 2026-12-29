@@ -1536,6 +1536,18 @@ int main(int argc, char** argv) {
         printf("[fsc] no fs.vfs\n");
         return 1;
     }
+    /* The floods run as supervised units (`svc submit`), and the supervisor
+     * kills a unit without READY within its ready timeout (doc 15,
+     * "Lifecycle"). WARP latches the implicit READY only on a process's first
+     * blocking receive; a wait in wasmos_ipc_select_wait* never latches it, so a
+     * flood announces READY itself once its endpoint is live. */
+    if (g_mode == FSC_FLOOD || ipcflood) {
+        int32_t rc = wasmos_sys_notify_ready_nowait(g_proc_endpoint);
+        if (rc != 0) {
+            printf("[fsc] notify ready failed: %d\n", (int)rc);
+            return 1;
+        }
+    }
     if (ipcflood) {
         return ipc_flood(argv[2], (uint32_t)atoi(argv[3]), argv[4], argv[5]);
     }

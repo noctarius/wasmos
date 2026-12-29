@@ -13,7 +13,8 @@
  *   await "gfx" -> CREATE_WINDOW -> GET_SURFACE_SPEC -> acquire, borrow READ,
  *   map -> ATTACH_SURFACE -> ready
  *
- * and, in parallel, an FS_IPC_CHDIR_REQ into the game directory, so the IWAD,
+ * and, in parallel, an FS_IPC_CHDIR_REQ into the game directory, a request of
+ * the libsys fs layer's callback form on the loop's fs channel, so the IWAD,
  * the config file and the savegames resolve there: fs-manager keeps one
  * working directory per process, so libc's own file requests see it too.
  *
@@ -21,10 +22,11 @@
  *
  * Doom's loop is synchronous: doomgeneric_Tick() runs game tics and draws a
  * frame, and while it waits for the next tic it calls DG_SleepMs. The loop is
- * pumped from both places. Its select set is taken away from it at init, which
- * makes wasmos_sys_event_loop_poll a non-blocking drain; DG_SleepMs parks on
- * that select set itself, bounded by the requested sleep, and a tick that never
- * sleeps (a frame slower than a tic) still drains the loop once per tick.
+ * pumped from both places with wasmos_sys_event_loop_drain, which never parks;
+ * DG_SleepMs parks on the loop's select set itself, bounded by the requested
+ * sleep, and a tick that never sleeps (a frame slower than a tic) still drains
+ * the loop once per tick. The loop keeps its select set, so the fs channel's
+ * doorbell joins it and a completion ends the park.
  *
  * The surface is the app's: it acquires it, lends it READ to the compositor
  * and releases it (docs/architecture/12-dma-transfers.md). A frame is copied in
@@ -120,7 +122,6 @@ typedef struct {
     wasmos_sys_svc_watch_set_t watches;
     wasmos_sys_svc_watch_t gfx_watch;
     int32_t endpoint;
-    int32_t select_id; /* the loop's select set, parked on here, not by poll() */
     int32_t gfx_ep;
 
     doom_gfx_phase_t phase;
@@ -183,8 +184,11 @@ typedef struct {
     int alt_down;
     int enter_swallowed; /* the Enter of Alt+Enter is down: its release is the port's */
 
-    /* The CHDIR request's path buffer; owned until its reply. */
-    int32_t chdir_buffer;
+    /* The CHDIR into the game directory and the resolved path it answers
+     * with (FSMGR_PATH_MAX caps fs-manager's paths; the game directory's is
+     * far shorter, and a longer answer fails the CHDIR before it moves). */
+    wasmos_sys_wasm_fs_request_t chdir_req;
+    char chdir_result[256];
     int chdir_done;
     int chdir_ok;
 
@@ -379,7 +383,7 @@ static const char* doom_key_action(int key) {
  * render budget first (doom_sound.h), so a drain always returns to the game. */
 static void doom_drain(void) {
     doom_opl_turn();
-    while (wasmos_sys_event_loop_poll(&g_app.loop, DOOM_DRAIN_BUDGET) == DOOM_DRAIN_BUDGET) {
+    while (wasmos_sys_event_loop_drain(&g_app.loop, DOOM_DRAIN_BUDGET) == DOOM_DRAIN_BUDGET) {
     }
 }
 
@@ -389,8 +393,8 @@ static void doom_drain(void) {
  * the loop. */
 static void doom_park(uint32_t ms) {
     static int wait_failure_reported;
-    if (ms > 0 && g_app.select_id > 0) {
-        int32_t rc = wasmos_ipc_select_wait_timeout(g_app.select_id, (int32_t)ms);
+    if (ms > 0 && g_app.loop.select_id > 0) {
+        int32_t rc = wasmos_ipc_select_wait_timeout(g_app.loop.select_id, (int32_t)ms);
         if (!wasmos_sys_wait_parked(rc) && !wait_failure_reported) {
             wait_failure_reported = 1;
             printf("[doom] select wait failed rc=%d\n", (int)rc);
@@ -969,60 +973,37 @@ static void on_gfx_await_failed(void* user, wasmos_sys_svc_watch_t* watch, int32
 
 /* --------------------------------------------------------- working directory */
 
-static void on_chdir(void* user, const wasmos_ipc_message_t* reply) {
+/* The CHDIR ended (wasmos_sys_wasm_fs_done_fn); its resolved path, which
+ * nothing here reads, landed in g_app.chdir_result. */
+static void on_chdir(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     (void)user;
-    (void)wasmos_xfer_buffer_release(g_app.chdir_buffer);
-    g_app.chdir_buffer = 0;
+    (void)request;
     g_app.chdir_done = 1;
-    g_app.chdir_ok = reply->type == FS_IPC_RESP && reply->arg0 == WASMOS_ERR_NONE;
+    g_app.chdir_ok = status == WASMOS_ERR_NONE;
     if (!g_app.chdir_ok) {
-        printf("[doom] cannot enter %s status=%d\n", DOOM_GAME_DIR, (int)reply->arg0);
+        printf("[doom] cannot enter %s status=%d\n", DOOM_GAME_DIR, (int)status);
     }
 }
 
-/* FS_IPC_CHDIR_REQ: arg0 = path length, arg2 = the client's buffer, arg3 = the
- * grant (abi/opcodes.yaml). The resolved path is reported back into the same
- * buffer, so it is lent READ|WRITE. */
 static void doom_start_chdir(void) {
-    static const char path[] = DOOM_GAME_DIR;
     int32_t fs_ep = wasmos_fs_endpoint();
-    int32_t grant;
-    int32_t size = wasmos_xfer_buffer_size();
 
     g_app.chdir_done = 1;
-    if (fs_ep < 0 || size < (int32_t)sizeof(path)) {
+    if (fs_ep < 0) {
         printf("[doom] no fs-manager to enter %s\n", DOOM_GAME_DIR);
         return;
     }
-    g_app.chdir_buffer = wasmos_xfer_buffer_acquire(size);
-    if (g_app.chdir_buffer <= 0 ||
-        wasmos_xfer_buffer_write(g_app.chdir_buffer, path, (int32_t)sizeof(path), 0) != 0) {
-        printf("[doom] chdir buffer failed\n");
-        if (g_app.chdir_buffer > 0) {
-            (void)wasmos_xfer_buffer_release(g_app.chdir_buffer);
-        }
-        g_app.chdir_buffer = 0;
-        return;
-    }
-    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
-     * serves only up to its client cap and refuses with WASMOS_FULL when its
-     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-    grant = wasmos_xfer_buffer_borrow(
-        fs_ep, g_app.chdir_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (grant <= 0 || wasmos_sys_intent_send(&g_app.loop,
-                                             fs_ep,
-                                             g_app.endpoint,
-                                             FS_IPC_CHDIR_REQ,
-                                             (int32_t)(sizeof(path) - 1u),
-                                             0,
-                                             g_app.chdir_buffer,
-                                             grant,
-                                             on_chdir,
-                                             0,
-                                             NULL) != 0) {
+    if (wasmos_sys_wasm_fs_path_send_cb(&g_app.loop,
+                                        &g_app.chdir_req,
+                                        fs_ep,
+                                        FS_IPC_CHDIR_REQ,
+                                        DOOM_GAME_DIR,
+                                        0,
+                                        g_app.chdir_result,
+                                        (uint32_t)sizeof(g_app.chdir_result),
+                                        on_chdir,
+                                        0) != 0) {
         printf("[doom] chdir request failed\n");
-        (void)wasmos_xfer_buffer_release(g_app.chdir_buffer);
-        g_app.chdir_buffer = 0;
         return;
     }
     g_app.chdir_done = 0;
@@ -1395,10 +1376,6 @@ int main(int argc, char** argv) {
         return 1;
     }
     wasmos_sys_event_loop_init(&g_app.loop, g_app.endpoint, 1);
-    /* The loop's select set is parked on by doom_park, never by poll(): without
-     * it, poll() drains what is queued and returns. */
-    g_app.select_id = g_app.loop.select_id;
-    g_app.loop.select_id = -1;
     if (wasmos_gfx_events_init(&g_app.events, &g_app.loop, g_app.endpoint, on_gfx_event, NULL) !=
             0 ||
         wasmos_sys_event_set_default(&g_app.loop, on_other, NULL) != 0 ||

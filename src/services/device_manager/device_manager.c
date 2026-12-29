@@ -39,11 +39,8 @@ static device_manager_state_t g_dm = {
     .rules_init_fail_logged = 0,
     .rules_init_loaded = 0,
     .rules_boot_loaded = 0,
-    .rules_boot_request_pending = 0,
     .rules_boot_retry_delay = 0,
     .rules_boot_failures = 0,
-    .rules_boot_request_id = -1,
-    .rules_boot_bid = -1,
     .rules_init_active = 0,
     .rules_boot_active = 0,
     .rule_spawn_pending = 0,
@@ -103,10 +100,7 @@ typedef struct {
     wasmos_ipc_message_t msg;
 } dm_rules_wait_t;
 
-static dm_rules_wait_t g_dm_rules_wait = {0};
-/* The reply to the mount request in flight. Its own wait slot rather than the
- * rules one: both are answered by fs-manager and both can carry FS_IPC_ERROR, so
- * one slot would let a failed rules read retire a mount. */
+/* The reply to the mount request in flight. */
 static dm_rules_wait_t g_dm_mount_wait = {0};
 /* Pumped from the IDLE phase without blocking: it has no select-set of its own,
  * and its endpoint is in the idle select set instead (see dm_supervisor_init). */
@@ -176,7 +170,6 @@ static int dm_ipc_call(int32_t destination_endpoint, int32_t source_endpoint, in
                        int32_t request_id, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
                        wasmos_ipc_message_t* out_msg, int32_t max_empty_polls);
 static void dm_handle_ipc_default(void* user, const wasmos_ipc_message_t* msg);
-static void dm_handle_rules_reply(void* user, const wasmos_ipc_message_t* msg);
 static void dm_handle_mount_reply(void* user, const wasmos_ipc_message_t* msg);
 static int dm_register_ipc_handlers(void);
 static void dm_remove_record(dm_record_t* record, const char* why);
@@ -315,6 +308,8 @@ static int is_mount_already_active(const char* mount) {
         (void)wasmos_xfer_buffer_release(bid);
         return 0;
     }
+    /* TODO(#1032): a synchronous exchange with fs-manager (dm_ipc_call); the
+     * device manager serves only its query and sysfs endpoints until it ends. */
     if (dm_ipc_call(g_dm.fs_endpoint,
                     g_dm.reply_endpoint,
                     FSMGR_IPC_QUERY_MOUNTS_REQ,
@@ -400,26 +395,6 @@ static uint16_t count_loaded_active_rules(void) {
     return count;
 }
 
-static int read_rules_file(const char* path, char* out_text, uint32_t out_text_len) {
-    int32_t read_len = -1;
-    if (!path || !out_text || out_text_len < 2u) {
-        return -1;
-    }
-    if (ensure_fs_endpoint() != 0) {
-        return -1;
-    }
-    read_len = wasmos_sys_fs_read_path(g_dm.fs_endpoint,
-                                       g_dm.reply_endpoint,
-                                       g_dm.request_id++,
-                                       path,
-                                       out_text,
-                                       (int32_t)out_text_len);
-    if (read_len < 0) {
-        return -1;
-    }
-    return read_len;
-}
-
 static int ensure_fs_endpoint(void) {
     if (g_dm.fs_endpoint >= 0) {
         return 0;
@@ -436,6 +411,86 @@ static int ensure_fs_endpoint(void) {
  * read needs one byte past the cap to tell a file that fits from one that does
  * not, plus the NUL. */
 static char g_rule_text[DEVMGR_RULE_TEXT_CAP + 2];
+
+/* The rules read in flight: a FS_IPC_READ_PATH_REQ of the libsys fs layer's
+ * callback form on g_dm_rules_loop's fs channel (wasmos/libsys.h, "The libsys
+ * fs layer"), reading the init or the boot rule file into g_rule_text. One runs
+ * at a time, which keeps the two loaders from overlapping on g_rule_text.
+ * `which` is DM_RULES_READ_INIT or DM_RULES_READ_BOOT while one is in flight or
+ * ended but not taken, DM_RULES_READ_NONE otherwise. */
+#define DM_RULES_READ_NONE 0u
+#define DM_RULES_READ_INIT 1u
+#define DM_RULES_READ_BOOT 2u
+static wasmos_sys_wasm_fs_request_t g_dm_rules_req;
+static struct {
+    uint8_t which;
+    uint8_t done;   /* it ended: status and len hold its outcome */
+    int32_t status; /* 0, or the code it ended with */
+    int32_t len;    /* bytes read into g_rule_text */
+} g_dm_rules_read;
+
+static void dm_rules_read_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
+    (void)user;
+    g_dm_rules_read.done = 1;
+    g_dm_rules_read.status = status;
+    g_dm_rules_read.len = status == 0 ? (int32_t)request->reply.arg0 : 0;
+}
+
+/* Start reading the rule file at `path` for loader `which`: at most
+ * DEVMGR_RULE_TEXT_CAP + 1 bytes, the byte past the cap telling a file that
+ * fits from one that does not (READ_PATH returns at most result_max bytes,
+ * docs/architecture/33-completion-ports.md, "Completion encoding"). Returns 0
+ * once it is in flight, or the fs layer's refusal. */
+static int32_t dm_rules_read_start(uint8_t which, const char* path) {
+    if (g_dm_rules_read.which != DM_RULES_READ_NONE) {
+        return WASMOS_AGAIN;
+    }
+    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(&g_dm_rules_loop,
+                                                       &g_dm_rules_req,
+                                                       g_dm.fs_endpoint,
+                                                       FS_IPC_READ_PATH_REQ,
+                                                       path,
+                                                       0,
+                                                       g_rule_text,
+                                                       DEVMGR_RULE_TEXT_CAP + 1u,
+                                                       dm_rules_read_done,
+                                                       0);
+    if (rc == 0) {
+        g_dm_rules_read.which = which;
+        g_dm_rules_read.done = 0;
+    }
+    return rc;
+}
+
+/* The outcome of loader `which`'s read once it has ended: 1 with *status (0,
+ * or the code it ended with) and the text NUL-terminated after *len bytes in
+ * g_rule_text, and the read taken; 0 while it is in flight or not this
+ * loader's. Takes what the rules loop has without parking on it: the idle
+ * loop's housekeeping wait brings the next look while a read is in flight. */
+static int dm_rules_read_take(uint8_t which, int32_t* status, int32_t* len) {
+    if (g_dm_rules_read.which != which) {
+        return 0;
+    }
+    if (!g_dm_rules_read.done) {
+        (void)wasmos_sys_event_loop_drain(&g_dm_rules_loop, 8);
+    }
+    if (!g_dm_rules_read.done) {
+        return 0;
+    }
+    g_dm_rules_read.which = DM_RULES_READ_NONE;
+    *status = g_dm_rules_read.status;
+    *len = g_dm_rules_read.len;
+    if (*status == 0 && (*len < 0 || *len > (int32_t)DEVMGR_RULE_TEXT_CAP + 1)) {
+        *status = WASMOS_ERR_FS_IO; /* more than asked for: not the file's text */
+    }
+    g_rule_text[*status == 0 ? *len : 0] = '\0';
+    return 1;
+}
+
+/* Whether a rules read is in flight or ended but not taken. */
+static int dm_rules_read_busy(void) {
+    return g_dm_rules_read.which != DM_RULES_READ_NONE;
+}
 
 /* Cuts the text read from `path` to what can be parsed and says so when the
  * file did not fit. Returns the parsed length; the text is NUL-terminated. */
@@ -457,8 +512,7 @@ static uint32_t rules_text_take(const char* path, int32_t read_len) {
 
 static void kick_boot_rules_read_async(void) {
     char path[96];
-    int32_t path_len = 0;
-    if (g_dm.rules_boot_loaded || g_dm.rules_boot_request_pending) {
+    if (g_dm.rules_boot_loaded || dm_rules_read_busy()) {
         return;
     }
     if (g_dm.rules_boot_retry_delay > 0) {
@@ -475,65 +529,11 @@ static void kick_boot_rules_read_async(void) {
     str_copy(path, sizeof(path), DEVMGR_RULES_BOOT_ROOT);
     wasmos_sys_str_append(path, sizeof(path), "/");
     wasmos_sys_str_append(path, sizeof(path), DEVMGR_RULE_FILE);
-    path_len = wasmos_sys_strlen(path);
-    if (path_len <= 0 || path_len > 95 || path_len >= wasmos_xfer_buffer_size()) {
-        g_dm.rules_boot_loaded = 1;
-        g_dm.rules_boot_active = 0;
-        console_write("[device-manager] boot rules invalid path; skipping\n");
-        return;
-    }
-    /* Owner-push READ_PATH: one object holds the path (in) then the blob (out);
-     * GRANT fs-manager R|W and ship buffer_id (arg2) + borrow_id (arg3). The
-     * buffer_id is threaded to poll_boot_rules_async via g_dm.rules_boot_bid. */
-    int32_t buf_size = (int32_t)DEVMGR_RULE_TEXT_CAP + 1;
-    if (buf_size < path_len) {
-        buf_size = path_len;
-    }
-    int32_t bid = wasmos_xfer_buffer_acquire(buf_size);
-    if (bid < 0) {
-        g_dm.rules_boot_loaded = 1;
-        g_dm.rules_boot_active = 0;
-        console_write("[device-manager] boot rules buffer acquire failed; skipping\n");
-        return;
-    }
-    if (wasmos_xfer_buffer_write(bid, path, path_len, 0) != 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        g_dm.rules_boot_loaded = 1;
-        g_dm.rules_boot_active = 0;
-        console_write("[device-manager] boot rules buffer write failed; skipping\n");
-        return;
-    }
-    int32_t b1 = wasmos_xfer_buffer_borrow(
-        g_dm.fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (b1 < 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        g_dm.rules_boot_loaded = 1;
-        g_dm.rules_boot_active = 0;
-        console_write("[device-manager] boot rules buffer grant failed; skipping\n");
-        return;
-    }
-    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
-     * serves only up to its client cap and refuses with WASMOS_FULL when its
-     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-    g_dm.rules_boot_request_id = g_dm.request_id++;
-    if (wasmos_ipc_send(g_dm.fs_endpoint,
-                        g_dm.rule_reply_endpoint,
-                        FS_IPC_READ_PATH_REQ,
-                        g_dm.rules_boot_request_id,
-                        path_len,
-                        buf_size,
-                        bid,
-                        b1) != 0) {
-        (void)wasmos_xfer_buffer_release(bid);
+    if (dm_rules_read_start(DM_RULES_READ_BOOT, path) != 0) {
         g_dm.rules_boot_loaded = 1;
         g_dm.rules_boot_active = 0;
         console_write("[device-manager] boot rules request send failed; skipping\n");
-        return;
     }
-    g_dm.rules_boot_bid = bid;
-    g_dm.rules_boot_request_pending = 1;
-    g_dm_rules_wait.pending = 1;
-    g_dm_rules_wait.done = 0;
 }
 
 /* A rule set larger than its table: the rules past the table never match, so
@@ -549,27 +549,13 @@ static void dm_report_dropped_rules(const char* kind, uint32_t dropped) {
 
 static void poll_boot_rules_async(void) {
     int32_t read_len = 0;
+    int32_t status = 0;
     char* text = g_rule_text;
     char msg[128];
-    if (!g_dm.rules_boot_request_pending) {
+    if (!dm_rules_read_take(DM_RULES_READ_BOOT, &status, &read_len)) {
         return;
     }
-    while (!g_dm_rules_wait.done) {
-        int32_t handled = wasmos_sys_event_loop_poll(&g_dm_rules_loop, 8);
-        if (handled <= 0) {
-            return;
-        }
-    }
-    g_dm_rules_wait.pending = 0;
-    g_dm.rules_boot_request_pending = 0;
-    /* Owner-push: this function owns the buffer acquired in kick_boot_rules_read_async;
-     * fs-manager has already unborrowed its grant, so release() succeeds here. */
-    int32_t bid = g_dm.rules_boot_bid;
-    g_dm.rules_boot_bid = -1;
-    if (g_dm_rules_wait.msg.type != FS_IPC_RESP) {
-        if (bid >= 0) {
-            (void)wasmos_xfer_buffer_release(bid);
-        }
+    if (status != 0) {
         if (g_dm.rules_boot_failures < 255u) {
             g_dm.rules_boot_failures++;
         }
@@ -581,45 +567,6 @@ static void poll_boot_rules_async(void) {
         }
         g_dm.rules_boot_retry_delay = 64;
         return;
-    }
-    read_len = g_dm_rules_wait.msg.arg0;
-    if (read_len < 0) {
-        if (bid >= 0) {
-            (void)wasmos_xfer_buffer_release(bid);
-        }
-        if (g_dm.rules_boot_failures < 255u) {
-            g_dm.rules_boot_failures++;
-        }
-        if (g_dm.rules_boot_failures >= 8u) {
-            g_dm.rules_boot_loaded = 1;
-            g_dm.rules_boot_active = 0;
-            console_write("[device-manager] boot rules unavailable; using bootstrap rules\n");
-            return;
-        }
-        g_dm.rules_boot_retry_delay = 64;
-        return;
-    }
-    if (read_len > (int32_t)DEVMGR_RULE_TEXT_CAP + 1) {
-        read_len = (int32_t)DEVMGR_RULE_TEXT_CAP + 1;
-    }
-    if (read_len > 0 && wasmos_xfer_buffer_read(bid, text, read_len, 0) != 0) {
-        if (bid >= 0) {
-            (void)wasmos_xfer_buffer_release(bid);
-        }
-        if (g_dm.rules_boot_failures < 255u) {
-            g_dm.rules_boot_failures++;
-        }
-        if (g_dm.rules_boot_failures >= 8u) {
-            g_dm.rules_boot_loaded = 1;
-            g_dm.rules_boot_active = 0;
-            console_write("[device-manager] boot rules unavailable; using bootstrap rules\n");
-            return;
-        }
-        g_dm.rules_boot_retry_delay = 64;
-        return;
-    }
-    if (bid >= 0) {
-        (void)wasmos_xfer_buffer_release(bid);
     }
     g_dm.rules_boot_failures = 0;
     (void)rules_text_take(DEVMGR_RULES_BOOT_ROOT "/" DEVMGR_RULE_FILE, read_len);
@@ -664,16 +611,25 @@ static void load_rules_if_available(void) {
     if (!g_dm.rules_init_loaded) {
         char path[96];
         char* text = g_rule_text;
-        int32_t read_len = -1;
+        int32_t read_len = 0;
+        int32_t status = WASMOS_AGAIN;
         path[0] = '\0';
         str_copy(path, sizeof(path), DEVMGR_RULES_INIT_ROOT);
         wasmos_sys_str_append(path, sizeof(path), "/");
         wasmos_sys_str_append(path, sizeof(path), DEVMGR_RULE_FILE);
-        /* wasmos_sys_fs_read_path keeps one byte for the NUL and returns at
-         * most out_text_len - 1, so the probe byte past the cap that tells a
-         * file that fits from one that does not needs cap + 2. */
-        read_len = read_rules_file(path, text, DEVMGR_RULE_TEXT_CAP + 2u);
-        if (read_len >= 0) {
+        /* Read asynchronously: started on one pass and taken on a later one,
+         * once it has ended (WASMOS_AGAIN until then). A read that cannot even
+         * start counts as a failed one. */
+        if (!dm_rules_read_busy()) {
+            status = ensure_fs_endpoint() != 0 ? WASMOS_ERR_FS_NOT_READY
+                                               : dm_rules_read_start(DM_RULES_READ_INIT, path);
+            if (status == 0) {
+                status = WASMOS_AGAIN;
+            }
+        } else if (!dm_rules_read_take(DM_RULES_READ_INIT, &status, &read_len)) {
+            status = WASMOS_AGAIN;
+        }
+        if (status == 0) {
             (void)rules_text_take(path, read_len);
             g_dm.rules_init_loaded = 1;
             g_dm.rules_init_active = dm_rules_count_active(text);
@@ -705,7 +661,7 @@ static void load_rules_if_available(void) {
                 console_write("[device-manager] init rules loaded acpi_match\n");
                 queue_acpi_match_rule_spawns();
             }
-        } else if (!g_dm.rules_init_fail_logged) {
+        } else if (status != WASMOS_AGAIN && !g_dm.rules_init_fail_logged) {
             g_dm.rules_init_fail_logged = 1;
             console_write("[device-manager] init rules read failed (will retry)\n");
         }
@@ -791,6 +747,9 @@ static void hw_scan_acpi(void) {
 static int dm_spawn_sync_call(int32_t msg_type, int32_t arg0, int32_t arg1, int32_t arg2,
                               int32_t arg3) {
     wasmos_ipc_message_t resp;
+    /* TODO(#1032): a synchronous exchange with the process manager
+     * (dm_ipc_call); the device manager serves only its query and sysfs
+     * endpoints until it ends. */
     if (dm_ipc_call(g_dm.proc_endpoint,
                     g_dm.reply_endpoint,
                     msg_type,
@@ -1219,6 +1178,9 @@ static int query_module_meta_by_path(const char* path, uint32_t source, int32_t*
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
+    /* TODO(#1032): a synchronous exchange with the process manager
+     * (dm_ipc_call); the device manager serves only its query and sysfs
+     * endpoints until it ends. */
     if (dm_ipc_call(g_dm.proc_endpoint,
                     g_dm.reply_endpoint,
                     PROC_IPC_MODULE_META_PATH,
@@ -2346,6 +2308,9 @@ static int query_driver_module_meta(int32_t module_index, uint8_t* out_storage_b
     if (dm_pm_buffer() < 0) {
         return -1;
     }
+    /* TODO(#1032): a synchronous exchange with the process manager
+     * (dm_ipc_call); the device manager serves only its query and sysfs
+     * endpoints until it ends. */
     if (dm_ipc_call(g_dm.proc_endpoint,
                     g_dm.reply_endpoint,
                     PROC_IPC_MODULE_META_DESC,
@@ -2721,12 +2686,6 @@ static int dm_register_mount_handlers(void) {
 }
 
 static int dm_register_rules_handlers(void) {
-    if (wasmos_sys_event_register(&g_dm_rules_loop, FS_IPC_RESP, dm_handle_rules_reply, 0) != 0) {
-        return -1;
-    }
-    if (wasmos_sys_event_register(&g_dm_rules_loop, FS_IPC_ERROR, dm_handle_rules_reply, 0) != 0) {
-        return -1;
-    }
     if (wasmos_sys_event_set_default(&g_dm_rules_loop, dm_handle_ipc_default, 0) != 0) {
         return -1;
     }
@@ -4505,11 +4464,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
              * bind, both of which arrive as messages, but is retried on the
              * housekeeping tick as well. An orphan's hold ends with no message
              * at all, so the wait ends at the earliest hold instead. */
-            int32_t settled = g_dm.rules_init_loaded && g_dm.rules_boot_loaded &&
-                              g_dm.boot_mount_ready && !g_dm.rules_boot_request_pending &&
-                              !g_dm.mount_req_pending && !g_dm.submit_req_pending &&
-                              !g_dm.watch_spawn_pending &&
-                              !dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u);
+            int32_t settled =
+                g_dm.rules_init_loaded && g_dm.rules_boot_loaded && g_dm.boot_mount_ready &&
+                !dm_rules_read_busy() && !g_dm.mount_req_pending && !g_dm.submit_req_pending &&
+                !g_dm.watch_spawn_pending && !dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u);
             uint32_t hold_end = 0;
             int32_t holding = dm_records_orphan_deadline(&hold_end);
             if (g_dm_idle_select_id >= 0) {
@@ -4540,15 +4498,4 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         console_write("[device-manager] failed\n");
         wasmos_sys_ipc_recv_loop();
     }
-}
-static void dm_handle_rules_reply(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    if (!msg || !g_dm_rules_wait.pending) {
-        return;
-    }
-    if (msg->request_id != g_dm.rules_boot_request_id) {
-        return;
-    }
-    g_dm_rules_wait.msg = *msg;
-    g_dm_rules_wait.done = 1;
 }

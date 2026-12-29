@@ -6,10 +6,10 @@
  * "App Registry").
  *
  * A job reads the package from its start through the end of its asset table
- * (pkg_probe_assets_start: FS_IPC_OPEN/READ/CLOSE to fs-manager), takes the
- * app manifest's display_name and icon from it, and asks the process manager
- * how far it trusts the package (PROC_IPC_APP_VERIFY). Every step is an intent
- * on the registry's event loop, never a blocking call; one job runs at a time
+ * (pkg_probe_assets_start: FS_IPC_OPEN/READ/CLOSE on the loop's fs channel),
+ * takes the app manifest's display_name and icon from it, and asks the process
+ * manager how far it trusts the package (PROC_IPC_APP_VERIFY). Every step is a
+ * request on the registry's event loop, never a blocking call; one job runs at a time
  * per appreg_describe_t. Nothing is kept: every job reads and verifies afresh.
  * TODO(#640): a verification cached by file identity (volume, file id, change
  * stamp, size, keyring generation) would spare re-reading an unchanged package. */
@@ -37,8 +37,9 @@ appreg_describe_t* appreg_describe_create(void);
 /* Whether a job runs. */
 int appreg_describe_busy(const appreg_describe_t* job);
 
-/* Describe the package at the absolute path `path` (copied), with requests
- * from `endpoint` on `loop`. WASMOS_ERR_NONE when it has begun (`done` is
+/* Describe the package at the absolute path `path` (copied), reading it on
+ * `loop`'s fs channel and asking the process manager from `endpoint` on
+ * `loop`. WASMOS_ERR_NONE when it has begun (`done` is
  * called later, never before this returns), WASMOS_AGAIN while a job runs,
  * else the code it could not begin with. */
 int32_t appreg_describe_start(appreg_describe_t* job, wasmos_sys_event_loop_t* loop,

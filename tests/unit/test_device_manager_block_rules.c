@@ -1262,9 +1262,11 @@ static void a_pci_rule_waits_for_its_drivers_metadata(void) {
           "and is armed once the metadata is in");
 }
 
-/* Defined in stubs_device_manager_host.c: the file the fake fs-manager serves. */
+/* Defined in stubs_device_manager_host.c: the file the fake fs-manager serves,
+ * and its answer to the read in flight. */
 extern const char* g_test_fs_file;
 extern int32_t g_test_fs_file_len;
+int test_fs_complete(void);
 
 /* Regression: 2026-11-22-devmgr-initfs-rules-cut-silently -- the bootstrap
  * rules were read with room for one byte past DEVMGR_RULE_TEXT_CAP, so that an
@@ -1282,6 +1284,9 @@ static void an_oversized_bootstrap_rule_file_is_reported(void) {
     g_dm.fs_endpoint = 7;
     g_test_fs_file = file;
     g_test_fs_file_len = n;
+    load_rules_if_available();
+    check(!g_dm.rules_init_loaded, "the bootstrap rules are read asynchronously");
+    check(test_fs_complete(), "the read was asked for");
     load_rules_if_available();
     g_test_fs_file = 0;
     check(g_dm.rules_init_loaded, "the bootstrap rules are loaded");

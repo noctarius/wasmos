@@ -2,20 +2,21 @@
  *
  * The scan walks a search path through fs-manager without blocking: CHDIR and
  * chunked READDIR per directory, OPEN / READ / CLOSE per package, CHDIR back to
- * the root. These cases run it against a fake filesystem that answers each
- * request through the scan's own event loop, and pin what it lists, how it
- * reads a package in chunks, what it skips, how it treats fs-manager's cap on
- * its requests in flight (WASMOS_ERR_FS_CLIENT_INFLIGHT, retried), a final
- * WASMOS_ERR_FS_BUSY and a silent filesystem, and that it leaves the root as
- * the working directory and its transfer buffer released however it ends. The desktop cases pin the
- * desktop directory's listing: every visible entry, directories marked, its
- * packages read into a catalog of their own, a missing directory empty, and
- * a symbolic link a directory when the STAT that follows it finds one. The
- * drop cases pin a scan whose search path is no longer wanted: it asks about
- * nothing more of it, closes what it opened and still lists the desktop.
+ * the root, each a request of the libsys fs layer's callback form. These cases
+ * run it against a fake filesystem behind a fake fs layer that answers each
+ * request through its callback, and pin what it lists, how it reads a package
+ * in chunks, what it skips, how it treats a final WASMOS_ERR_FS_BUSY and a
+ * silent filesystem (its request cancelled, the scan ended TIMEOUT), and that
+ * it leaves the root as the working directory and no request in flight however
+ * it ends. The desktop cases pin the desktop directory's listing: every
+ * visible entry, directories marked, its packages read into a catalog of their
+ * own, a missing directory empty, and a symbolic link a directory when the
+ * STAT that follows it finds one. The drop cases pin a scan whose search path
+ * is no longer wanted: it asks about nothing more of it, closes what it opened
+ * and still lists the desktop.
  *
- * The fake transport records every send; pump() answers them in order. The
- * transfer buffer is host memory whose size the case chooses, so listings and
+ * The fake layer records every request; pump() answers them in order. Each
+ * answer holds at most g_cap bytes, a limit the case chooses, so listings and
  * package prefixes span several requests. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,108 +39,116 @@ static void expect(int cond, const char* what) {
     }
 }
 
-/* ---- the fake transfer buffer ------------------------------------------------- */
+/* ---- the fake fs layer ------------------------------------------------------------ */
 
-#define BUFFER_ID 7
-#define GRANT_ID 9
-static uint8_t g_buffer[8192];
-static int32_t g_cap;
-static int g_acquired, g_released;
-
-int32_t wasmos_xfer_buffer_size(void) {
-    return g_cap;
-}
-int32_t wasmos_xfer_buffer_acquire(int32_t n) {
-    expect(n == g_cap, "the scan acquires one buffer of the transfer size");
-    g_acquired++;
-    return BUFFER_ID;
-}
-int32_t wasmos_xfer_buffer_borrow(int32_t e, int32_t b, int32_t f) {
-    (void)e;
-    (void)f;
-    return b == BUFFER_ID ? GRANT_ID : -1;
-}
-int32_t wasmos_xfer_buffer_release(int32_t b) {
-    if (b == BUFFER_ID)
-        g_released++;
-    return 0;
-}
-int32_t wasmos_xfer_buffer_read(int32_t b, void* dst, int32_t len, int32_t off) {
-    if (b != BUFFER_ID || off < 0 || len < 0 || off + len > g_cap)
-        return -1;
-    memcpy(dst, g_buffer + off, (size_t)len);
-    return 0;
-}
-int32_t wasmos_xfer_buffer_write(int32_t b, const void* src, int32_t len, int32_t off) {
-    if (b != BUFFER_ID || off < 0 || len < 0 || off + len > g_cap)
-        return -1;
-    memcpy(g_buffer + off, src, (size_t)len);
-    return 0;
-}
-
-/* ---- the fake transport -------------------------------------------------------- */
+/* The callback form of the libsys fs layer (wasmos/libsys.h, "The libsys fs
+ * layer"), as the scan sees it: a send is taken and recorded, its callback
+ * runs later, from pump(), never inside the send; a record not idle is refused
+ * WASMOS_ERR_FS_BAD_ARGS; a cancel ends the request at once with
+ * WASMOS_ERR_CHAN_CANCELLED; a result longer than the request's result_max
+ * ends it WASMOS_ERR_CHAN_RESULT_TOO_LARGE. */
+typedef struct {
+    wasmos_sys_wasm_fs_request_t* req;
+    uint32_t opcode;
+    uint8_t payload[WASMOS_SYS_FS_CHAN_MAX_REQUEST];
+    uint32_t length;
+    void* dst;
+    uint32_t result_max;
+    wasmos_sys_wasm_fs_done_fn done;
+    void* user;
+    int live; /* not answered or cancelled yet */
+} sent_t;
 
 #define FS_EP 4
-#define SCAN_EP 6
-static wasmos_ipc_message_t g_sent[256];
-static int g_sent_count, g_answered;
+static sent_t g_sent[256];
+static int g_sent_count, g_answered, g_cancels;
 static int32_t g_ticks = 100;
-static int g_silent; /* the filesystem answers nothing */
+static int g_silent;  /* the filesystem answers nothing */
+static int32_t g_cap; /* the most bytes one answer holds */
 
 int32_t wasmos_sched_ticks(void) {
     return g_ticks;
 }
-int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t a0,
-                        int32_t a1, int32_t a2, int32_t a3) {
+
+int32_t wasmos_sys_wasm_fs_request_send_cb(wasmos_sys_event_loop_t* loop,
+                                           wasmos_sys_wasm_fs_request_t* request,
+                                           int32_t fs_endpoint, uint32_t opcode,
+                                           const void* payload, uint32_t length, void* dst,
+                                           uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                           void* user) {
+    expect(fs_endpoint == FS_EP, "a request goes to fs-manager");
+    if (!loop || !request || !done || request->state != WASMOS_SYS_FS_REQUEST_IDLE ||
+        length > WASMOS_SYS_FS_CHAN_MAX_REQUEST || (result_max && !dst))
+        return WASMOS_ERR_FS_BAD_ARGS;
     expect(g_sent_count < 256, "the send record has room");
     if (g_sent_count >= 256)
-        return 0;
-    wasmos_ipc_message_t* m = &g_sent[g_sent_count++];
+        return WASMOS_NOMEM;
+    sent_t* m = &g_sent[g_sent_count++];
     memset(m, 0, sizeof(*m));
-    m->type = type;
-    m->source = src;
-    m->destination = dest;
-    m->request_id = request_id;
-    m->arg0 = a0;
-    m->arg1 = a1;
-    m->arg2 = a2;
-    m->arg3 = a3;
-    return 0;
+    m->req = request;
+    m->opcode = opcode;
+    memcpy(m->payload, payload, length);
+    m->length = length;
+    m->dst = dst;
+    m->result_max = result_max;
+    m->done = done;
+    m->user = user;
+    m->live = 1;
+    request->state = WASMOS_SYS_FS_REQUEST_SUBMITTED;
+    memset(&request->reply, 0, sizeof(request->reply));
+    return WASMOS_ERR_NONE;
 }
-int32_t wasmos_ipc_select_create(void) {
-    return -1;
+
+int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
+                                        wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                        uint32_t opcode, const char* path, int32_t flags, void* dst,
+                                        uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                        void* user) {
+    uint8_t rec[sizeof(wasmos_fs_path_req_t) + 512];
+    const size_t len = path ? strlen(path) : 0;
+    if (len == 0)
+        return WASMOS_ERR_FS_BAD_ARGS;
+    if (len > 512)
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    const wasmos_fs_path_req_t p = {.path_len = (uint32_t)len, .flags = (uint32_t)flags};
+    memcpy(rec, &p, sizeof(p));
+    memcpy(rec + sizeof(p), path, len);
+    return wasmos_sys_wasm_fs_request_send_cb(loop,
+                                              request,
+                                              fs_endpoint,
+                                              opcode,
+                                              rec,
+                                              (uint32_t)(sizeof(p) + len),
+                                              dst,
+                                              result_max,
+                                              done,
+                                              user);
 }
-int32_t wasmos_ipc_select_add(int32_t s, int32_t e) {
-    (void)s;
-    (void)e;
-    return -1;
+
+/* End request `m` with `status`, its reply words and `n` result bytes. */
+static void end_request(sent_t* m, int32_t status, int32_t a0, int32_t a1, int32_t a2, int32_t a3,
+                        const void* result, uint32_t n) {
+    if (status == 0 && n > m->result_max)
+        status = WASMOS_ERR_CHAN_RESULT_TOO_LARGE;
+    if (status == 0 && n)
+        memcpy(m->dst, result, n);
+    m->live = 0;
+    m->req->state = WASMOS_SYS_FS_REQUEST_IDLE;
+    if (status == 0)
+        m->req->reply = (wasmos_ipc_message_t){
+            .type = FS_IPC_RESP, .arg0 = a0, .arg1 = a1, .arg2 = a2, .arg3 = a3};
+    m->done(m->user, m->req, status);
 }
-int32_t wasmos_ipc_select_destroy(int32_t s) {
-    (void)s;
-    return -1;
+
+void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request) {
+    for (int i = 0; i < g_sent_count; ++i)
+        if (g_sent[i].live && g_sent[i].req == request) {
+            g_cancels++;
+            end_request(&g_sent[i], WASMOS_ERR_CHAN_CANCELLED, 0, 0, 0, 0, NULL, 0);
+            return;
+        }
 }
-/* The loop's receive, park and doorbell calls, which the scan never reaches:
- * it delivers every answer through wasmos_sys_event_loop_dispatch. Each
- * reports nothing queued. */
-int32_t wasmos_ipc_try_recv_messages(int32_t e, wasmos_ipc_message_t* out, int32_t len) {
-    (void)e;
-    (void)out;
-    (void)len;
-    return 0;
-}
-int32_t wasmos_ipc_select_wait_recv(int32_t s, int32_t e, wasmos_ipc_message_t* out, int32_t len,
-                                    int32_t timeout_ms) {
-    (void)s;
-    (void)e;
-    (void)out;
-    (void)len;
-    (void)timeout_ms;
-    return WASMOS_TIMEOUT;
-}
-int32_t wasmos_ipc_notification_take(int32_t e) {
-    (void)e;
-    return 0;
-}
+
 /* The wasm libc's assert.h, which TinyCBOR includes here, reports through this. */
 void wasmos_assert_fail(const char* expr, const char* file, int line) {
     printf("[fail] assertion %s at %s:%d\n", expr, file, line);
@@ -170,7 +179,7 @@ static char g_cwd[256];
 static int g_open_fd = -1, g_open_file;
 static uint32_t g_open_pos;
 static int g_refuse_left; /* answer the next requests of g_refuse_type g_refuse_code */
-static int32_t g_refuse_type;
+static uint32_t g_refuse_type;
 static int32_t g_refuse_code;
 static int g_read_overreport; /* READ answers one byte more than it wrote */
 static int g_chdirs_to_root, g_opens, g_reads;
@@ -187,12 +196,11 @@ static void fs_reset(int32_t cap) {
     g_open_fd = -1;
     g_refuse_left = 0;
     g_refuse_type = 0;
-    g_refuse_code = WASMOS_ERR_FS_CLIENT_INFLIGHT;
+    g_refuse_code = WASMOS_ERR_FS_BUSY;
     g_read_overreport = 0;
     g_chdirs_to_root = g_opens = g_reads = 0;
     g_cap = cap;
-    g_acquired = g_released = 0;
-    g_sent_count = g_answered = 0;
+    g_sent_count = g_answered = g_cancels = 0;
     g_silent = 0;
 }
 
@@ -235,104 +243,140 @@ static int listing(char lines[][64], int max) {
     return n;
 }
 
-static wasmos_ipc_message_t reply(const wasmos_ipc_message_t* req, int32_t type, int32_t a0,
-                                  int32_t a1, int32_t a2, int32_t a3) {
-    wasmos_ipc_message_t r;
-    memset(&r, 0, sizeof(r));
-    r.type = type;
-    r.source = FS_EP;
-    r.request_id = req->request_id;
-    r.arg0 = a0;
-    r.arg1 = a1;
-    r.arg2 = a2;
-    r.arg3 = a3;
-    return r;
+/* The path a path request names. */
+static void request_path(const sent_t* m, char* out, size_t cap) {
+    wasmos_fs_path_req_t p;
+    memcpy(&p, m->payload, sizeof(p));
+    const size_t n = p.path_len < cap ? p.path_len : cap - 1u;
+    memcpy(out, m->payload + sizeof(p), n);
+    out[n] = '\0';
 }
 
-/* The filesystem's answer to `req`. */
-static wasmos_ipc_message_t answer(const wasmos_ipc_message_t* req) {
+/* The descriptor an fd request names. */
+static int32_t request_fd(const sent_t* m) {
+    wasmos_fs_fd_req_t f;
+    memcpy(&f, m->payload, sizeof(f));
+    return (int32_t)f.fd;
+}
+
+/* The filesystem's answer to request `m`, through its callback. */
+static void answer(sent_t* m) {
     char path[256];
-    if (g_refuse_left > 0 && req->type == g_refuse_type) {
+    if (g_refuse_left > 0 && m->opcode == g_refuse_type) {
         g_refuse_left--;
-        return reply(req, FS_IPC_ERROR, g_refuse_code, 0, 0, 0);
+        end_request(m, g_refuse_code, 0, 0, 0, 0, NULL, 0);
+        return;
     }
-    switch (req->type) {
+    switch (m->opcode) {
     case FS_IPC_CHDIR_REQ:
-        memcpy(path, g_buffer, (size_t)req->arg0);
-        path[req->arg0] = '\0';
-        if (req->arg0 == 0) {
+        request_path(m, path, sizeof(path));
+        if (strcmp(path, "/") == 0)
             g_chdirs_to_root++;
-            strcpy(path, "/");
+        if (!dir_exists(path)) {
+            end_request(m, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0, 0, NULL, 0);
+            return;
         }
-        if (!dir_exists(path))
-            return reply(req, FS_IPC_ERROR, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0);
         strcpy(g_cwd, path);
-        return reply(req, FS_IPC_RESP, 0, (int32_t)strlen(path), 0, 0);
+        end_request(m, 0, 0, (int32_t)strlen(path), 0, 0, path, (uint32_t)strlen(path));
+        return;
     case FS_IPC_READDIR_REQ: {
         char lines[32][64];
+        char out[4096];
+        wasmos_fs_readdir_req_t rd;
+        memcpy(&rd, m->payload, sizeof(rd));
+        expect(rd.path_len == 0, "a READDIR lists the working directory");
         const int n = listing(lines, 32);
-        int32_t at = 0, entries = 0, i = req->arg0;
+        const uint32_t room = m->result_max < (uint32_t)g_cap ? m->result_max : (uint32_t)g_cap;
+        uint32_t at = 0;
+        int32_t entries = 0, i = (int32_t)rd.cursor;
         for (; i < n; ++i) {
-            const int32_t len = (int32_t)strlen(lines[i]);
-            if (at + len > req->arg1)
+            const uint32_t len = (uint32_t)strlen(lines[i]);
+            if (at + len > room || at + len > sizeof(out))
                 break;
-            memcpy(g_buffer + at, lines[i], (size_t)len);
+            memcpy(out + at, lines[i], len);
             at += len;
             entries++;
         }
-        return reply(req, FS_IPC_RESP, 0, at, entries, i < n ? i : 0);
+        end_request(m, 0, 0, (int32_t)at, entries, i < n ? i : 0, out, at);
+        return;
     }
     case FS_IPC_OPEN_REQ:
         g_opens++;
-        memcpy(path, g_buffer, (size_t)req->arg0);
-        path[req->arg0] = '\0';
+        request_path(m, path, sizeof(path));
         for (int i = 0; i < g_file_count; ++i)
             if (strcmp(g_files[i].path, path) == 0) {
                 expect(g_open_fd < 0, "one package is open at a time");
                 g_open_fd = 3;
                 g_open_file = i;
                 g_open_pos = 0;
-                return reply(req, FS_IPC_RESP, g_open_fd, 0, 0, 0);
+                end_request(m, 0, g_open_fd, 0, 0, 0, NULL, 0);
+                return;
             }
-        return reply(req, FS_IPC_ERROR, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0);
+        end_request(m, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0, 0, NULL, 0);
+        return;
     case FS_IPC_READ_REQ: {
         g_reads++;
-        expect(req->arg0 == g_open_fd, "a read names the open package");
+        expect(request_fd(m) == g_open_fd, "a read names the open package");
         const file_t* f = &g_files[g_open_file];
         uint32_t n = f->size - g_open_pos;
-        if (n > (uint32_t)req->arg1)
-            n = (uint32_t)req->arg1;
-        memcpy(g_buffer, f->bytes + g_open_pos, n);
+        if (n > m->result_max)
+            n = m->result_max;
+        if (n > (uint32_t)g_cap)
+            n = (uint32_t)g_cap;
+        const uint32_t from = g_open_pos;
         g_open_pos += n;
-        return reply(req, FS_IPC_RESP, (int32_t)n + g_read_overreport, 0, 0, 0);
+        end_request(m, 0, (int32_t)n + g_read_overreport, 0, 0, 0, f->bytes + from, n);
+        return;
     }
     case FS_IPC_STAT_REQ: {
         /* Follows a link (the scan never asks FS_PATH_NOFOLLOW). */
+        wasmos_fs_path_req_t p;
+        memcpy(&p, m->payload, sizeof(p));
         g_stats++;
-        expect(req->arg1 == 0, "a STAT follows the link");
-        memcpy(path, g_buffer, (size_t)req->arg0);
-        path[req->arg0] = '\0';
+        expect(p.flags == 0, "a STAT follows the link");
+        request_path(m, path, sizeof(path));
         for (int i = 0; i < g_link_count; ++i)
             if (strcmp(g_links[i].path, path) == 0)
                 strcpy(path, g_links[i].target);
-        if (dir_exists(path))
-            return reply(req, FS_IPC_RESP, 0, 0x4000 | 0755, 0, 0);
+        if (dir_exists(path)) {
+            end_request(m, 0, 0, 0x4000 | 0755, 0, 0, NULL, 0);
+            return;
+        }
         for (int i = 0; i < g_file_count; ++i)
-            if (strcmp(g_files[i].path, path) == 0)
-                return reply(req, FS_IPC_RESP, (int32_t)g_files[i].size, 0x8000 | 0644, 0, 0);
-        return reply(req, FS_IPC_ERROR, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0);
+            if (strcmp(g_files[i].path, path) == 0) {
+                end_request(m, 0, (int32_t)g_files[i].size, 0x8000 | 0644, 0, 0, NULL, 0);
+                return;
+            }
+        end_request(m, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0, 0, NULL, 0);
+        return;
     }
     case FS_IPC_CLOSE_REQ:
-        expect(req->arg0 == g_open_fd, "a close names the open package");
+        expect(request_fd(m) == g_open_fd, "a close names the open package");
         g_open_fd = -1;
-        return reply(req, FS_IPC_RESP, 0, 0, 0, 0);
+        end_request(m, 0, 0, 0, 0, 0, NULL, 0);
+        return;
     default:
-        return reply(req, FS_IPC_ERROR, WASMOS_ERR_FS_BAD_ARGS, 0, 0, 0);
+        end_request(m, WASMOS_ERR_FS_BAD_ARGS, 0, 0, 0, 0, NULL, 0);
+        return;
     }
+}
+
+/* Answer the next request in order; a cancelled one is passed over. Returns
+ * 0 when none is left. */
+static int answer_next(void) {
+    while (g_answered < g_sent_count) {
+        sent_t* m = &g_sent[g_answered++];
+        if (m->live) {
+            answer(m);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* ---- the scan under test ---------------------------------------------------------- */
 
+/* The loop the scan runs on: the fake layer only needs its address. */
 static wasmos_sys_event_loop_t g_loop;
 static app_scan_t* g_scan;
 static int g_done;
@@ -354,12 +398,8 @@ static void on_done(void* user, app_scan_result_t* result, int32_t status) {
  * reports or `max_ticks` pass. */
 static void pump(int max_ticks) {
     for (int t = 0; !g_done && t < max_ticks;) {
-        if (g_answered < g_sent_count && !g_silent) {
-            const wasmos_ipc_message_t req = g_sent[g_answered++];
-            const wasmos_ipc_message_t r = answer(&req);
-            wasmos_sys_event_loop_dispatch(&g_loop, &r);
+        if (!g_silent && answer_next())
             continue;
-        }
         g_ticks++;
         t++;
         app_scan_tick(g_scan, g_ticks, 500);
@@ -372,9 +412,8 @@ static void start_scan(uint32_t what, const char* path, const char* desktop) {
     g_done = 0;
     g_status = 1;
     g_what = 0;
-    wasmos_sys_event_loop_init(&g_loop, SCAN_EP, 0x100);
     g_scan = app_scan_create();
-    expect(app_scan_start(g_scan, &g_loop, SCAN_EP, FS_EP, what, path, desktop, on_done, NULL) ==
+    expect(app_scan_start(g_scan, &g_loop, FS_EP, what, path, desktop, on_done, NULL) ==
                WASMOS_ERR_NONE,
            "the scan starts");
 }
@@ -383,8 +422,15 @@ static void start(const char* path) {
     start_scan(APP_SCAN_APPS, path, NULL);
 }
 
+/* Answer what the scan left in flight once it ended (a CLOSE it sent and did
+ * not wait for), then check nothing is left. */
 static void finish_case(void) {
-    expect(g_released == g_acquired && g_acquired == 1, "its transfer buffer is released");
+    while (!g_silent && answer_next()) {
+    }
+    int live = 0;
+    for (int i = 0; i < g_sent_count; ++i)
+        live += g_sent[i].live;
+    expect(live == 0, "no request is left in flight");
     expect(!app_scan_busy(g_scan), "the scan is idle again");
     app_catalog_clear(&g_result);
     desktop_listing_clear(&g_desktop);
@@ -515,44 +561,6 @@ static void test_a_read_answering_more_than_asked_skips_the_package(void) {
     finish_case();
 }
 
-static void test_an_inflight_refusal_is_asked_again_after_a_pause(void) {
-    fs_reset(4096);
-    g_dirs[g_dir_count++] = "/apps";
-    add_package("/apps/one.wap", "One", "Games", 0);
-    g_refuse_type = FS_IPC_OPEN_REQ;
-    g_refuse_left = 3;
-    start("/apps");
-    /* Answer up to the first refused OPEN, then check nothing is resent at once. */
-    while (g_answered < g_sent_count && g_refuse_left == 3) {
-        const wasmos_ipc_message_t req = g_sent[g_answered++];
-        const wasmos_ipc_message_t r = answer(&req);
-        wasmos_sys_event_loop_dispatch(&g_loop, &r);
-    }
-    expect(g_refuse_left == 2 && g_answered == g_sent_count,
-           "a CLIENT_INFLIGHT answer is not followed by an immediate resend");
-    pump(200);
-    expect(g_done == 1 && g_status == WASMOS_ERR_NONE && g_result.count == 1,
-           "after three CLIENT_INFLIGHT answers the open goes through and the app is listed");
-    finish_case();
-}
-
-static void test_an_inflight_refusal_that_persists_fails_the_scan_at_the_root(void) {
-    fs_reset(4096);
-    g_dirs[g_dir_count++] = "/apps";
-    add_package("/apps/one.wap", "One", "Games", 0);
-    g_refuse_type = FS_IPC_OPEN_REQ;
-    g_refuse_left = 1000;
-    start("/apps");
-    pump(1000);
-    expect(g_done == 1 && g_status == WASMOS_ERR_FS_CLIENT_INFLIGHT,
-           "the scan fails as FS_CLIENT_INFLIGHT");
-    expect(g_opens == 0 && g_sent_count < 40, "after a bounded number of attempts");
-    expect(strcmp(g_cwd, "/") == 0 && g_chdirs_to_root == 1,
-           "and moves the working directory back to the root first");
-    expect(g_result.count == 0, "reporting no catalog");
-    finish_case();
-}
-
 /* WASMOS_ERR_FS_BUSY is final (docs/architecture/33-completion-ports.md,
  * "Backends and `FS_BUSY`"): the package whose OPEN it answers is skipped as
  * unreadable, and its OPEN is not sent again. */
@@ -568,7 +576,7 @@ static void test_a_busy_open_is_final(void) {
     start("/apps");
     pump(200);
     for (int i = 0; i < g_sent_count; ++i) {
-        if (g_sent[i].type == FS_IPC_OPEN_REQ)
+        if (g_sent[i].opcode == FS_IPC_OPEN_REQ)
             open_sends++;
     }
     expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan completes");
@@ -577,6 +585,8 @@ static void test_a_busy_open_is_final(void) {
     finish_case();
 }
 
+/* A filesystem that stops answering: past the stall limit the request in
+ * flight is cancelled and the scan ends TIMEOUT, once. */
 static void test_a_silent_filesystem_ends_the_scan(void) {
     fs_reset(4096);
     g_dirs[g_dir_count++] = "/apps";
@@ -586,6 +596,9 @@ static void test_a_silent_filesystem_ends_the_scan(void) {
     expect(g_done == 0, "a scan waits while its request is within the stall limit");
     pump(400);
     expect(g_done == 1 && g_status == WASMOS_TIMEOUT, "past it the scan ends as TIMEOUT");
+    expect(g_cancels == 1, "its request in flight is cancelled");
+    pump(400);
+    expect(g_done == 1, "and the scan reports once");
     finish_case();
 }
 
@@ -651,8 +664,8 @@ static void test_a_desktop_link_shows_as_what_it_leads_to(void) {
     expect(notes && notes->is_link && !notes->is_dir, "a link to a file is a file");
     expect(gone && gone->is_link && !gone->is_dir, "a link that leads nowhere is a file");
     expect(g_stats == 3, "each link is asked about once");
-    expect(g_chdirs_to_root == 1 && strcmp(g_cwd, "/") == 0 && g_released == 1,
-           "the root is the working directory again and the buffer released");
+    expect(g_chdirs_to_root == 1 && strcmp(g_cwd, "/") == 0,
+           "the root is the working directory again");
     finish_case();
 }
 
@@ -723,13 +736,11 @@ static void test_a_package_the_lookup_knows_is_not_opened(void) {
     memset(&g_result, 0, sizeof(g_result));
     memset(&g_desktop, 0, sizeof(g_desktop));
     g_done = 0;
-    wasmos_sys_event_loop_init(&g_loop, SCAN_EP, 0x100);
     g_scan = app_scan_create();
     expect(app_scan_set_lookup(g_scan, lookup, &g_known_len) == WASMOS_ERR_NONE,
            "an idle scan takes a lookup");
     expect(app_scan_start(g_scan,
                           &g_loop,
-                          SCAN_EP,
                           FS_EP,
                           APP_SCAN_APPS | APP_SCAN_DESKTOP,
                           "/apps",
@@ -752,15 +763,13 @@ static void test_a_package_the_lookup_knows_is_not_opened(void) {
     finish_case();
 }
 
-/* Answer the scan's sends until the next one to answer is a `type` request,
- * which is left in flight; 0 when the scan ended first. */
-static int pump_to(int32_t type) {
+/* Answer the scan's requests until the next one to answer is a `type`
+ * request, which is left in flight; 0 when the scan ended first. */
+static int pump_to(uint32_t type) {
     while (!g_done && g_answered < g_sent_count) {
-        if (g_sent[g_answered].type == type)
+        if (g_sent[g_answered].live && g_sent[g_answered].opcode == type)
             return 1;
-        const wasmos_ipc_message_t req = g_sent[g_answered++];
-        const wasmos_ipc_message_t r = answer(&req);
-        wasmos_sys_event_loop_dispatch(&g_loop, &r);
+        (void)answer_next();
     }
     return 0;
 }
@@ -771,7 +780,7 @@ static int pump_to(int32_t type) {
  * nothing more of the search path: a package that request opens is closed, the
  * desktop directory is still listed, and the scan ends at the root with no
  * catalog. */
-static void dropped_with_in_flight(int32_t type, int opens_before) {
+static void dropped_with_in_flight(uint32_t type, int opens_before) {
     fs_reset(4096);
     g_dirs[g_dir_count++] = "/apps";
     g_dirs[g_dir_count++] = "/utils";
@@ -821,37 +830,6 @@ static void test_dropped_during_a_close(void) {
     dropped_with_in_flight(FS_IPC_CLOSE_REQ, 1);
 }
 
-/* An OPEN refused WASMOS_ERR_FS_CLIENT_INFLIGHT waits for its pause before it
- * is sent again; a drop in that pause sends it no more. */
-static void test_dropped_while_a_refused_open_waits_to_be_asked_again(void) {
-    fs_reset(4096);
-    g_dirs[g_dir_count++] = "/apps";
-    g_dirs[g_dir_count++] = "/desk";
-    add_package("/apps/one.wap", "One", "Games", 0);
-    add_package("/desk/game.wap", "Game", "Games", 0);
-    g_refuse_type = FS_IPC_OPEN_REQ;
-    g_refuse_left = 1;
-    start_scan(APP_SCAN_APPS | APP_SCAN_DESKTOP, "/apps", "/desk");
-    expect(pump_to(FS_IPC_OPEN_REQ), "the scan reaches the package's OPEN");
-    const wasmos_ipc_message_t req = g_sent[g_answered++];
-    const wasmos_ipc_message_t r = answer(&req);
-    wasmos_sys_event_loop_dispatch(&g_loop, &r);
-    expect(g_answered == g_sent_count, "the refused OPEN waits for its pause, unsent");
-    const int sent_at_drop = g_sent_count;
-    app_scan_drop_apps(g_scan);
-    pump(100);
-    int opens_after = 0;
-    for (int i = sent_at_drop; i < g_sent_count; ++i) {
-        if (g_sent[i].type == FS_IPC_OPEN_REQ && g_sent[i].arg0 == (int32_t)strlen("/apps/one.wap"))
-            opens_after++;
-    }
-    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan ends without an error");
-    expect(opens_after == 0, "the refused OPEN is not sent again after the drop");
-    expect(g_opens == 1 && g_desktop.packages.count == 1, "only the desktop's package is opened");
-    expect(strcmp(g_cwd, "/") == 0, "the working directory is the root again");
-    finish_case();
-}
-
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"lists the apps of every directory", test_lists_the_apps_of_every_directory},
@@ -859,10 +837,6 @@ int main(void) {
         {"a table beyond any package is not read", test_a_table_beyond_any_package_is_not_read},
         {"a read answering more than asked skips the package",
          test_a_read_answering_more_than_asked_skips_the_package},
-        {"a CLIENT_INFLIGHT refusal is asked again after a pause",
-         test_an_inflight_refusal_is_asked_again_after_a_pause},
-        {"a CLIENT_INFLIGHT refusal that persists fails the scan at the root",
-         test_an_inflight_refusal_that_persists_fails_the_scan_at_the_root},
         {"a BUSY open is final: the package is skipped, not asked again",
          test_a_busy_open_is_final},
         {"a silent filesystem ends the scan", test_a_silent_filesystem_ends_the_scan},
@@ -882,8 +856,6 @@ int main(void) {
          test_dropped_during_a_chdir},
         {"a scan dropped during a CLOSE lists only the desktop after it",
          test_dropped_during_a_close},
-        {"a scan dropped while a refused OPEN waits sends it no more",
-         test_dropped_while_a_refused_open_waits_to_be_asked_again},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_scan: %d checks, %d failures\n", g_checks, g_failures);

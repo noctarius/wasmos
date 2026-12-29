@@ -32,11 +32,13 @@
  *   - building menus as a component tree: ui_component_create_menu_item for a
  *     bar item, ui_menu_item_add_item for each entry, and a leaf's on_click for
  *     the action. Popups are separate compositor windows managed by libui;
- *   - an app-owned outer loop around libui's: wasmos_ipc_select_wait_timeout
- *     parks on the window's endpoint (and the rtc watch) with a ~250 ms bound,
- *     so pushed events and libui's replies wake it at once while the clock and
- *     the app list still refresh at idle; the window's own loop is then drained
- *     without parking (wasmos_sys_event_loop_drain) and the frame repainted;
+ *   - an app-owned outer loop around libui's: the app loop's poll parks on
+ *     its select set -- the windows' endpoint, its fs channel's doorbell, the
+ *     rtc watch and the service endpoint -- with a ~250 ms bound
+ *     (poll_timeout_ms), so pushed events, libui's replies and fs completions
+ *     wake it at once while the clock and the app list still refresh at idle;
+ *     the rtc and service loops are then taken from without parking and the
+ *     frame repainted;
  *   - reading a service reply into a transfer buffer this app OWNS:
  *     GFX_IPC_GET_WINDOW_TITLE writes into a buffer acquired and mapped once
  *     here and borrowed WRITE to the compositor, so the request carries both the
@@ -1362,9 +1364,8 @@ static int32_t launch_path(const char* path, const char* args, uint32_t args_len
             break;
         }
     const int32_t fs = wasmos_fs_endpoint();
-    const int32_t rc = fs < 0
-                           ? WASMOS_ERR_WORKBENCH_NOT_READY
-                           : pkg_probe_start(&g_svc_loop, g_svc_endpoint, fs, path, on_probed, l);
+    const int32_t rc = fs < 0 ? WASMOS_ERR_WORKBENCH_NOT_READY
+                              : pkg_probe_start(ui_app_loop(&g_app), fs, path, on_probed, l);
     if (rc != WASMOS_ERR_NONE) {
         launch_free(l);
         return rc;
@@ -2091,7 +2092,6 @@ static void scan_start(uint32_t what) {
         return;
     const int32_t rc = app_scan_start(g_scan,
                                       ui_loop(&g_ctx),
-                                      g_ctx.event_endpoint,
                                       fs,
                                       what,
                                       n > 0 ? path : DEFAULT_APP_PATH,
@@ -2279,25 +2279,31 @@ int main(int argc, char** argv) {
     int32_t refresh_ctr = 0;
     int32_t clock_ctr = 0;
 
-    /* Block on pushed events with a periodic timeout so the clock/app-list
-     * still update at idle, instead of busy-polling the compositor. Events wake
-     * the wait immediately; the timeout (~1/4 s) only bounds the idle sleep. */
+    /* Park on the app loop's select set -- the app's endpoint, the doorbell of
+     * its fs channel (the scans and the launch probes), and the rtc and
+     * service endpoints added below -- with a periodic bound so the clock and
+     * the app list still update at idle, instead of busy-polling the
+     * compositor. Events wake the park at once; the bound (~1/4 s, the loop's
+     * poll_timeout_ms, which libui shortens while a window waits on a
+     * deadline) only limits the idle sleep. */
     const int32_t WORKBENCH_TICK_MS = 250;
     const int32_t CLOCK_WAKES = 4;    /* ~1 s clock refresh */
     const int32_t REFRESH_WAKES = 40; /* ~10 s app-list refresh */
-    int32_t sel = wasmos_ipc_select_create();
-    if (sel < 0 || wasmos_ipc_select_add(sel, g_app.endpoint) != 0) {
+    wasmos_sys_event_loop_t* app_loop = ui_app_loop(&g_app);
+    const int32_t sel = app_loop->select_id;
+    if (sel <= 0) { /* no set: the loop's poll could not park (event_loop.c) */
         ui_destroy(&g_ctx);
         /* TODO(#533): a bare status, like the ui_open_menu_bar failure above. */
         return 1;
     }
+    app_loop->poll_timeout_ms = WORKBENCH_TICK_MS;
     (void)rtc_watch_start(proc_ep, sel);
     svc_start(proc_ep, sel);
 
     while (!g_ctx.close_requested) {
-        (void)wasmos_ipc_select_wait_timeout(sel, WORKBENCH_TICK_MS);
-        /* The app's loop: its windows' compositor events and libui's replies. */
-        (void)wasmos_sys_event_loop_drain(ui_app_loop(&g_app), 64);
+        /* The app's loop: its windows' compositor events, libui's replies and
+         * the fs channel's completions. */
+        (void)wasmos_sys_event_loop_poll(app_loop, 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);
         if (g_svc_endpoint >= 0)

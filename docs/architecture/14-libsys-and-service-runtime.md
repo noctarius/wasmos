@@ -241,10 +241,6 @@ AssemblyScript `EventLoop.drain` ports it (0 from a nested call, as its
 - Returns `WASMOS_ERR_LIBSYS_NO_REPLY` once `retries` other messages have passed
   without the reply; `retries <= 0` waits forever.
 
-`wasmos_sys_fs_read_path(...)` reads a whole file through fs-manager with one
-blocking request. A file longer than `out_text_len - 1` is truncated, and the
-truncated length is returned.
-
 ---
 
 ### libc File Calls

@@ -60,17 +60,18 @@
  * closed, 1 if the endpoints or the UI could not be created.
  *
  * Event model. explorer never blocks on a reply. It runs on the window's own
- * event loop (ui_loop): the compositor's events, libui's own replies, and the
- * answers to explorer's fs-manager and process-manager requests all arrive on
- * the window's endpoint, which those requests are sent from. Each pass of the
- * main loop repaints if anything changed and then parks on the loop. A request
- * records what its answer belongs to (its request id, from a range of its own,
- * and the step it serves) and returns to the loop; the answer, delivered to a
- * handler for its message type, advances the step machine. The window keeps
- * repainting and taking input while the filesystem or the process manager is
- * slow.
+ * event loop (ui_loop): the compositor's events, libui's own replies, the
+ * answers to explorer's process-manager requests, and the completions of its
+ * fs requests all arrive through that loop. Each pass of the main loop
+ * repaints if anything changed and then parks on the loop. A request records
+ * the step it serves and returns to the loop; its answer advances the step
+ * machine. The window keeps repainting and taking input while the filesystem
+ * or the process manager is slow.
  *
- * Filesystem protocol (docs/architecture/18-filesystem-stack.md). fs-manager
+ * Filesystem protocol (docs/architecture/18-filesystem-stack.md). Every fs
+ * request is a request of the libsys fs layer on the window loop's fs channel
+ * (wasmos/libsys.h, "The libsys fs layer"; callback form), one record, its
+ * results landing in explorer's own memory. fs-manager
  * owns the working directory: a READDIR lists it and a CHDIR moves it, so
  * this process's cwd IS the displayed directory whenever no navigation is in
  * flight, and an app started from the window inherits it. Only one fs request
@@ -113,14 +114,9 @@
 /* Width of the Kind and Size columns; Name takes the rest. */
 #define EXPLORER_KIND_W 180
 #define EXPLORER_SIZE_W 84
-/* Longest absolute path, including the NUL. A CHDIR buffer is this size because
- * fs-manager writes the resolved working directory back into it. */
+/* Longest absolute path, including the NUL. A CHDIR's result holds at most
+ * this less the NUL: fs-manager answers with the resolved working directory. */
 #define EXPLORER_PATH_MAX 256
-/* Attempts of a request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT,
- * the one retryable fs code: this process already has 16 plain-IPC requests
- * in flight (docs/architecture/33-completion-ports.md, "Plain IPC").
- * WASMOS_ERR_FS_BUSY is final. */
-#define EXPLORER_FS_INFLIGHT_RETRIES 8
 
 /* Palette, 0xAARRGGBB. */
 #define COLOR_WINDOW 0xFF121821u
@@ -291,22 +287,16 @@ static int32_t g_verbose = 0;
 static char g_current_path[EXPLORER_PATH_MAX] = "/";
 static explorer_entries_t g_entries;
 
-/* The fs request in flight. */
+/* The step whose fs request is in flight, and that request: the only one, so
+ * a completion is always the answer to g_step. */
 static explorer_step_t g_step = STEP_IDLE;
-/* Request ids of explorer's own requests, from ranges well clear of the ids
- * libui's intents take on the same endpoint (UI_REQ_BASE upwards), so an answer
- * is never matched to one of libui's continuations. */
-static int32_t g_fs_request_id = 0x40000000;
-static int32_t g_fs_inflight_id = 0;
-static int32_t g_fs_inflight_tries = 0;
-/* The buffer of the fs request in flight, released on its reply: a CHDIR or
- * STAT path, or a READDIR's listing buffer, held across the chunks of one
- * listing. */
-static int32_t g_fs_buffer = -1;
-/* A READDIR in progress: the grant on g_fs_buffer, its size, and the cursor of
- * the chunk asked for (abi/opcodes.yaml, FS_IPC_READDIR_REQ). */
-static int32_t g_list_grant = -1;
-static int32_t g_list_cap = 0;
+static wasmos_sys_wasm_fs_request_t g_fs_req;
+/* A CHDIR's result: the resolved working directory, without a NUL. */
+static char g_fs_result[EXPLORER_PATH_MAX];
+/* A READDIR in progress: the chunk of listing lines it lands in, at most a
+ * slice of the channel's result buffer, and the cursor of the chunk asked for
+ * (abi/opcodes.yaml, FS_IPC_READDIR_REQ). */
+static char g_list_chunk[WASMOS_SYS_FS_SLICE_MAX];
 static int32_t g_list_cursor = 0;
 static char g_step_path[EXPLORER_PATH_MAX];
 
@@ -1014,150 +1004,72 @@ static int32_t explorer_next_unread_package(void) {
 
 /* --- The fs step machine ------------------------------------------------- */
 
-static void explorer_fs_release_buffer(void) {
-    if (g_fs_buffer >= 0) {
-        (void)wasmos_xfer_buffer_release(g_fs_buffer);
-        g_fs_buffer = -1;
-    }
-}
+static void explorer_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status);
 
-/* Send a request that names `path` in a transfer buffer this process owns and
- * lends fs-manager READ|WRITE (CHDIR, STAT). The buffer is sized for a whole
- * path because fs-manager writes CHDIR's resolved directory back into it, and
- * it stays held until the answer arrives: releasing it earlier would revoke the
- * grant mid-request. A zero-length CHDIR names the VFS root. */
-/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
- * serves only up to its client cap and refuses with WASMOS_FULL when its
- * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-static int32_t explorer_fs_send_path(int32_t type, const char* path) {
-    size_t len = strlen(path);
-    int32_t grant;
-    int32_t rc;
-    if (len >= EXPLORER_PATH_MAX || (int32_t)len >= wasmos_xfer_buffer_size()) {
+/* Send a request that names `path` (CHDIR, STAT, OPEN). A CHDIR's result, the
+ * working directory fs-manager resolved, lands in g_fs_result. */
+static int32_t explorer_fs_send_path(uint32_t opcode, const char* path) {
+    const int chdir = opcode == FS_IPC_CHDIR_REQ;
+    if (strlen(path) >= EXPLORER_PATH_MAX) {
         return WASMOS_ERR_FS_PATH_TOO_LONG;
     }
-    if (type == FS_IPC_CHDIR_REQ && strcmp(path, "/") == 0) {
-        len = 0;
-    }
-    g_fs_buffer = wasmos_xfer_buffer_acquire(EXPLORER_PATH_MAX);
-    if (g_fs_buffer < 0) {
-        rc = g_fs_buffer;
-        g_fs_buffer = -1;
-        return rc;
-    }
-    rc = len > 0 ? wasmos_xfer_buffer_write(g_fs_buffer, path, (int32_t)len, 0) : 0;
-    if (rc != 0) {
-        explorer_fs_release_buffer();
-        return rc;
-    }
-    grant = wasmos_xfer_buffer_borrow(
-        g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (grant < 0) {
-        explorer_fs_release_buffer();
-        return grant;
-    }
-    g_fs_inflight_id = g_fs_request_id++;
-    rc = wasmos_ipc_send(g_fs_endpoint,
-                         g_ctx.event_endpoint,
-                         type,
-                         g_fs_inflight_id,
-                         (int32_t)len,
-                         0,
-                         g_fs_buffer,
-                         grant);
-    if (rc != 0) {
-        explorer_fs_release_buffer();
-        g_fs_inflight_id = 0;
-    }
-    return rc;
+    return wasmos_sys_wasm_fs_path_send_cb(ui_loop(&g_ctx),
+                                           &g_fs_req,
+                                           g_fs_endpoint,
+                                           opcode,
+                                           path,
+                                           0,
+                                           chdir ? g_fs_result : NULL,
+                                           chdir ? (uint32_t)sizeof(g_fs_result) - 1u : 0u,
+                                           explorer_fs_done,
+                                           NULL);
 }
 
 /* Ask for the chunk of the working directory's listing at g_list_cursor, into
- * a buffer this process owns and lends fs-manager WRITE. The buffer is
- * acquired for the first chunk and held until the listing ends. */
+ * g_list_chunk. */
 static int32_t explorer_fs_send_readdir(void) {
-    int32_t rc;
-    if (g_fs_buffer < 0) {
-        g_list_cap = wasmos_xfer_buffer_size();
-        g_fs_buffer = g_list_cap > 0 ? wasmos_xfer_buffer_acquire(g_list_cap) : WASMOS_NOMEM;
-        if (g_fs_buffer < 0) {
-            rc = g_fs_buffer;
-            g_fs_buffer = -1;
-            return rc;
-        }
-        g_list_grant =
-            wasmos_xfer_buffer_borrow(g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_WRITE);
-        if (g_list_grant < 0) {
-            rc = g_list_grant;
-            explorer_fs_release_buffer();
-            return rc;
-        }
-    }
-    g_fs_inflight_id = g_fs_request_id++;
-    rc = wasmos_ipc_send(g_fs_endpoint,
-                         g_ctx.event_endpoint,
-                         FS_IPC_READDIR_REQ,
-                         g_fs_inflight_id,
-                         g_list_cursor,
-                         g_list_cap,
-                         g_fs_buffer,
-                         g_list_grant);
-    if (rc != 0) {
-        explorer_fs_release_buffer();
-        g_fs_inflight_id = 0;
-    }
-    return rc;
+    const wasmos_fs_readdir_req_t rd = {.cursor = (uint32_t)g_list_cursor, .path_len = 0};
+    return wasmos_sys_wasm_fs_request_send_cb(ui_loop(&g_ctx),
+                                              &g_fs_req,
+                                              g_fs_endpoint,
+                                              FS_IPC_READDIR_REQ,
+                                              &rd,
+                                              (uint32_t)sizeof(rd),
+                                              g_list_chunk,
+                                              (uint32_t)sizeof(g_list_chunk),
+                                              explorer_fs_done,
+                                              NULL);
 }
 
-/* Ask for the next chunk of the package open at g_pkg_fd, at most a transfer
- * buffer's worth of what g_pkg_need still lacks, into a buffer this process
- * owns and lends fs-manager READ|WRITE until the answer, as every file
- * operation's buffer is (docs/architecture/18-filesystem-stack.md, the data
- * path: fs-manager reborrows the grant to the backend). */
+/* Ask for the next chunk of the package open at g_pkg_fd: what g_pkg_need
+ * still lacks, straight into g_pkg_prefix after the bytes read so far. */
 static int32_t explorer_fs_send_pkg_read(void) {
-    int32_t grant;
-    int32_t rc;
-    const int32_t room = wasmos_xfer_buffer_size();
+    const wasmos_fs_fd_req_t rd = {.fd = (uint32_t)g_pkg_fd};
     g_pkg_want = g_pkg_need - g_pkg_len;
-    if (room > 0 && g_pkg_want > (uint32_t)room) {
-        g_pkg_want = (uint32_t)room;
-    }
-    g_fs_buffer = room > 0 ? wasmos_xfer_buffer_acquire((int32_t)g_pkg_want) : WASMOS_NOMEM;
-    if (g_fs_buffer < 0) {
-        rc = g_fs_buffer;
-        g_fs_buffer = -1;
-        return rc;
-    }
-    grant = wasmos_xfer_buffer_borrow(
-        g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (grant < 0) {
-        explorer_fs_release_buffer();
-        return grant;
-    }
-    g_fs_inflight_id = g_fs_request_id++;
-    rc = wasmos_ipc_send(g_fs_endpoint,
-                         g_ctx.event_endpoint,
-                         FS_IPC_READ_REQ,
-                         g_fs_inflight_id,
-                         g_pkg_fd,
-                         (int32_t)g_pkg_want,
-                         g_fs_buffer,
-                         grant);
-    if (rc != 0) {
-        explorer_fs_release_buffer();
-        g_fs_inflight_id = 0;
-    }
-    return rc;
+    return wasmos_sys_wasm_fs_request_send_cb(ui_loop(&g_ctx),
+                                              &g_fs_req,
+                                              g_fs_endpoint,
+                                              FS_IPC_READ_REQ,
+                                              &rd,
+                                              (uint32_t)sizeof(rd),
+                                              g_pkg_prefix + g_pkg_len,
+                                              g_pkg_want,
+                                              explorer_fs_done,
+                                              NULL);
 }
 
 static int32_t explorer_fs_send_pkg_close(void) {
-    g_fs_inflight_id = g_fs_request_id++;
-    const int32_t rc = wasmos_ipc_send(
-        g_fs_endpoint, g_ctx.event_endpoint, FS_IPC_CLOSE_REQ, g_fs_inflight_id, g_pkg_fd, 0, 0, 0);
-    if (rc != 0) {
-        g_fs_inflight_id = 0;
-    }
-    return rc;
+    const wasmos_fs_fd_req_t rd = {.fd = (uint32_t)g_pkg_fd};
+    return wasmos_sys_wasm_fs_request_send_cb(ui_loop(&g_ctx),
+                                              &g_fs_req,
+                                              g_fs_endpoint,
+                                              FS_IPC_CLOSE_REQ,
+                                              &rd,
+                                              (uint32_t)sizeof(rd),
+                                              NULL,
+                                              0,
+                                              explorer_fs_done,
+                                              NULL);
 }
 
 /* Issue the request for `step`; g_step_path names its target. */
@@ -1188,17 +1100,25 @@ static int32_t explorer_fs_issue(explorer_step_t step) {
 }
 
 static void explorer_nav_links_next(int32_t from);
+static void explorer_fs_gone(void);
 
+/* Start the fs request of `step` on `path`. A send the layer refuses
+ * WASMOS_PEER_GONE (fs-manager ended with no request in flight) ends the
+ * session with the filesystem as a request's PEER_GONE does
+ * (explorer_fs_gone). */
 static void explorer_fs_start(explorer_step_t step, const char* path) {
     int32_t rc;
     str_copy(g_step_path, sizeof(g_step_path), path);
-    g_fs_inflight_tries = 0;
     if (step == STEP_NAV_LIST || step == STEP_TREE_LIST) {
         g_list_cursor = 0;
         g_stream_len = 0;
         g_stream_failed = 0;
     }
     rc = explorer_fs_issue(step);
+    if (rc == WASMOS_PEER_GONE) {
+        explorer_fs_gone();
+        return;
+    }
     if (rc != 0) {
         g_step = STEP_IDLE;
         if (step == STEP_SIZE) {
@@ -1422,9 +1342,7 @@ static void explorer_pkg_continue(void) {
 
 /* A package READ answered `got` bytes (negative: failed). */
 static void explorer_pkg_take(int32_t code, int32_t got) {
-    int ok = code == 0 && got > 0 && (uint32_t)got <= g_pkg_want &&
-             wasmos_xfer_buffer_read(g_fs_buffer, g_pkg_prefix + g_pkg_len, got, 0) == 0;
-    explorer_fs_release_buffer();
+    int ok = code == 0 && got > 0 && (uint32_t)got <= g_pkg_want;
     if (ok) {
         g_pkg_len += (uint32_t)got;
     }
@@ -1472,7 +1390,6 @@ static void explorer_nav_links_next(int32_t from) {
 static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     explorer_step_t step = g_step;
     g_step = STEP_IDLE;
-    g_fs_inflight_id = 0;
 
     /* A navigation queued meanwhile wins over whatever this one had left,
      * except a STAT, whose answer the user asked for; explorer_run_queued
@@ -1480,14 +1397,12 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
      * RESTORE first, or the spawn would start in whatever directory the tree
      * walk left behind. */
     if (g_nav_queued && step != STEP_STAT && !g_spawn_queued && !explorer_pkg_step(step)) {
-        explorer_fs_release_buffer();
         return;
     }
 
     switch (step) {
     case STEP_NAV_CHDIR:
         if (code != 0) {
-            explorer_fs_release_buffer();
             explorer_set_statusf_error("Cannot open", g_nav_path, code);
             /* fs-manager leaves the cwd where it was. That is the displayed
              * directory unless this navigation superseded one that had moved
@@ -1496,11 +1411,10 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
             break;
         }
         /* fs-manager answers with the canonical path it moved to. */
-        if (r1 > 0 && r1 < EXPLORER_PATH_MAX &&
-            wasmos_xfer_buffer_read(g_fs_buffer, g_nav_path, r1, 0) == 0) {
+        if (r1 > 0 && r1 < EXPLORER_PATH_MAX) {
+            memcpy(g_nav_path, g_fs_result, (size_t)r1);
             g_nav_path[r1] = '\0';
         }
-        explorer_fs_release_buffer();
         explorer_fs_start(STEP_NAV_LIST, g_nav_path);
         break;
     case STEP_NAV_LIST:
@@ -1516,7 +1430,6 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
         explorer_nav_links_next(0);
         break;
     case STEP_NAV_LINK:
-        explorer_fs_release_buffer();
         if (g_link_index < g_nav_entries.count) {
             explorer_entry_t* e = &g_nav_entries.items[g_link_index];
             /* A link that leads nowhere stays a file: opening it reports why. */
@@ -1530,7 +1443,6 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
         explorer_nav_links_next(g_link_index + 1);
         break;
     case STEP_TREE_CHDIR:
-        explorer_fs_release_buffer();
         if (code != 0) {
             explorer_tree_next(g_tree_level_count); /* draw what there is */
             break;
@@ -1544,10 +1456,8 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
         explorer_tree_next(code == 0 ? g_tree_level + 1 : g_tree_level_count);
         break;
     case STEP_RESTORE:
-        explorer_fs_release_buffer();
         break;
     case STEP_SIZE:
-        explorer_fs_release_buffer();
         if (g_size_index < g_entries.count) {
             explorer_entry_t* e = &g_entries.items[g_size_index];
             char line[EXPLORER_PATH_MAX + 64];
@@ -1563,7 +1473,6 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
         }
         break;
     case STEP_PKG_OPEN:
-        explorer_fs_release_buffer();
         if (code != 0 || r0 < 0 || explorer_pkg_reserve(sizeof(wasmos_app_header_t)) != 0) {
             g_entries.items[g_pkg_index].package_read = 1; /* keeps its kind's look */
             g_pkg_index++;
@@ -1588,7 +1497,6 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
         break;
     case STEP_STAT: {
         char line[EXPLORER_PATH_MAX + 64];
-        explorer_fs_release_buffer();
         if (code != 0) {
             explorer_set_statusf_error("Cannot read", g_step_path, code);
         } else {
@@ -1603,12 +1511,12 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     }
 }
 
-/* A chunk of a listing has arrived: append its `bytes` from g_fs_buffer to
+/* A chunk of a listing has arrived: append its `bytes` from g_list_chunk to
  * g_stream. Returns 1 when the next chunk (from cursor `next`) is now in
  * flight, 0 when the listing has ended -- complete, or failed with
- * g_stream_failed set -- and g_fs_buffer has been released. */
+ * g_stream_failed set. */
 static int explorer_list_take(int32_t bytes, int32_t next) {
-    if (bytes < 0 || bytes > g_list_cap) {
+    if (bytes < 0 || bytes > (int32_t)sizeof(g_list_chunk)) {
         g_stream_failed = 1;
     } else if (bytes > 0) {
         if (g_stream_len + bytes > g_stream_cap) {
@@ -1624,11 +1532,8 @@ static int explorer_list_take(int32_t bytes, int32_t next) {
                 g_stream_cap = cap;
             }
         }
-        if (!g_stream_failed &&
-            wasmos_xfer_buffer_read(g_fs_buffer, g_stream + g_stream_len, bytes, 0) != 0) {
-            g_stream_failed = 1;
-        }
         if (!g_stream_failed) {
+            memcpy(g_stream + g_stream_len, g_list_chunk, (size_t)bytes);
             g_stream_len += bytes;
         }
     }
@@ -1639,51 +1544,43 @@ static int explorer_list_take(int32_t bytes, int32_t next) {
         }
         g_stream_failed = 1;
     }
-    explorer_fs_release_buffer();
     return 0;
 }
 
-static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
-    if (msg->type == WASMOS_IPC_HANGUP) {
-        g_fs_endpoint = -1;
-        g_step = STEP_IDLE;
-        g_fs_inflight_id = 0;
-        g_pkg_fd = -1;
-        explorer_fs_release_buffer();
-        explorer_set_status("The filesystem service went away");
+/* fs-manager ended: nothing more is asked of it. */
+static void explorer_fs_gone(void) {
+    g_fs_endpoint = -1;
+    g_step = STEP_IDLE;
+    g_pkg_fd = -1;
+    explorer_set_status("The filesystem service went away");
+}
+
+/* The fs request of g_step ended with `status` (wasmos_sys_wasm_fs_done_fn):
+ * a listing goes on to its next chunk, anything else advances the step
+ * machine. A READDIR chunk that cannot hold the next line
+ * (WASMOS_ERR_FS_SPAN_TOO_SMALL) ends the listing with what it has. */
+static void explorer_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
+    const wasmos_ipc_message_t* reply = &request->reply;
+    (void)user;
+    if (status == WASMOS_PEER_GONE) {
+        explorer_fs_gone();
         return;
     }
-    if (g_step == STEP_IDLE || msg->request_id != g_fs_inflight_id) {
-        return; /* the answer to a request this process no longer waits for */
-    }
     const int listing = g_step == STEP_NAV_LIST || g_step == STEP_TREE_LIST;
-    if (listing && msg->type == FS_IPC_RESP && msg->arg0 == 0 &&
-        explorer_list_take(msg->arg1, msg->arg3)) {
+    if (listing && status == WASMOS_ERR_FS_SPAN_TOO_SMALL) {
+        status = 0;
+    } else if (listing && status == 0 && explorer_list_take(reply->arg1, reply->arg3)) {
         return; /* the next chunk is in flight */
     }
-    if ((msg->type == FS_IPC_ERROR || msg->type == FS_IPC_RESP) &&
-        msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
-        ++g_fs_inflight_tries < EXPLORER_FS_INFLIGHT_RETRIES) {
-        explorer_fs_release_buffer();
-        if (explorer_fs_issue(g_step) == 0) {
-            return;
-        }
-    }
-    if (listing) {
-        /* The listing has ended; the step that follows may need g_fs_buffer. */
-        explorer_fs_release_buffer();
-    }
-    if (msg->type == FS_IPC_RESP && msg->arg0 == 0 && g_stream_failed && listing) {
+    if (listing && status == 0 && g_stream_failed) {
         explorer_fs_advance(WASMOS_NOMEM, 0, 0);
         return;
     }
-    const int counts = g_step == STEP_STAT || g_step == STEP_SIZE || g_step == STEP_NAV_LINK ||
-                       g_step == STEP_PKG_OPEN || g_step == STEP_PKG_READ;
-    if (msg->type == FS_IPC_RESP && (counts ? msg->arg0 >= 0 : msg->arg0 == 0)) {
-        explorer_fs_advance(0, msg->arg0, msg->arg1);
+    if (status == 0) {
+        explorer_fs_advance(0, reply->arg0, reply->arg1);
         return;
     }
-    explorer_fs_advance(msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_FS_BACKEND_IPC, 0, 0);
+    explorer_fs_advance(status, 0, 0);
 }
 
 /* --- Spawning ------------------------------------------------------------ */
@@ -2827,19 +2724,13 @@ static void explorer_run_queued(void) {
     }
 }
 
-static void explorer_on_fs_message(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    explorer_fs_on_message(msg);
-}
-
 /* A peer of the window ended that is neither the compositor nor the font
- * service: fs-manager, the workbench that starts packages for explorer, or the
- * app registry that says which apps open a document. */
+ * service: the workbench that starts packages for explorer, or the app
+ * registry that says which apps open a document. fs-manager's end reaches the
+ * fs request in flight, or the next one, as WASMOS_PEER_GONE. */
 static void explorer_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
     (void)ctx;
-    if (g_fs_endpoint >= 0 && msg->arg0 == g_fs_endpoint) {
-        explorer_fs_on_message(msg);
-    } else if (g_workbench_endpoint >= 0 && msg->arg0 == g_workbench_endpoint) {
+    if (g_workbench_endpoint >= 0 && msg->arg0 == g_workbench_endpoint) {
         explorer_workbench_gone();
     } else if (g_appreg_endpoint >= 0 && msg->arg0 == g_appreg_endpoint) {
         explorer_appreg_gone();
@@ -2849,13 +2740,10 @@ static void explorer_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* ms
 /* The answers to explorer's own requests reach it through the window's loop,
  * by message type. */
 static int explorer_register_handlers(void) {
-    wasmos_sys_event_loop_t* loop = ui_loop(&g_ctx);
     g_ctx.on_hangup = explorer_on_hangup;
     memset(&g_workbench_watch, 0, sizeof(g_workbench_watch));
     memset(&g_appreg_watch, 0, sizeof(g_appreg_watch));
-    return (wasmos_sys_event_register(loop, FS_IPC_RESP, explorer_on_fs_message, NULL) != 0 ||
-            wasmos_sys_event_register(loop, FS_IPC_ERROR, explorer_on_fs_message, NULL) != 0 ||
-            wasmos_sys_svc_watch_start(&g_ctx.watches,
+    return (wasmos_sys_svc_watch_start(&g_ctx.watches,
                                        &g_workbench_watch,
                                        WASMOS_WORKBENCH_NAME,
                                        0,

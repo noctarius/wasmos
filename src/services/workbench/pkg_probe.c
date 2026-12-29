@@ -1,6 +1,7 @@
 /* pkg_probe.c - the capability kinds, or the start through the asset table,
  * of one package, read asynchronously (pkg_probe.h). */
 #include "pkg_probe.h"
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include "wasmos/wap_meta.h"
@@ -11,79 +12,57 @@
 /* The farthest an asset table may start, and the most it may hold, that an
  * assets probe reads (the scan's limits, app_scan.c). */
 #define PROBE_MAX_ASSET_OFFSET WASMOS_APP_MAX_ASSET_BYTES
-#define PROBE_CHUNK 4096
-/* A request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT -- the scan
- * shares this process's cap of 16 plain-IPC requests in flight,
- * docs/architecture/33-completion-ports.md, "Plain IPC" -- is sent again after
- * a pause, a bounded number of times, as the scan does. WASMOS_ERR_FS_BUSY is
- * final. */
-#define PROBE_INFLIGHT_RETRIES 8
-#define PROBE_INFLIGHT_PAUSE_TICKS 10
+/* The most one READ asks for: a slice of the loop's fs channel. */
+#define PROBE_CHUNK WASMOS_SYS_FS_SLICE_MAX
 
 typedef enum { PROBE_OPEN, PROBE_READ, PROBE_CLOSE } probe_step_t;
 
 typedef struct probe {
     struct probe* next; /* every probe in flight, for pkg_probe_tick */
     wasmos_sys_event_loop_t* loop;
-    int32_t reply_endpoint;
     int32_t fs_endpoint;
     pkg_probe_done_fn done;
     pkg_probe_assets_fn assets_done; /* set for an assets probe, which reads on */
     void* user;
     uint32_t limit; /* the most bytes it reads */
     probe_step_t step;
-    int32_t buffer; /* the transfer buffer, lent fs-manager READ|WRITE */
-    int32_t grant;
     int32_t fd;
     uint8_t* bytes; /* what was read, from the start */
     uint32_t len, cap;
     uint32_t want; /* bytes the READ in flight asked for */
     int32_t status;
     uint32_t mask;
-    /* The request in flight, to send again after FS_CLIENT_INFLIGHT or give up on. */
-    int32_t request_id; /* 0 for none */
-    int32_t type, a0, a1, a2, a3;
+    /* The request in flight, and the tick it was sent at. */
+    wasmos_sys_wasm_fs_request_t req;
+    int pending;
     int32_t sent_at;
-    int32_t retry_at; /* tick to send it again at, 0 when not waiting */
-    int32_t inflight_retries;
 } probe_t;
 
 static probe_t* g_probes;
 
-static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg);
+static void probe_on_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status);
 static void probe_read(probe_t* p, uint32_t need);
 
-static int32_t probe_resend(probe_t* p) {
-    p->sent_at = wasmos_sched_ticks();
-    p->retry_at = 0;
-    return wasmos_sys_intent_send(p->loop,
-                                  p->fs_endpoint,
-                                  p->reply_endpoint,
-                                  p->type,
-                                  p->a0,
-                                  p->a1,
-                                  p->a2,
-                                  p->a3,
-                                  probe_on_reply,
-                                  p,
-                                  &p->request_id) == 0
-               ? WASMOS_ERR_NONE
-               : WASMOS_PEER_GONE;
-}
-
-/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
- * serves only up to its client cap and refuses with WASMOS_FULL when its
- * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-static int32_t probe_send(probe_t* p, probe_step_t step, int32_t type, int32_t a0, int32_t a1,
-                          int32_t a2, int32_t a3) {
-    p->step = step;
-    p->type = type;
-    p->a0 = a0;
-    p->a1 = a1;
-    p->a2 = a2;
-    p->a3 = a3;
-    p->inflight_retries = 0;
-    return probe_resend(p);
+/* Send `step`'s fd request (READ into the bytes read so far, or CLOSE). */
+static int32_t probe_send_fd(probe_t* p, probe_step_t step, uint32_t opcode) {
+    const wasmos_fs_fd_req_t rd = {.fd = (uint32_t)p->fd};
+    const int32_t rc =
+        wasmos_sys_wasm_fs_request_send_cb(p->loop,
+                                           &p->req,
+                                           p->fs_endpoint,
+                                           opcode,
+                                           &rd,
+                                           (uint32_t)sizeof(rd),
+                                           step == PROBE_READ ? p->bytes + p->len : NULL,
+                                           step == PROBE_READ ? p->want : 0u,
+                                           probe_on_done,
+                                           p);
+    if (rc == WASMOS_ERR_NONE) {
+        p->step = step;
+        p->pending = 1;
+        p->sent_at = wasmos_sched_ticks();
+    }
+    return rc;
 }
 
 static void probe_unlink(probe_t* p) {
@@ -100,11 +79,8 @@ static void probe_unlink(probe_t* p) {
 static void probe_finish(probe_t* p, int32_t status, uint32_t mask) {
     p->status = status;
     p->mask = mask;
-    if (p->fd >= 0 &&
-        probe_send(p, PROBE_CLOSE, FS_IPC_CLOSE_REQ, p->fd, 0, 0, 0) == WASMOS_ERR_NONE)
+    if (p->fd >= 0 && probe_send_fd(p, PROBE_CLOSE, FS_IPC_CLOSE_REQ) == WASMOS_ERR_NONE)
         return;
-    if (p->buffer >= 0)
-        (void)wasmos_xfer_buffer_release(p->buffer); /* also ends fs-manager's grant */
     probe_unlink(p);
     void* user = p->user;
     const int32_t st = p->status;
@@ -179,39 +155,34 @@ static void probe_read(probe_t* p, uint32_t need) {
     p->want = need - p->len;
     if (p->want > (uint32_t)PROBE_CHUNK)
         p->want = (uint32_t)PROBE_CHUNK;
-    if (probe_send(p, PROBE_READ, FS_IPC_READ_REQ, p->fd, (int32_t)p->want, p->buffer, p->grant) !=
-        WASMOS_ERR_NONE)
-        probe_finish(p, WASMOS_PEER_GONE, 0);
+    const int32_t rc = probe_send_fd(p, PROBE_READ, FS_IPC_READ_REQ);
+    if (rc != WASMOS_ERR_NONE)
+        probe_finish(p, rc, 0);
 }
 
-static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg) {
+/* The request in flight ended (wasmos_sys_wasm_fs_done_fn). A request
+ * pkg_probe_tick cancelled is ended there. */
+static void probe_on_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     probe_t* p = (probe_t*)user;
-    const int ok = msg->type == FS_IPC_RESP && msg->arg0 >= 0;
-    p->request_id = 0;
-    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
-        ++p->inflight_retries <= PROBE_INFLIGHT_RETRIES) {
-        /* Sent again by pkg_probe_tick once the pause is over. */
-        p->retry_at = wasmos_sched_ticks() + PROBE_INFLIGHT_PAUSE_TICKS;
-        if (p->retry_at == 0)
-            p->retry_at = 1;
+    const int ok = status == 0 && request->reply.arg0 >= 0;
+    if (status == WASMOS_ERR_CHAN_CANCELLED)
         return;
-    }
+    p->pending = 0;
     switch (p->step) {
     case PROBE_OPEN:
         if (!ok) {
             probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
             return;
         }
-        p->fd = msg->arg0;
+        p->fd = request->reply.arg0;
         if (p->assets_done)
             probe_assets_step(p, 0);
         else
             probe_read(p, (uint32_t)sizeof(wasmos_app_header_t) + WASMOS_APP_CAPS_READ_SLACK);
         return;
     case PROBE_READ: {
-        const int32_t got = ok ? msg->arg0 : 0;
-        if (got <= 0 || (uint32_t)got > p->want ||
-            wasmos_xfer_buffer_read(p->buffer, p->bytes + p->len, got, 0) != 0) {
+        const int32_t got = ok ? request->reply.arg0 : 0;
+        if (got <= 0 || (uint32_t)got > p->want) {
             probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
             return;
         }
@@ -243,75 +214,67 @@ static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-static int32_t probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
-                           int32_t fs_endpoint, const char* path, pkg_probe_done_fn done,
-                           pkg_probe_assets_fn assets_done, void* user) {
+static int32_t probe_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, const char* path,
+                           pkg_probe_done_fn done, pkg_probe_assets_fn assets_done, void* user) {
     const size_t path_len = path ? strlen(path) : 0;
-    if (!loop || (!done && !assets_done) || fs_endpoint < 0 || path_len == 0 || path[0] != '/' ||
-        path_len >= (size_t)PROBE_CHUNK)
+    if (!loop || (!done && !assets_done) || fs_endpoint < 0 || path_len == 0 || path[0] != '/')
         return WASMOS_INVAL;
     probe_t* p = (probe_t*)calloc(1, sizeof(*p));
     if (!p)
         return WASMOS_NOMEM;
     p->loop = loop;
-    p->reply_endpoint = reply_endpoint;
     p->fs_endpoint = fs_endpoint;
     p->done = done;
     p->assets_done = assets_done;
     p->limit = assets_done ? PROBE_MAX_ASSET_OFFSET + WASMOS_APP_MAX_ASSET_BYTES : PROBE_MAX_BYTES;
     p->user = user;
     p->fd = -1;
-    p->buffer = wasmos_xfer_buffer_acquire(PROBE_CHUNK);
-    p->grant = p->buffer >= 0
-                   ? wasmos_xfer_buffer_borrow(fs_endpoint,
-                                               p->buffer,
-                                               WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE)
-                   : -1;
-    int32_t rc = p->buffer < 0   ? p->buffer
-                 : p->grant <= 0 ? (p->grant < 0 ? p->grant : WASMOS_ERR_XFER_BUFFER_INTERNAL)
-                                 : WASMOS_ERR_NONE;
-    if (rc == WASMOS_ERR_NONE &&
-        wasmos_xfer_buffer_write(p->buffer, path, (int32_t)path_len, 0) != 0)
-        rc = WASMOS_ERR_FS_BUFFER;
-    if (rc == WASMOS_ERR_NONE)
-        rc = probe_send(p, PROBE_OPEN, FS_IPC_OPEN_REQ, (int32_t)path_len, 0, p->buffer, p->grant);
+    /* Listed and pending before the send: a send made outside every callback
+     * may run other requests' callbacks (wasmos/libsys.h, the callback form),
+     * and those find the probe as it is once taken. */
+    p->step = PROBE_OPEN;
+    p->pending = 1;
+    p->sent_at = wasmos_sched_ticks();
+    p->next = g_probes;
+    g_probes = p;
+    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(
+        loop, &p->req, fs_endpoint, FS_IPC_OPEN_REQ, path, O_RDONLY, NULL, 0, probe_on_done, p);
     if (rc != WASMOS_ERR_NONE) {
-        if (p->buffer >= 0)
-            (void)wasmos_xfer_buffer_release(p->buffer);
+        probe_unlink(p);
         free(p);
         return rc;
     }
-    p->next = g_probes;
-    g_probes = p;
     return WASMOS_ERR_NONE;
 }
 
-int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, int32_t fs_endpoint,
-                        const char* path, pkg_probe_done_fn done, void* user) {
-    return probe_start(loop, reply_endpoint, fs_endpoint, path, done, NULL, user);
+int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, const char* path,
+                        pkg_probe_done_fn done, void* user) {
+    return probe_start(loop, fs_endpoint, path, done, NULL, user);
 }
 
-int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
-                               int32_t fs_endpoint, const char* path, pkg_probe_assets_fn done,
-                               void* user) {
-    return probe_start(loop, reply_endpoint, fs_endpoint, path, NULL, done, user);
+int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, const char* path,
+                               pkg_probe_assets_fn done, void* user) {
+    return probe_start(loop, fs_endpoint, path, NULL, done, user);
 }
 
+/* A probe's end runs its owner's callback, which may start another probe
+ * whose send replaces the loop's fs channel and so ends and frees other
+ * probes inside it (wasmos/libsys.h, the callback form): after each end the
+ * walk starts over from the list's head. Each pass ends one stalled probe,
+ * and a probe started meanwhile has not stalled, so the walk ends. */
 void pkg_probe_tick(int32_t now_ticks, int32_t stall_ticks) {
     probe_t* p = g_probes;
     while (p) {
-        probe_t* next = p->next;
-        if (p->retry_at != 0 && now_ticks - p->retry_at >= 0) {
-            if (probe_resend(p) != WASMOS_ERR_NONE)
-                probe_finish(p, WASMOS_PEER_GONE, 0);
-        } else if (p->request_id != 0 && now_ticks - p->sent_at > stall_ticks) {
+        if (p->pending && now_ticks - p->sent_at > stall_ticks) {
             /* The filesystem stopped answering: give the request up, and the
              * file with it (a CLOSE would not be answered either). */
-            wasmos_sys_intent_cancel(p->loop, p->request_id);
-            p->request_id = 0;
+            wasmos_sys_wasm_fs_request_cancel(&p->req);
+            p->pending = 0;
             p->fd = -1;
             probe_finish(p, WASMOS_TIMEOUT, 0);
+            p = g_probes;
+            continue;
         }
-        p = next;
+        p = p->next;
     }
 }

@@ -584,8 +584,7 @@ static void pass_scan(void) {
     const int32_t fs = wasmos_fs_endpoint();
     const int32_t rc =
         fs < 0 ? WASMOS_PEER_GONE
-               : app_scan_start(
-                     g_scan, &g_loop, g_endpoint, fs, APP_SCAN_APPS, path, NULL, on_scanned, NULL);
+               : app_scan_start(g_scan, &g_loop, fs, APP_SCAN_APPS, path, NULL, on_scanned, NULL);
     if (rc != WASMOS_ERR_NONE)
         pass_end(rc);
 }

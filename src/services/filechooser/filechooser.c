@@ -63,11 +63,6 @@
 #define FC_BUTTONS_H 40
 #define FC_BUTTON_W 90
 #define FC_LIST_H (FC_H - FC_BAR_H - FC_FIELD_H - FC_BUTTONS_H - 4 * 8)
-/* Attempts of a request fs-manager refused as WASMOS_ERR_FS_CLIENT_INFLIGHT,
- * the one retryable fs code: this process already has 16 plain-IPC requests
- * in flight (docs/architecture/33-completion-ports.md, "Plain IPC").
- * WASMOS_ERR_FS_BUSY is final. */
-#define FC_FS_INFLIGHT_RETRIES 8
 /* Requests one client may have waiting at a time. */
 #define FC_REQUESTS_PER_CLIENT 4
 
@@ -305,12 +300,12 @@ typedef enum {
 } fc_fs_step_t;
 
 static fc_fs_step_t g_step = FS_IDLE;
-static int32_t g_fs_request_id = 0x40000000;
-static int32_t g_fs_inflight = 0;
-static int32_t g_fs_inflight_tries = 0;
-static int32_t g_fs_buffer = -1;
-static int32_t g_list_grant = -1;
-static int32_t g_list_cap = 0;
+/* The step's request, a request of the libsys fs layer's callback form on the
+ * window's loop (wasmos/libsys.h, "The libsys fs layer"); a CHDIR's canonical
+ * path lands in g_fs_result, a listing chunk in g_list_chunk. */
+static wasmos_sys_wasm_fs_request_t g_fs_req;
+static char g_fs_result[FC_PATH_MAX];
+static char g_list_chunk[WASMOS_SYS_FS_SLICE_MAX];
 static int32_t g_list_cursor = 0;
 static char g_step_path[FC_PATH_MAX];
 static char* g_stream = NULL;
@@ -319,91 +314,39 @@ static int32_t g_stream_cap = 0;
 static int g_stream_failed = 0;
 static int32_t g_link_index = 0;
 
-static void fc_fs_release(void) {
-    if (g_fs_buffer >= 0) {
-        (void)wasmos_xfer_buffer_release(g_fs_buffer);
-        g_fs_buffer = -1;
-    }
-}
+static void fc_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status);
 
-/* CHDIR or STAT naming `path` in a buffer this process owns, lent READ|WRITE
- * (fs-manager writes CHDIR's canonical path back into it). */
-/* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
- * serves only up to its client cap and refuses with WASMOS_FULL when its
- * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
-static int32_t fc_fs_send_path(int32_t type, const char* path) {
-    size_t len = strlen(path);
-    int32_t grant, rc;
-    if (len >= FC_PATH_MAX)
+/* CHDIR or STAT naming `path`; fs-manager answers a CHDIR with the canonical
+ * path it moved to, into g_fs_result. */
+static int32_t fc_fs_send_path(uint32_t opcode, const char* path) {
+    const int is_chdir = opcode == FS_IPC_CHDIR_REQ;
+    if (strlen(path) >= FC_PATH_MAX)
         return WASMOS_ERR_FS_PATH_TOO_LONG;
-    if (type == FS_IPC_CHDIR_REQ && strcmp(path, "/") == 0)
-        len = 0;
-    g_fs_buffer = wasmos_xfer_buffer_acquire(FC_PATH_MAX);
-    if (g_fs_buffer < 0) {
-        rc = g_fs_buffer;
-        g_fs_buffer = -1;
-        return rc;
-    }
-    rc = len > 0 ? wasmos_xfer_buffer_write(g_fs_buffer, path, (int32_t)len, 0) : 0;
-    grant = rc == 0
-                ? wasmos_xfer_buffer_borrow(g_fs_endpoint,
-                                            g_fs_buffer,
-                                            WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE)
-                : rc;
-    if (grant < 0) {
-        fc_fs_release();
-        return grant;
-    }
-    g_fs_inflight = g_fs_request_id++;
-    rc = wasmos_ipc_send(g_fs_endpoint,
-                         g_ctx.event_endpoint,
-                         type,
-                         g_fs_inflight,
-                         (int32_t)len,
-                         0,
-                         g_fs_buffer,
-                         grant);
-    if (rc != 0) {
-        fc_fs_release();
-        g_fs_inflight = 0;
-    }
-    return rc;
+    return wasmos_sys_wasm_fs_path_send_cb(ui_loop(&g_ctx),
+                                           &g_fs_req,
+                                           g_fs_endpoint,
+                                           opcode,
+                                           path,
+                                           0,
+                                           is_chdir ? g_fs_result : NULL,
+                                           is_chdir ? (uint32_t)sizeof(g_fs_result) - 1u : 0u,
+                                           fc_fs_done,
+                                           NULL);
 }
 
-/* The chunk of the working directory's listing at g_list_cursor, into a
- * buffer held for the whole listing and lent WRITE. */
+/* The chunk of the working directory's listing at g_list_cursor. */
 static int32_t fc_fs_send_readdir(void) {
-    int32_t rc;
-    if (g_fs_buffer < 0) {
-        g_list_cap = wasmos_xfer_buffer_size();
-        g_fs_buffer = g_list_cap > 0 ? wasmos_xfer_buffer_acquire(g_list_cap) : WASMOS_NOMEM;
-        if (g_fs_buffer < 0) {
-            rc = g_fs_buffer;
-            g_fs_buffer = -1;
-            return rc;
-        }
-        g_list_grant =
-            wasmos_xfer_buffer_borrow(g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_WRITE);
-        if (g_list_grant < 0) {
-            rc = g_list_grant;
-            fc_fs_release();
-            return rc;
-        }
-    }
-    g_fs_inflight = g_fs_request_id++;
-    rc = wasmos_ipc_send(g_fs_endpoint,
-                         g_ctx.event_endpoint,
-                         FS_IPC_READDIR_REQ,
-                         g_fs_inflight,
-                         g_list_cursor,
-                         g_list_cap,
-                         g_fs_buffer,
-                         g_list_grant);
-    if (rc != 0) {
-        fc_fs_release();
-        g_fs_inflight = 0;
-    }
-    return rc;
+    const wasmos_fs_readdir_req_t rd = {.cursor = (uint32_t)g_list_cursor, .path_len = 0};
+    return wasmos_sys_wasm_fs_request_send_cb(ui_loop(&g_ctx),
+                                              &g_fs_req,
+                                              g_fs_endpoint,
+                                              FS_IPC_READDIR_REQ,
+                                              &rd,
+                                              (uint32_t)sizeof(rd),
+                                              g_list_chunk,
+                                              (uint32_t)sizeof(g_list_chunk),
+                                              fc_fs_done,
+                                              NULL);
 }
 
 static int32_t fc_fs_issue(void) {
@@ -433,7 +376,6 @@ static void fc_fs_advance(int32_t code, int32_t r0, int32_t r1);
 static void fc_fs_start(fc_fs_step_t step, const char* path) {
     g_step = step;
     str_copy(g_step_path, sizeof(g_step_path), path);
-    g_fs_inflight_tries = 0;
     if (step == FS_NAV_LIST) {
         g_list_cursor = 0;
         g_stream_len = 0;
@@ -600,7 +542,6 @@ static void fc_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     const fc_fs_step_t step = g_step;
     (void)r0;
     g_step = FS_IDLE;
-    g_fs_inflight = 0;
     fc_fs_step_done(code, r1, step);
     if (g_step == FS_IDLE && g_nav_pending[0]) {
         char path[FC_PATH_MAX];
@@ -617,16 +558,15 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
     case FS_TRY_CHDIR:
         if (code == 0) {
             /* fs-manager answers with the canonical path it moved to. */
-            if (r1 > 0 && r1 < FC_PATH_MAX &&
-                wasmos_xfer_buffer_read(g_fs_buffer, g_step_path, r1, 0) == 0)
+            if (r1 > 0 && r1 < FC_PATH_MAX) {
+                memcpy(g_step_path, g_fs_result, (size_t)r1);
                 g_step_path[r1] = '\0';
-            fc_fs_release();
+            }
             ui_component_set_text(&g_ctx, g_name_id, "");
             str_copy(path, sizeof(path), g_step_path);
             fc_fs_start(FS_NAV_LIST, path);
             break;
         }
-        fc_fs_release();
         if (step == FS_TRY_CHDIR) {
             str_copy(path, sizeof(path), g_step_path);
             fc_fs_start(FS_TRY_STAT, path);
@@ -636,7 +576,6 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
         fc_fs_start(FS_RESTORE, g_cwd);
         break;
     case FS_NAV_LIST:
-        fc_fs_release();
         if (code != 0 || g_stream_failed) {
             fc_set_status("Cannot list that folder");
             fc_fs_start(FS_RESTORE, g_cwd);
@@ -666,14 +605,12 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
         fc_links_next(0);
         break;
     case FS_NAV_LINK:
-        fc_fs_release();
         /* A link that leads nowhere stays a file: choosing it fails. */
         if (code == 0 && g_link_index < g_entry_count && ((uint32_t)r1 & S_IFMT) == S_IFDIR)
             g_entries[g_link_index].is_dir = 1;
         fc_links_next(g_link_index + 1);
         break;
     case FS_TRY_STAT:
-        fc_fs_release();
         if (code == 0 && !(g_queue && (g_queue->flags & WASMOS_FILECHOOSER_FLAG_DIRECTORY))) {
             str_copy(path, sizeof(path), g_step_path);
             fc_answer(0, path);
@@ -683,7 +620,6 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
         fc_set_status(code == 0 ? "Choose a folder" : "No such file or folder");
         break;
     case FS_RESTORE:
-        fc_fs_release();
         break;
     case FS_IDLE:
         break;
@@ -692,7 +628,7 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
 
 /* A chunk of a listing arrived. 1 when the next chunk is in flight. */
 static int fc_list_take(int32_t bytes, int32_t next) {
-    if (bytes < 0 || bytes > g_list_cap) {
+    if (bytes < 0 || bytes > (int32_t)sizeof(g_list_chunk)) {
         g_stream_failed = 1;
     } else if (bytes > 0) {
         if (g_stream_len + bytes > g_stream_cap) {
@@ -707,11 +643,10 @@ static int fc_list_take(int32_t bytes, int32_t next) {
                 g_stream_cap = cap;
             }
         }
-        if (!g_stream_failed &&
-            wasmos_xfer_buffer_read(g_fs_buffer, g_stream + g_stream_len, bytes, 0) != 0)
-            g_stream_failed = 1;
-        if (!g_stream_failed)
+        if (!g_stream_failed) {
+            memcpy(g_stream + g_stream_len, g_list_chunk, (size_t)bytes);
             g_stream_len += bytes;
+        }
     }
     if (!g_stream_failed && next > 0) {
         g_list_cursor = next;
@@ -722,28 +657,26 @@ static int fc_list_take(int32_t bytes, int32_t next) {
     return 0;
 }
 
-static void fc_on_fs(void* user, const wasmos_ipc_message_t* msg) {
+/* The step's request ended (wasmos_sys_wasm_fs_done_fn). A request cancelled
+ * when fs-manager ended (fc_on_hangup) ends nothing more. A listing chunk too
+ * small for the next line (WASMOS_ERR_FS_SPAN_TOO_SMALL) ends the listing
+ * with the entries it holds. */
+static void fc_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     (void)user;
-    /* The window's endpoint is public (the service's name): an answer counts
-     * only from fs-manager. */
-    if (g_step == FS_IDLE || msg->request_id != g_fs_inflight ||
-        (int32_t)msg->source != g_fs_endpoint)
+    const wasmos_ipc_message_t* reply = &request->reply;
+    if (status == WASMOS_ERR_CHAN_CANCELLED || g_step == FS_IDLE)
         return;
-    if (g_step == FS_NAV_LIST && msg->type == FS_IPC_RESP && msg->arg0 == 0 &&
-        fc_list_take(msg->arg1, msg->arg3))
-        return;
-    if (msg->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT &&
-        ++g_fs_inflight_tries < FC_FS_INFLIGHT_RETRIES) {
-        fc_fs_release();
-        if (fc_fs_issue() == 0)
-            return;
-    }
-    const int counts = g_step == FS_TRY_STAT || g_step == FS_NAV_LINK;
-    if (msg->type == FS_IPC_RESP && (counts ? msg->arg0 >= 0 : msg->arg0 == 0)) {
-        fc_fs_advance(0, msg->arg0, msg->arg1);
+    if (g_step == FS_NAV_LIST && status == WASMOS_ERR_FS_SPAN_TOO_SMALL) {
+        fc_fs_advance(0, 0, 0);
         return;
     }
-    fc_fs_advance(msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_FS_BACKEND_IPC, 0, 0);
+    if (g_step == FS_NAV_LIST && status == 0 && fc_list_take(reply->arg1, reply->arg3))
+        return;
+    if (status == 0) {
+        fc_fs_advance(0, reply->arg0, reply->arg1);
+        return;
+    }
+    fc_fs_advance(status, 0, 0);
 }
 
 /* --- Showing and hiding ------------------------------------------------------------ */
@@ -815,9 +748,8 @@ static void fc_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
     const int32_t gone = msg->arg0;
     if (g_fs_endpoint >= 0 && gone == g_fs_endpoint) {
         g_step = FS_IDLE;
-        g_fs_inflight = 0;
         g_nav_pending[0] = '\0';
-        fc_fs_release();
+        wasmos_sys_wasm_fs_request_cancel(&g_fs_req);
         g_fs_endpoint = wasmos_fs_endpoint();
         return;
     }
@@ -1065,11 +997,8 @@ static int fc_init_ui(void) {
 
     wasmos_sys_event_loop_t* loop = ui_loop(&g_ctx);
     g_ctx.on_hangup = fc_on_hangup;
-    return (wasmos_sys_event_register(loop, FILECHOOSER_IPC_OPEN_REQ, fc_on_open, NULL) != 0 ||
-            wasmos_sys_event_register(loop, FS_IPC_RESP, fc_on_fs, NULL) != 0 ||
-            wasmos_sys_event_register(loop, FS_IPC_ERROR, fc_on_fs, NULL) != 0)
-               ? -1
-               : 0;
+    return wasmos_sys_event_register(loop, FILECHOOSER_IPC_OPEN_REQ, fc_on_open, NULL) != 0 ? -1
+                                                                                            : 0;
 }
 
 int main(void) {

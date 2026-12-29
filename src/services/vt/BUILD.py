@@ -41,6 +41,7 @@ def build(b):
             b.src("vt_ldisc.c"),
             b.src("vt_slots.c"),
             b.src("vt_ttydev.c"),
+            b.src("vt_keymap_load.c"),
             *(shared / s for s in SHARED),
         ],
         flags=flags,

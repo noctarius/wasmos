@@ -844,7 +844,6 @@ static void test_a_null_loop_poll_is_refused(void) {
 /* ------------------------------------------------ the blocking helpers */
 
 #define PROC_EP 20
-#define FS_EP 21
 #define REPLY_EP 5
 
 /* Regression: #658. A failed receive is named, not a bare -1: the code
@@ -933,95 +932,6 @@ static void test_buffer_helpers_pass_the_refusal_on(void) {
     g_xfer_write_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
     CHECK(wasmos_sys_buffer_write(3, buf, 4, 0) == WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
           "a refused write is the host call's code");
-}
-
-/* Regression: #658. fs_read_path reports the filesystem's code and each of its
- * own refusals, and gives the buffer back on every path that acquired it. */
-static void test_fs_read_path_reports_the_fs_code(void) {
-    char out[16];
-    reset();
-    g_xfer_contents = "hello";
-    inbox_push_from(FS_EP, FS_IPC_RESP, 80, 5);
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 80, "/a", out, sizeof(out)) == 5 &&
-              strcmp(out, "hello") == 0,
-          "a read returns its length and text");
-
-    reset();
-    inbox_push_from(FS_EP, FS_IPC_ERROR, 81, WASMOS_ERR_FS_NOT_FOUND);
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 81, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_FS_NOT_FOUND,
-          "FS_IPC_ERROR's code is passed on");
-    CHECK(g_xfer_releases == 1, "and the buffer is released");
-
-    reset();
-    inbox_push_from(FS_EP, FS_IPC_RESP, 82, WASMOS_ERR_FS_NOT_FOUND);
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 82, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_FS_NOT_FOUND,
-          "a negative read length is passed on as the code it is");
-
-    reset();
-    inbox_push_from(FS_EP, 0x77, 83, 0);
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 83, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
-          "a reply of another type is UNEXPECTED_REPLY");
-
-    reset();
-    g_select_one_result = WASMOS_NOENT;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 84, "/a", out, sizeof(out)) == WASMOS_NOENT,
-          "a failed receive passes on the receive's code");
-    CHECK(g_xfer_releases == 1, "and the buffer is released");
-
-    reset();
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 85, 0, out, sizeof(out)) ==
-              WASMOS_ERR_LIBSYS_BAD_ARGS,
-          "a NULL path is BAD_ARGS");
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 85, "", out, sizeof(out)) ==
-              WASMOS_ERR_LIBSYS_BAD_ARGS,
-          "an empty path is BAD_ARGS");
-    g_xfer_size = 2;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 85, "/abc", out, sizeof(out)) ==
-              WASMOS_ERR_LIBSYS_PATH_TOO_LONG,
-          "a path past the transfer buffer is PATH_TOO_LONG");
-
-    reset();
-    g_xfer_acquire_result = WASMOS_ERR_XFER_BUFFER_INVALID_SIZE;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 86, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_XFER_BUFFER_INVALID_SIZE,
-          "a refused acquire is the host call's code");
-    reset();
-    g_xfer_borrow_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 87, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
-          "a refused grant is the host call's code");
-    CHECK(g_xfer_releases == 1, "and the buffer is released");
-    reset();
-    g_send_result = WASMOS_DENIED;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 88, "/a", out, sizeof(out)) == WASMOS_DENIED,
-          "a refused send is the send's status");
-    CHECK(g_xfer_releases == 1, "and the buffer is released");
-
-    reset();
-    g_xfer_write_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 89, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
-          "a refused path write is the host call's code");
-    CHECK(g_xfer_releases == 1, "and the buffer is released");
-
-    reset();
-    inbox_push_from(FS_EP, FS_IPC_RESP, 90, 3);
-    g_xfer_read_result = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 90, "/a", out, sizeof(out)) ==
-              WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
-          "a refused read of the blob is the host call's code");
-    CHECK(g_xfer_releases == 1, "and the buffer is released");
-
-    reset();
-    char small[4];
-    g_xfer_contents = "abcdefgh";
-    inbox_push_from(FS_EP, FS_IPC_RESP, 91, 8);
-    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 91, "/a", small, sizeof(small)) == 3 &&
-              strcmp(small, "abc") == 0,
-          "a blob past out_text is truncated to its room and terminated");
 }
 
 /* -------------------------------------------------------------------- main */
@@ -1821,7 +1731,6 @@ int main(void) {
         {"L30 svc_lookup_retry names an unresolved name",
          test_svc_lookup_retry_names_an_unresolved_name},
         {"L31 buffer helpers pass the refusal on", test_buffer_helpers_pass_the_refusal_on},
-        {"L32 fs_read_path reports the FS code", test_fs_read_path_reports_the_fs_code},
     };
 
     /* Randomized order: a case that leaks state must not be able to make its

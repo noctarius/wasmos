@@ -396,8 +396,12 @@ TESTS = [
     (RUN, 'test_workbench_catalog', []),
     # The workbench's app scan against a fake filesystem, through the libsys
     # event loop (header-only) and the same catalog and reader.
-    (CC, 'test_workbench_scan', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_scan.c'), R('src/services/workbench/app_scan.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c')), *LOOP_WASM]),
+    (CC, 'test_workbench_scan', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_scan.c'), R('src/services/workbench/app_scan.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
     (RUN, 'test_workbench_scan', []),
+    (CC, 'test_pkg_probe', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/services/appreg'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_pkg_probe.c'), R('src/services/workbench/pkg_probe.c'), R('src/services/appreg/appreg_describe.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
+    (RUN, 'test_pkg_probe', []),
+    (SAN, 'test_pkg_probe_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/workbench'), "-I" + R('src/services/appreg'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_pkg_probe.c'), R('src/services/workbench/pkg_probe.c'), R('src/services/appreg/appreg_describe.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
+    (RUN, 'test_pkg_probe_asan', []),
     (CC, 'test_wasm_imports', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasm_imports', [R('tests/unit/fixtures/dylink')]),
     (CC, 'test_dylink', [*C11, '-iquote', R('src/kernel/include'), R('tests/unit/test_dylink.c'), R('src/kernel/dylink.c')]),
@@ -484,6 +488,8 @@ TESTS = [
     (RUN, 'test_libterm_nomem', []),
     (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
     (RUN, 'test_vt_ttydev', []),
+    (CC, 'test_vt_keymap_load', [*C11, "-I" + R('src/services/vt'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_vt_keymap_load.c'), R('src/services/vt/vt_keymap_load.c')]),
+    (RUN, 'test_vt_keymap_load', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),
     (RUN, 'test_logger_stage', []),
     (CC, 'test_supervisor_unit', [*C11, "-I" + R('src/services/supervisor'), '-iquote', R('src/libc/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_supervisor_unit.c'), R('src/services/supervisor/supervisor_unit.c'), R('src/libc/src/args.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c')]),

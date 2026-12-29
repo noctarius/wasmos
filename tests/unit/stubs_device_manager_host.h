@@ -20,6 +20,10 @@ typedef struct {
 
 extern const char* g_test_fs_file;
 extern int32_t g_test_fs_file_len;
+/* Answer the fs request the stub took (a READ_PATH sent while g_test_fs_file
+ * was set) with as much of g_test_fs_file as its result_max holds, running its
+ * callback; 1 when one was waiting, 0 otherwise. */
+int test_fs_complete(void);
 extern uint32_t g_test_sender_context; /* every endpoint's owner */
 extern int32_t g_test_sender_has_cap;  /* wasmos_ipc_endpoint_has_cap's answer */
 extern uint32_t g_test_ticks;          /* wasmos_sched_ticks */

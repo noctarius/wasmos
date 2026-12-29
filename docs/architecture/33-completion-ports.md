@@ -1768,7 +1768,13 @@ no IPC queue. This is the traffic the design exists for:
 - **A loop's channel is retired** when the loop is a new one at the same
   address (another receiver endpoint), when the channel's client lost the
   loop, or when the call names another fs-manager endpoint (a restart; the
-  old channel's requests then end `WASMOS_PEER_GONE`). The retired channel is
+  old channel's requests then end `WASMOS_PEER_GONE`). The channel is retired
+  for another endpoint only once the open to that endpoint is taken: a call
+  naming an endpoint the kernel no longer has -- the fs-manager before a
+  restart, which a client cached -- is refused `WASMOS_PEER_GONE` by that
+  open (`WASMOS_NOENT`; kernel object ids are not reused before the id
+  space wraps, doc 35) and leaves the loop's channel and its requests as
+  they are. The retired channel is
   closed at once, so fs-manager drops its side and its slot of
   `limit_channels`, and its idle I/O buffers are released; the layer frees
   the rest when the channel has ended. A channel retired because its loop
@@ -1818,6 +1824,31 @@ no IPC queue. This is the traffic the design exists for:
   or by fs-manager's hangup. A backend waiting out its disk driver's restart
   answers within `WASMOS_BLOCK_HOLD_MS`, with the data or with
   `WASMOS_ERR_BLOCK_DEV_GONE`.
+- **Callbacks and cancel.** A loop with no coroutine runtime uses the
+  layer's callback form (`wasmos_sys_wasm_fs_request_send_cb`,
+  `wasmos_sys_wasm_fs_path_send_cb`, `wasmos_sys_wasm_fs_write_cb`): the
+  request's callback runs once, from a poll of its loop or from its cancel,
+  never inside its own send; a send the layer refuses returns its code and
+  runs none. Callbacks do not nest: a send or cancel made from a callback
+  runs no other request's callback but the cancelled one's, and the rest run
+  after that callback returns. A send made outside every callback that
+  replaces the loop's channel -- for another fs-manager endpoint, another
+  receiver at the loop, or a channel client that lost the loop -- ends the
+  requests waiting on the old channel before it returns, and their callbacks run
+  there, as may those of requests a cancel's returned I/O buffer ends; a
+  client sharing its loop sets its own state before sending. A client
+  that gives up on a request -- the stall scans of the workbench's scans and
+  appreg's install, which keep their own deadlines -- ends it with
+  `wasmos_sys_wasm_fs_request_cancel`: one waiting for its channel is
+  removed, one on the channel is cancelled there through the channel
+  library's op the layer keeps for it (`wasmos_sys_chan_cancel`). Either
+  settles `WASMOS_ERR_CHAN_CANCELLED` before the cancel returns, and the
+  record, its destination and its source are the caller's again. A
+  callback-form request that already ended but whose callback has not run
+  has it run inside the cancel, with the code it ended with; a late
+  completion reaches only the loop's I/O buffer the request held, which the
+  layer gives back when fs-manager can no longer touch it. The layer keeps
+  no deadline of its own.
 - **Batching.** libc does not batch explicitly in this change; every call
   submits and waits. Calls issued from several coroutines in one loop turn
   still share a flush if they pass `NO_RING`. Vectored I/O

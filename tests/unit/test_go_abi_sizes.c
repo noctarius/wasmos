@@ -44,7 +44,7 @@ WASMOS_GO_BLOB_IS(wasmos_sys_timer_t, 5);
 WASMOS_GO_BLOB_IS(wasmos_sys_hangup_hook_t, 3);
 WASMOS_GO_BLOB_IS(wasmos_sys_park_hook_t, 3);
 WASMOS_GO_BLOB_IS(wasmos_sys_wasm_ipc_future_t, 20);
-WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_request_t, 25);
+WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_request_t, 28);
 
 /* The fs channel request records (wasmos_driver_abi.h) and the channel
  * records (wasmos/chan.h), which src/libc/go/wasmos.go declares field by field

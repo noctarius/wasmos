@@ -24,17 +24,13 @@
  * both move the one working directory this process has. A desktop directory
  * that is not there is an empty listing (`found` 0), not a failure.
  *
- * One request is in flight at a time, as an intent on `loop`, from
- * `reply_endpoint`. The scan owns one transfer buffer, lent fs-manager
- * READ|WRITE once and reused by every request, and releases it at the end. A
- * directory that is not there and a package that cannot be read or parsed are
- * skipped. A request fs-manager refuses as WASMOS_ERR_FS_CLIENT_INFLIGHT (its
- * cap on this process's plain-IPC requests in flight,
- * docs/architecture/33-completion-ports.md, "Plain IPC") is sent again after a
- * pause (app_scan_tick), a bounded number of times; past that, and on any
- * other failure of the filesystem, WASMOS_ERR_FS_BUSY included, the scan
- * fails. A failing scan still
- * moves the working directory back to the root when the filesystem answers.
+ * One request is in flight at a time, a request of the libsys fs layer on
+ * `loop`'s fs channel (wasmos/libsys.h, "The libsys fs layer"; callback form),
+ * its result landing in the scan's own memory. A directory that is not there
+ * and a package that cannot be read or parsed are skipped; any other failure
+ * of the filesystem, WASMOS_ERR_FS_BUSY included, fails the scan. A failing
+ * scan still moves the working directory back to the root when the
+ * filesystem answers.
  *
  * A scan with a lookup (app_scan_set_lookup) asks it about every `*.wap` entry
  * of the search path, by absolute path, before opening the package: a package
@@ -95,10 +91,10 @@ app_scan_t* app_scan_create(void);
  * `what` does not ask for it). WASMOS_ERR_NONE when the scan has begun:
  * `done` reports its outcome, possibly before this returns. Otherwise `done`
  * is not called and the code says why: WASMOS_AGAIN while a scan is in flight,
- * WASMOS_INVAL for bad arguments, or the transfer buffer's acquire/borrow code. */
-int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
-                       int32_t fs_endpoint, uint32_t what, const char* app_path,
-                       const char* desktop_dir, app_scan_done_fn done, void* user);
+ * WASMOS_INVAL for bad arguments, WASMOS_NOMEM. */
+int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t fs_endpoint,
+                       uint32_t what, const char* app_path, const char* desktop_dir,
+                       app_scan_done_fn done, void* user);
 
 /* What a scan knows of the package at absolute `path` without reading it:
  * 1 with `*prefix` and `*prefix_len` set to the package's bytes from its start
@@ -117,8 +113,7 @@ int app_scan_busy(const app_scan_t* scan);
 
 /* The search path is no longer wanted from the scan in flight (the app
  * registry's listing names its apps): no further directory or package of it is
- * asked about, and a request of it waiting to be sent again after an
- * FS_CLIENT_INFLIGHT refusal is not sent. Once the request in flight is
+ * asked about. Once the request in flight is
  * answered -- a package it opened is closed first -- the scan lists the
  * desktop directory when asked for it, moves the working directory back to the
  * root and ends as before, with APP_SCAN_APPS cleared from its result's `what`
@@ -134,11 +129,11 @@ void app_scan_drop_apps(app_scan_t* scan);
  * that reports how far a scan has come. */
 uint32_t app_scan_steps(const app_scan_t* scan);
 
-/* Drive the scan's timers; call it from the owner's loop on every pass. A
- * request refused FS_CLIENT_INFLIGHT is sent again once its pause is over, and
- * a request that has waited more than `stall_ticks` scheduler ticks (the
- * filesystem stopped answering) is given up: its intent is cancelled and `done`
- * is called with WASMOS_TIMEOUT. */
+/* Drive the scan's timer; call it from the owner's loop on every pass. A
+ * request that has waited more than `stall_ticks` scheduler ticks (the
+ * filesystem stopped answering) is given up: it is cancelled
+ * (wasmos_sys_wasm_fs_request_cancel) and `done` is called with
+ * WASMOS_TIMEOUT. */
 void app_scan_tick(app_scan_t* scan, int32_t now_ticks, int32_t stall_ticks);
 
 #endif /* WORKBENCH_APP_SCAN_H */

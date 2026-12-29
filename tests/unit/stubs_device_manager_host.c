@@ -14,19 +14,27 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "wasmos/libsys.h"
 #include "wasmos_opcodes.h"
 #include "stubs_ipc_message.h"
 #include "device_manager_sysfs.h"
 #include "stubs_device_manager_host.h"
 
 /* One file a test serves as fs-manager would, or NULL for none. While it is
- * set, the first FS_IPC_READ_PATH_REQ is answered with as much of it as the
- * request's buffer holds -- fs-manager's own clamp -- and the reply is what the
- * next receive returns. Unset, every call below stays inert. */
+ * set, an FS_IPC_READ_PATH_REQ sent through the libsys fs layer's callback
+ * form is taken and answered by test_fs_complete with as much of the file as
+ * the request's result_max holds -- fs-manager's own clamp (doc 33, "Completion
+ * encoding"). Unset, the fs layer refuses every send WASMOS_PEER_GONE. */
 const char* g_test_fs_file;
 int32_t g_test_fs_file_len;
-static int32_t g_fs_reply_id;
-static int32_t g_fs_reply_len = -1;
+/* The one fs request taken and not answered yet. */
+static struct {
+    wasmos_sys_wasm_fs_request_t* request;
+    void* dst;
+    uint32_t result_max;
+    wasmos_sys_wasm_fs_done_fn done;
+    void* user;
+} g_fs_taken;
 
 /* What the device-record removal tests control and observe: the context and
  * capability every sender has, the scheduler clock, one request descriptor a
@@ -70,16 +78,8 @@ int32_t wasmos_ipc_drain(int32_t endpoint) {
 }
 
 int32_t wasmos_ipc_last_field(int32_t field) {
-    switch (field) {
-    case 0:
-        return g_fs_reply_len >= 0 ? (int32_t)FS_IPC_RESP : 0;
-    case 1:
-        return g_fs_reply_id;
-    case 2:
-        return g_fs_reply_len >= 0 ? g_fs_reply_len : 0;
-    default:
-        return 0;
-    }
+    (void)field;
+    return 0;
 }
 
 int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
@@ -117,7 +117,62 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
 }
 int32_t wasmos_ipc_select_one(int32_t endpoint) {
     (void)endpoint;
-    return g_fs_reply_len >= 0 ? 1 : -1; /* ipc_select_one: 1 for a received message */
+    return -1;
+}
+
+/* The libsys fs layer's callback form (wasmos/libsys.h, "The libsys fs
+ * layer"), as device_manager.c's rules read uses it: a send is taken while
+ * g_test_fs_file is set and the request is a READ_PATH, and its callback runs
+ * from test_fs_complete, never inside the send. */
+int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
+                                        wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
+                                        uint32_t opcode, const char* path, int32_t flags, void* dst,
+                                        uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                        void* user) {
+    (void)loop;
+    (void)fs_endpoint;
+    (void)path;
+    (void)flags;
+    if (!g_test_fs_file || opcode != FS_IPC_READ_PATH_REQ || g_fs_taken.request) {
+        return WASMOS_PEER_GONE;
+    }
+    if (!request || !done || request->state != WASMOS_SYS_FS_REQUEST_IDLE || (result_max && !dst)) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    request->state = WASMOS_SYS_FS_REQUEST_SUBMITTED;
+    g_fs_taken.request = request;
+    g_fs_taken.dst = dst;
+    g_fs_taken.result_max = result_max;
+    g_fs_taken.done = done;
+    g_fs_taken.user = user;
+    return 0;
+}
+
+void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request) {
+    if (!request || request != g_fs_taken.request) {
+        return;
+    }
+    g_fs_taken.request = 0;
+    request->state = WASMOS_SYS_FS_REQUEST_IDLE;
+    g_fs_taken.done(g_fs_taken.user, request, WASMOS_ERR_CHAN_CANCELLED);
+}
+
+int test_fs_complete(void) {
+    wasmos_sys_wasm_fs_request_t* request = g_fs_taken.request;
+    if (!request) {
+        return 0;
+    }
+    const uint32_t n = (uint32_t)g_test_fs_file_len < g_fs_taken.result_max
+                           ? (uint32_t)g_test_fs_file_len
+                           : g_fs_taken.result_max;
+    memcpy(g_fs_taken.dst, g_test_fs_file, n);
+    g_fs_taken.request = 0;
+    request->state = WASMOS_SYS_FS_REQUEST_IDLE;
+    memset(&request->reply, 0, sizeof(request->reply));
+    request->reply.type = FS_IPC_RESP;
+    request->reply.arg0 = (int32_t)n;
+    g_fs_taken.done(g_fs_taken.user, request, 0);
+    return 1;
 }
 
 int32_t wasmos_ipc_select_wait(int32_t sel) {
@@ -142,11 +197,6 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
         type == (int32_t)DEVMGR_UNPUBLISH_RESP) {
         return 0;
     }
-    if (g_test_fs_file && type == (int32_t)FS_IPC_READ_PATH_REQ) {
-        g_fs_reply_id = request_id;
-        g_fs_reply_len = g_test_fs_file_len < arg1 ? g_test_fs_file_len : arg1;
-        return 0;
-    }
     return -1;
 }
 
@@ -156,7 +206,7 @@ int32_t wasmos_sched_yield(void) {
 
 int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
     (void)minimum_size;
-    return g_test_fs_file ? 1 : -1;
+    return -1;
 }
 
 int32_t wasmos_xfer_buffer_size(void) {
@@ -167,10 +217,10 @@ int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t fl
     (void)grantee;
     (void)buffer_id;
     (void)flags;
-    return g_test_fs_file ? 1 : -1;
+    return -1;
 }
 
-/* Reads back the served file; the reply is consumed by the read. */
+/* Reads back the request descriptor a sender lent (g_test_desc). */
 int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
     if (g_test_desc && buffer_id == g_test_desc_bid) {
         if (offset < 0 || len < 0 || offset + len > g_test_desc_len) {
@@ -179,12 +229,7 @@ int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32
         memcpy(dst, (const char*)g_test_desc + offset, (size_t)len);
         return 0;
     }
-    if (!g_test_fs_file || g_fs_reply_len < 0 || offset != 0 || len > g_fs_reply_len) {
-        return -1;
-    }
-    memcpy(dst, g_test_fs_file, (size_t)len);
-    g_fs_reply_len = -1;
-    return 0;
+    return -1;
 }
 
 int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {

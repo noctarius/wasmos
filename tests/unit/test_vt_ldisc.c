@@ -2,16 +2,15 @@
  *
  * In canonical mode typed bytes edit a line and only Enter queues it, with a
  * trailing '\n', for the reader; echo shows what is typed, Backspace and
- * Ctrl+U erase with '\b', Ctrl+C discards the line, echoes "^C" and queues
- * 0x03, Ctrl+P/Ctrl+N recall the history (a line equal to the newest entry is
- * not stored twice), other control bytes are ignored and a full line takes no
- * more. In raw mode every byte is queued as it comes. Without echo nothing is
- * shown. The reader is woken only when the queue goes from empty to non-empty,
- * and a full queue drops the byte. Leaving canonical mode discards the line
- * being edited. Every byte committed for the readers -- a line on Enter, a raw
- * byte -- is passed to the `committed` hook, also when the slot's own queue is
- * full, so a /dev/tty reader's copy does not depend on the shell draining its
- * queue.
+ * Ctrl+U erase with "\b \b" (a terminal's '\b' only moves), Ctrl+C discards
+ * the line, echoes "^C" and queues 0x03, Ctrl+P/Ctrl+N recall the history (a
+ * line equal to the newest entry is not stored twice), other control bytes
+ * are ignored and a full line takes no more. In raw mode every byte is queued as it comes. Without
+ * echo nothing is shown. The reader is woken only when the queue goes from empty to non-empty, and
+ * a full queue drops the byte. Leaving canonical mode discards the line being edited. Every byte
+ * committed for the readers -- a line on Enter, a raw byte -- is passed to the `committed` hook,
+ * also when the slot's own queue is full, so a /dev/tty reader's copy does not depend on the shell
+ * draining its queue.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -124,11 +123,12 @@ static void test_backspace_and_ctrl_u_edit_the_line(void) {
     setup(COOKED);
     type("abc\b");
     type("\x7f");
-    CHECK(strcmp(g_sink.echoed, "abc\b\b") == 0, "Backspace and DEL echo \\b");
+    CHECK(strcmp(g_sink.echoed, "abc\b \b\b \b") == 0, "Backspace and DEL echo \\b \\b");
     type("\x15");
-    CHECK(strcmp(g_sink.echoed, "abc\b\b\b") == 0, "Ctrl+U erases what is left");
+    CHECK(strcmp(g_sink.echoed, "abc\b \b\b \b\b \b") == 0, "Ctrl+U erases what is left");
     type("\b");
-    CHECK(strcmp(g_sink.echoed, "abc\b\b\b") == 0, "Backspace on an empty line shows nothing");
+    CHECK(strcmp(g_sink.echoed, "abc\b \b\b \b\b \b") == 0,
+          "Backspace on an empty line shows nothing");
     type("x\r");
     CHECK(strcmp(drain(), "x\n") == 0, "only the edited line is queued");
 }
@@ -151,7 +151,7 @@ static void test_history_recalls_earlier_lines(void) {
     type("\x10");
     CHECK(strcmp(g_sink.echoed, "two") == 0, "Ctrl+P recalls the newest");
     type("\x10");
-    CHECK(strcmp(g_sink.echoed, "two\b\b\bone") == 0,
+    CHECK(strcmp(g_sink.echoed, "two\b \b\b \b\b \bone") == 0,
           "a repeated line is stored once, so the next is the older one");
     type("\x0e\r");
     CHECK(strcmp(drain(), "two\n") == 0, "Ctrl+N steps back and Enter queues it");

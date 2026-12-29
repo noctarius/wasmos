@@ -18,12 +18,18 @@ stack_pages = 16
 heap_pages = 256
 
 # Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
-# The only app that grows: the terminal's cell grids are allocated as
-# sessions open, so initial_memory covers the common case and max_memory the
-# ceiling.
+# The vt is a position-independent module (-pie, -lterm): its link set --
+# libc.wlp, libterm.wlp, their 64 KiB shadow stacks and its own -- lives in
+# this memory too. Every text and pseudo slot owns a libterm terminal, whose
+# main and alternate screens cost 24 bytes a cell (libtsm's struct cell on
+# wasm32): about 0.5 MiB for a 160x64 grid, which each text slot allocates as
+# it opens (vt_slots_alloc), and a pseudo slot's VT_PTY_HISTORY_LINES of
+# scrollback up to another 1.9 MiB at 160 columns, allocated as lines scroll
+# off. The memory grows past initial_memory as the text slots open at init and
+# as pseudo slots open; max_memory is the ceiling.
 [link]
 initial_memory = 1572864
-max_memory = 4194304
+max_memory = 16777216
 
 [deps]
 wants = ["fb", "kbd", "sin", "fs.vfs"]

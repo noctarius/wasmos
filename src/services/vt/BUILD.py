@@ -38,13 +38,14 @@ def build(b):
         [
             b.src("vt_main.c"),
             b.src("vt_outmux.c"),
-            b.src("vt_history.c"),
             b.src("vt_ldisc.c"),
             b.src("vt_slots.c"),
             b.src("vt_ttydev.c"),
             *(shared / s for s in SHARED),
         ],
         flags=flags,
+        libs=["-lterm"],
+        pie=True,
     )
     install(b, "system/services/vt.wap", wap)
     install(b, "apps/vt.wap", wap)

@@ -3,7 +3,33 @@
 static void vt_outmux_reset_open(vt_outmux_t* mux) {
     mux->open_len = 0;
     mux->open_cursor = 0;
+    mux->open_pending = 0;
     mux->open_overflow = 0;
+}
+
+/* Row of linear position `p` of the open line, which starts at column 0. The
+ * wrap is deferred, as the vt's terminal does it: a character in the last
+ * column leaves the cursor on that row, `pending`, until the next character
+ * moves to the next row. */
+static uint16_t vt_outmux_row_of(const vt_outmux_t* mux, uint16_t p, uint8_t pending) {
+    if (!mux->cols) {
+        return 0;
+    }
+    return (uint16_t)(p / mux->cols - (pending ? 1u : 0u));
+}
+
+/* Column of linear position `p`; a pending wrap counts as the last column,
+ * which is where the terminal moves left from. */
+static uint16_t vt_outmux_col_of(const vt_outmux_t* mux, uint16_t p, uint8_t pending) {
+    if (!mux->cols) {
+        return p;
+    }
+    return pending ? (uint16_t)(mux->cols - 1u) : (uint16_t)(p % mux->cols);
+}
+
+/* Whether the terminal's cursor is a pending wrap after writing up to `p`. */
+static uint8_t vt_outmux_wraps_at(const vt_outmux_t* mux, uint16_t p) {
+    return (uint8_t)(mux->cols && p != 0u && p % mux->cols == 0u);
 }
 
 void vt_outmux_init(vt_outmux_t* mux) {
@@ -16,7 +42,10 @@ void vt_outmux_set_cols(vt_outmux_t* mux, uint16_t cols) {
     mux->cols = cols;
 }
 
-/* Applies one writer byte to the open line the way the vt renders it. */
+/* Applies one writer byte to the open line the way the vt's terminal renders
+ * it: "\r" returns to the start of the cursor's row, "\b" moves one column
+ * left within the row without erasing (from a pending wrap, to the column
+ * before the last), a character overwrites its column. */
 static void vt_outmux_track(vt_outmux_t* mux, uint8_t b) {
     if (b == '\n') {
         vt_outmux_reset_open(mux);
@@ -25,14 +54,15 @@ static void vt_outmux_track(vt_outmux_t* mux, uint8_t b) {
     if (mux->open_overflow) {
         return;
     }
+    uint8_t pending = mux->open_pending;
+    mux->open_pending = 0;
     if (b == '\r') {
-        mux->open_cursor = 0;
+        mux->open_cursor =
+            (uint16_t)(vt_outmux_row_of(mux, mux->open_cursor, pending) * (uint32_t)mux->cols);
     } else if (b == '\b') {
-        if (mux->open_cursor > 0) {
-            mux->open_cursor--;
-        }
-        if (mux->open_cursor < mux->open_len) {
-            mux->open[mux->open_cursor] = ' ';
+        uint16_t col = vt_outmux_col_of(mux, mux->open_cursor, pending);
+        if (col > 0) {
+            mux->open_cursor = (uint16_t)(mux->open_cursor - (pending ? 2u : 1u));
         }
     } else if (b < 0x20u || b == 0x7Fu || mux->open_cursor >= VT_OUTMUX_LINE_MAX) {
         mux->open_overflow = 1;
@@ -41,6 +71,7 @@ static void vt_outmux_track(vt_outmux_t* mux, uint8_t b) {
         if (mux->open_cursor > mux->open_len) {
             mux->open_len = mux->open_cursor;
         }
+        mux->open_pending = vt_outmux_wraps_at(mux, mux->open_cursor);
     }
 }
 
@@ -68,22 +99,15 @@ static void vt_outmux_csi(vt_outmux_sink_fn sink, void* user, uint16_t n, uint8_
     sink(user, final);
 }
 
-/* Row of column `col` of the open line, which starts at column 0 and wraps
- * immediately on reaching the terminal width, as the vt does. */
-static uint16_t vt_outmux_row(const vt_outmux_t* mux, uint16_t col) {
-    return mux->cols ? (uint16_t)(col / mux->cols) : 0;
-}
-
-static uint16_t vt_outmux_col(const vt_outmux_t* mux, uint16_t col) {
-    return mux->cols ? (uint16_t)(col % mux->cols) : col;
-}
-
 /* Moves the cursor back to the start of the open line and clears from there:
  * CSI K for a line on one row, CSI A to its first row and CSI J for a wrapped
  * one. */
 static void vt_outmux_erase_open(vt_outmux_t* mux, vt_outmux_sink_fn sink, void* user) {
-    uint16_t up = vt_outmux_row(mux, mux->open_cursor);
-    uint16_t last = vt_outmux_row(mux, mux->open_len);
+    uint16_t up = vt_outmux_row_of(mux, mux->open_cursor, mux->open_pending);
+    uint16_t last = mux->open_len ? vt_outmux_row_of(mux, (uint16_t)(mux->open_len - 1u), 0) : 0;
+    if (last < up) {
+        last = up;
+    }
     sink(user, '\r');
     if (up == 0 && last == 0) {
         vt_outmux_csi(sink, user, 0, 'K');
@@ -105,21 +129,25 @@ static void vt_outmux_repaint_open(vt_outmux_t* mux, vt_outmux_sink_fn sink, voi
     for (uint16_t i = 0; i < end; ++i) {
         sink(user, mux->open[i]);
     }
+    uint8_t end_pending = vt_outmux_wraps_at(mux, end);
     if (end == mux->open_cursor) {
+        mux->open_pending = end_pending;
         return;
     }
-    uint16_t up = (uint16_t)(vt_outmux_row(mux, end) - vt_outmux_row(mux, mux->open_cursor));
+    uint16_t cursor_row = vt_outmux_row_of(mux, mux->open_cursor, mux->open_pending);
+    uint16_t cursor_col = vt_outmux_col_of(mux, mux->open_cursor, mux->open_pending);
+    uint16_t up = (uint16_t)(vt_outmux_row_of(mux, end, end_pending) - cursor_row);
     if (up == 0) {
-        vt_outmux_csi(sink,
-                      user,
-                      (uint16_t)(vt_outmux_col(mux, end) - vt_outmux_col(mux, mux->open_cursor)),
-                      'D');
+        uint16_t left = (uint16_t)(vt_outmux_col_of(mux, end, end_pending) - cursor_col);
+        if (left != 0) {
+            vt_outmux_csi(sink, user, left, 'D');
+        }
         return;
     }
     sink(user, '\r');
     vt_outmux_csi(sink, user, up, 'A');
-    if (vt_outmux_col(mux, mux->open_cursor) != 0) {
-        vt_outmux_csi(sink, user, vt_outmux_col(mux, mux->open_cursor), 'C');
+    if (cursor_col != 0) {
+        vt_outmux_csi(sink, user, cursor_col, 'C');
     }
 }
 

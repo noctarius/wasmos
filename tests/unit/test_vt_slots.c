@@ -9,16 +9,20 @@
  * one -- not even after the id counter wraps. A slot is found by the endpoint
  * of its reader or writer, and a walk survives freeing the slot it is on.
  *
+ * Every slot but the GUI slot owns a terminal (wasmos/libterm.h), and its grid
+ * and cursor are that terminal's screen as last drawn (vt_slot_sync).
+ *
  * vt-0 is the GUI slot and vt-1..vt-3 are text slots. A pseudo slot, which its
  * master renders, is refused as the visible slot and as the serial-bound
  * slot, each with its own code; the GUI slot cannot be serial-bound either.
  * The vt starts a shell itself only on a text slot that has none.
  *
  * Every slot has its own geometry, starting at 80x25. Re-laying one slot out
- * keeps the top-left of its text, blanks what is new, clamps its cursor and
- * leaves every other slot alone; a geometry of 0 or beyond the grid's capacity
- * is refused without a change. A framebuffer geometry change re-lays the GUI
- * and text slots and leaves a pseudo slot at its master's geometry.
+ * keeps the left of its text and, when it loses rows, its rows down to the
+ * cursor's, scrolling the top ones off only as far as the cursor's row needs;
+ * it blanks what is new, clamps its cursor and leaves every other slot alone; a geometry of 0 or
+ * beyond the grid's capacity is refused without a change. A framebuffer geometry change re-lays the
+ * GUI and text slots and leaves a pseudo slot at its master's geometry.
  *
  * Slot numbers cross IPC as the bits of a signed argument word, so a slot
  * whose number has bit 31 set arrives negative and must still be found.
@@ -49,13 +53,19 @@
  * Every fetch advances the generation and fills in the cursor, its
  * visibility and the generation.
  *
+ * A pseudo slot's terminal keeps VT_PTY_HISTORY_LINES of scrollback and a
+ * text slot's keeps none. A fetch draws a view of it: view 0 is the screen,
+ * view N shows the N newest scrollback lines above the screen's top rows and
+ * the cursor N rows lower, and a view past the scrollback stops at its oldest
+ * line. A reset empties it.
+ *
  * The vt holds a grant on every master's buffers, so it acts on a buffer only
  * when the requesting master lent it with the rights the request uses: one
  * master cannot attach, fetch into or type from another's buffer, and a grid
  * lent without WRITE is refused at attach, leaving the working grid.
  *
- * vt_slots.c is linked with the shared idtable and list (src/shared) over the
- * host heap.
+ * vt_slots.c is linked with the shared idtable and list (src/shared) and
+ * libterm (src/libterm over libs/libtsm) over the host heap.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -79,7 +89,13 @@ static int g_failures;
 
 static void init_fixed(vt_slots_t* slots) {
     memset(slots, 0, sizeof(*slots));
-    CHECK(vt_slots_init(slots, VT_FIXED_SLOTS, VT_TEST_OWNER) == WASMOS_OK, "init");
+    CHECK(vt_slots_init(slots, VT_FIXED_SLOTS, VT_TEST_OWNER, NULL) == WASMOS_OK, "init");
+}
+
+/* Output for `slot` as a program writes it: into its terminal, then drawn. */
+static void term_write(vt_slot_t* slot, const char* text) {
+    wasmos_term_input(slot->tty.term, (const uint8_t*)text, (uint32_t)strlen(text));
+    vt_slot_sync(slot);
 }
 
 static void test_the_fixed_slots_exist_under_their_numbers(void) {
@@ -104,7 +120,7 @@ static void test_a_slot_starts_reset(void) {
     vt_slot_t* slot = vt_slots_get(&slots, 2);
     CHECK(slot != NULL, "slot 2");
     if (slot) {
-        CHECK(slot->tty.fg == 15 && slot->tty.bg == 0 && slot->tty.attr == 0, "colours");
+        CHECK(slot->tty.term != NULL, "a terminal open");
         CHECK(slot->tty.cursor_visible == 1, "cursor visible");
         CHECK(slot->tty.input_history_nav == -1, "not navigating history");
         CHECK(slot->tty.input_canonical == 0 && slot->tty.input_echo == 0, "raw, no echo");
@@ -136,14 +152,16 @@ static void test_reset_clears_state_but_keeps_grid_and_registration(void) {
         vt_cell_t* cells = slot->tty.cells;
         slot->reader_ep = 11;
         slot->writer_ep = 12;
-        slot->tty.fg = 3;
-        slot->tty.cursor_row = 9;
         slot->tty.input_q_tail = 5;
-        cells[0].ch = 'x';
+        term_write(slot, "x\x1b[33m\x1b[10;1H");
+        CHECK(cells[0].ch == 'x' && slot->tty.cursor_row == 9, "written");
         vt_slot_reset(slot);
         CHECK(slot->tty.cells == cells, "grid kept");
         CHECK(cells[0].ch == 0 && cells[0].fg == 15, "grid blanked");
-        CHECK(slot->tty.fg == 15 && slot->tty.cursor_row == 0, "tty reset");
+        CHECK(slot->tty.cursor_row == 0, "cursor home");
+        term_write(slot, "y");
+        CHECK(cells[0].ch == 'y' && cells[0].fg == WASMOS_TERM_DEFAULT_FG,
+              "the terminal's colours reset");
         CHECK(slot->tty.input_q_head == slot->tty.input_q_tail, "queue emptied");
         CHECK(slot->reader_ep == 11 && slot->writer_ep == 12, "registration kept");
     }
@@ -302,15 +320,21 @@ static void test_the_vt_starts_a_shell_only_on_an_empty_text_slot(void) {
     vt_slots_destroy(&slots);
 }
 
+/* Write `text` at the start of screen row `row` (0-based) of `slot`. */
 static void put_text(vt_slot_t* slot, uint16_t row, const char* text) {
-    for (uint16_t c = 0; text[c]; ++c) {
-        slot->tty.cells[(uint32_t)row * slot->tty.cols + c].ch = (uint32_t)(uint8_t)text[c];
-    }
+    char at[16];
+    (void)snprintf(at, sizeof(at), "\x1b[%u;1H", (unsigned)row + 1u);
+    term_write(slot, at);
+    term_write(slot, text);
 }
 
+/* Whether screen row `row` starts with `text`; a space matches the 0 a drawn
+ * space comes out as (wasmos_term_cell_t). */
 static int row_starts_with(const vt_slot_t* slot, uint16_t row, const char* text) {
     for (uint16_t c = 0; text[c]; ++c) {
-        if (slot->tty.cells[(uint32_t)row * slot->tty.cols + c].ch != (uint32_t)(uint8_t)text[c]) {
+        uint32_t ch = slot->tty.cells[(uint32_t)row * slot->tty.cols + c].ch;
+        uint32_t want = text[c] == ' ' ? 0u : (uint32_t)(uint8_t)text[c];
+        if (ch != want) {
             return 0;
         }
     }
@@ -334,24 +358,27 @@ static void test_a_slot_starts_at_the_default_geometry(void) {
     vt_slots_destroy(&slots);
 }
 
-static void test_a_narrower_regrid_keeps_the_top_left(void) {
+static void test_a_smaller_regrid_keeps_the_rows_with_the_cursor(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     vt_slot_t* slot = vt_slots_get(&slots, 2);
     vt_slot_t* other = vt_slots_get(&slots, 3);
     if (slot && other) {
-        put_text(slot, 0, "first line");
-        put_text(slot, 1, "second");
+        put_text(slot, 0, "scrolled off");
+        put_text(slot, 15, "first line");
+        put_text(slot, 16, "second");
         put_text(other, 0, "untouched");
-        slot->tty.cursor_row = 24;
-        slot->tty.cursor_col = 70;
-        slot->tty.cursor_saved_valid = 1;
+        term_write(slot, "\x1b[25;71H");
+        CHECK(slot->tty.cursor_row == 24 && slot->tty.cursor_col == 70, "cursor placed");
         CHECK(vt_slot_regrid(slot, 40, 10) == WASMOS_OK, "regrid");
         CHECK(slot->tty.cols == 40 && slot->tty.rows == 10, "new geometry");
-        CHECK(row_starts_with(slot, 0, "first line"), "row 0 kept at the new stride");
-        CHECK(row_starts_with(slot, 1, "second"), "row 1 kept at the new stride");
+        CHECK(row_starts_with(slot, 0, "first line"), "row 15 is row 0, at the new stride");
+        CHECK(row_starts_with(slot, 1, "second"), "row 16 is row 1, at the new stride");
         CHECK(slot->tty.cursor_row == 9 && slot->tty.cursor_col == 39, "cursor clamped");
-        CHECK(slot->tty.cursor_saved_valid == 0, "saved cursor dropped");
+        term_write(slot, "\x1b[2J\x1b[1;1Htop\x1b[2;1H");
+        CHECK(vt_slot_regrid(slot, 40, 5) == WASMOS_OK, "regrid again");
+        CHECK(row_starts_with(slot, 0, "top") && slot->tty.cursor_row == 1,
+              "with the cursor near the top, the top rows stay");
         CHECK(other->tty.cols == VT_COLS_DEFAULT && row_starts_with(other, 0, "untouched"),
               "other slot unchanged");
     }
@@ -363,8 +390,11 @@ static void test_a_wider_regrid_blanks_the_new_columns(void) {
     init_fixed(&slots);
     vt_slot_t* slot = vt_slots_get(&slots, 2);
     if (slot) {
-        for (uint32_t i = 0; i < (uint32_t)slot->tty.cols * slot->tty.rows; ++i) {
-            slot->tty.cells[i].ch = 'x';
+        char line[VT_COLS_DEFAULT + 1u];
+        memset(line, 'x', VT_COLS_DEFAULT);
+        line[VT_COLS_DEFAULT] = '\0';
+        for (uint32_t r = 0; r < VT_ROWS_DEFAULT; ++r) {
+            term_write(slot, line); /* the last character leaves a deferred wrap */
         }
         CHECK(vt_slot_regrid(slot, 120, 40) == WASMOS_OK, "regrid");
         int ok = 1;
@@ -1094,9 +1124,7 @@ static void test_a_fetch_fills_cursor_and_generation(void) {
     }
     vt_pty_grid_header_t h = grid_header(80, 25);
     (void)vt_slot_pty_attach(slot, 12, 40, &h);
-    slot->tty.cursor_col = 7;
-    slot->tty.cursor_row = 3;
-    slot->tty.cursor_visible = 1;
+    term_write(slot, "\x1b[4;8H");
     uint32_t generation = vt_slot_pty_fetched(slot);
     vt_pty_grid_header_t out = grid_header(80, 25);
     vt_slot_pty_fill_header(slot, &out);
@@ -1105,64 +1133,45 @@ static void test_a_fetch_fills_cursor_and_generation(void) {
     CHECK(out.generation == generation, "generation");
     CHECK(out.magic == VT_PTY_GRID_MAGIC && out.cols == 80u && out.rows == 25u,
           "the master's fields are left alone");
-    slot->tty.cursor_visible = 0;
+    term_write(slot, "\x1b[?25l");
     vt_slot_pty_fill_header(slot, &out);
     CHECK(out.flags == 0u, "hidden");
     vt_slots_destroy(&slots);
 }
 
-/* A row of `cols` cells all holding `ch`. */
-static void fill_row(vt_cell_t* row, uint16_t cols, uint32_t ch) {
-    for (uint16_t c = 0; c < cols; ++c) {
-        row[c] = (vt_cell_t){.ch = ch, .fg = 7u, .bg = 0u, .attr = 0u, ._pad = 0u};
-    }
+/* A line of `n` copies of `ch` ended by CR LF, as the vt feeds a program's
+ * "\n" (ONLCR). */
+static void put_line(vt_slot_t* slot, char ch, uint32_t n) {
+    char line[64];
+    memset(line, ch, n);
+    line[n] = '\r';
+    line[n + 1u] = '\n';
+    line[n + 2u] = '\0';
+    term_write(slot, line);
 }
 
-static void test_history_keeps_the_newest_lines_at_their_width(void) {
-    vt_history_t h;
-    vt_history_init(&h, 3u);
-    vt_cell_t row[12];
-    CHECK(vt_history_line(&h, 1u) == NULL, "empty");
-    fill_row(row, 5, 'a');
-    CHECK(vt_history_push(&h, row, 5) == WASMOS_OK, "push a");
-    fill_row(row, 12, 'b');
-    (void)vt_history_push(&h, row, 12);
-    fill_row(row, 8, 'c');
-    (void)vt_history_push(&h, row, 8);
-    const vt_history_line_t* newest = vt_history_line(&h, 1u);
-    const vt_history_line_t* oldest = vt_history_line(&h, 3u);
-    CHECK(newest && newest->cols == 8u && newest->cells[7].ch == 'c', "1 back is the newest");
-    CHECK(oldest && oldest->cols == 5u && oldest->cells[0].ch == 'a', "3 back is the oldest");
-    CHECK(vt_history_line(&h, 4u) == NULL && vt_history_line(&h, 0u) == NULL,
-          "nothing past the history or at 0");
-    fill_row(row, 5, 'd');
-    (void)vt_history_push(&h, row, 5);
-    CHECK(h.count == 3u, "full: one in, one out");
-    oldest = vt_history_line(&h, 3u);
-    newest = vt_history_line(&h, 1u);
-    CHECK(oldest && oldest->cells[0].ch == 'b' && newest && newest->cells[4].ch == 'd',
-          "the oldest dropped out");
-    vt_history_clear(&h);
-    CHECK(h.count == 0u && vt_history_line(&h, 1u) == NULL && h.capacity == 3u,
-          "cleared, capacity kept");
-    vt_history_clear(&h);
-}
-
-static void test_only_a_pseudo_slot_keeps_history(void) {
+static void test_only_a_pseudo_slot_keeps_scrollback(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     vt_slot_t* text = vt_slots_get(&slots, 1u);
     vt_slot_t* pty = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
-    CHECK(text && text->tty.history == NULL, "a text slot keeps none");
-    CHECK(pty && pty->tty.history == &pty->history && pty->history.capacity == VT_PTY_HISTORY_LINES,
-          "a pseudo slot keeps VT_PTY_HISTORY_LINES");
-    if (pty) {
-        vt_cell_t row[4];
-        fill_row(row, 4, 'x');
-        (void)vt_history_push(pty->tty.history, row, 4);
+    static vt_cell_t cells[VT_COLS_DEFAULT * VT_ROWS_DEFAULT];
+    wasmos_term_cursor_t cursor;
+    if (text && pty) {
+        for (uint32_t i = 0; i < VT_ROWS_DEFAULT + 3u; ++i) {
+            put_line(text, 't', 4);
+            put_line(pty, 'p', 4);
+        }
+        CHECK(wasmos_term_scrollback(text->tty.term) == 0u, "a text slot keeps none");
+        CHECK(wasmos_term_draw(text->tty.term, 3u, cells, &cursor) == 0u, "so shows no view");
+        CHECK(wasmos_term_scrollback(pty->tty.term) == 4u, "a pseudo slot keeps what scrolled off");
+        for (uint32_t i = 0; i < VT_PTY_HISTORY_LINES + 10u; ++i) {
+            put_line(pty, 'q', 4);
+        }
+        CHECK(wasmos_term_scrollback(pty->tty.term) == VT_PTY_HISTORY_LINES,
+              "up to VT_PTY_HISTORY_LINES");
         vt_slot_reset(pty);
-        CHECK(pty->tty.history == &pty->history && pty->history.count == 0u,
-              "a reset empties it and keeps it");
+        CHECK(wasmos_term_scrollback(pty->tty.term) == 0u, "a reset empties it");
     }
     vt_slots_destroy(&slots);
 }
@@ -1197,19 +1206,12 @@ static void test_a_view_shows_history_above_the_screen(void) {
     CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 1, 40) ==
               WASMOS_OK,
           "attach 10x4");
-    for (uint16_t r = 0; r < 4u; ++r) {
-        fill_row(slot->tty.cells + r * 10u, 10, 'A' + r);
-    }
-    vt_cell_t row[12];
-    fill_row(row, 12, 'p'); /* wider than the slot: cut */
-    (void)vt_history_push(&slot->history, row, 12);
-    fill_row(row, 3, 'q'); /* narrower: padded with blanks */
-    (void)vt_history_push(&slot->history, row, 3);
-    fill_row(row, 10, 'r');
-    (void)vt_history_push(&slot->history, row, 10);
-    slot->tty.cursor_row = 1;
-    slot->tty.cursor_col = 2;
-    slot->tty.cursor_visible = 1;
+    /* Three lines scroll off -- 'p' as wide as the slot, then 'q' and 'r'
+     * shorter -- and the screen holds A..D with the cursor on row 1. */
+    put_line(slot, 'p', 10);
+    put_line(slot, 'q', 3);
+    put_line(slot, 'r', 9);
+    term_write(slot, "AAAAAAAAAA\r\nBBBBBBBBBB\r\nCCCCCCCCCC\r\nDDDDDDDDDD\x1b[2;3H");
 
     uint32_t generation = 0;
     uint32_t view = 99u;
@@ -1230,7 +1232,7 @@ static void test_a_view_shows_history_above_the_screen(void) {
         "view 2");
     CHECK(fetched_ch(1, 10, 0, 0) == 'q' && fetched_ch(1, 10, 0, 3) == 0u,
           "row 0: two lines back, blank past its width");
-    CHECK(fetched_ch(1, 10, 1, 9) == 'r', "row 1: the newest history line");
+    CHECK(fetched_ch(1, 10, 1, 8) == 'r', "row 1: the newest history line");
     CHECK(fetched_ch(1, 10, 2, 0) == 'A' && fetched_ch(1, 10, 3, 0) == 'B',
           "then the screen's top rows");
     vt_pty_grid_header_t h = fetched_header(1);
@@ -1244,7 +1246,7 @@ static void test_a_view_shows_history_above_the_screen(void) {
         "a view past the history stops at its oldest line");
     CHECK(fetched_ch(1, 10, 0, 9) == 'p' && fetched_ch(1, 10, 1, 0) == 'q' &&
               fetched_ch(1, 10, 2, 0) == 'r' && fetched_ch(1, 10, 3, 0) == 'A',
-          "a wide line is cut to the slot's width");
+          "the oldest line first");
     CHECK(!(fetched_header(1).flags & VT_PTY_GRID_CURSOR_VISIBLE),
           "the cursor fell below the view");
     vt_slots_destroy(&slots);
@@ -1264,7 +1266,7 @@ int main(void) {
     test_only_a_text_slot_binds_to_serial();
     test_the_vt_starts_a_shell_only_on_an_empty_text_slot();
     test_a_slot_starts_at_the_default_geometry();
-    test_a_narrower_regrid_keeps_the_top_left();
+    test_a_smaller_regrid_keeps_the_rows_with_the_cursor();
     test_a_wider_regrid_blanks_the_new_columns();
     test_a_regrid_out_of_range_changes_nothing();
     test_a_framebuffer_change_leaves_a_pseudo_slot_alone();
@@ -1286,8 +1288,7 @@ int main(void) {
     test_a_grid_lent_read_only_is_refused();
     test_output_asks_for_one_dirty_until_the_fetch();
     test_a_fetch_fills_cursor_and_generation();
-    test_history_keeps_the_newest_lines_at_their_width();
-    test_only_a_pseudo_slot_keeps_history();
+    test_only_a_pseudo_slot_keeps_scrollback();
     test_a_view_shows_history_above_the_screen();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);

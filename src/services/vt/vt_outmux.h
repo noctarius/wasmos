@@ -16,13 +16,15 @@
  * cursor where the writer left it, so the writer's text stays contiguous on
  * screen and on serial.
  *
- * The open line is kept as the vt renders it -- one byte per column, plus the
- * cursor column -- not as the bytes that produced it: "\r" and "\b" move the
- * cursor, and the vt's "\b" blanks the cell it moves onto, so a shell's
- * "\b \b" correction leaves the line as short as it looks.  The line starts at
- * column 0 (it follows a '\n') and wraps at the terminal width, which is what
- * lets the erase start on the line's first row (CSI A, then CSI J) rather than
- * on the cursor's row only.
+ * The open line is kept as the vt's terminal renders it -- one byte per
+ * column, plus the cursor column -- not as the bytes that produced it: "\r"
+ * returns to the start of the cursor's row and "\b" moves one column left
+ * without erasing, so a shell's "\b \b" correction leaves a blank that the
+ * repaint drops, and the line stays as short as it looks.  The line starts at
+ * column 0 (it follows a '\n') and wraps at the terminal width, deferred as
+ * the terminal defers it (a character in the last column leaves the cursor on
+ * that row until the next one), which is what lets the erase start on the
+ * line's first row (CSI A, then CSI J) rather than on the cursor's row only.
  *
  * A line that cannot be modeled by column is not repainted: one holding an
  * escape sequence or another control byte, or one longer than the buffer.  A
@@ -40,6 +42,9 @@ typedef struct {
     uint8_t open[VT_OUTMUX_LINE_MAX];
     uint16_t open_len;    /* columns written */
     uint16_t open_cursor; /* column the writer's next byte lands in */
+    /* The cursor is a deferred wrap: the last character filled the last
+     * column of its row, and the cursor is still on that row. */
+    uint8_t open_pending;
     /* The open line cannot be modeled by column (see above), so a log line
      * arriving now starts on a fresh line and the writer continues below it. */
     uint8_t open_overflow;

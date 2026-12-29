@@ -990,7 +990,10 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
  * take returns its code and `done` does not run: WASMOS_ERR_FS_BAD_ARGS for a
  * NULL loop, record or callback, a negative endpoint, a record not idle, a
  * payload too long or a result without a dst; WASMOS_ERR_FS_PATH_TOO_LONG;
- * WASMOS_NOMEM; the open's code; WASMOS_PEER_GONE.
+ * WASMOS_NOMEM; the open's code; WASMOS_PEER_GONE, also for an endpoint the
+ * kernel no longer has (fs-manager's before a restart, which a client
+ * cached), a refusal that leaves the loop's channel to the current
+ * fs-manager and its requests alone.
  * wasmos_sys_wasm_fs_path_send_cb sends `opcode` with a wasmos_fs_path_req_t
  * of `flags` and `path` (OPEN, STAT, UNLINK, READ_PATH, READLINK, CHDIR, ...),
  * the result to `dst` as in wasmos_sys_wasm_fs_request_send. */

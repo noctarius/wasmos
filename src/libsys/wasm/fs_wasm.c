@@ -554,12 +554,16 @@ static void fs_link_retire(fs_link_t* l, int32_t status) {
 /* The fs channel of `loop` to fs-manager at `endpoint`: the loop's live link,
  * or a new one whose open has started. Retired links whose channels ended are
  * freed first. The loop's link is retired when the loop is a new one at the
- * address (another receiver), when its client lost the loop
- * (wasmos_sys_chan_loop_bind refuses), or when it is to another fs-manager
- * endpoint (its waiting requests then reject WASMOS_PEER_GONE); one whose
- * channel ended is dropped. Returns 0 with *out set, or WASMOS_NOMEM or the
- * open's code; an endpoint the kernel no longer has (WASMOS_NOENT) is an
- * fs-manager that ended, WASMOS_PEER_GONE. */
+ * address (another receiver), or when its client lost the loop
+ * (wasmos_sys_chan_loop_bind refuses); one whose channel ended is dropped.
+ * A link to another endpoint is retired once the open to `endpoint` is taken
+ * (a restart: its waiting requests reject WASMOS_PEER_GONE). The open is
+ * refused WASMOS_NOENT for an endpoint the kernel no longer has -- an
+ * fs-manager that ended, such as the one before a restart a client still
+ * names (kernel object ids are not reused while the id space has not
+ * wrapped, doc 35) -- and that refusal leaves the loop's link as it is.
+ * Returns 0 with *out set, or WASMOS_NOMEM or the open's code, WASMOS_NOENT
+ * reported as WASMOS_PEER_GONE. */
 static int32_t fs_link_for(wasmos_sys_event_loop_t* loop, uint32_t endpoint, fs_link_t** out) {
     fs_link_t* l = g_fs_links;
     while (l) {
@@ -583,9 +587,9 @@ static int32_t fs_link_for(wasmos_sys_event_loop_t* loop, uint32_t endpoint, fs_
         fs_link_free(l);
         l = 0;
     }
+    fs_link_t* replaced = 0;
     if (l && l->endpoint != endpoint) {
-        l->replaced = 1;
-        fs_link_retire(l, WASMOS_PEER_GONE);
+        replaced = l;
         l = 0;
     }
     if (!l) {
@@ -608,6 +612,10 @@ static int32_t fs_link_for(wasmos_sys_event_loop_t* loop, uint32_t endpoint, fs_
         if (rc != 0) {
             free(l);
             return rc == WASMOS_NOENT ? WASMOS_PEER_GONE : rc;
+        }
+        if (replaced) {
+            replaced->replaced = 1;
+            fs_link_retire(replaced, WASMOS_PEER_GONE);
         }
         l->next = g_fs_links;
         g_fs_links = l;

@@ -1768,7 +1768,13 @@ no IPC queue. This is the traffic the design exists for:
 - **A loop's channel is retired** when the loop is a new one at the same
   address (another receiver endpoint), when the channel's client lost the
   loop, or when the call names another fs-manager endpoint (a restart; the
-  old channel's requests then end `WASMOS_PEER_GONE`). The retired channel is
+  old channel's requests then end `WASMOS_PEER_GONE`). The channel is retired
+  for another endpoint only once the open to that endpoint is taken: a call
+  naming an endpoint the kernel no longer has -- the fs-manager before a
+  restart, which a client cached -- is refused `WASMOS_PEER_GONE` by that
+  open (`WASMOS_NOENT`; kernel object ids are not reused before the id
+  space wraps, doc 35) and leaves the loop's channel and its requests as
+  they are. The retired channel is
   closed at once, so fs-manager drops its side and its slot of
   `limit_channels`, and its idle I/O buffers are released; the layer frees
   the rest when the channel has ended. A channel retired because its loop

@@ -15,7 +15,8 @@ static uint16_t vt_outmux_row_of(const vt_outmux_t* mux, uint16_t p, uint8_t pen
     if (!mux->cols) {
         return 0;
     }
-    return (uint16_t)(p / mux->cols - (pending ? 1u : 0u));
+    uint16_t row = (uint16_t)(p / mux->cols);
+    return pending && row != 0 ? (uint16_t)(row - 1u) : row;
 }
 
 /* Column of linear position `p`; a pending wrap counts as the last column,
@@ -38,7 +39,13 @@ void vt_outmux_init(vt_outmux_t* mux) {
     mux->log_len = 0;
 }
 
+/* The terminal laid an open line out at the old width and does not reflow it,
+ * so a width change leaves it unmodeled: the next log line goes below it. */
 void vt_outmux_set_cols(vt_outmux_t* mux, uint16_t cols) {
+    if (cols != mux->cols && (mux->open_len != 0 || mux->open_cursor != 0)) {
+        mux->open_overflow = 1;
+        mux->open_pending = 0;
+    }
     mux->cols = cols;
 }
 

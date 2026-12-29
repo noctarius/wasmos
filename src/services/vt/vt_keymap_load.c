@@ -22,8 +22,7 @@ static void vt_keymap_load_failed(const vt_keymap_load_t* k) {
 /* The read ended (wasmos_sys_wasm_fs_done_fn). A read the vt cancelled ends
  * nothing more (vt_keymap_load_abandon made the layout unread); one
  * fs-manager's end failed leaves it unread. */
-static void vt_keymap_load_done(void* user, wasmos_sys_wasm_fs_request_t* request,
-                                int32_t status) {
+static void vt_keymap_load_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     vt_keymap_load_t* k = user;
     const int32_t total = status == 0 ? (int32_t)request->reply.arg0 : -1;
     if (status == WASMOS_ERR_CHAN_CANCELLED) {

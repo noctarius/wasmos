@@ -92,8 +92,16 @@ int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
     (void)flags;
     if (!path || !path[0])
         return WASMOS_ERR_FS_BAD_ARGS;
-    return wasmos_sys_wasm_fs_request_send_cb(
-        loop, request, fs_endpoint, opcode, path, (uint32_t)strlen(path), dst, result_max, done, user);
+    return wasmos_sys_wasm_fs_request_send_cb(loop,
+                                              request,
+                                              fs_endpoint,
+                                              opcode,
+                                              path,
+                                              (uint32_t)strlen(path),
+                                              dst,
+                                              result_max,
+                                              done,
+                                              user);
 }
 
 void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request) {
@@ -233,8 +241,8 @@ static void on_probed_restarts_describe(void* user, int32_t status, uint32_t cap
     (void)user;
     (void)status;
     (void)cap_mask;
-    g_restart_rc = appreg_describe_start(
-        g_job, &g_loop, 11, FS_EP, 12, "/apps/x.wap", on_described, NULL);
+    g_restart_rc =
+        appreg_describe_start(g_job, &g_loop, 11, FS_EP, 12, "/apps/x.wap", on_described, NULL);
 }
 
 static void test_a_describe_is_busy_inside_its_send(void) {

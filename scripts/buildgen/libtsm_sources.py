@@ -8,6 +8,9 @@ explicit source list instead of running upstream's meson build.
 - No xkbcommon: the bundled external/xkbcommon/xkbcommon-keysyms.h supplies
   the keysym values tsm_vte_handle_keyboard decodes, as meson falls back to
   when the library is absent.
+- Feature macros as meson's add_project_arguments sets them (defines()):
+  libtsm calls strdup, which glibc declares under -std=c11 only with
+  _POSIX_C_SOURCE >= 200809L or _GNU_SOURCE.
 - No config.h: meson force-includes one that defines BUILD_ENABLE_DEBUG only
   for its extra_debug option; leaving it out builds the non-debug paths.
 
@@ -36,6 +39,11 @@ SOURCES = [
 def sources(root):
     """libtsm's C sources."""
     return [Path(root) / DIR / s for s in SOURCES]
+
+
+def defines():
+    """The feature macros upstream's meson build compiles libtsm with."""
+    return ["-D_GNU_SOURCE", "-D_POSIX_C_SOURCE=200809L"]
 
 
 def include(root):

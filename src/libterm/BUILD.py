@@ -46,7 +46,7 @@ def build(b):
     pic = ["-fPIC", "-fvisibility=hidden"]
     pic_objs = wasm32.compile(
         vendor,
-        flags=[*include, *VENDOR_WARN, *pic],
+        flags=[*include, *libtsm_sources.defines(), *VENDOR_WARN, *pic],
         subdir="obj/wasm32-pic/libterm",
     ) + wasm32.compile(
         glue,

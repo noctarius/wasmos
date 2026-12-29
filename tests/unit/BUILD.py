@@ -473,7 +473,7 @@ TESTS = [
     # cursor, scrollback views, resize, answers and key encoding.
     (CC, 'test_libterm', [*C11, *LIBTERM, R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
     (RUN, 'test_libterm', []),
-    (SAN, 'test_libterm_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
+    (SAN, 'test_libterm_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, *libtsm_sources.defines(), R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
     (RUN, 'test_libterm_asan', []),
     (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
     (RUN, 'test_vt_ttydev', []),
@@ -1139,7 +1139,7 @@ def build(b):
     # libtsm for test_libterm and test_vt_slots (LIBTSM_LIB).
     libtsm_objs = host.compile(
         libtsm_sources.sources(ROOT),
-        flags=[*libtsm_sources.include(ROOT), "-w"],
+        flags=[*libtsm_sources.include(ROOT), *libtsm_sources.defines(), "-w"],
         subdir="obj/unit_libtsm",
     )
     host.archive(LIBTSM_LIB, libtsm_objs)

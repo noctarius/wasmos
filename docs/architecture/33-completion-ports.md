@@ -1832,8 +1832,9 @@ no IPC queue. This is the traffic the design exists for:
   runs none. Callbacks do not nest: a send or cancel made from a callback
   runs no other request's callback but the cancelled one's, and the rest run
   after that callback returns. A send made outside every callback that
-  replaces the loop's channel (another fs-manager endpoint) ends the requests
-  waiting on the old channel before it returns, and their callbacks run
+  replaces the loop's channel -- for another fs-manager endpoint, another
+  receiver at the loop, or a channel client that lost the loop -- ends the
+  requests waiting on the old channel before it returns, and their callbacks run
   there, as may those of requests a cancel's returned I/O buffer ends; a
   client sharing its loop sets its own state before sending. A client
   that gives up on a request -- the stall scans of the workbench's scans and

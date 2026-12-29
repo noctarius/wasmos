@@ -982,8 +982,9 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
  * (the cancelled request's own excepted), and those run after that callback
  * returns. A send or a cancel made outside every callback may run other
  * requests' callbacks once its own work is done, before it returns: a send
- * that replaces the loop's fs channel (another fs-manager endpoint, another
- * receiver at the loop) ends the requests waiting on the old one, and a
+ * that replaces the loop's fs channel -- for another fs-manager endpoint,
+ * another receiver at the loop, or a channel client that lost the loop --
+ * ends the requests waiting on the old one, and a
  * cancel that gives back an I/O buffer may end requests waiting for it. A
  * client whose loop carries other callback-form requests sets its own state
  * before such a send. A request the layer cannot

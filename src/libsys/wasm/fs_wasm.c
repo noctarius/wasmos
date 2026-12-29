@@ -145,7 +145,10 @@ static void fs_ended_remove(wasmos_sys_wasm_fs_request_t* r) {
 }
 
 /* End `r` with `status`: its future settles now, and a callback-form
- * request's callback runs at the outermost fs_leave. */
+ * request joins the ended list, whose callbacks fs_leave runs at the
+ * outermost entry made outside every callback (or, while a callback runs,
+ * once it returns); a cancel takes its own request off the list and runs that
+ * callback itself (wasmos_sys_wasm_fs_request_cancel). */
 static void fs_settle(wasmos_sys_wasm_fs_request_t* r, int32_t status) {
     free(r->payload);
     r->payload = 0;

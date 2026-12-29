@@ -27,6 +27,9 @@ def build(b):
             b.root / "src/libc/zig/wav.zig",
             b.root / "src/libaudiocodec/audiocodec.c",
             *libsys_sources.wasm_runtime(b.root),
+            # The fs layer the player reads its files through; its malloc and
+            # free are libui_shim.c's.
+            *libsys_sources.wasm_fs(b.root),
             b.root / "abi/generated/zig/wasmos_imports.zig",
             b.root / "abi/generated/zig/wasmos_opcodes.zig",
             b.root / "abi/generated/zig/wasmos_status.zig",

@@ -39,10 +39,19 @@ void vt_outmux_init(vt_outmux_t* mux) {
     mux->log_len = 0;
 }
 
-/* The terminal laid an open line out at the old width and does not reflow it,
- * so a width change leaves it unmodeled: the next log line goes below it. */
+/* Whether an open line of `len` positions stays on its first row at width
+ * `cols` (0: no wrap). A line exactly `cols` long ends on a deferred wrap. */
+static uint8_t vt_outmux_fits_row(uint16_t len, uint16_t cols) {
+    return (uint8_t)(cols == 0u || len < cols);
+}
+
+/* The terminal laid an open line out at the old width and does not reflow it.
+ * A line on one row at both widths is laid out the same and stays modeled; any
+ * other open line is left unmodeled: the next log line goes below it. */
 void vt_outmux_set_cols(vt_outmux_t* mux, uint16_t cols) {
-    if (cols != mux->cols && (mux->open_len != 0 || mux->open_cursor != 0)) {
+    if (cols != mux->cols && (mux->open_len != 0 || mux->open_cursor != 0) &&
+        !(vt_outmux_fits_row(mux->open_len, mux->cols) &&
+          vt_outmux_fits_row(mux->open_len, cols))) {
         mux->open_overflow = 1;
         mux->open_pending = 0;
     }

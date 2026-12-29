@@ -160,7 +160,7 @@ Source: `src/services/vt/linker.metadata`
 | `stack_pages`            | 16 (64 KB)          |
 | `heap_pages`             | 256 (1 MB)          |
 | `[link] initial_memory`  | 1572864 (1.5 MiB)   |
-| `[link] max_memory`      | 16777216 (16 MiB)   |
+| `[link] max_memory`      | 33554432 (32 MiB)   |
 | `[deps] wants`           | `fb`, `kbd`, `sin`, `fs.vfs` |
 | `[deps] provides`        | `vt`                |
 | Capabilities             | `ipc.basic`; `console.owner` (the console ring, COM1); `sysfs.register` (`/dev/tty`); `system.control`, `svc.control`, `keyring.admin`, `apps.install`, `fs.inspect` (held only to start the shell, which holds them, doc 10 "Signed Packages") |
@@ -172,18 +172,17 @@ library). `max_memory` bounds the whole set. Each text and pseudo slot's
 terminal holds its main and alternate screens at 24 bytes a cell (libtsm's
 `struct cell` on wasm32), about 0.5 MiB for a 160x64 slot, and a pseudo slot's
 `VT_PTY_HISTORY_LINES` of scrollback up to another 1.9 MiB at 160 columns,
-allocated as lines scroll off.
+allocated as lines scroll off. Pseudo slots are held to `VT_PTY_SLOTS_MAX`
+open at once across all masters and `VT_PTY_PER_OWNER_MAX` per master
+(`vt_slots.h`), which keeps their worst case inside `max_memory`.
 
-A text slot's terminal is opened at the largest grid (`VT_MAX_COLS` x
-`VT_MAX_ROWS`) and then set to the default one. libtsm never shrinks a screen's
-lines, so the regrid that lays every text slot out for a new framebuffer
-geometry allocates nothing. That regrid comes as a display comes up, while
-the console ring's doorbells fill the vt's 32-message queue, and first-touching
-fresh linear memory under WARP costs about a millisecond a page: allocating the
-grids there stalls the vt for hundreds of milliseconds, the queue fills, and a
-peer's one-way message (the compositor's switch to vt-0) is refused. A pseudo
-slot is opened at the default grid and takes its master's geometry once, at
-attach.
+Every terminal is opened at the default grid. A text slot takes the
+framebuffer's geometry with every other text slot when a display comes up
+(`vt_slots_follow_framebuffer`), growing its screens then; a pseudo slot takes
+its master's geometry once, at attach. The vt's heap is the libc allocator
+(`src/libc/src/stdlib.c`), whose `free` takes constant time and whose `malloc`
+walks only the free blocks: libtsm allocates and frees a line for every line a
+screen scrolls.
 
 The vt follows its four peers with service-name watches (`wasmos_sys_svc_watch_t`)
 instead of looking them up once: each is used from the moment it registers, a

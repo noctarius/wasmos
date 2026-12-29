@@ -28,7 +28,8 @@
  * whose number has bit 31 set arrives negative and must still be found.
  *
  * A pseudo slot belongs to the master context that opened it, up to
- * VT_PTY_PER_OWNER_MAX at once; the fixed slots never count against a master.
+ * VT_PTY_PER_OWNER_MAX at once and VT_PTY_SLOTS_MAX across all masters; the
+ * fixed slots never count against either.
  * Every VT_PTY_* request names its slot, and one for a slot that does not
  * exist, is not a pseudo slot, or belongs to another context is refused with
  * its own code. Closing a pseudo slot frees it and hangs up its reader and
@@ -550,6 +551,28 @@ static void test_a_master_holds_at_most_its_quota(void) {
           "another master is not starved");
     CHECK(vt_slots_open_pseudo(&slots, 0u, &status) == NULL && status == WASMOS_ERR_VT_PTY_NO_SLOT,
           "no slot for an unknown context");
+    vt_slots_destroy(&slots);
+}
+
+/* All masters together hold at most VT_PTY_SLOTS_MAX pseudo slots; a closed
+ * one makes room again. */
+static void test_the_masters_together_hold_at_most_the_vt_wide_limit(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    int status = 0;
+    vt_slot_t* last = NULL;
+    for (uint32_t i = 0; i < VT_PTY_SLOTS_MAX; ++i) {
+        last = vt_slots_open_pseudo(&slots, 100u + i / VT_PTY_PER_OWNER_MAX, &status);
+        CHECK(last != NULL, "within the vt-wide limit");
+    }
+    uint32_t fresh_owner = 100u + VT_PTY_SLOTS_MAX;
+    CHECK(vt_slots_open_pseudo(&slots, fresh_owner, &status) == NULL &&
+              status == WASMOS_ERR_VT_PTY_NO_SLOT,
+          "past the vt-wide limit, even for a master holding none");
+    if (last) {
+        vt_slots_close_pseudo(&slots, last, NULL);
+    }
+    CHECK(vt_slots_open_pseudo(&slots, fresh_owner, &status) != NULL, "a closed slot makes room");
     vt_slots_destroy(&slots);
 }
 
@@ -1274,6 +1297,7 @@ int main(void) {
     test_a_master_opens_a_pseudo_slot_it_owns();
     test_a_pseudo_request_is_refused_unless_it_names_an_owned_pseudo_slot();
     test_a_master_holds_at_most_its_quota();
+    test_the_masters_together_hold_at_most_the_vt_wide_limit();
     test_the_fixed_slots_do_not_count_against_a_master();
     test_closing_frees_the_slot_and_hangs_up_reader_and_writer();
     test_a_shell_that_reads_and_writes_is_hung_up_once();

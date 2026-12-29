@@ -141,10 +141,19 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
  * fixed slots, which the vt creates under its own owner id, are never a
  * master's. docs/architecture/19-virtual-terminal.md, "Pseudo Slots". */
 
-/* Pseudo slots one master holds open at once. A starvation bound, not a
- * capacity: each slot costs the vt a full grid (VT_SLOT_CELLS cells), so one
- * master must not take the memory every other master would use. */
-#define VT_PTY_PER_OWNER_MAX 8u
+/* Pseudo slots one master holds open at once. A starvation bound, below
+ * VT_PTY_SLOTS_MAX: one master must not take every pseudo slot the vt has room
+ * for. */
+#define VT_PTY_PER_OWNER_MAX 4u
+
+/* Pseudo slots open at once, all masters together: the bound that keeps the
+ * vt's memory inside its max_memory (linker.metadata). A pseudo slot at
+ * 160x64 with VT_PTY_HISTORY_LINES of scrollback holds about 2.5 MiB --
+ * VT_SLOT_CELLS cells of grid (80 KiB), its terminal's two screens (0.5 MiB)
+ * and 500 scrollback lines of 160 libtsm cells (1.9 MiB) -- so these take at
+ * most about 20 MiB, beside the text slots and the link set. A heap the vt
+ * exhausts fails every later allocation, the fixed slots' included. */
+#define VT_PTY_SLOTS_MAX 8u
 
 /* What closing a pseudo slot tells the rest of the vt. Either hook may be
  * NULL. */
@@ -160,7 +169,8 @@ typedef struct {
 /* Open a pseudo slot owned by `owner_context_id`, at the default geometry and
  * with no reader or writer. Returns it, or NULL with *out_status set to
  * WASMOS_ERR_VT_PTY_NO_SLOT for context 0, an owner already holding
- * VT_PTY_PER_OWNER_MAX pseudo slots, or a table or heap that cannot grow. */
+ * VT_PTY_PER_OWNER_MAX pseudo slots, VT_PTY_SLOTS_MAX pseudo slots open in
+ * all, or a table or heap that cannot grow. */
 vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status);
 
 /* The pseudo slot a VT_PTY_* request names by its IPC word, when

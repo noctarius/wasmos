@@ -67,32 +67,15 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     slot->number = slot->header.id - 1u;
     vt_cell_t* cells = (vt_cell_t*)malloc(VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
     wasmos_term_t* term = NULL;
-    /* A text slot's terminal is opened at the largest grid the framebuffer can
-     * give it and then set to the default one: libtsm keeps a line's cells and
-     * the lines themselves when its screen shrinks (tsm_screen_resize only
-     * grows them), so the regrid that follows the framebuffer
-     * (vt_slots_follow_framebuffer) allocates nothing. Every text slot is
-     * re-laid out in that one step, as a display comes up, while the vt's queue
-     * fills with console-ring doorbells; first-touching fresh linear memory
-     * under WARP costs about a millisecond per page, and allocating the grids
-     * there stalls the vt long enough to refuse a peer's message. A pseudo slot
-     * takes its master's geometry once, at attach, and is opened at the
-     * default. The terminal's answers name the slot by number, which stays
-     * valid for the slot's life and is never handed out again. */
-    uint16_t open_cols = kind == VT_SLOT_TEXT ? (uint16_t)VT_MAX_COLS : (uint16_t)VT_COLS_DEFAULT;
-    uint16_t open_rows = kind == VT_SLOT_TEXT ? (uint16_t)VT_MAX_ROWS : (uint16_t)VT_ROWS_DEFAULT;
+    /* The terminal's answers name the slot by number, which stays valid for
+     * the slot's life and is never handed out again. */
     if (cells && kind != VT_SLOT_GUI &&
-        (wasmos_term_open(&term,
-                          open_cols,
-                          open_rows,
-                          kind == VT_SLOT_PSEUDO ? VT_PTY_HISTORY_LINES : 0u,
-                          slots->reply,
-                          (void*)(uintptr_t)slot->number) != WASMOS_OK ||
-         wasmos_term_resize(term, VT_COLS_DEFAULT, VT_ROWS_DEFAULT) != WASMOS_OK)) {
-        if (term) {
-            wasmos_term_close(term);
-            term = NULL;
-        }
+        wasmos_term_open(&term,
+                         VT_COLS_DEFAULT,
+                         VT_ROWS_DEFAULT,
+                         kind == VT_SLOT_PSEUDO ? VT_PTY_HISTORY_LINES : 0u,
+                         slots->reply,
+                         (void*)(uintptr_t)slot->number) != WASMOS_OK) {
         free(cells);
         cells = NULL;
     }
@@ -262,14 +245,18 @@ int vt_slots_follow_framebuffer(vt_slots_t* slots, uint16_t cols, uint16_t rows)
 
 vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status) {
     uint32_t held = 0;
+    uint32_t open = 0;
     list_iter_t it;
     for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
-        if (slot->kind == VT_SLOT_PSEUDO && slot->header.owner_context_id == owner_context_id) {
-            held++;
+        if (slot->kind == VT_SLOT_PSEUDO) {
+            open++;
+            if (slot->header.owner_context_id == owner_context_id) {
+                held++;
+            }
         }
     }
     vt_slot_t* slot = NULL;
-    if (owner_context_id != 0u && held < VT_PTY_PER_OWNER_MAX) {
+    if (owner_context_id != 0u && held < VT_PTY_PER_OWNER_MAX && open < VT_PTY_SLOTS_MAX) {
         slot = vt_slots_alloc(slots, owner_context_id, VT_SLOT_PSEUDO, NULL);
     }
     if (out_status) {

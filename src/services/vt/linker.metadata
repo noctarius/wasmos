@@ -9,12 +9,12 @@ native = false
 
 [resources]
 stack_pages = 16
-# Raised from 16: heap_pages sets the WARP reserved-linmem slot (heap_size), the
-# scan ceiling xfer_buffer_map uses to place the klog ring's overlay window
-# (phase 4).  Kept UNDER the 2 MiB low-guard (mem_size < ~2.13 MiB) so the window
-# is placed just above the VT's active memory (~a few hundred KiB) instead of at
-# 2 MiB — a cheap page-fault-in rather than a multi-MiB commit that would stall
-# the CLI handshake.  Must exceed the cell grids + the window + scan guards.
+# heap_pages is the module's heap_size, from which WARP arms the vt's dedicated
+# linear-memory slot (warp_linmem_reserve_hint_for), a fixed VA window committed
+# on demand. The klog ring's overlay window is placed above the formal
+# linear-memory size as it stands when the ring is mapped, or in the window
+# arena (docs/architecture/06-memory-management.md), so memory the slots took
+# before it lies below it.
 heap_pages = 256
 
 # Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
@@ -22,14 +22,14 @@ heap_pages = 256
 # libc.wlp, libterm.wlp, their 64 KiB shadow stacks and its own -- lives in
 # this memory too. Every text and pseudo slot owns a libterm terminal, whose
 # main and alternate screens cost 24 bytes a cell (libtsm's struct cell on
-# wasm32): about 0.5 MiB for a 160x64 grid, which each text slot allocates as
-# it opens (vt_slots_alloc), and a pseudo slot's VT_PTY_HISTORY_LINES of
-# scrollback up to another 1.9 MiB at 160 columns, allocated as lines scroll
-# off. The memory grows past initial_memory as the text slots open at init and
-# as pseudo slots open; max_memory is the ceiling.
+# wasm32): about 0.1 MiB at 80x25, which a slot takes as it opens, and about
+# 0.5 MiB at 160x64, which a text slot grows to with the framebuffer's
+# geometry. A pseudo slot adds up to VT_PTY_HISTORY_LINES of scrollback,
+# allocated as lines scroll off; the pseudo slots together are held to
+# VT_PTY_SLOTS_MAX (vt_slots.h). max_memory is the ceiling.
 [link]
 initial_memory = 1572864
-max_memory = 16777216
+max_memory = 33554432
 
 [deps]
 wants = ["fb", "kbd", "sin", "fs.vfs"]

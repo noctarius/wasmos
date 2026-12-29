@@ -139,6 +139,22 @@ LIBUI_SOURCES = [
 # the service runtime.
 LOOP_WASM = [R("src/shared/libsys/event_loop.c"), coroutines_sources.WASM_DEFINE]
 
+# A stub fs-manager serving channels with its message queue held full, and the
+# fs host calls of one WASM process, over chan_sim's kernel; with the channel
+# library, its WASM loop form and the libsys fs layer over them
+# (tests/unit/fs_chan_host.h).
+FS_CHAN_HOST = [
+    R("tests/unit/fs_chan_host.c"),
+    R("tests/unit/chan_loop_host.c"),
+    R("tests/unit/chan_sim.c"),
+    R("src/libsys/common/chan.c"),
+    R("src/libsys/wasm/chan_loop_wasm.c"),
+    R("src/libsys/wasm/fs_wasm.c"),
+]
+# FS_CHAN_HOST with the runtime it runs on as one archive, compiled once by
+# build() for the language bindings' fs tests.
+FS_LAYER_LIB = "unit_fs_layer.a"
+
 # The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
 # tree ships, which test_tinyvg converts.
 TINYVG_SOURCES = [
@@ -409,20 +425,36 @@ TESTS = [
     (RUN, 'test_fs_manager_backends', []),
     (CC, 'test_fs_manager_clients', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_clients.c'), R('src/services/fs_manager/fs_manager_clients.c')]),
     (RUN, 'test_fs_manager_clients', []),
-    (CC, 'test_fs_manager_pending', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c')]),
+    (CC, 'test_fs_manager_pending', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
     (RUN, 'test_fs_manager_pending', []),
     # ASan arm: a record's memory is the heap's once freed, and glibc (not the
     # macOS allocator) aborts on a second free of it.
-    (SAN, 'test_fs_manager_pending_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c')]),
+    (SAN, 'test_fs_manager_pending_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
     (RUN, 'test_fs_manager_pending_asan', []),
     (CC, 'test_fs_manager_units', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_units.c'), R('src/services/fs_manager/fs_manager_units.c')]),
     (RUN, 'test_fs_manager_units', []),
+    # Where fs-manager's answers go (fs_manager_sink.h) and when it takes a
+    # channel client's record (fs_manager_dispatch.h), each alone.
+    (CC, 'test_fs_manager_sink', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_sink.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
+    (RUN, 'test_fs_manager_sink', []),
+    (SAN, 'test_fs_manager_sink_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_sink.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
+    (RUN, 'test_fs_manager_sink_asan', []),
+    (CC, 'test_fs_manager_dispatch', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_dispatch.c'), R('src/services/fs_manager/fs_manager_dispatch.c')]),
+    (RUN, 'test_fs_manager_dispatch', []),
+    (SAN, 'test_fs_manager_dispatch_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_dispatch.c'), R('src/services/fs_manager/fs_manager_dispatch.c')]),
+    (RUN, 'test_fs_manager_dispatch_asan', []),
     (CC, 'test_cli_ls_order', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_ls_order.c'), R('src/services/cli/cli_ls_order.c')]),
     (RUN, 'test_cli_ls_order', []),
     (CC, 'test_cli_path', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_path.c'), R('src/services/cli/cli_path.c')]),
     (RUN, 'test_cli_path', []),
-    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/shared/libsys/event_loop.c')]),
+    (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_cli_file', []),
+    # The shell's file jobs against a stub fs-manager that serves channels and
+    # holds its message queue full (tests/unit/fs_chan_host.c).
+    (CC, 'test_cli_file_chan', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file_chan.c'), R('src/services/cli/cli_file.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_cli_file_chan', []),
+    (SAN, 'test_cli_file_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file_chan.c'), R('src/services/cli/cli_file.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_cli_file_chan_asan', []),
     (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
     (RUN, 'test_vt_outmux', []),
     (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_history.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c')]),
@@ -541,6 +573,8 @@ TESTS = [
     (RUN, 'test_libc_script_runner', []),
     (CC, 'test_libsys_svc_watch', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_libsys_svc_watch.c'), R('src/shared/libsys/svc_watch.c'), R('src/shared/libsys/event_loop.c'), *CORO_WASM]),
     (RUN, 'test_libsys_svc_watch', []),
+    (CC, 'test_pkg_wait', [*C11, '-iquote', R('src/utils/pkg'), '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_pkg_wait.c'), R('src/shared/libsys/event_loop.c'), *CORO_WASM]),
+    (RUN, 'test_pkg_wait', []),
     (CC, 'test_libsys_sysfs_owner', [*C11, '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_libsys_sysfs_owner.c'), R('src/shared/libsys/sysfs_owner.c'), R('src/shared/libsys/event_loop.c'), coroutines_sources.WASM_DEFINE]),
     (RUN, 'test_libsys_sysfs_owner', []),
     (CC, 'test_libsys_sysfs_owner_native', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_libsys_sysfs_owner_native.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/shared/libsys/sysfs_owner.c'), R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
@@ -719,8 +753,22 @@ TESTS = [
     # unistd.c with its POSIX names renamed, so the harness keeps the host's own;
     # the libsys event loop and FS request future it waits on, compiled for the
     # host.
-    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), R('src/shared/libsys/event_loop.c')]),
+    (CC, 'test_libc_fs', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs.c'), R('src/libc/src/unistd.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_libc_fs', []),
+    # libc's file calls against a stub fs-manager that serves channels and
+    # holds its message queue full (tests/unit/fs_chan_host.c), over the event
+    # loop, the channel loop form and chan_sim's kernel.
+    (CC, 'test_libc_fs_chan', [*C11, '-fno-builtin', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs_chan.c'), R('src/libc/src/unistd.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_libc_fs_chan', []),
+    (SAN, 'test_libc_fs_chan_asan', ['-std=c11', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBC_FS_RENAMES, "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_fs_chan.c'), R('src/libc/src/unistd.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_libc_fs_chan_asan', []),
+    # The libsys fs layer on loops of its own against the stub fs-manager:
+    # codes, an ended or restarted fs-manager, a channel per loop, the I/O
+    # buffers (tests/unit/fs_chan_host.c).
+    (CC, 'test_libsys_fs', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_fs.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_libsys_fs', []),
+    (SAN, 'test_libsys_fs_asan', ['-std=c11', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_fs.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
+    (RUN, 'test_libsys_fs_asan', []),
     (CC, 'test_libc_string', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_string.c'), R('src/libc/src/string.c'), R('src/libc/src/mem.c')]),
     (RUN, 'test_libc_string', []),
     # The calendar conversions of time.h, compiled on their own with their
@@ -753,6 +801,11 @@ TESTS = [
     (RUN, 'test_libsys_chan', []),
     (SAN, 'test_libsys_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c')]),
     (RUN, 'test_libsys_chan_asan', []),
+    # The WASM loop form of the channel client over the simulated kernel.
+    (CC, 'test_libsys_chan_loop', [*C11, '-D_DEFAULT_SOURCE', '-fno-builtin', "-I" + R('tests/unit'), '-idirafter', R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_chan_loop.c'), R('tests/unit/chan_loop_host.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/libsys/wasm/chan_loop_wasm.c'), *LOOP_WASM, *CORO_WASM]),
+    (RUN, 'test_libsys_chan_loop', []),
+    (SAN, 'test_libsys_chan_loop_asan', ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), '-idirafter', R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_chan_loop.c'), R('tests/unit/chan_loop_host.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/libsys/wasm/chan_loop_wasm.c'), *LOOP_WASM, *CORO_WASM]),
+    (RUN, 'test_libsys_chan_loop_asan', []),
     # What an fs backend believes, and from whom (doc 33): the trust unit over
     # the real channel library and chan_sim's kernel, with a scripted process
     # manager.
@@ -762,6 +815,12 @@ TESTS = [
     (RUN, 'test_fs_init_chan', []),
     (CC, 'test_fs_manager_link', [*C11, '-D_FORTIFY_SOURCE=0', "-I" + R('tests/unit'), "-I" + R('tests/unit/include'), "-I" + R('src/services/fs_manager'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_fs_manager_link.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_link.c')]),
     (RUN, 'test_fs_manager_link', []),
+    # fs-manager's budget for its clients' channel windows, as a channel
+    # service's on_open and on_drop over chan_sim's kernel.
+    (CC, 'test_fs_manager_budget', [*C11, "-I" + R('tests/unit'), "-I" + R('src/services/fs_manager'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_manager_budget.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_budget.c')]),
+    (RUN, 'test_fs_manager_budget', []),
+    (SAN, 'test_fs_manager_budget_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/services/fs_manager'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_manager_budget.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/services/fs_manager/fs_manager_budget.c')]),
+    (RUN, 'test_fs_manager_budget_asan', []),
     (CC, 'test_console_record', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_console_record.c')]),
     (RUN, 'test_console_record', []),
     (CC, 'test_libui_key_decode', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_key_decode.c'), *LIBUI_SOURCES, *LOOP_WASM]),
@@ -831,6 +890,8 @@ TESTS = [
     (RUN, 'test_libui_style', []),
     (CC, 'test_appreg_names', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/services/workbench'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_names.c'), R('src/services/appreg/appreg_names.c')]),
     (RUN, 'test_appreg_names', []),
+    (CC, 'test_appreg_waiters', [*C11, '-iquote', R('src/services/appreg'), '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_appreg_waiters.c'), R('src/services/appreg/appreg_waiters.c')]),
+    (RUN, 'test_appreg_waiters', []),
     (CC, 'test_appreg_catalog', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_catalog.c'), R('src/services/appreg/appreg_catalog.c')]),
     (RUN, 'test_appreg_catalog', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),
@@ -995,7 +1056,9 @@ def zig_test(
 
 def as_test(b, name, files, runtime="stub"):
     """An AssemblyScript suite: stage its files flat (asc resolves imports
-    beside the entry), compile on `runtime`, and run under node."""
+    beside the entry), compile on `runtime` with the threads feature the
+    channel client's atomics need (src/libc/assemblyscript/chan.ts), and run
+    under node."""
     stage = f"as_{name}_src"
     entry = Path(files[-1]).name
     steps = [["mkdir", "-p", stage]] + [["cp", f, f"{stage}/"] for f in files]
@@ -1011,6 +1074,8 @@ def as_test(b, name, files, runtime="stub"):
             "-O",
             "--runtime",
             runtime,
+            "--enable",
+            "threads",
             *extra,
             "--outFile",
             f"{name}.wasm",
@@ -1089,6 +1154,37 @@ def build(b):
         host.archive(archive, minizip_objs)
         built.append(archive)
 
+    # The libsys fs layer over the stub fs-manager (FS_CHAN_HOST) with the WASM
+    # coroutine runtime, the IPC futures and the event loop it runs on, for the
+    # language bindings' synchronous fs tests, which link it as C objects
+    # (test_fs_request.rs).
+    fs_layer_objs = host.compile(
+        [
+            *FS_CHAN_HOST,
+            *map(str, coroutines_sources.wasm(ROOT)),
+            R("src/libsys/wasm/ipc_future_wasm.c"),
+            R("src/shared/libsys/event_loop.c"),
+        ],
+        flags=[
+            *C11,
+            "-fno-builtin",
+            # Linked into the Rust and Zig test executables, which are PIE.
+            "-fPIC",
+            "-I" + R("src/libc/include"),
+            "-I" + R("src/libsys/wasm/include"),
+            "-I" + R("src/drivers/include"),
+            "-I" + R("abi/generated/c"),
+            "-iquote",
+            R("tests/unit"),
+            "-include",
+            R("src/libc/include/wasmos_cast.h"),
+            coroutines_sources.WASM_DEFINE,
+        ],
+        subdir="obj/unit_fs_layer",
+    )
+    host.archive(FS_LAYER_LIB, fs_layer_objs)
+    built.append(FS_LAYER_LIB)
+
     # The Rust coroutine binding's host test links the two objects of the WASM
     # coroutine runtime the table builds (test_wasm_coroutine_rust_core.o and
     # test_wasm_coroutine_rust_runtime.o); the table's RUN entry runs it.
@@ -1140,6 +1236,8 @@ def build(b):
             description=f"RUSTC[unit] {ipc_call_test}",
         )
         built.append(ipc_call_test)
+        # wasmos::fs against the stub fs-manager, over the libsys fs layer
+        # (FS_LAYER_LIB).
         fs_request_test = "test_fs_request_rust"
         b.command(
             [fs_request_test],
@@ -1149,11 +1247,14 @@ def build(b):
                 "2021",
                 "--test",
                 unit / "test_fs_request.rs",
+                "-C",
+                f"link-arg={FS_LAYER_LIB}",
                 "-o",
                 fs_request_test,
             ],
             inputs=[unit / "test_fs_request.rs"],
             implicit=[
+                FS_LAYER_LIB,
                 ROOT / "src/libc/rust/wasmos.rs",
                 ROOT / "src/libc/rust/coroutine.rs",
                 ROOT / "src/libc/rust/libcbor.rs",
@@ -1249,16 +1350,28 @@ def build(b):
                 as_lib / "wasmos.ts",
                 as_lib / "coroutine.ts",
                 as_lib / "eventloop.ts",
+                as_lib / "chan.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
                 ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
                 shuffle,
                 unit / "test_as_fs_request.ts",
             ],
+            # The fake kernel places transfer-buffer windows in pages it grows
+            # itself; TLSF never claims those, the stub bump allocator would.
+            runtime="minimal",
         )
         steps += as_test(
             b,
             "test_as_chan",
-            [as_lib / "chan.ts", shuffle, unit / "test_as_chan.ts"],
+            [
+                as_lib / "chan.ts",
+                as_lib / "coroutine.ts",
+                as_lib / "eventloop.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_imports.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_chan.ts",
+            ],
         )
         steps += as_test(
             b,
@@ -1353,8 +1466,9 @@ def build(b):
                 "test_wasm_coroutine_go",
             ],
         ]
-        # The FS request path, against the runner's fake fs-manager. The binding
-        # compiles with the generated error constants beside it, as in the SDK.
+        # The synchronous fs calls, against fs_call_fake.c in place of the
+        # libsys fs layer (fs_fake_target.py). The binding compiles with the
+        # generated error constants beside it, as in the SDK.
         fs_stage = "go_fs_request_test_src"
         steps += [
             ["mkdir", "-p", fs_stage],
@@ -1368,11 +1482,19 @@ def build(b):
                 f"{fs_stage}/",
             ],
             [
+                b.tools["python"],
+                unit / "go/fs_fake_target.py",
+                "wasmos-tinygo.json",
+                "wasmos-tinygo-fsfake.json",
+                unit / "go/fs_call_fake.c",
+                b.tools["tinygo"],
+            ],
+            [
                 "env",
                 "GO111MODULE=off",
                 b.tools["tinygo"],
                 "build",
-                "-target=wasmos-tinygo.json",
+                "-target=wasmos-tinygo-fsfake.json",
                 "-opt=z",
                 "-no-debug",
                 "-panic=trap",
@@ -1387,6 +1509,57 @@ def build(b):
                 unit / "go/run_go_test.mjs",
                 "test_fs_request_go.wasm",
                 "test_fs_request_go",
+            ],
+        ]
+        # The synchronous fs calls over the real libsys fs layer, channel
+        # library and Go C heap, with the C host tests' simulated kernel and
+        # stub fs-manager in place of chan_wasm.c (go_sim_target.py).
+        layer_stage = "go_fs_layer_test_src"
+        steps += [
+            ["mkdir", "-p", layer_stage],
+            [
+                "cp",
+                libc / "go/coroutine.go",
+                libc / "go/wasmos.go",
+                libc / "go/heap.go",
+                ROOT / "abi/generated/go/wasmos_status.go",
+                unit / "test_fs_layer.go",
+                f"{layer_stage}/",
+            ],
+            [
+                b.tools["python"],
+                unit / "go/go_sim_target.py",
+                "wasmos-tinygo.json",
+                "wasmos-tinygo-fssim.json",
+                b.tools["tinygo"],
+                unit / "chan_sim.c",
+                unit / "chan_loop_host.c",
+                unit / "fs_chan_host.c",
+                unit / "go/fs_sim_libc.c",
+                f"-I{unit}",
+                f"-I{R('src/drivers/include')}",
+                f"-I{R('abi/generated/c')}",
+            ],
+            [
+                "env",
+                "GO111MODULE=off",
+                b.tools["tinygo"],
+                "build",
+                "-target=wasmos-tinygo-fssim.json",
+                "-opt=z",
+                "-no-debug",
+                "-panic=trap",
+                "-scheduler=none",
+                "-gc=custom",
+                "-o",
+                "test_fs_layer_go.wasm",
+                f"./{layer_stage}",
+            ],
+            [
+                "node",
+                unit / "go/run_go_test.mjs",
+                "test_fs_layer_go.wasm",
+                "test_fs_layer_go",
             ],
         ]
 
@@ -1691,10 +1864,7 @@ def build(b):
             unit / "stubs_fs_backend_trust_zig.c",
             [clang, *C11, *[f for f in trust_c_flags if f not in ("-fPIC", "-lc")]],
         )
-        for label, root_test in (
-            ("ipc-call", "test_ipc_call.zig"),
-            ("fs-request", "test_fs_request.zig"),
-        ):
+        for label, root_test in (("ipc-call", "test_ipc_call.zig"),):
             steps.append(
                 zig_test(
                     b,
@@ -1709,6 +1879,19 @@ def build(b):
                     deps=["wasmos"],
                 )
             )
+        # The synchronous fs calls over the libsys fs layer and the stub
+        # fs-manager (unit_fs_layer.a), which allocate from the host libc.
+        steps.append(
+            zig_test(
+                b,
+                "fs-request",
+                {"wasmos": f"{libc_stage}/wasmos.zig"},
+                unit / "test_fs_request.zig",
+                c_sources=[FS_LAYER_LIB],
+                c_flags=["-fPIC", *([] if platform.system() == "Darwin" else ["-lc"])],
+                deps=["wasmos"],
+            )
+        )
         steps.append(
             zig_test(
                 b,

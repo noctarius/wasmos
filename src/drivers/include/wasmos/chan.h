@@ -574,7 +574,8 @@ int32_t wasmos_sys_chan_attach_lent(wasmos_sys_chan_t* chan, uint32_t buffer_id,
  * for none. */
 int32_t wasmos_sys_chan_detach_now(wasmos_sys_chan_t* chan, uint32_t buffer_id);
 /* Drop the caller's reference; cb runs once the last reference has gone and
- * the borrow is undone, with the unborrow's status. Returns 0 or
+ * the borrow is undone, with the unborrow's status, or with WASMOS_PEER_GONE
+ * when the service ends first (its borrows end with it). Returns 0 or
  * WASMOS_ERR_CHAN_NOT_ATTACHED. */
 int32_t wasmos_sys_chan_detach_cb(wasmos_sys_chan_t* chan, uint32_t buffer_id,
                                   wasmos_sys_chan_status_cb cb, void* user);
@@ -582,7 +583,8 @@ int32_t wasmos_sys_chan_detach_cb(wasmos_sys_chan_t* chan, uint32_t buffer_id,
 /* Take the caller's WASMOS_IPC_HANGUP messages (never consumed: returns 0).
  * One naming a service endpoint delivers the completions that service
  * published before it ended, then ends every channel to it with
- * WASMOS_PEER_GONE. */
+ * WASMOS_PEER_GONE, forgets the attachments lent to it, and ends a detach
+ * waiting for one with WASMOS_PEER_GONE. */
 int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
                                           const wasmos_sys_chan_msg_t* msg);
 
@@ -640,7 +642,11 @@ typedef struct {
  *    wasmos_sys_chan_complete on every path that ends it) or
  *    WASMOS_SYS_CHAN_DEFER (the record stays in the SQ);
  *  - on_drop: the channel was dropped (close record, dead header, violation,
- *    the client's end), once, before any later complete returns CLOSED. */
+ *    the client's end), once, before any later complete returns CLOSED;
+ *  - on_unmap: the channel's SQ and CQ windows were unmapped, once for every
+ *    channel on_open accepted: at the drop, or -- for a close -- after its
+ *    acknowledgement, which waits for its last handle. Until then the
+ *    channel holds its windows and its place in limit_channels. */
 typedef struct {
     int32_t (*on_open)(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
                        uint32_t context, void* user);
@@ -648,6 +654,8 @@ typedef struct {
                           void* user);
     void (*on_drop)(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
                     uint32_t context, void* user);
+    void (*on_unmap)(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                     uint32_t context, void* user);
 } wasmos_sys_chan_service_ops_t;
 
 /* One request handle (the service-wide pool). */

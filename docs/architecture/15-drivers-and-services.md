@@ -1063,8 +1063,9 @@ kernel's kmsg ring with `kmsg_read` from the oldest retained byte, so the file
 starts with the boot, and subscribes its reply endpoint with `kmsg_subscribe`,
 so the kernel wakes it with `WASMOS_IPC_KMSG_NOTIFY` once per batch of appends
 ([Diagnostics](25-diagnostics-status.md)). Between batches it is parked on its
-event loop. Opens and writes go to fs-manager as futures
-(`wasmos_sys_wasm_fs_*_async`), and the ready notification the process manager
+event loop. Opens and writes go to fs-manager as requests of the libsys fs
+layer on its loop's fs channel (`wasmos_sys_wasm_fs_*_async`), and the ready
+notification the process manager
 waits for is a future too: the service makes no blocking call.
 
 Kernel log the ring overwrote before it was read is replaced by a
@@ -1110,10 +1111,10 @@ These have documents of their own or are described in their source.
 
 **The keyring's TLS CA roots.** The keyring is the system's trust authority
 for TLS too. Before it registers its name it reads the CA bundle
-`/boot/system/net/certificates/ca-certs.pem` (one `FS_IPC_READ_PATH_REQ` into
-a 1 MiB transfer buffer it owns and lends fs-manager; a read that fails for
-want of a resource -- a full queue, a busy or not yet ready backend -- is made
-again up to five times in all, 50 ms apart and doubling, the pause a timeout
+`/boot/system/net/certificates/ca-certs.pem` (one `FS_IPC_READ_PATH_REQ` of
+the libsys fs layer on its loop's fs channel, into a 1 MiB heap buffer; a read
+that fails for want of a resource -- a full queue, a busy or not yet ready
+backend -- is made again up to five times in all, 50 ms apart and doubling, the pause a timeout
 of its event loop), decodes each `CERTIFICATE` block to DER
 (`keyring_pem_next_cert`, linear in the bundle's length; blocks of other
 labels are passed over, malformed `CERTIFICATE` blocks skipped and counted in
@@ -1132,13 +1133,11 @@ size, so a caller whose buffer was too small asks again with one of that
 size. The keyring keeps nothing of a request, and each process holds its own
 copy: a keyring that ends takes nothing from its clients, and no process can
 change what another trusts. The request needs no capability (doc 10). The
-store is loaded once per keyring start (generation 1). A read that fails for
-want of a resource -- a full queue, a busy or not yet ready filesystem, a lost
-delivery -- is made again after a pause that
-doubles each time, up to five reads in all (the `keyring-ca-faults` config
-fragment makes the first two fail, for the test of it). A bundle that is
-absent, empty, larger than the buffer or without a root that decodes, or
-reads that keep failing, leave no store, logged with the reason, and the
+store is loaded once per keyring start (generation 1), by one READ_PATH on
+the keyring's fs channel ([Completion Channels](33-completion-ports.md),
+"First User: fs-manager"), where nothing is refused for want of room, so the
+read is never made again. A bundle that is absent, empty, larger than the
+buffer or without a root that decodes, or a read that fails, leave no store, logged with the reason, and the
 request answers `WASMOS_ERR_KEYRING_NO_CA_ROOTS`. libtls.wlp's system trust load is the client
 ([Dynamic Libraries](41-dynamic-libraries.md), "Native-Backed Libraries");
 net-stack still reads the bundle itself (#175 P4).

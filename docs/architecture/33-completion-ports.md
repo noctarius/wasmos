@@ -1,8 +1,8 @@
 # Completion Channels
 
-> **Documentation status: implementing.** Changes 1 and 2 below are
-> implemented; change 3 is being implemented. The file keeps the path
-> `docs/architecture/33-completion-ports.md`,
+> **Documentation status: implemented; direct fs-manager clients pending
+> (PR 4).** Changes 1 to 3 below are implemented; change 4 is designed. The
+> file keeps the path `docs/architecture/33-completion-ports.md`,
 > so links and issue #203 still resolve. Its subject is **completion channels**:
 > a client↔service channel in libsys over shared-memory rings. There is no
 > kernel completion object.
@@ -28,12 +28,11 @@
 > 3. `BUFFER_BORROW_OFFER` (§"Opening a channel"), the channel library,
 >    every fs backend serving fs-manager over channels, fs-manager reaching
 >    every backend over channels (§"The backend link"), and the process
->    manager's fs requests as owed messages (§"The Process Manager"):
->    implementing (PR 3a). fs-manager serving channels, and the libsys, libc
->    and language-port file layers moving to channels: designed, not
->    implemented (PR 3b);
+>    manager's fs requests as owed messages (§"The Process Manager")
+>    (PR 3a), then fs-manager serving channels and the libsys, libc and
+>    language-port file layers moving to them (PR 3b): implemented;
 > 4. the services and utilities that send fs-manager requests directly moving
->    to channels: designed, not implemented.
+>    to channels (PR 4): designed, not implemented.
 >
 > **Prerequisites, merged:** #137 (the in-kernel process manager reserves each
 > reply as an owed message, so a full client queue cannot drop it) and WASM
@@ -324,9 +323,12 @@ names one of them:
    still mapped below the grant, `xfer_buffer.c:864-884`) leaves the
    attachment recorded with no references: the next attach of that upstream
    borrow reuses it, and the library tries the unborrow again on every later
-   poll while such attachments remain (`wasmos_sys_chan_client_poll`, or the
-   loop's pre-park hook), because a channel that never closes (fs-manager's
-   backend channels) would otherwise never retry. An attachment whose upstream
+   poll while such attachments remain (`wasmos_sys_chan_client_poll`, which
+   the loop form runs on every ring of the client's doorbell and every expiry
+   of its deadline timer), because a channel that never closes (fs-manager's
+   backend channels) would otherwise never retry. The service's end forgets
+   every attachment lent to it, since its borrows end with it; a detach
+   waiting for such a retry then completes with `WASMOS_PEER_GONE`. An attachment whose upstream
    borrow has ended (the client released its buffer, which revoked the
    reborrow by cascade) is forgotten when its retry finds it gone. A service
    ends its own downstream reborrows of a request's target before it completes
@@ -1006,8 +1008,9 @@ typedef struct {
 
 **Client, in order:**
 
-1. Create its doorbell endpoint (once per process) and grant the service a ring
-   (`ipc_notify_grant(doorbell, service_endpoint)`).
+1. Create its doorbell endpoint (once per client core; the loop form has one
+   core per event loop, §"Futures and the Library") and grant the service a
+   ring (`ipc_notify_grant(doorbell, service_endpoint)`).
 2. Acquire the SQ, CQ and result buffers, initialise both rings, and lend all
    three.
 3. Register `ipc_peer_await(loop_endpoint, service_endpoint)`, so the service's
@@ -1043,7 +1046,9 @@ On any failure it writes the `chan` code (and, on `BAD_OPEN`, all its limits,
 
 A channel's identity at the service is `(client context, channel)`. The
 channel part is the service's own index, which it never sends; a client
-context may have several channels, up to `limit_channels`. A hangup for a
+context may have several channels, up to `limit_channels`. A channel counts
+toward it while the service holds its windows: a closed channel whose
+acknowledgement waits for a handle (§"Closing") still counts. A hangup for a
 context drops all of that context's channels. Per-client state a protocol
 keeps (fs-manager's cwd, `fsmgr_client_get(context)`) stays keyed by context.
 The open returns no channel id, and `CLOSE` travels in-band.
@@ -1071,7 +1076,7 @@ still write into it.
    - once the channel has no request handle outstanding, writes one completion
      with token 0 and opcode `WASMOS_CHAN_CLOSE` into the reserved slot,
      publishes it, and rings;
-   - then unmaps.
+   - then unmaps, and calls the service's `on_unmap` callback.
 
    A service writes results only inside `complete` or
    `wasmos_sys_chan_result_write`, both of which refuse a dropped channel. A
@@ -1106,7 +1111,13 @@ violation, the client's hangup) reaches the service through
 `on_drop(svc, chan, context, user)`, called once per channel, after the drop
 and before any later `complete` returns `CLOSED`. A service with work queued
 on a channel's behalf (fs-manager's backend submissions still waiting in a
-backend channel's backlog) cancels it there.
+backend channel's backlog) cancels it there. The windows of a channel dropped
+by anything but the close record are unmapped at the drop; a closed channel's
+stay mapped until its acknowledgement. Either way the library reports the
+unmap once through `on_unmap(svc, chan, context, user)`, for every channel
+`on_open` accepted (an open that fails after `on_open` accepted is reported
+dropped and unmapped too). Resources a service sizes by the windows
+(fs-manager's window budget) are given back there, not at `on_drop`.
 
 ### Failure
 
@@ -1225,9 +1236,14 @@ immediately before it parks, and at the start of a native `park` that is to
 wait. The park's bound is taken after the hooks ran, so a timer a hook arms
 bounds that park, and one already due means no park; the native park also
 builds its select set after them, so an endpoint or doorbell a hook adds is
-watched by that park. A hook may remove itself, never another hook. The channel library
-registers one per channel, to flush unflushed submissions on the client side
-and unpublished completions on the service side (§"Batched submission").
+watched by that park. A hook may remove itself, never another hook. The
+channel library's loop form registers one per client and one per service, to
+flush unflushed submissions on the client side and unpublished completions on
+the service side (§"Batched submission"). A hook settles no future and takes
+no doorbell: a hook that settled a future would still let the loop park with
+that future's waiter ready, and a hook that took a raised doorbell would leave
+the park nothing to end it. A doorbell raised before the park ends the park at
+once, and its slot's callback runs after it.
 
 The channel library's loop form re-arms its deadline timer after each open,
 submit, close and expiry, so its deadlines bound every park whether or not a
@@ -1236,9 +1252,10 @@ from a hook (§"How each backend serves").
 
 All four exist in both loops and in every language mirror.
 
-**#1085 (growable limits) is not needed by this change.** A process has one
-client doorbell for all its channels, and one service doorbell if it serves
-any. A loop needs at most two doorbell slots and two select-set entries. The
+**#1085 (growable limits) is not needed by this change.** A loop has one
+client doorbell for all the channels opened on it, and one service doorbell if
+it serves any. A loop needs at most two doorbell slots and two select-set
+entries. The
 doorbells share the select set's 8 entries (`IPC_SELECT_EPS_MAX`) with the
 receiver and the extra endpoints, so both fit only while a loop has at most
 five extra endpoints. With six, a second doorbell does not fit; with seven,
@@ -1275,6 +1292,30 @@ per channel, not the loop's 16 intents.
     application buffers, counted per service (§"Result targets"). Detach
     returns a future; the loop-less forms are `wasmos_sys_chan_detach_cb`
     (a callback once no range is held) and `wasmos_sys_chan_detach_now`.
+  - **One client per event loop.** Each event loop that opens a channel has
+    a loop-form client of its own, created by its first open: its doorbell
+    in a slot of that loop, a hangup hook on that loop (the core's hangup
+    endpoint is the loop's receiver endpoint), a pre-park hook and a
+    deadline timer of that loop. A channel belongs to the loop it was opened
+    on, and only that loop's client settles its futures: another loop's
+    park, hangup or deadline never touches them. A process whose
+    synchronous file calls (libc's private loop, doc 14 "libc File Calls",
+    which libc and the language ports' synchronous calls share) and whose
+    own loop both use files therefore holds two fs channels, two of the
+    `limit_channels` fs-manager accepts per context. A client lives as long
+    as its process: a select set has no removal, so its doorbell stays in
+    its loop's set.
+  - **A client's binding is the loop's own tables.** Every loop-form call
+    first checks that its loop's doorbell slots still hold the client's
+    doorbell. Initialising a loop (`wasmos_sys_event_loop_init`) clears its
+    doorbell slots, timers and hooks, whether it re-initialises a loop in
+    place or initialises a new loop at the address of one that ended; the
+    next loop-form call puts the client's doorbell, hooks and deadline timer
+    back. A loop initialised over the same receiver endpoint keeps its client
+    and channels. Over another receiver it is a new loop: its first open
+    creates a new client, and the old client's channels, which belonged to
+    the loop that ended, never settle again. A channel is never used after
+    its loop's memory is freed.
   - The loop form's futures settle into caller-owned records (a wait record
     for open, close and detach, a call record for a submission), which stay
     live until the future settles. The native loop's functions are
@@ -1331,7 +1372,8 @@ per channel, not the loop's 16 intents.
     - `on_request(svc, req, user)`: one validated request; returns 0 (taken)
       or `WASMOS_SYS_CHAN_DEFER` (§"Batched submission", "Pacing is per
       record");
-    - `on_drop(svc, chan, context, user)`: §"Closing".
+    - `on_drop(svc, chan, context, user)` and
+      `on_unmap(svc, chan, context, user)`: §"Closing".
   - `wasmos_sys_chan_service_on_message(svc, msg)` takes the caller's
     `WASMOS_IPC_BORROW_OFFER` and `WASMOS_IPC_HANGUP` messages. It returns 1
     for an offer (consumed) and 0 for a hangup, which is never consumed, so
@@ -1384,8 +1426,19 @@ per channel, not the loop's 16 intents.
   through a small ops table: borrow, map, write result, notify, take. The
   event-loop integration is separate per runtime, because the two loops differ
   (§"Event-loop support"). The WASM and native libsys are kept in sync in the
-  same change set (AGENTS.md). Rust, Zig and Go bind the C records, and
-  AssemblyScript ports them.
+  same change set (AGENTS.md). Rust, Zig and Go bind the C records.
+  AssemblyScript, whose `asc` links no C, ports the records and the
+  loop-form client (`src/libc/assemblyscript/chan.ts`): one client per AS
+  `EventLoop` with its doorbell slot, hangup hook, flush-only pre-park hook
+  and deadline timer; open, inline and slice submissions, owned attached
+  buffers (result and input targets), deadlines, close and hangup. The
+  words that publish its rings (the read, write and space-wanted indices and
+  a ring's magic) are read and written with atomic loads and stores, and the
+  records and slots they publish with plain accesses ordered by them, so
+  every AS module is compiled with the threads feature (§"Memory Ordering
+  (SMP)").
+  Fixed chunks, lent attachments, the futures form and cancel are not
+  ported; no AS client uses them.
 - **Zig services serve through the C library.** A WASM Zig guest already
   compiles the runtime's C sources into its module (the WASM coroutine
   runtime, the event loop, the name watch, the sysfs owner, `ipc_future_wasm.c`
@@ -1413,7 +1466,8 @@ per channel, not the loop's 16 intents.
     passing silently. Native Zig services (font_service) have
     `heap_native.c`.
   - **In-tree modules, not libc.wlp consumers.** `wasmos-zig` refuses
-    `chan.c` and `chan_wasm.c` in a module whose link set loads `libc.wlp`,
+    `chan.c`, `chan_wasm.c` and `chan_loop_wasm.c` in a module whose link
+    set loads `libc.wlp`,
     which carries the service runtime and the channel library itself. Every
     Zig module this design touches (tmpfs, sysfs, player, midi) compiles the
     runtime sources itself and loads no `libc.wlp`, so none is affected; an
@@ -1460,6 +1514,20 @@ per channel, not the loop's 16 intents.
 - **Client:** it maps its SQ and CQ (`xfer_buffer_map`, in its arena when WASM).
   It reads results through a map of the result buffer, or with
   `xfer_buffer_read`.
+  - **Client windows count against `max_memory` too.** The library maps each
+    channel's SQ, CQ, result buffer and open descriptor (`cw_acquire`), and
+    a WASM client's windows raise its formal size as a service's do. Every
+    WASM module therefore links with a maximum above its manifest's
+    `[link] max_memory` by a fixed channel allowance,
+    `WASMOS_SDK_CHAN_MEMORY_ALLOWANCE` (`scripts/sdk/BUILD.py`), which the
+    SDK drivers add on top of the declared value (docs/toolchain.md,
+    "Linear memory"): two fs channels at libc's params (one for libc's
+    private loop, one for the application's loop), 40 KiB each, rounded up
+    to whole 64 KiB pages, plus the 64 KiB page the formal size rises to:
+    192 KiB. The declared `max_memory` states only the module's own need. A
+    client that opens further channels, or larger ones, declares their
+    windows itself. The fs layer's large I/O buffers are attached, never
+    mapped, and cost no window.
 
 ## The Process Manager
 
@@ -1638,8 +1706,8 @@ Codes added or changed outside the `chan` domain:
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` (new) | the sender, a plain-IPC client other than the process manager, already has `FSMGR_IPC_CLIENT_INFLIGHT` requests in flight at fs-manager; retryable once one of them is answered. Channel clients and the process manager never receive it; it goes when plain-IPC fs clients do (PR 4) |
 | `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req`, `fs_manager.c:2369`; `fsmgr_mount_place` after the resolving STAT, `:2468`). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, its TODO at `device_manager.c:4000`; `mount` reports it) |
 | `WASMOS_ERR_FS_STREAM_LIMIT` (new) | the client already holds `FSMGR_CLIENT_STREAM_READS` waiting stream READs at fs-manager; final |
-| `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range a plain-IPC client's earlier request still holds. Final; nothing retries it |
-| `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the backend ended, or left its class, before it completed the request |
+| `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range a plain-IPC client's earlier request still holds, a target whose direction the held reborrow of the same client buffer lacks (fs-manager's mapping of `WASMOS_ERR_CHAN_RIGHTS_BUSY`, #1177). Final; nothing retries it |
+| `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the request did not reach the backend or fs-manager (a submission the backend link or the client's channel could not make), or the backend ended or left its class before it completed the request |
 
 ## Socket TX Doorbells and #1062
 
@@ -1667,8 +1735,9 @@ libc's file calls are the first channel client and fs-manager the first
 service. fs-manager is in turn the channel CLIENT of every filesystem backend
 (FAT, WFS, fs-init, tmpfs, sysfs), so a file request crosses two channels and
 no IPC queue. This is the traffic the design exists for:
-- today libc resends on `WASMOS_FULL` (`WASMOS_SYS_FS_SEND_RETRY_LIMIT`), and so
-  does `cli_file_resend_full`;
+- a plain-IPC fs request that finds fs-manager's queue full is refused with
+  `WASMOS_FULL`, which has no event for room, so its client can only send it
+  again (the direct clients of PR 4 still do);
 - fs-manager retries refused replies (`reply_to_client`), and can still lose
   one;
 - fs-manager's request to a backend is one `wasmos_ipc_send`
@@ -1688,24 +1757,62 @@ no IPC queue. This is the traffic the design exists for:
   (`WASMOS_SYS_FS_SEND_RETRY_LIMIT`, `cli_file_resend_full`, the ports' own
   resends) is deleted outright, not kept as a second path. No plain-IPC path
   remains in the libsys fs layer.
-- libc opens its fs channel at the process's first file call, with libc's
-  own params: `sq_bytes` 4096, `cq_entries` 32, `inline_bytes` 256,
-  `max_request` 4064, and a small variable-slice result buffer.
+- The libsys file layer opens an event loop's fs channel at that loop's
+  first file call (one channel per loop, §"Futures and the Library"), with
+  libc's own params: `sq_bytes` 4096, `cq_entries` 32, `inline_bytes` 256,
+  `max_request` 4064, and a 16 KiB variable-slice result buffer. libc's
+  synchronous calls, and the language ports' synchronous calls that bind
+  libc's synchronous fs client, run on libc's private loop and so use its
+  channel; an application's asynchronous file calls use the channel of its
+  own loop.
+- **A loop's channel is retired** when the loop is a new one at the same
+  address (another receiver endpoint), when the channel's client lost the
+  loop, or when the call names another fs-manager endpoint (a restart; the
+  old channel's requests then end `WASMOS_PEER_GONE`). The retired channel is
+  closed at once, so fs-manager drops its side and its slot of
+  `limit_channels`, and its idle I/O buffers are released; the layer frees
+  the rest when the channel has ended. A channel retired because its loop
+  ended never sees its close acknowledged -- no poll of that loop's client
+  runs again (§"Futures and the Library", a client's binding) -- so its rings
+  (the reservation of `sq_bytes`, the CQ, the result buffer and the open
+  descriptor), any I/O buffer a request of that loop still held, and the
+  layer's record stay allocated until the process ends: one channel's worth
+  of memory for every loop re-initialised over a new receiver after it made
+  a file call. A loop-form channel an application opened itself on such a
+  loop costs the same unless the application closes it (the close is
+  published at once, so fs-manager drops its side all the same).
 - The fs protocol's requests become SQ payloads, under the same `FS_IPC_*`
   opcodes, in the records of §"Request payloads".
 - **Inline:** stat results, readdir entries and small reads (up to
   `inline_bytes`, 256 by default), with no slice.
-- **Larger, non-attached results:** variable slices of the result buffer,
-  which libc keeps small.
-- **Large reads** go to an application buffer: libc's own stdio buffer, or the
-  read's destination buffer, attached once. The backend writes them there
-  itself, and a disk DMAs straight into it where the disk path allows
-  (§"Zero copy: the client's target, reborrowed").
-- **Write data** travels in the payload up to `max_request`, and in a buffer
-  the client attached with READ beyond that; the backend reads it from there.
+- **Larger, non-attached results:** variable slices of the result buffer, up
+  to `WASMOS_SYS_FS_SLICE_MAX` (4 KiB) each.
+- **Large reads** go to the loop's read buffer: a transfer buffer the layer
+  acquires (it is never mapped), attached once with WRITE, sized at its first
+  large use as a power of two from 64 KiB to 2 MiB and grown only while idle.
+  The backend writes the result there itself, a disk DMAs straight into it
+  where the disk path allows (§"Zero copy: the client's target, reborrowed"),
+  and the layer copies it into the read's destination at the completion. One
+  request holds the buffer at a time: a READ or READDIR that finds it held,
+  or finds none to be had (the acquire or the attachment refused), takes at
+  most a slice; any other request waits for it, and fails with the refusal's
+  code when it cannot be had. A buffer given back is released only once
+  fs-manager's borrow of it is undone: an unborrow the kernel refuses while
+  the buffer is DMA mapped is retried at the client's later polls, and the
+  buffer is released then.
+- **Write data** travels in the payload up to `max_request` less the 16-byte
+  record, and beyond that from the loop's write buffer, attached once with
+  READ, which the layer fills from the write's source; the backend reads it
+  from there. A write that finds the buffer held goes in the payload,
+  shortened to what it carries.
 - **BUSY is gone.** A channel client never receives a capacity `FS_BUSY`
   (§"Backends and `FS_BUSY`"), so the BUSY resend in every language port goes
-  with the FULL resend.
+  with the FULL resend. The `FS_BUSY` a channel client can receive is final:
+  the object is in use (a rename of an open file, a second READ on a stream),
+  or its target needs a direction the held reborrow of the same buffer lacks
+  (a READ into and a WRITE out of one lent buffer in flight together;
+  fs-manager refuses rather than widening the reborrow, #1177). The file
+  layer reports it as the call's failure.
 - **No deadline on fd I/O.** The file layers set no deadline on fd READ and
   WRITE: one ends by its completion, by the fd's CLOSE, by the channel's close,
   or by fs-manager's hangup. A backend waiting out its disk driver's restart
@@ -1753,6 +1860,11 @@ carries it today. Three rules apply on a channel where IPC differs:
 - **READ_PATH returns at most `result_max` bytes** of the file; a longer file
   is truncated, with `reply[0]` the bytes returned, as on IPC where it is at
   most one buffer.
+
+A READDIR is as on IPC: one whose `result_max` holds not even the next
+entry's line completes `WASMOS_ERR_FS_SPAN_TOO_SMALL`, and a client listing
+into a buffer of fixed size ends the listing there with the lines it holds
+(doc 18, READDIR).
 
 The `FS_IPC_*` docs in `abi/opcodes.yaml` carry this table, so the IPC
 response and the channel completion are one contract.
@@ -1813,9 +1925,9 @@ from the process manager as plain IPC, unchanged). A WRITE's payload is inline
 while `16 + length <= max_request`, and names a buffer beyond that. Paths, a
 RENAME's two included, always travel inline: `16 + 2 × (FSMGR_PATH_MAX - 1) +
 1 <= 4064`. fs-manager serves only `FS_IPC_*` requests on a channel; an
-`FSMGR_IPC_*` opcode (mount administration, which may answer a retryable
-`FS_BUSY` while a mount is placed) completes `WASMOS_ERR_CHAN_BAD_REQUEST` and
-stays plain IPC.
+`FSMGR_IPC_*` opcode (mount administration, which answers a MOUNT made while
+another mount is placed with a final `WASMOS_ERR_FS_MOUNT_PENDING`) completes
+`WASMOS_ERR_CHAN_BAD_REQUEST` and stays plain IPC.
 
 ### The backend link
 
@@ -2258,8 +2370,13 @@ per pass. The record at the head of a client's SQ is taken when:
 - otherwise, the client's context has fewer than `FSMGR_CLIENT_INFLIGHT` (8)
   counted requests in flight, AND, for READ, WRITE and SEEK on a descriptor
   that is not sysfs's, that descriptor has nothing in flight;
-- and fs-manager can allocate its pending record. A failed allocation defers
-  the record, and fs-manager resumes the channel when a record is freed.
+- and fs-manager can allocate its pending record (and the context's pacing
+  state). A failed allocation defers the record while another record is
+  live, and fs-manager resumes the channel when a record is freed: every
+  record ends through one path (`pending_end`), a request answered without
+  taking its record included. With no record live nothing would be freed to
+  resume it, so the request completes at once with `WASMOS_NOMEM`, final, as a
+  plain-IPC request whose record cannot be allocated.
 
 "Always" applies at the head: a CLOSE or a stream READ queued behind a
 deferred head waits for that head, and the head waits only for the context's
@@ -2469,9 +2586,17 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
   `limit_sq_bytes` 16 KiB, `limit_cq_entries` 64, `limit_inline_bytes` 256,
   `limit_max_request` 4064, `limit_result_bytes` 16 MiB (a result buffer is
   written, never mapped) and `limit_channels` 4 per context: at most 40 KiB a
-  channel (614 channels), 20 KiB at libc's params. `on_open` refuses an open
-  that would pass the budget with `WASMOS_NOMEM`, and the libsys file layer
-  fails the call with `ENOMEM`; there is no second path.
+  channel (614 channels), 20 KiB at libc's params. A process holds one
+  channel per event loop that uses files (§"Futures and the Library"), so
+  libc's private loop and an application loop together cost 40 KiB.
+  `on_open` refuses an open that would pass the budget with `WASMOS_NOMEM`,
+  and the libsys file layer fails the call with `ENOMEM`; there is no second
+  path. A channel's share returns at `on_unmap`, when its windows are
+  unmapped, not at `on_drop`: a closed channel whose acknowledgement waits for
+  a request fs-manager still holds (a sysfs stream READ no writer feeds) keeps
+  both windows mapped, and keeps its share and its place in `limit_channels`,
+  until that request completes. So the budget and the channel limit cover
+  every channel that holds windows, closed or not.
   - **The budget sums sizes, not the arena's span.** Windows are placed in
     linear memory at page granularity, and the formal size rises to the
     64 KiB page that holds the highest window's end
@@ -2485,7 +2610,9 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
     fs-manager's service doorbell (`IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX`, doc
     09 "Grant storage and quota"): the open of a 1025th context fails its
     grant (`IPC_ERR_FULL`) and is answered `WASMOS_NOMEM`, like the budget.
-    At libc's params 1024 contexts need 20 MiB, within the budget.
+    At libc's params 1024 contexts with one channel each need 20 MiB,
+    within the budget; contexts holding two channels each (libc's loop and
+    an application loop) fill it at about 600.
 - **Backend channel windows: 3 MiB.** fs-manager maps the SQ and CQ it owns
   for each backend channel: 40 KiB for control, ipc or data, 28 KiB for a
   stream channel; 16 backends (1.9 MiB) and a full stream pool (448 KiB) need
@@ -2539,6 +2666,8 @@ final error:
 | sysfs second stream READ (`fs_sysfs.zig:874-878`) | the client sent a READ on a stream with one in flight | real | final `WASMOS_ERR_FS_BUSY` |
 | a stream owner's own refusal (`vt_main.c:2061-2063`) | the owner's | owner's | relayed unchanged |
 | FAT `fat_dir.c:1297-1298,1318-1319`, tmpfs `fs_tmpfs.zig:719,732` | rename of an open file | real (POSIX `EBUSY`) | final `WASMOS_ERR_FS_BUSY` |
+| fs-manager `pending_submit` (`fs_manager.c`), the backend link's submit refusing `WASMOS_ERR_CHAN_RIGHTS_BUSY` | a client target needs a direction (READ or WRITE) the held reborrow of the same client buffer lacks: a request of the other direction in that buffer is outstanding | refusal by least privilege: the reborrow is never widened | final `WASMOS_ERR_FS_BUSY`; `TODO(#1177)` (the kernel cannot hold both directions of one lent buffer without over-granting) |
+| fs-manager `pending_submit`, the submit refusing `WASMOS_ERR_CHAN_NOT_ATTACHED` | a plain-IPC client's target overlaps a range its earlier request still holds | real | final `WASMOS_ERR_FS_BUSY` (§"Reply sinks", "Overlapping targets") |
 | fs-manager `fs_manager.c:2369` (`handle_mount_req`), `:2468` (`fsmgr_mount_place`, after the resolving STAT) | a MOUNT while another mount is being placed | refusal of this MOUNT | `WASMOS_ERR_FS_MOUNT_PENDING`, final for the request (nobody retries it); the device manager's TODO at `device_manager.c:4000` names it |
 | fs-manager `fs_manager.c:2167` (`fsmgr_unit_claim`, `FSMGR_UNIT_CAP` full) | the mount-unit table is full | capacity of a fixed table | `WASMOS_NOMEM`, with a `TODO(#N)` to make the table growable |
 

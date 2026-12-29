@@ -43,6 +43,7 @@ CONF_KEYS = [
     "ZIG",
     "ZIG_STACK_SIZE",
     "ZIG_VA_LIMIT",
+    "CHAN_MEMORY_ALLOWANCE",
     "ASC",
     "RUSTC",
     "TINYGO",
@@ -268,8 +269,14 @@ def main() -> int:
         "go_coroutine_trampoline.c",
         "service_runtime_wasm.c",
         "go_async_app_wasm.c",
+        "chan_wasm.c",
+        "chan_loop_wasm.c",
+        "fs_wasm.c",
+        "go_c_heap.c",
     ):
         copy(libsys / c, share / "go/c")
+    # The channel client's core, shared with native libsys.
+    copy(src / "src/libsys/common/chan.c", share / "go/c")
     # The WASM coroutine runtime: its file, the shared core and the internal
     # headers they include from their own directory.
     for c in (

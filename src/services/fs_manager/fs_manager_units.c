@@ -71,10 +71,15 @@ int32_t fsmgr_unit_spec(const char* name, const char* module_path, const char* a
 }
 
 fsmgr_unit_t* fsmgr_unit_claim(fsmgr_unit_t* table, uint32_t cap, const char* name,
-                               const char* mount) {
+                               const char* mount, int32_t* out_status) {
     fsmgr_unit_t* free_slot = 0;
+    int32_t why = WASMOS_ERR_FS_BAD_ARGS;
+    if (!out_status) {
+        out_status = &why;
+    }
     if (!table || !name || !mount || strlen(name) > SUPERVISOR_UNIT_NAME_MAX ||
         strlen(mount) >= FSMGR_MOUNT_PATH_MAX) {
+        *out_status = WASMOS_ERR_FS_BAD_ARGS;
         return 0;
     }
     for (uint32_t i = 0; i < cap; ++i) {
@@ -83,10 +88,12 @@ fsmgr_unit_t* fsmgr_unit_claim(fsmgr_unit_t* table, uint32_t cap, const char* na
                 free_slot = &table[i];
             }
         } else if (strcmp(table[i].name, name) == 0 || strcmp(table[i].mount, mount) == 0) {
+            *out_status = WASMOS_ERR_FS_BUSY;
             return 0;
         }
     }
     if (!free_slot) {
+        *out_status = WASMOS_NOMEM;
         return 0;
     }
     memset(free_slot, 0, sizeof(*free_slot));

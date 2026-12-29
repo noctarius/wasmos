@@ -793,6 +793,7 @@ run_assemblyscript_lint() {
             src/libc/assemblyscript/wasmos.ts \
             src/libc/assemblyscript/coroutine.ts \
             src/libc/assemblyscript/eventloop.ts \
+            src/libc/assemblyscript/chan.ts \
             abi/generated/assemblyscript/wasmos_imports.ts \
             abi/generated/assemblyscript/wasmos_status.ts; do
             copy_if_needed "$libc_module" "$stage_dir/$(basename "$libc_module")"
@@ -844,12 +845,15 @@ export function main(_args: Array<string>): i32 {
 EOF
         fi
 
-        # Same transform the real build applies (see scripts/sdk/wasmos-asc):
-        # without it a @coroutine function is compiled raw and the gate fails on
-        # generated-code that was never meant to exist.
+        # Same transform and features the real build applies (see
+        # scripts/sdk/wasmos-asc): without the transform a @coroutine function
+        # is compiled raw and the gate fails on generated-code that was never
+        # meant to exist; without threads the channel client's atomics
+        # (chan.ts) do not compile.
         "$asc" "$entry_file" \
             --transform "$repo_root/tools/as_coroutine_transform.mjs" \
-            --target release -Osize --runtime minimal --noAssert --outFile "$out_file"
+            --target release -Osize --runtime minimal --enable threads --noAssert \
+            --outFile "$out_file"
         rm -rf "$stage_dir"
     done
 }

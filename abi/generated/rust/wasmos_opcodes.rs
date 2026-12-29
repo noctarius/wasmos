@@ -2116,6 +2116,17 @@ pub const APPREG_IPC_CHANGED: i32 = 0x1806;
 /// about is described APP_TRUST_INVALID with
 /// WASMOS_APPREG_ENTRY_UNCHECKED.
 pub const APPREG_IPC_DESCRIBE_REQ: i32 = 0x1807;
+/// The running pass has moved on since the last notice, and the
+/// receiver's REFRESH, INSTALL or REMOVE waits for it: the pass
+/// answers it, or the next pass does, which begins when this one
+/// ends. arg0 = the waiting request's request id, arg1 = the steps the
+/// running pass has taken (filesystem answers to its scan and package
+/// verifications), which only grows within one pass and starts over
+/// with the next. Sent with request id 0, so it answers nothing, at
+/// most once a second while the pass advances. A full queue drops it;
+/// the next carries the newer count. A client bounds its wait by the
+/// time since the last notice, not since its request.
+pub const APPREG_IPC_PROGRESS: i32 = 0x1808;
 /// arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*; DESCRIBE: arg1 = 1, arg2 = bytes.
 pub const APPREG_IPC_RESP: i32 = 0x1880;
 /// arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's).

@@ -826,24 +826,6 @@ typedef struct {
 _Static_assert(sizeof(wasmos_fs_readdir_desc_t) == 24u,
                "wasmos_fs_readdir_desc_t is part of the FS_IPC_READDIR_REQ ABI");
 
-/* FS_IPC_OPEN_REQ as fs-manager forwards it to a backend
- * (docs/architecture/18-filesystem-stack.md, "Transfer-Buffer Borrow
- * Semantics"): the mount-relative path at offset 0 of fs-manager's buffer
- * (arg0 bytes), a NUL, and this record at the first multiple of 4 after the
- * NUL. `opener_context` is the context of the client the open is for -- the
- * process that opened the file, not fs-manager. A backend that needs nothing
- * but the path ignores the record. */
-#define FS_OPEN_DESC_VERSION 1u
-typedef struct {
-    uint32_t version; /* FS_OPEN_DESC_VERSION */
-    uint32_t opener_context;
-} wasmos_fs_open_desc_t;
-_Static_assert(sizeof(wasmos_fs_open_desc_t) == 8u,
-               "wasmos_fs_open_desc_t is part of the FS_IPC_OPEN_REQ ABI");
-
-/* Where an OPEN's wasmos_fs_open_desc_t starts after a `path_len`-byte path. */
-#define FS_OPEN_DESC_OFFSET(path_len) ((((uint32_t)(path_len)) + 1u + 3u) & ~3u)
-
 /* Completion-channel fs requests (docs/architecture/33-completion-ports.md,
  * "Request payloads"): the SQ payload of every FS_IPC_* request on a channel,
  * from a client to fs-manager and from fs-manager to a backend, one encoding

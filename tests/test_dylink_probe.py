@@ -15,6 +15,7 @@ the library's data (g_base, kept in the shared memory) persists between calls.
 import os
 import shutil
 import sys
+import tomllib
 import unittest
 from dataclasses import replace
 
@@ -25,7 +26,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, build_config_enabled, default_config
+from qemu_test_framework import (
+    QemuSession,
+    build_config_enabled,
+    default_build_dir,
+    default_config,
+)
 from wasm_inspect import parse_wasm, parse_wasmos_app
 
 PROBE_LINE = b"dylink_probe: 82 82"
@@ -34,10 +40,38 @@ PROBE_LINE = b"dylink_probe: 82 82"
 # itself through its own element, and the main module into the library through
 # that element (doc 41, "Table Layout").
 POINTERS_LINE = b"dylink_probe: pointers 7 10 52 54"
-# memory.grow and memory.size through the link set's one size: the library's
-# grow is refused past the main module's maximum of 4 pages, and both modules
-# read 4 (doc 41, "WARP: One Instance per Module").
-MEMORY_LINE = b"dylink_probe: memory -1 4 4"
+WASM_PAGE = 65536
+
+
+def _linked_max_pages() -> int:
+    """dylink_probe's maximum as linked, in pages: the max_memory its manifest
+    declares (examples/c/dylink_probe/linker.metadata) plus the channel
+    allowance the toolchain adds to every linked maximum
+    (WASMOS_SDK_CHAN_MEMORY_ALLOWANCE in the tree's staged wasmos-sdk.conf,
+    scripts/sdk/BUILD.py; docs/toolchain.md), 0 when no SDK is staged."""
+    with open(
+        os.path.join(ROOT, "examples", "c", "dylink_probe", "linker.metadata"), "rb"
+    ) as f:
+        declared = tomllib.load(f)["link"]["max_memory"]
+    allowance = 0
+    conf = os.path.join(default_build_dir(), "wasmos-sdk", "wasmos-sdk.conf")
+    if os.path.isfile(conf):
+        with open(conf, encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.strip().partition("=")
+                if key == "WASMOS_SDK_CHAN_MEMORY_ALLOWANCE" and value:
+                    allowance = int(value)
+    return (declared + allowance) // WASM_PAGE
+
+
+# memory.grow and memory.size through the link set's one size: the library
+# grows it a page at a time up to the main module's linked maximum (declared
+# 4 pages plus the channel allowance), one page past that is refused, and both
+# modules read the maximum (doc 41, "WARP: One Instance per Module").
+MEMORY_LINE = b"dylink_probe: memory -1 %d %d" % (
+    _linked_max_pages(),
+    _linked_max_pages(),
+)
 # examples/c/dylink_alone: a fixed-layout main module whose NEEDED list is
 # empty, a link set of one module. add3(4) through its table, then its memory
 # grown from 4 pages to 5 (doc 41, "Loading at Spawn").

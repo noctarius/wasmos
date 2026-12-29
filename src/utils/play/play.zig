@@ -91,7 +91,7 @@ var g_start_ms: u32 = 0;
 var g_volume: u32 = 65536;
 /// Frames written to the stream, in its own format.
 var g_frames_written: u64 = 0;
-var g_fs: co.FsOperation = .{};
+var g_fs: co.FsRequest = .{};
 var g_fd: i32 = -1;
 var g_status: i32 = 0;
 
@@ -232,7 +232,7 @@ fn codecName(kind: c_int) []const u8 {
 /// Read the rest of the file into g_file, WHOLE_READ_CHUNK at a time.
 fn readWhole() i32 {
     g_file.ensureUnusedCapacity(std.heap.wasm_allocator, WHOLE_READ_CHUNK) catch return fail("out of memory", status.WASMOS_NOMEM);
-    return waitFor(co.fsReadStart(&g_fs, g_fd, WHOLE_READ_CHUNK), .whole_read);
+    return waitFor(co.fsReadStart(&g_fs, g_fd, g_file.unusedCapacitySlice()[0..WHOLE_READ_CHUNK]), .whole_read);
 }
 
 /// Park on `f` and resume in `next`.
@@ -274,12 +274,12 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             return openStream(service);
         },
         .file_opened => {
-            g_fd = co.fsFinish(&g_fs, null);
+            g_fd = co.fsFinish(&g_fs);
             if (g_fd < 0) return fail("cannot open file", g_fd);
-            return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf.len), .header_read);
+            return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf[0..]), .header_read);
         },
         .header_read => {
-            const n = co.fsFinish(&g_fs, g_buf[0..]);
+            const n = co.fsFinish(&g_fs);
             if (n < 0) return fail("cannot read file", n);
             const head = g_buf[0..@intCast(n)];
             if (head.len >= 4 and std.mem.eql(u8, head[0..4], "MThd")) {
@@ -302,7 +302,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             return readWhole();
         },
         .whole_read => {
-            const n = co.fsFinish(&g_fs, g_file.unusedCapacitySlice()[0..WHOLE_READ_CHUNK]);
+            const n = co.fsFinish(&g_fs);
             if (n < 0) return fail("cannot read file", n);
             if (n > 0) {
                 g_file.items.len += @intCast(n);
@@ -355,7 +355,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
                 g_pending = &.{};
                 const room = g_buf.len - g_carry;
                 const want: usize = @intCast(@min(@as(u64, room), g_data_left));
-                return waitFor(co.fsReadStart(&g_fs, g_fd, want), .data_read);
+                return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf[g_carry .. g_carry + want]), .data_read);
             }
             // Arm first, then look again: space the service made before the
             // arm has already been announced.
@@ -365,7 +365,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             return waitFor(space, .produce);
         },
         .data_read => {
-            const n = co.fsFinish(&g_fs, g_buf[g_carry..]);
+            const n = co.fsFinish(&g_fs);
             if (n <= 0) {
                 g_file_eof = true;
             } else {
@@ -390,7 +390,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             return co.TaskResult.complete;
         },
         .file_closed => {
-            _ = co.fsFinish(&g_fs, null);
+            _ = co.fsFinish(&g_fs);
             return co.TaskResult.complete;
         },
         .midi_found => {

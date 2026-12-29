@@ -3,7 +3,7 @@ BACKEND_INFO.
 
 docs/architecture/33-completion-ports.md, "The backend link", "What a backend
 believes, and from whom": every filesystem backend serves fs-manager's
-requests on channels it is offered, beside its plain IPC path. Its channel
+requests on the channels it is offered, and on nothing else. Its channel
 endpoint is found through the public `fs.backend` class, so any process may
 offer it one. A context other than fs-manager's (the `fs.vfs` holder's) is
 admitted from a shared pool of two channels; its BACKEND_INFO is answered and
@@ -21,7 +21,9 @@ volume at /boot (that of "/boot") and the WFS volume at /wfs (that of "/wfs"):
   SHUTDOWN, completes FS_NOT_AUTHORIZED, and a BACKEND_INFO after them is
   still answered;
 - the probe's third channel is refused WASMOS_NOMEM, and its end frees its
-  places: the next probe is admitted to the pool again.
+  places: the next probe is admitted to the pool again;
+- an FS_IPC_* request sent to the backend as a plain-IPC message is answered
+  once, WASMOS_ERR_FS_UNSUPPORTED: no backend serves fs requests on IPC.
 An FSMGR_IPC_* administration opcode completes WASMOS_ERR_CHAN_BAD_REQUEST
 from anyone.
 
@@ -65,6 +67,8 @@ TYPE_INITFS = 3
 TYPE_TMPFS = 4
 # abi/errors.yaml: the transport status WASMOS_NOMEM.
 WASMOS_NOMEM = -6
+# The refusal of an FS_IPC_* request (abi/opcodes.yaml).
+FS_IPC_ERROR = 0x4FF
 
 
 def fnv1a32(text: str) -> int:
@@ -154,6 +158,12 @@ class FsBackendChannelTest(unittest.TestCase):
         )
         self.assertEqual(f[b"info"], b"ok", "BACKEND_INFO is still answered")
 
+    def _ipc_refused(self, instance: str) -> None:
+        f = self._fields(self._probe(f"ipcstat {instance}"))
+        self.assertEqual(int(f[b"type"], 16), FS_IPC_ERROR, f"answered {f!r}")
+        self.assertEqual(f[b"status"], b"fs.UNSUPPORTED")
+        self.assertEqual(int(f[b"answers"]), 1, "answered exactly once")
+
     def _pool(self, instance: str) -> None:
         for attempt in range(2):
             f = self._fields(self._probe(f"pool {instance}"))
@@ -174,6 +184,9 @@ class FsBackendChannelTest(unittest.TestCase):
     def test_fs_init_admits_a_stranger_from_the_pool(self):
         self._pool(FS_INIT)
 
+    def test_fs_init_refuses_a_plain_ipc_fs_request(self):
+        self._ipc_refused(FS_INIT)
+
     def test_tmpfs_answers_backend_info(self):
         self._info(TMPFS_ROOT, KIND_PSEUDO, TYPE_TMPFS, b"/")
 
@@ -182,6 +195,9 @@ class FsBackendChannelTest(unittest.TestCase):
 
     def test_tmpfs_admits_a_stranger_from_the_pool(self):
         self._pool(TMPFS_ROOT)
+
+    def test_tmpfs_refuses_a_plain_ipc_fs_request(self):
+        self._ipc_refused(TMPFS_ROOT)
 
     def test_sysfs_answers_backend_info(self):
         self._info(SYSFS, KIND_PSEUDO, TYPE_SYSFS, b"/sys")
@@ -192,6 +208,9 @@ class FsBackendChannelTest(unittest.TestCase):
     def test_sysfs_admits_a_stranger_from_the_pool(self):
         self._pool(SYSFS)
 
+    def test_sysfs_refuses_a_plain_ipc_fs_request(self):
+        self._ipc_refused(SYSFS)
+
     def test_fat_answers_backend_info(self):
         self._info(FAT_BOOT, KIND_BLOCK, TYPE_FAT, b"/boot")
 
@@ -201,6 +220,9 @@ class FsBackendChannelTest(unittest.TestCase):
     def test_fat_admits_a_stranger_from_the_pool(self):
         self._pool(FAT_BOOT)
 
+    def test_fat_refuses_a_plain_ipc_fs_request(self):
+        self._ipc_refused(FAT_BOOT)
+
     def test_wfs_answers_backend_info(self):
         self._info(WFS, KIND_BLOCK, TYPE_WFS, b"/wfs")
 
@@ -209,6 +231,9 @@ class FsBackendChannelTest(unittest.TestCase):
 
     def test_wfs_admits_a_stranger_from_the_pool(self):
         self._pool(WFS)
+
+    def test_wfs_refuses_a_plain_ipc_fs_request(self):
+        self._ipc_refused(WFS)
 
     def test_wfs_serves_a_channel_opened_at_its_registration(self):
         """The offer arrives while WFS may not have answered fs-manager yet.

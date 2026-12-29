@@ -730,12 +730,12 @@ func testReceiveDoesNotAllocate() int32 {
 	return 0
 }
 
-// A nil FS operation answers WASMOS_ERR_FS_BAD_ARGS from Finish and Result,
-// as wasmos_sys_wasm_fs_operation_finish answers a NULL record, not a bare -1
-// that names no refusal.
+// A nil FS request answers WASMOS_ERR_FS_BAD_ARGS from Result, and so does a
+// nil AsyncFSOperation, as wasmos_sys_wasm_fs_request_result answers a NULL
+// record, not a bare -1 that names no refusal.
 func testANilFSOperationIsBadArgs() int32 {
-	var op *FSOperation
-	if op.Finish(nil, nil) != WASMOS_ERR_FS_BAD_ARGS {
+	var op *FSRequest
+	if op.Result(nil) != WASMOS_ERR_FS_BAD_ARGS {
 		return 1190
 	}
 	var async *AsyncFSOperation

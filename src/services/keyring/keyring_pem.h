@@ -110,4 +110,20 @@ uint32_t keyring_allow_kept(const char* text, uint32_t len, char* out, uint32_t 
  * not be taken for another file ("vendor.pem.revoked" cut to "vendor.pem"). */
 uint32_t keyring_listing_usable(const char* listing, uint32_t len, int cut);
 
+/* What one chunk of the directory listing leaves to do. The listing is read
+ * into a buffer of `cap` bytes, of which *held are filled; a chunk is either
+ * answered, with `bytes` written after *held and `next` the cursor to go on
+ * from (0 once the directory is listed to its end; abi/opcodes.yaml,
+ * FS_IPC_READDIR_REQ), or refused because the room left takes not even the
+ * next line (`span_refused`, WASMOS_ERR_FS_SPAN_TOO_SMALL). An answered chunk
+ * adds its bytes to *held. */
+enum {
+    KEYRING_LISTING_MORE = 0, /* ask for the chunk at `next` */
+    KEYRING_LISTING_WHOLE,    /* the listing is complete */
+    KEYRING_LISTING_CUT,      /* the buffer is full: the rest is not read */
+    KEYRING_LISTING_BAD,      /* no line fits at all, or the answer is out of range */
+};
+int keyring_listing_chunk(int span_refused, int32_t bytes, int32_t next, uint32_t cap,
+                          uint32_t* held);
+
 #endif /* WASMOS_KEYRING_PEM_H */

@@ -9,8 +9,9 @@
  * It sleeps between batches. kmsg_subscribe makes the kernel send
  * WASMOS_IPC_KMSG_NOTIFY to the service's reply endpoint once per batch of
  * appends; the event loop turns that into a wake of the root task, which drains
- * the ring to its end and parks again. Writes go through fs-manager as futures
- * (wasmos_sys_wasm_fs_*_async), never as blocking calls, and so does the
+ * the ring to its end and parks again. Writes go to fs-manager as requests of
+ * the libsys fs layer on the loop's fs channel (wasmos_sys_wasm_fs_*_async),
+ * never as blocking calls, and so does the
  * ready notification the process manager waits for before it answers the
  * spawn.
  *
@@ -73,7 +74,7 @@ typedef struct {
     uint8_t notified;      /* a KMSG_NOTIFY arrived since the last drain began */
     uint8_t wake_armed;    /* the root task is parked on `wake` */
     wasmos_sys_wasm_ipc_future_t ready;
-    wasmos_sys_wasm_fs_operation_t op;
+    wasmos_sys_wasm_fs_request_t op;
     wasmos_future_t* pending;
     wasmos_future_t wake;
     wasmos_promise_t wake_promise;
@@ -92,10 +93,12 @@ static void logger_on_notify(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-/* Prints why the service stops and returns the status that ends the root task. */
+/* Why the service stops, logged, and `rc` (a packed code) ends the task. A short write, whose count
+ * is not a code, ends it with WASMOS_ERR_FS_NO_SPACE, the reason a filesystem
+ * accepts less than it was given. */
 static int32_t logger_fail(const char* what, int32_t rc) {
     printf("[logger] %s (%d); %s is no longer written\n", what, (int)rc, LOGGER_PATH);
-    return rc < 0 ? rc : -1;
+    return rc < 0 ? rc : WASMOS_ERR_FS_NO_SPACE;
 }
 
 static int32_t logger_read_ring(void* user, uint8_t* dst, int32_t len, uint64_t* seq) {
@@ -150,9 +153,9 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
             if (lg->fs_endpoint < 0) {
                 return logger_fail("no filesystem service", lg->fs_endpoint);
             }
-            if (wasmos_sys_event_register(loop, WASMOS_IPC_KMSG_NOTIFY, logger_on_notify, lg) !=
-                0) {
-                return logger_fail("cannot handle kernel-log notifies", -1);
+            rc = wasmos_sys_event_register(loop, WASMOS_IPC_KMSG_NOTIFY, logger_on_notify, lg);
+            if (rc != 0) {
+                return logger_fail("cannot handle kernel-log notifies", rc);
             }
             /* Subscribe before the first drain, so an append that lands while the
              * boot backlog is written still raises a notify. */
@@ -174,7 +177,7 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
                                                           0,
                                                           0);
             if (!lg->pending) {
-                return logger_fail("cannot report ready", -1);
+                return logger_fail("cannot report ready", WASMOS_ERR_LIBSYS_BAD_ARGS);
             }
             lg->state = LOGGER_READYING;
             break;
@@ -192,13 +195,11 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
             lg->pending = wasmos_sys_wasm_fs_open_async(loop,
                                                         &lg->op,
                                                         lg->fs_endpoint,
-                                                        reply_ep,
                                                         LOGGER_PATH,
                                                         O_WRONLY | O_CREAT |
-                                                            (lg->truncate ? O_TRUNC : O_APPEND),
-                                                        0);
+                                                            (lg->truncate ? O_TRUNC : O_APPEND));
             if (!lg->pending) {
-                return logger_fail("cannot start the open", -1);
+                return logger_fail("cannot start the open", WASMOS_ERR_LIBSYS_BAD_ARGS);
             }
             lg->state = LOGGER_OPENING;
             break;
@@ -207,7 +208,7 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            lg->fd = wasmos_sys_wasm_fs_operation_finish(&lg->op, 0, 0, 0);
+            lg->fd = wasmos_sys_wasm_fs_request_result(&lg->op, 0);
             if (rc != 0 || lg->fd < 0) {
                 return logger_fail("cannot open " LOGGER_PATH, rc != 0 ? rc : lg->fd);
             }
@@ -220,10 +221,10 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
             break;
         case LOGGER_DRAIN:
             if (lg->file_bytes >= LOGGER_FILE_MAX) {
-                lg->pending = wasmos_sys_wasm_fs_close_async(
-                    loop, &lg->op, lg->fs_endpoint, reply_ep, lg->fd, 0);
+                lg->pending =
+                    wasmos_sys_wasm_fs_close_async(loop, &lg->op, lg->fs_endpoint, lg->fd);
                 if (!lg->pending) {
-                    return logger_fail("cannot start the close", -1);
+                    return logger_fail("cannot start the close", WASMOS_ERR_LIBSYS_BAD_ARGS);
                 }
                 lg->state = LOGGER_CLOSING;
                 break;
@@ -237,16 +238,10 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
                 lg->state = LOGGER_IDLE;
                 break;
             }
-            lg->pending = wasmos_sys_wasm_fs_write_async(loop,
-                                                         &lg->op,
-                                                         lg->fs_endpoint,
-                                                         reply_ep,
-                                                         lg->fd,
-                                                         lg->stage.out,
-                                                         (int32_t)lg->stage.out_len,
-                                                         0);
+            lg->pending = wasmos_sys_wasm_fs_write_async(
+                loop, &lg->op, lg->fs_endpoint, lg->fd, lg->stage.out, (int32_t)lg->stage.out_len);
             if (!lg->pending) {
-                return logger_fail("cannot start a write", -1);
+                return logger_fail("cannot start a write", WASMOS_ERR_LIBSYS_BAD_ARGS);
             }
             lg->state = LOGGER_WRITING;
             break;
@@ -255,7 +250,7 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            written = wasmos_sys_wasm_fs_operation_finish(&lg->op, 0, 0, 0);
+            written = wasmos_sys_wasm_fs_request_result(&lg->op, 0);
             if (rc != 0) {
                 return logger_fail("write failed", rc);
             }
@@ -271,7 +266,7 @@ static int32_t logger_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            (void)wasmos_sys_wasm_fs_operation_finish(&lg->op, 0, 0, 0);
+
             lg->truncate = 1;
             lg->state = LOGGER_OPEN;
             break;

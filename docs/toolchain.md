@@ -301,7 +301,7 @@ is staged **flat** beside a copy of the app, and the entry is the runtime's own
 name whatever it is called. The flat `"./name"` import convention across the AS
 sources is a consequence of this, not a style choice.
 
-Two fixed choices come with it. `--transform as_coroutine_transform.mjs` lowers
+Three fixed choices come with it. `--transform as_coroutine_transform.mjs` lowers
 `@coroutine` functions into their state machines and is inert for a module that
 uses none, so it applies unconditionally rather than being an opt-in to remember.
 `--runtime minimal` is the WASMOS choice: AS's TLSF allocator, with a collector
@@ -310,7 +310,12 @@ allocated for the life of the process. TLSF adds each growth of the memory as a
 region of its own, so pages the kernel commits for a transfer-buffer mapping
 are never part of the heap. A runtime given to `asc` by path is compiled as the
 incremental GC's, with a shadow stack and write barriers, which is why the
-runtime is not forked.
+runtime is not forked. `--enable threads` lets the libc's completion-channel
+client (`chan.ts`) read and write its rings with atomic loads and stores
+([33-completion-ports.md](architecture/33-completion-ports.md), "Memory
+Ordering"); the memory stays unshared, and an AS module is linked without a
+maximum, so the channel allowance other languages add to `max_memory` does not
+apply.
 
 An AS guest's `main` takes the args array — `export function main(args:
 Array<string>): i32` — and omitting the parameter does not compile.
@@ -420,7 +425,7 @@ The driver passes, and a developer does not:
 | Entry | `--no-entry` plus `--export=<manifest entry>` |
 | Undefined symbols | an error; `--allow-undefined` is **not** passed (shared-library links: `--unresolved-symbols=import-dynamic`) |
 | Stack | `-z stack-size=` from the manifest's `[link]` |
-| Initial / max memory | from `[link]`; equal unless the app declares growth |
+| Initial / max memory | from `[link]`; the maximum is the declared `max_memory` plus the channel allowance (below) |
 | Symbols | `--strip-all` |
 | Runtime libraries | `crt1.o`, `-lc` (libc and the service runtime) |
 
@@ -645,6 +650,20 @@ pages is an error rather than a silent round. Each driver keeps its own defaults
 keys a manifest omits — the C one pins a maximum, the Zig and AssemblyScript ones
 leave the module without any — so only declared keys are checked.
 
+**The channel allowance.** A module's maximum is its `max_memory` plus a fixed
+channel allowance, `WASMOS_SDK_CHAN_MEMORY_ALLOWANCE` (192 KiB,
+`scripts/sdk/BUILD.py`, recorded in `wasmos-sdk.conf`): linear memory for the
+completion-channel rings libsys maps for the module's file calls, two fs channels
+at libc's sizes (docs/architecture/33-completion-ports.md, "Mapping cost"). The
+declared `max_memory` states the module's own need, and every driver that links a
+maximum adds the allowance on top of it: `wasmos-clang` and `wasmos-rustc` always
+(their default maximum included), `wasmos-zig` when the manifest declares one. A
+module linked without a maximum (AssemblyScript, a Zig module that declares none,
+TinyGo) has no ceiling to raise. The in-tree build and an SDK build get the same
+maximum, because `guest()` links through these drivers;
+`tests/test_link_memory_manifest.py` expects the declared `max_memory` plus the
+allowance.
+
 With no `--wasmos-manifest=`, the driver falls back to
 `share/wasmos/default-manifest.toml` and substitutes the output basename for the
 package name, leaving the substituted copy beside the output as
@@ -679,7 +698,7 @@ duplicated *flags*, per language:
 |---|---|
 | the wasm linker flags, sysroot, `crt1.o` | `wasmos-clang` |
 | `--stack 8192`, the layout check, shim staging, the C-compat include order | `wasmos-zig` |
-| the coroutine transform, the runtime choice (`--runtime minimal`), flat staging, the entry convention | `wasmos-asc` |
+| the coroutine transform, the runtime choice (`--runtime minimal`), the threads feature, flat staging, the entry convention | `wasmos-asc` |
 | the `-C link-arg` set and the libsys shims | `wasmos-rustc` |
 | the TinyGo target file and its `TINYGOROOT`-relative `extra-files` | `wasmos-tinygo` |
 

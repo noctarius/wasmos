@@ -959,6 +959,29 @@ export class EventLoop {
     }
 
     /**
+     * Run every expired timer, take every doorbell, and dispatch up to `budget`
+     * messages already queued, without parking (wasmos_sys_event_loop_drain):
+     * how a caller delivers what arrived while it was not polling -- a
+     * hangup, a ring -- before it starts something that depends on it.
+     * Returns the messages dispatched; 0 from a nested call, as for poll.
+     */
+    drain(budget: i32): i32 {
+        if (this.polling) return 0;
+        if (budget == 0) budget = 1;
+        this.polling = true;
+        this.runTimers();
+        this.takeDoorbells();
+        let handled = 0;
+        for (let i = 0; i < budget; ++i) {
+            if (this.deferredCount >= DEFERRED_MAX || !this.take()) break;
+            handled++;
+            this.dispatch(this.message);
+        }
+        this.polling = false;
+        return handled;
+    }
+
+    /**
      * Park until a message arrives that nothing else claimed, and return it.
      * This is the sequential face of the same loop: a driver whose main loop is
      * a switch over message types writes

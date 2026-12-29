@@ -120,6 +120,9 @@ typedef void (*fsmgr_sub_cb)(void* user, int32_t status, const uint32_t reply[4]
 
 /* Largest result a submission without a target receives: one result chunk. */
 #define FSMGR_LINK_RESULT_MAX 1024u
+/* Largest result a stream READ without a target receives: a stream channel's
+ * inline_bytes (doc 33, "Params"), at least fs-manager's limit_inline_bytes. */
+#define FSMGR_LINK_STREAM_INLINE 256u
 
 /* Submission flags. */
 #define FSMGR_SUB_QUIESCE 0x1u /* an UNMOUNT quiesce: does not count as in flight */
@@ -138,10 +141,13 @@ struct fsmgr_sub {
     uint8_t flags;
     uint8_t induced;
     uint32_t induced_fd;
-    /* A stream READ waiting for a pool channel: what it submits. */
+    /* A stream READ waiting for a pool channel: what it submits -- into
+     * `target`, or with has_target 0 inline, at most `result_max` bytes. */
     uint32_t opcode;
     uint8_t* payload;
     uint32_t length;
+    uint32_t result_max;
+    uint8_t has_target;
     wasmos_sys_chan_target_t target;
 };
 
@@ -218,7 +224,9 @@ int32_t fsmgr_link_open_rest(fsmgr_link_t* link);
 /* Submit `opcode` with `payload` on `kind` of `link`. With `target` NULL the
  * result (at most `result_max` bytes, at most FSMGR_LINK_RESULT_MAX) goes
  * inline or into a result slice and reaches the callback; with a target it
- * goes into that range (submit_to). A stream READ that finds every pool
+ * goes into that range (submit_to). A stream READ without a target is inline
+ * (result_max at most FSMGR_LINK_STREAM_INLINE; WASMOS_INVAL past it, as stream
+ * channels have no result buffer). A stream READ that finds every pool
  * channel full waits in the link's FIFO, behind earlier ones, while the pool
  * opens another channel (up to FSMGR_STREAM_CHANS_MAX). Returns the
  * submission, whose callback runs exactly once; or NULL with *out_status the
@@ -240,6 +248,10 @@ fsmgr_sub_t* fsmgr_link_submit(fsmgr_link_t* link, fsmgr_link_kind_t kind, uint3
  * the request (it was still waiting), 0 when it did or the submission had
  * ended. Cancelling a submission that ended changes nothing. */
 int fsmgr_link_cancel(fsmgr_sub_t* sub);
+
+/* 1 while the backend has not received the submission (it waits in the stream
+ * FIFO or the channel's backlog), so a cancel ends it inside the call; else 0. */
+int fsmgr_link_waiting(const fsmgr_sub_t* sub);
 
 /* Close `backend_fd` at the backend for nobody (an ended client's file, or the
  * file of an OPEN nobody will hear of): sent on the control channel while

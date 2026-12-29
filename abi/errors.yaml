@@ -167,7 +167,7 @@ domains:
       - { name: EXISTS,        description: "create target already exists (fail-if-exists)" }
       - { name: NOT_EMPTY,     description: "rmdir target directory is not empty" }
       - { name: NO_FD,         description: "open-file table is full" }
-      - { name: BUSY,          description: "backend has no free op-context slot (retryable)" }
+      - { name: BUSY,          description: "the object is in use; final" }
       - { name: NO_IMAGE,      description: "the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one" }
       - { name: IO,            description: "block-device I/O error" }
       - { name: NOT_READY,     description: "mount/backend not ready" }
@@ -183,7 +183,7 @@ domains:
       - { name: NOT_ABSOLUTE,   description: "path must be absolute (does not start with '/')" }
       - { name: NO_BACKEND,     description: "no registered backend serves the requested mount" }
       - { name: REBORROW,       description: "reborrowing the client's xfer-buffer grant to the backend failed" }
-      - { name: BACKEND_IPC,    description: "request could not be delivered to the backend, or no reply arrived" }
+      - { name: BACKEND_IPC,    description: "the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed" }
       - { name: BAD_FD,         description: "fd is not present in this client's fd table" }
       - { name: REPLY_SEND,     description: "the reply could not be delivered to the client" }
       # Kept distinct from CORRUPT on purpose: CORRUPT means a volume OF THIS TYPE
@@ -215,7 +215,7 @@ domains:
       - { name: SYMLINK_REDIRECT, description: "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)" }
       - { name: CLIENT_INFLIGHT, description: "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)" }
       - { name: STREAM_LIMIT,   description: "the client already holds as many waiting stream reads at fs-manager as one client may; final" }
-      - { name: MOUNT_PENDING,  description: "fs-manager is placing another mount (retryable once that mount completes)" }
+      - { name: MOUNT_PENDING,  description: "a MOUNT refused while fs-manager places another; a later MOUNT may succeed" }
 
   net:
     id: 5

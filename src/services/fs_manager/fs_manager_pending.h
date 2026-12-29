@@ -24,6 +24,8 @@
 
 #include <stdint.h>
 
+#include "fs_manager_dispatch.h"
+#include "fs_manager_sink.h"
 #include "fs_manager_types.h"
 
 /* Records set aside for the process manager: IPC_QUEUE_DEPTH (32) places on
@@ -114,13 +116,28 @@ typedef struct fsmgr_pending {
      * record ends only in that submission's callback while it is set. */
     struct fsmgr_sub* sub;
     int32_t backend;
-    /* The endpoint answered when the record completes, or -1 when nobody is:
-     * a request fs-manager made of its own accord, or one whose client ended
-     * while it was in flight (fsmgr_pending_orphan_client). */
-    int32_t client;
-    int32_t client_request_id;
-    /* The client's context, which its state is keyed by; -1 alongside client. */
+    /* Where the record's answer goes (fs_manager_sink.h): NONE for a request
+     * fs-manager made of its own accord, orphaned once the client ended while
+     * it was in flight (fsmgr_pending_orphan_client,
+     * fsmgr_pending_orphan_context). */
+    fsmgr_reply_sink_t sink;
+    /* The client's context, which its state is keyed by; -1 for fs-manager's
+     * own records and once the client ended. */
     int32_t context;
+    /* A request taken off a client's channel: the channel, which outlives
+     * the record (its handle keeps it), and how fs_manager_dispatch.h counted
+     * it against `chan_context`, ended when the record is freed. */
+    uint8_t from_chan;
+    fsmgr_dispatch_req_t dispatch;
+    int32_t chan_context;
+    wasmos_sys_chan_svc_chan_t* svc_chan;
+    /* A channel request's result target at the client (wasmos_sys_chan_req_t):
+     * its kind (WASMOS_CHAN_RESULT_*), its offset and its capacity, the
+     * declared result_max. client_buffer and client_grant hold the buffer
+     * and fs-manager's borrow of it for a SLICE or ATTACHED target. */
+    uint8_t target_kind;
+    uint32_t target_offset;
+    uint32_t result_max;
     int32_t type;      /* FORWARD: the request type relayed */
     int32_t client_fd; /* FORWARD of an fd op: the client's fd */
     /* The client's buffer: CHDIR's and READLINK's answer, READ_PATH's and
@@ -210,9 +227,17 @@ fsmgr_pending_t* fsmgr_pending_next_idle_for_backend(fsmgr_pending_table_t* tabl
 
 /* The client endpoint `endpoint` ended: its records stay in flight, since their
  * submissions still end and what they name is still reborrowed, but nobody is
- * answered and no client state is touched when they complete. Returns the
- * number of records affected. */
+ * answered and no client state is touched when they complete. Marks every
+ * record whose IPC sink names `endpoint`. Returns the number of records
+ * affected. */
 uint32_t fsmgr_pending_orphan_client(fsmgr_pending_table_t* table, int32_t endpoint);
+
+/* The client context `context` ended (a context-watch hangup): MARK every
+ * record whose sink names that context orphaned, completing nothing. Each
+ * still ends once, in its submission's callback or where it is aborted; a
+ * channel sink's completion then finds its channel dropped and writes nothing.
+ * Returns the number of records affected. */
+uint32_t fsmgr_pending_orphan_context(fsmgr_pending_table_t* table, int32_t context);
 
 /* The first record of the process manager's, not yet answered, whose deadline
  * is at or before `now_ms` (wrapping millisecond clock), or NULL. A caller

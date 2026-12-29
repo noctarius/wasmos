@@ -770,7 +770,12 @@ policy; the workbench is an app like any other.
   once it is closed, since rebuilding under an open popup would close it.
 - **Launching during a scan:** a process starts in its starter's working
   directory, which the scan moves, so a launch asked for while a scan runs is
-  sent once the scan has ended (and left the root behind). Logged as
+  sent once the scan has ended (and left the root behind). The registry's
+  listing (below) ends the search path's part of a scan in flight
+  (`app_scan_drop_apps`): after the request in flight -- a package it opened
+  is closed -- the scan lists the desktop directory when asked for it and
+  moves back to the root, so a launch waits for a few requests, not for every
+  package of the search path (#1192). Logged as
   `[workbench] applications: <n> (status <code>)` and `[workbench] launch
   <name>: <pid or code>`.
 
@@ -812,7 +817,8 @@ shows its kind and size).
 follows it by name and asks it to WATCH; the Applications catalog is then the
 registry's LIST, read again on every `APPREG_IPC_CHANGED`, and the workbench's
 own scan of the search path is the fallback for a system without the
-registry. Logged as `[workbench] applications: <n> (registry generation
+registry, or for the time before its first listing and after it ends; a
+listing that arrives during that scan stops it reading packages. Logged as `[workbench] applications: <n> (registry generation
 <g>)`. An entry the registry could not verify carries a badge in the menu:
 the amber open padlock (`UI_BADGE_UNVERIFIED`) for an unsigned package or one
 started under a `trust allow`, the red crossed-out padlock

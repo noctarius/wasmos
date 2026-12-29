@@ -62,8 +62,9 @@ fsmgr_pending_t* fsmgr_pending_alloc(fsmgr_pending_table_t* table, fsmgr_step_t 
     entry->in_use = 1;
     entry->step = (uint8_t)step;
     entry->backend = backend;
-    entry->client = -1;
+    entry->sink = fsmgr_sink_none();
     entry->context = -1;
+    entry->dispatch.fd = -1;
     entry->client_fd = -1;
     entry->client_buffer = -1;
     entry->fd = -1;
@@ -91,8 +92,23 @@ uint32_t fsmgr_pending_orphan_client(fsmgr_pending_table_t* table, int32_t endpo
         return 0;
     }
     for (fsmgr_pending_t* e = table->live; e; e = e->next) {
-        if (e->client == endpoint) {
-            e->client = -1;
+        if (e->sink.kind == FSMGR_SINK_IPC && e->sink.endpoint == endpoint && !e->sink.orphaned) {
+            e->sink.orphaned = 1;
+            e->context = -1;
+            n++;
+        }
+    }
+    return n;
+}
+
+uint32_t fsmgr_pending_orphan_context(fsmgr_pending_table_t* table, int32_t context) {
+    uint32_t n = 0;
+    if (context <= 0) {
+        return 0;
+    }
+    for (fsmgr_pending_t* e = table->live; e; e = e->next) {
+        if (e->sink.kind != FSMGR_SINK_NONE && e->sink.context == context && !e->sink.orphaned) {
+            e->sink.orphaned = 1;
             e->context = -1;
             n++;
         }

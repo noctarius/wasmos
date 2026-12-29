@@ -69,6 +69,7 @@
 #include "appreg_describe.h"
 #include "appreg_install.h"
 #include "appreg_names.h"
+#include "appreg_waiters.h"
 #include "pkg_probe.h"
 #include "wasmos/api.h"
 #include "wasmos/app_verify.h"
@@ -113,6 +114,8 @@ static app_scan_t* g_scan;
 static int g_pass_running;
 static app_catalog_t g_pass; /* what the pass's scan found */
 static uint32_t g_verify_at; /* the entry being verified */
+/* The pass's progress, told to the requests waiting for a pass. */
+static appreg_progress_t g_progress;
 static wasmos_app_verify_t g_verify;
 static int32_t g_verify_request; /* the verify in flight, 0 for none */
 static int32_t g_verify_sent_at; /* the tick it was sent at */
@@ -159,17 +162,7 @@ static int32_t g_retry_at;
 
 /* Requests a pass answers -- REFRESH, and INSTALL and REMOVE once done:
  * those the running pass answers, and those that came during it, which the
- * next pass answers. Each grows by doubling. */
-typedef struct {
-    int32_t source;
-    int32_t request_id;
-    int32_t a2;    /* the answer's arg2: an INSTALL's APP_TRUST_*, else 0 */
-    int is_change; /* an INSTALL or REMOVE, which succeeded already */
-} appreg_waiter_t;
-typedef struct {
-    appreg_waiter_t* items;
-    uint32_t count, cap;
-} appreg_waiters_t;
+ * next pass answers. */
 static appreg_waiters_t g_this_pass, g_next_pass;
 
 /* INSTALL and REMOVE requests not yet started, oldest first, and the job that
@@ -301,21 +294,6 @@ static void watchers_changed(void) {
 
 /* ---- a pass -------------------------------------------------------------------- */
 
-static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_id, int32_t a2,
-                          int is_change) {
-    if (w->count == w->cap) {
-        const uint32_t cap = w->cap ? w->cap * 2u : 4u;
-        appreg_waiter_t* items = (appreg_waiter_t*)realloc(w->items, (size_t)cap * sizeof(*items));
-        if (!items)
-            return WASMOS_NOMEM;
-        w->items = items;
-        w->cap = cap;
-    }
-    w->items[w->count++] = (appreg_waiter_t){
-        .source = source, .request_id = request_id, .a2 = a2, .is_change = is_change};
-    return WASMOS_ERR_NONE;
-}
-
 /* Answer every waiter of a pass that ended with `status`. A change was made
  * before the pass began, so it is answered RESP whatever the pass ended with;
  * after a failed pass its generation is that of the last listing, which may not
@@ -420,6 +398,7 @@ static void on_verified(void* user, const wasmos_ipc_message_t* msg) {
     wasmos_app_verify_release(&g_verify);
     verify_record(status, &d);
     g_verify_at++;
+    appreg_progress_verified(&g_progress);
     verify_next();
 }
 
@@ -546,6 +525,7 @@ static void verify_tick(int32_t now) {
     wasmos_app_verify_release(&g_verify);
     verify_record(WASMOS_TIMEOUT, NULL);
     g_verify_at++;
+    appreg_progress_verified(&g_progress);
     verify_next();
 }
 
@@ -615,6 +595,7 @@ static void pass_start(void) {
      * app_scan_start returns. */
     g_pass_running = 1;
     g_first_pass_at = 0;
+    appreg_progress_start(&g_progress, app_scan_steps(g_scan), wasmos_sched_ticks());
     poll_update();
     if (g_catalog_state == CATALOG_READING) {
         g_pass_waits_catalog = 1; /* catalog_end starts the scan */
@@ -1099,7 +1080,7 @@ static void on_watch(void* user, const wasmos_ipc_message_t* msg) {
 static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     g_refreshed = 1; /* this pass and every later one read every package */
-    const int32_t rc = waiter_add(
+    const int32_t rc = appreg_waiters_add(
         g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id, 0, 0);
     if (rc != WASMOS_ERR_NONE) {
         reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
@@ -1132,11 +1113,11 @@ static void on_changed(void* user, int32_t status, uint32_t trust) {
         else
             printf("[appreg] removed %s from %s\n", c.path, WASMOS_APPREG_INSTALL_DIR);
         /* Answered by the first pass that begins after the change. */
-        const int32_t rc = waiter_add(g_pass_running ? &g_next_pass : &g_this_pass,
-                                      c.source,
-                                      c.request_id,
-                                      install ? (int32_t)trust : 0,
-                                      1);
+        const int32_t rc = appreg_waiters_add(g_pass_running ? &g_next_pass : &g_this_pass,
+                                              c.source,
+                                              c.request_id,
+                                              install ? (int32_t)trust : 0,
+                                              1);
         if (rc != WASMOS_ERR_NONE)
             reply(c.source, c.request_id, APPREG_IPC_ERROR, rc, 0, 0);
         else if (!g_pass_running) {
@@ -1395,6 +1376,8 @@ int32_t initialize(void) {
         } else if (g_pass_running) {
             app_scan_tick(g_scan, now, APPREG_STALL_TICKS);
             verify_tick(now);
+            (void)appreg_progress_tick(
+                &g_progress, app_scan_steps(g_scan), now, g_endpoint, &g_this_pass, &g_next_pass);
         } else if (g_retry_at != 0 && now - g_retry_at >= 0) {
             g_retry_at = 0;
             pass_start();

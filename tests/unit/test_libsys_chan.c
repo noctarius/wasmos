@@ -77,7 +77,7 @@ typedef struct {
     int32_t open_rc;
     int nheld;
     int norder;
-    int opens, drops;
+    int opens, drops, unmaps;
     int drop_completes; /* on_drop completes every held request (a relay's cancels) */
     uint32_t held_token[64];
     uint32_t held_opcode[64];
@@ -150,7 +150,17 @@ static void t_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     }
 }
 
-static const wasmos_sys_chan_service_ops_t g_tops = {t_on_open, t_on_request, t_on_drop};
+static void t_on_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* chan,
+                       uint32_t context, void* user) {
+    tsvc_t* t = user;
+    (void)svc;
+    (void)chan;
+    (void)context;
+    t->unmaps++;
+}
+
+static const wasmos_sys_chan_service_ops_t g_tops = {
+    t_on_open, t_on_request, t_on_drop, t_on_unmap};
 
 static void sim_reset(void) {
     sim_clear();
@@ -1143,6 +1153,32 @@ static void test_detach_dma_mapped_retry(void) {
     CHECK(c->cl.atts == 0 && sim_borrow(&g_sim, xborrow) == 0, "unborrowed");
 }
 
+/* A detach waiting for a refused unborrow (DMA_MAPPED) when the service ends:
+ * the borrow went with the service, so the detach callback runs with
+ * WASMOS_PEER_GONE and the record is forgotten. */
+static void test_detach_waiting_for_a_retry_ends_at_the_hangup(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    uint32_t x = 0, xs = 0;
+    void* xb = 0;
+    k_acquire(&c->kp, 1024, &x, &xb, &xs);
+    CHECK(wasmos_sys_chan_attach_buffer(&chan, x, 1024, WASMOS_SYS_CHAN_WRITE) == 0, "attach");
+    uint32_t xborrow = c->cl.atts->borrow_id;
+    g_sim.borrows[xborrow - BORROW_BASE].dma_mapped = 1;
+    st_t detached = {0, 1};
+    CHECK(wasmos_sys_chan_detach_cb(&chan, x, st_cb, &detached) == 0, "detach_cb");
+    CHECK(detached.calls == 0 && c->cl.atts != 0 && c->cl.atts->retry, "waiting for the retry");
+    kill_party(s);
+    pump();
+    CHECK(detached.calls == 1, "the detach callback ran once");
+    CHECK(detached.status == WASMOS_PEER_GONE, "with PEER_GONE");
+    CHECK(c->cl.atts == 0, "the record is forgotten");
+}
+
 /* ===================================================================== */
 /* Relay: a client lends R a buffer; R forwards targets to B             */
 /* ===================================================================== */
@@ -1246,7 +1282,7 @@ static void relay_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_ch
     }
 }
 
-static const wasmos_sys_chan_service_ops_t g_relay_ops = {0, relay_on_request, relay_on_drop};
+static const wasmos_sys_chan_service_ops_t g_relay_ops = {0, relay_on_request, relay_on_drop, 0};
 
 /* C -> R -> B with R's channel to B given `down_cq` entries. */
 static party_t* relay_setup(uint32_t down_cq) {
@@ -1820,6 +1856,48 @@ static void test_close(void) {
     CHECK(wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0) ==
               WASMOS_ERR_CHAN_CLOSED,
           "a stale reference touches nothing");
+}
+
+/* A closed channel whose acknowledgement waits for a held handle keeps its
+ * windows mapped, so it keeps its place in limit_channels: a second open from
+ * that context is BAD_OPEN until the handle completes and the windows are
+ * unmapped. */
+static void test_a_closing_channel_keeps_its_place_until_unmapped(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = party_new();
+    wasmos_sys_chan_limits_t l;
+    memset(&l, 0, sizeof(l));
+    l.protocol = PROTO;
+    l.channels = 1;
+    service_start(s, &l);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t r;
+    memset(&r, 0, sizeof(r));
+    (void)wasmos_sys_chan_submit_cb(&chan, 0, 1, "h", 1, 8, 0, 0, rec_cb, &r);
+    pump();
+    st_t closed = {0, 1};
+    CHECK(wasmos_sys_chan_close_cb(&chan, 0, st_cb, &closed) == 0, "close");
+    pump();
+    CHECK(tsvc_of(s)->drops == 1 && closed.calls == 0, "dropped, acknowledgement held");
+    CHECK(mapped_by(s->kp.ctx) == 2 && tsvc_of(s)->unmaps == 0,
+          "the closing channel's windows stay mapped");
+    wasmos_sys_chan_t second;
+    st_t st2 = {0, 1};
+    const int32_t early = open_chan(c, &second, s, PROTO, 0, &st2);
+    CHECK(early == WASMOS_ERR_CHAN_BAD_OPEN,
+          "a channel holding windows counts toward limit_channels");
+    (void)wasmos_sys_chan_complete(&s->svc, tsvc_of(s)->held[0], 0, 0, 0, 0);
+    pump();
+    CHECK(closed.calls == 1 && closed.status == 0, "acknowledged once the handle completed");
+    CHECK(mapped_by(s->kp.ctx) == 0 && tsvc_of(s)->unmaps == 1, "and unmapped, once");
+    if (early != 0) { /* an accepted early open stays linked: never opened twice */
+        st2.calls = 0;
+        CHECK(open_chan(c, &second, s, PROTO, 0, &st2) == 0, "then the place is free");
+    }
 }
 
 static void test_service_ends(void) {
@@ -2905,6 +2983,55 @@ static void test_a_poll_reads_the_clock_once_for_every_channel(void) {
     CHECK(ended == N, "the one reading expires every channel's request");
 }
 
+/* A client none of whose channels, opens, closes or requests carries a
+ * deadline reads no clock: neither a poll nor the deadline query has anything
+ * to compare a reading with, and each reading is a host call on a path a
+ * client takes every turn of its loop (fs-manager's, every file call's). */
+static void test_no_deadline_reads_no_clock(void) {
+    enum { N = 4 };
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.inline_bytes = 16;
+    static wasmos_sys_chan_t chans[N];
+    rec_t recs[N];
+    memset(recs, 0, sizeof(recs));
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    for (int i = 0; i < N; ++i) {
+        st_t st = {0, 1};
+        CHECK(open_chan(c, &chans[i], s, PROTO, &p, &st) == 0, "open");
+        CHECK(wasmos_sys_chan_submit_cb(&chans[i], 0, 1, "a", 1, 8, 0, 0, rec_cb, &recs[i]) == 0,
+              "submit without a deadline");
+    }
+    pump();
+    CHECK(tsvc_of(s)->nheld == N, "every request admitted");
+    uint32_t before = g_sim.tick_reads;
+    wasmos_sys_chan_client_poll(&c->cl);
+    CHECK(g_sim.tick_reads == before, "a poll with no deadline reads no clock");
+    uint32_t tick = 0;
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 0, "no deadline");
+    CHECK(g_sim.tick_reads == before, "the deadline query with none reads no clock");
+    /* One deadline anywhere brings the reading back, once per pass. */
+    rec_t timed;
+    memset(&timed, 0, sizeof(timed));
+    CHECK(wasmos_sys_chan_submit_cb(&chans[0], 0, 1, "b", 1, 8, 100, 0, rec_cb, &timed) == 0,
+          "submit with a deadline");
+    pump();
+    before = g_sim.tick_reads;
+    wasmos_sys_chan_client_poll(&c->cl);
+    CHECK(g_sim.tick_reads - before == 1u, "one reading once a deadline exists");
+    advance(ms_ticks(100));
+    pump();
+    CHECK(timed.calls == 1 && timed.status == WASMOS_TIMEOUT, "the deadline still fires");
+    int open = 0;
+    for (int i = 0; i < N; ++i) {
+        open += recs[i].calls == 0;
+    }
+    CHECK(open == N, "the requests without a deadline stay outstanding");
+}
+
 int main(void) {
     printf("test_libsys_chan\n");
     test_open_and_inline_round_trip();
@@ -2932,6 +3059,7 @@ int main(void) {
     test_attach_and_detach_now();
     test_attach_shared_and_inline_copy();
     test_detach_dma_mapped_retry();
+    test_detach_waiting_for_a_retry_ends_at_the_hangup();
     test_relay_upstream_targets();
     test_relay_dma_mapped_and_keying();
     test_relay_on_drop_cancels();
@@ -2940,6 +3068,7 @@ int main(void) {
     test_input_and_result_targets_share_a_lent_attachment();
     test_cancel();
     test_close();
+    test_a_closing_channel_keeps_its_place_until_unmapped();
     test_service_ends();
     test_client_ends();
     test_nested_hangup_during_scan();
@@ -2961,6 +3090,7 @@ int main(void) {
     test_deadline_close();
     test_deadline_close_acked();
     test_a_poll_reads_the_clock_once_for_every_channel();
+    test_no_deadline_reads_no_clock();
     sim_reset();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

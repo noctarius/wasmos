@@ -228,7 +228,7 @@ static void b_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     fsbt_on_drop(&g_trust, chan);
 }
 
-static const wasmos_sys_chan_service_ops_t g_bsvc_ops = {b_on_open, b_on_request, b_on_drop};
+static const wasmos_sys_chan_service_ops_t g_bsvc_ops = {b_on_open, b_on_request, b_on_drop, 0};
 
 static int g_dead[8];
 

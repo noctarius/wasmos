@@ -1428,6 +1428,9 @@ static void net_stack_try_load_ifcfg(void) {
     static const char path[] = NET_STACK_IFCFG_PATH;
     uint32_t path_len = (uint32_t)(sizeof(path) - 1u);
     int32_t borrow_id;
+    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+     * serves only up to its client cap and refuses with WASMOS_FULL when its
+     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
     __builtin_memcpy(g_ifcfg_buffer, path, path_len);
     borrow_id = g_api->xfer_buffer_borrow(
         (uint32_t)g_fs_endpoint, g_ifcfg_buffer_id, ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE);
@@ -1516,6 +1519,9 @@ static void net_stack_try_load_ca(void) {
     static const char path[] = NET_STACK_CA_PATH;
     uint32_t path_len = (uint32_t)(sizeof(path) - 1u);
     int32_t borrow_id;
+    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+     * serves only up to its client cap and refuses with WASMOS_FULL when its
+     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
     __builtin_memcpy(g_ca_buffer, path, path_len);
     borrow_id = g_api->xfer_buffer_borrow(
         (uint32_t)g_fs_endpoint, g_ca_buffer_id, ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE);

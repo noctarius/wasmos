@@ -126,7 +126,7 @@ static void b_on_drop(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     (void)user;
 }
 
-static const wasmos_sys_chan_service_ops_t g_bops = {b_on_open, b_on_request, b_on_drop};
+static const wasmos_sys_chan_service_ops_t g_bops = {b_on_open, b_on_request, b_on_drop, 0};
 
 /* --- F's link events --- */
 
@@ -586,6 +586,67 @@ static void test_the_stream_pool_grows_and_shrinks(void) {
     CHECK(link->stream_count == 1u, "the idle extra channel closed, the last stayed");
 }
 
+/* A stream READ without a target -- a channel client's INLINE result -- is
+ * inline on the stream channel too (inline_bytes 256), also when it waits for
+ * the pool to grow; one asking more than a stream channel holds inline is
+ * refused. */
+static void test_a_stream_read_without_a_target_is_inline(void) {
+    reset();
+    (void)f_new();
+    party_t* b = backend_new();
+    fsmgr_link_t* link = link_up(b);
+    b->hold = 1;
+    static rec_t r[70];
+    memset(r, 0, sizeof(r));
+    const wasmos_fs_fd_req_t req = {3, 0, 0, 0};
+    int32_t rc = 0;
+    for (uint32_t i = 0; i < 70u; ++i) {
+        CHECK(fsmgr_link_submit(link,
+                                FSMGR_LINK_STREAM,
+                                FS_IPC_READ_REQ,
+                                &req,
+                                sizeof(req),
+                                64,
+                                0,
+                                0,
+                                rec_cb,
+                                &r[i],
+                                &rc) != 0 &&
+                  rc == 0,
+              "an inline stream read is taken");
+    }
+    pump();
+    CHECK(link->stream_count == 2u, "the pool grew for the reads that waited");
+    CHECK(b->nheld == 70, "every read reached the backend");
+    b->hold = 0;
+    for (int i = 0; i < b->nheld; ++i) {
+        const uint32_t reply[4] = {16, 0, 0, 0};
+        CHECK(wasmos_sys_chan_complete(&b->svc, b->held[i], 0, reply, &req, sizeof(req)) == 0,
+              "complete with an inline result");
+    }
+    pump();
+    int ended = 0;
+    for (uint32_t i = 0; i < 70u; ++i) {
+        ended += r[i].calls == 1 && r[i].status == 0 && r[i].len == sizeof(req) &&
+                 memcmp(r[i].data, &req, sizeof(req)) == 0;
+    }
+    CHECK(ended == 70, "each read ended once with its inline result");
+    rc = 0;
+    CHECK(fsmgr_link_submit(link,
+                            FSMGR_LINK_STREAM,
+                            FS_IPC_READ_REQ,
+                            &req,
+                            sizeof(req),
+                            257u,
+                            0,
+                            0,
+                            rec_cb,
+                            &r[0],
+                            &rc) == 0 &&
+              rc == WASMOS_INVAL,
+          "a result past a stream channel's inline bytes needs a target");
+}
+
 /* A cancelled request ends once, with CANCELLED; the backend's later
  * completion is discarded and reaches no freed submission. */
 static void test_a_cancelled_request_ends_once(void) {
@@ -841,6 +902,7 @@ int main(void) {
     test_a_write_names_its_data_as_an_input_target();
     test_an_overlapping_target_is_refused();
     test_the_stream_pool_grows_and_shrinks();
+    test_a_stream_read_without_a_target_is_inline();
     test_a_cancelled_request_ends_once();
     test_a_backend_end_ends_each_submission_once();
     test_taking_a_link_down_ends_each_submission_once();

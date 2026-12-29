@@ -227,7 +227,8 @@ own for the CLI and sysinit, the unit's for the supervisor, which resolves a
 bare unit path at each spawn of the unit. The core is a candidate iterator
 that issues no I/O: it yields `<segment>/<name>` and folds in each probe's
 result. A blocking wrapper (`wasmos_path_resolve`) serves the CLI; services
-probe with fs futures (`wasmos_sys_wasm_fs_*_async`), since the supervisor and
+probe with the libsys fs layer's futures on their own loop's fs channel
+(`wasmos_sys_wasm_fs_*_async`), since the supervisor and
 sysinit must not block on fs-manager (AGENTS.md, #139).
 
 - A name containing `/` is not searched. An absolute name is used as is; a

@@ -16,6 +16,7 @@ directory, has none and must not be listed.
 import os
 import re
 import sys
+import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -29,6 +30,13 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROBE_LINE = b"Tests\tLaunch Probe\t/boot/examples/launch_probe.wap"
 PROMPT = b"wamos> "
+REGISTRY_LISTING = re.compile(
+    rb"\[workbench\] applications: \d+ \(registry generation \d+\)"
+)
+FALLBACK_SCAN_DONE = re.compile(rb"\[workbench\] applications: \d+ \(status 0\)")
+# The least a launch after the registry's listing may add to an idle launch
+# (test_z_a_launch_does_not_wait_behind_a_scan_the_registry_made_redundant).
+SCAN_SLACK_S = 2.0
 
 
 @requires_package("system/services/workbench.wap")
@@ -100,6 +108,73 @@ class WorkbenchAppsTest(unittest.TestCase):
     def test_an_unknown_name_is_refused(self):
         out = self.run_apps("run No Such App")
         self.assertIn(b"cannot start No Such App: workbench.UNKNOWN_APP", out)
+
+    def run_svc(self, args: str, expect: bytes) -> None:
+        start = self.session.send_command(f"svc {args}", timeout_s=60)
+        if not self.session.expect_from(start, PROMPT, timeout_s=60):
+            self.fail(
+                f"`svc {args}` did not finish\n--- tail ---\n{self.session.tail()}"
+            )
+        out = bytes(self.session.buf)[start:]
+        self.assertIn(expect, out[: out.find(PROMPT)], f"`svc {args}`: {out!r}")
+
+    def wait_for(self, mark: int, needle, what: str) -> None:
+        if not self.session.expect_from(mark, needle, timeout_s=120):
+            self.fail(f"{what}\n--- tail ---\n{self.session.tail()}")
+
+    def timed_launch(self) -> float:
+        t0 = time.monotonic()
+        out = self.run_apps("run Launch Probe")
+        self.assertRegex(out, rb"started Launch Probe \(pid \d+\)", f"output: {out!r}")
+        return time.monotonic() - t0
+
+    @requires_package("examples/launch_probe.wap", "system/services/appreg.wap")
+    def test_z_a_launch_does_not_wait_behind_a_scan_the_registry_made_redundant(self):
+        """Regression: #1192 -- the workbench's own scan of the search path is
+        the fallback for a time without the app registry's listing. A launch
+        asked for during a scan waits for the scan to end, and the fallback scan
+        went on to its end after the listing had arrived: every launch asked for
+        in between waited for the whole scan (~24 s on aarch64 TCG), though the
+        listing already named the entry. The workbench starting before the
+        registry had listed is one way into that state; the registry ending and
+        coming back, as here, is another.
+
+        Timed against this machine's own fallback scan: with the registry
+        stopped the scan runs to its end, and half that duration, but never
+        less than SCAN_SLACK_S, bounds what a launch asked for after the listing
+        returns may add to an idle launch. The floor absorbs spawn jitter, the
+        requests a dropped scan still finishes, and filesystem contention where
+        the whole scan takes about a second (x86 KVM). An idle launch is the
+        faster of one with the registry running since boot and one after it
+        listed again: a fallback scan the listing leaves running delays the
+        second as well."""
+        idle_before_s = self.timed_launch()
+        mark = self.session.mark()
+        t0 = time.monotonic()
+        self.run_svc("stop appreg", b"svc: stopping appreg")
+        self.wait_for(mark, FALLBACK_SCAN_DONE, "the fallback scan never ended")
+        scan_s = time.monotonic() - t0
+
+        mark = self.session.mark()
+        self.run_svc("start appreg", b"svc: starting appreg")
+        self.wait_for(mark, REGISTRY_LISTING, "the registry never listed again")
+        idle_s = min(idle_before_s, self.timed_launch())
+
+        mark = self.session.mark()
+        self.run_svc("stop appreg", b"svc: stopping appreg")
+        self.wait_for(
+            mark, b"[workbench] the app registry ended", "the workbench missed the end"
+        )
+        mark = self.session.mark()
+        self.run_svc("start appreg", b"svc: starting appreg")
+        self.wait_for(mark, REGISTRY_LISTING, "the registry never listed again")
+        launch_s = self.timed_launch()
+        self.assertLess(
+            launch_s,
+            idle_s + max(scan_s / 2, SCAN_SLACK_S),
+            f"a launch after the listing took {launch_s:.2f} s; idle {idle_s:.2f} s, "
+            f"the whole fallback scan {scan_s:.2f} s",
+        )
 
 
 if __name__ == "__main__":

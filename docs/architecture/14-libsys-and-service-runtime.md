@@ -219,7 +219,9 @@ doorbells, and delivers the same way but only what is already queued, and never
 parks. It is for a caller that owns its own outer
 wait (a select set over several endpoints, a periodic tick) and only needs the
 loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
-(`EventLoop::drain`) and Go (`EventLoop.Drain`) bind it like `poll`.
+(`EventLoop::drain`) and Go (`EventLoop.Drain`) bind it like `poll`, and the
+AssemblyScript `EventLoop.drain` ports it (0 from a nested call, as its
+`poll`).
 
 ---
 
@@ -249,42 +251,58 @@ truncated length is returned.
 
 libc's POSIX file calls (`open`, `read`, `write`, `close`, `lseek`, `stat`,
 `readlink`, `listdir`, ...; `src/libc/src/unistd.c`) and the `FILE` streams over
-them are libc's own filesystem client:
+them are requests of libc's synchronous fs client, which the libsys fs layer
+holds (`wasmos_sys_wasm_fs_call`, `wasmos_sys_wasm_fs_call_write`;
+`wasmos/libsys.h`, "The synchronous fs client"). The Rust, Go and Zig ports'
+synchronous file calls (`wasmos::fs`, `src/libc/rust/wasmos.rs`; `fs`,
+`src/libc/go/wasmos.go`; `wasmos.fs`, `src/libc/zig/wasmos.zig`) are requests
+of the same client, so a process holds one synchronous fs channel whichever of
+them it uses. A Go module without libc compiles the layer from the SDK's
+`share/wasmos/go/c` (the TinyGo target names `fs_wasm.c` and `event_loop.c`
+among its extra files); a Zig guest compiles `libsys_sources.wasm_fs()` with
+the runtime and `c_alloc_shim.c`:
 
-- An endpoint libc creates on first use, and a `wasmos_sys_event_loop_t` over it
-  with its own select set. The endpoint is libc's alone: its loop receives only
-  fs-manager's answers and the kernel's hangup of fs-manager. A file call never
-  receives from an endpoint of the caller's, so no message meant for the caller
-  is taken by it.
-- Each request is a `wasmos_sys_wasm_fs_request_t` (doc 32 §51): BUSY is sent
-  again, an answer carrying another request's id is a leftover of a call that
-  already returned and settles nothing, and the packed code of an
-  `FS_IPC_ERROR` is the call's result. A send that finds fs-manager's queue
-  full rejects the request with `WASMOS_FULL`; libc sends it again from its
-  wait loop, a yield apart, never from inside a loop callback, up to
-  `WASMOS_SYS_FS_SEND_RETRY_LIMIT` (4096) sends, after which the call fails
-  with `WASMOS_ERR_FS_BACKEND_IPC`.
-- The call waits for the request's future by polling libc's loop, which parks
-  on the loop's select set until a message arrives. A call is a request and
-  its wait, one at a time; a call that needs several requests (a multi-chunk
-  `read`) makes them in turn.
-- Before each request the endpoint awaits fs-manager (`wasmos_ipc_peer_await`,
-  registered by the IPC-future bridge on every send; doc 32 §51).
-  fs-manager's end (`WASMOS_IPC_HANGUP` naming it) rejects the request in
-  flight with `WASMOS_PEER_GONE`; an fs-manager already gone is reported as
-  `WASMOS_PEER_GONE` before anything is sent, and one that ends between the
-  await and a send (the first or a BUSY resend) as `WASMOS_PEER_GONE` when
-  the send finds its endpoint gone.
-- Without fs-manager, or when libc's endpoint or select set cannot be created,
-  the call fails with `WASMOS_ERR_FS_NOT_READY`. Every failure is a packed code
+- An endpoint the layer creates on first use, and a `wasmos_sys_event_loop_t`
+  over it with its own select set: libc's private loop. The endpoint is the
+  layer's alone: its loop receives only its fs channel's messages and the
+  kernel's hangups. A file call never receives from an endpoint of the
+  caller's, so no message meant for the caller is taken by it.
+- Each request is a request of the libsys fs layer (`wasmos/libsys.h`, "The
+  libsys fs layer"; doc 33 §"First User: fs-manager") on the fs channel of
+  libc's private loop, which the layer opens at the loop's first file call;
+  nothing goes to fs-manager's message queue, so a full queue refuses nothing.
+  The completion's packed code is the call's result, and `WASMOS_ERR_FS_BUSY`
+  is final. Results land straight in the caller's buffer: small ones inline or
+  in a slice of the channel's result buffer, large ones through the loop's
+  attached I/O buffers.
+- The call waits for the request's future by polling the loop, which parks
+  on the loop's select set until something arrives. A call is a request and
+  its wait, one at a time; a call that needs several requests (a `read` or
+  `write` over `WASMOS_SYS_FS_IO_MAX`) makes them in turn.
+- Each call names fs-manager's endpoint (`wasmos_fs_endpoint`) when it starts.
+  fs-manager's end hangs up the channel and rejects the request in flight with
+  `WASMOS_PEER_GONE`; an fs-manager already gone is `WASMOS_PEER_GONE` with
+  nothing sent; a channel that ended, or one to an endpoint fs-manager no
+  longer has (a restart), is replaced by one to the current endpoint at the
+  next call.
+- Without fs-manager, or when the client's endpoint or select set cannot be
+  created, the call fails with `WASMOS_ERR_FS_NOT_READY`. Every failure is a packed code
   (`unistd.h`, "How failure is reported").
 
 The caller's thread does not run while a file call waits, so a program whose
-own loop must keep serving -- a service, the shell -- uses the libsys FS
-futures on its own loop instead (`wasmos_sys_wasm_fs_*_async`, doc 32 §51) and
-makes no libc file call. The AssemblyScript `File`/`fs` binding
-(`src/libc/assemblyscript/wasmos.ts`) is the same client over the AS
-`EventLoop` (`eventloop.ts`).
+own loop must keep serving -- a service, the shell -- uses the libsys fs
+layer on its own loop instead (`wasmos_sys_wasm_fs_*_async`, doc 32 §51), which
+opens that loop a channel of its own, and makes no libc file call.
+
+The AssemblyScript `File`/`fs` binding (`src/libc/assemblyscript/wasmos.ts`)
+is a port of the same synchronous client, since `asc` links no C: an endpoint
+and an AS `EventLoop` (`eventloop.ts`) of its own, and on that loop one fs
+channel with libc's params, opened by the AS channel client (`chan.ts`, a port
+of the loop-form client; doc 33 §"Futures and the Library"). A call submits
+one request and polls its loop until the request ends; the result targets,
+the two I/O buffers, the codes (`fsLastError()`, `WASMOS_ERR_FS_BUSY` final)
+and the new channel after fs-manager's end or restart are the C layer's. An
+AssemblyScript module links no libc, so this is its one fs channel.
 
 ---
 

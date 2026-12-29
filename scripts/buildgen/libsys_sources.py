@@ -49,6 +49,27 @@ WASM_RUNTIME = [
 ]
 
 
+# The completion-channel client (the core shared with native libsys, its WASM
+# glue and its loop form) and the libsys fs layer over it, which sends a
+# module's file requests on its loop's fs channel
+# (docs/architecture/33-completion-ports.md, "First User: fs-manager").
+WASM_FS = [
+    "src/libsys/common/chan.c",
+    "src/libsys/wasm/chan_wasm.c",
+    "src/libsys/wasm/chan_loop_wasm.c",
+    "src/libsys/wasm/fs_wasm.c",
+]
+
+
+def wasm_fs(root):
+    """The channel client and the fs layer (WASM_FS), part of libc.a and
+    libc.wlp. A module that compiles wasm_runtime instead and makes file
+    requests through the fs layer (wasmos_sys_wasm_fs_*, the coroutine
+    bindings' fs operations) compiles these too, with WASM_DEFINE and an
+    allocator: they call malloc and free (a Zig guest's c_alloc_shim.c)."""
+    return [Path(root) / s for s in WASM_FS]
+
+
 def wasm_runtime(root):
     """Every source of the WASM service runtime, for a module that compiles it
     instead of taking it from libc.a or libc.wlp (a Zig guest, or a C guest

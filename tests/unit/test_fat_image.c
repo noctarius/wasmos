@@ -352,18 +352,17 @@ static int32_t open_via_op(fat_block_t* blk, const fat_mount_t* mnt, fat_open_po
     fat_op_ctx_t op;
     uint32_t path_len = (uint32_t)strlen(path);
 
-    if (path_len + 1u > XFER_CAP) {
+    memset(&op, 0, sizeof(op));
+    if (path_len + 1u > sizeof(op.path)) {
         return -1;
     }
-    memcpy(g_xfer, path, path_len + 1u);
-
-    memset(&op, 0, sizeof(op));
+    /* As fat_chan_accept leaves it: the path copied in, arg0 its length. */
+    memcpy(op.path, path, path_len + 1u);
     op.source = -1;
     op.owner = -1;
     op.request_id = 1;
     op.arg0 = (int32_t)path_len; /* path length */
     op.arg1 = flags;             /* access mode + O_CREAT/O_TRUNC/O_APPEND */
-    op.arg2 = 1;                 /* client buffer holding the path */
     if (fat_op_open(&op, blk, mnt, pool) != FAT_R_DONE) {
         return -1;
     }

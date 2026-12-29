@@ -29,6 +29,25 @@ SDK_VERSION = "0.1.0-spike"
 # imposes. See #387 before treating it as a safety property.
 ZIG_STACK_SIZE = 8192
 ZIG_VA_LIMIT = 32768
+# The linear memory every module's maximum carries beyond its manifest's
+# [link] max_memory: room for the completion-channel windows libsys maps for
+# its file calls (docs/architecture/33-completion-ports.md, "Mapping cost").
+# The drivers that pin a maximum (wasmos-clang, wasmos-rustc, and wasmos-zig
+# when the manifest declares one) add it on top of the declared value, which
+# states only the module's own need; a module without a maximum has no ceiling
+# to raise. Sized for two fs channels -- libc's private loop and the
+# application's own loop each open one -- at libc's params (sq_bytes 4096,
+# cq_entries 32, inline_bytes 256, result_bytes 16 KiB), each window a mapping
+# of whole 4 KiB pages:
+#   SQ           page_round(64 + 4096)            =  8 KiB
+#   CQ           page_round(64 + 32 * (32 + 256)) = 12 KiB
+#   result buffer page_round(16 KiB)              = 16 KiB
+#   open descriptor page_round(80)                =  4 KiB
+#   one channel                                   = 40 KiB, two = 80 KiB,
+# rounded up to whole 64 KiB WASM pages (128 KiB), plus the 64 KiB page the
+# formal size rises to over the highest window's end: 192 KiB. The large I/O
+# buffers of the fs layer are never mapped and cost nothing here.
+CHAN_MEMORY_ALLOWANCE = 3 * 65536
 # The libraries a Kconfig switch leaves out (Kconfig "Libraries"), by soname
 # stem: scripts/sdk_stage.py stages a switched-on one's bindings and removes a
 # switched-off one's archive and link stub from the sysroot. Its headers come
@@ -123,8 +142,13 @@ def build(b):
             "go_coroutine_trampoline.c",
             "service_runtime_wasm.c",
             "go_async_app_wasm.c",
+            "chan_wasm.c",
+            "chan_loop_wasm.c",
+            "fs_wasm.c",
+            "go_c_heap.c",
         )
     ]
+    inputs += [root / "src/libsys/common/chan.c"]
     inputs += [
         root / "src/shared/coroutines" / c
         for c in (
@@ -179,6 +203,7 @@ def build(b):
         "ZIG": tools["zig"],
         "ZIG_STACK_SIZE": ZIG_STACK_SIZE,
         "ZIG_VA_LIMIT": ZIG_VA_LIMIT,
+        "CHAN_MEMORY_ALLOWANCE": CHAN_MEMORY_ALLOWANCE,
         "ASC": tools["asc"],
         "RUSTC": tools["rustc"],
         "TINYGO": tools["tinygo"],

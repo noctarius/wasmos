@@ -17,7 +17,6 @@ pub mod libvg;
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;
-const FS_IPC_WRITE_REQ: i32 = 0x406;
 const FS_IPC_CLOSE_REQ: i32 = 0x402;
 const FS_IPC_STAT_REQ: i32 = 0x403;
 const FS_IPC_SEEK_REQ: i32 = 0x405;
@@ -27,14 +26,17 @@ const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 const FS_IPC_READLINK_REQ: i32 = 0x417;
-const FS_IPC_RESP: i32 = 0x480;
-const FS_IPC_ERROR: i32 = 0x4FF;
 /// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
 /// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
 const WASMOS_IPC_HANGUP: i32 = 0xFF03;
 const WASMOS_NOENT: i32 = -4;
+/// A READDIR whose room holds not even the next line (abi/errors.yaml).
+const WASMOS_ERR_FS_SPAN_TOO_SMALL: i32 = -0x0004_002C;
+/// The transport statuses the fs layer reports (abi/generated wasmos_status.h).
+const WASMOS_NOMEM: i32 = -6;
+const WASMOS_PEER_GONE: i32 = -8;
 
 // `whence` values for fs::File::seek: the new offset is measured from the start
 // of the file, from the current offset, or from the file size. The FS backend
@@ -65,7 +67,6 @@ pub const O_TRUNC: i32 = 0x0200;
 /// the path is still followed. The value is FS_PATH_NOFOLLOW
 /// (abi/constants.yaml).
 pub const O_NOFOLLOW: i32 = 0x20000;
-const XFER_GRANT_RW: i32 = 0x3;
 
 #[link(wasm_import_module = "wasmos")]
 unsafe extern "C" {
@@ -89,11 +90,6 @@ unsafe extern "C" {
     fn ipc_try_recv_messages(endpoint: i32, out: *mut ipc::Reply, len: i32) -> i32;
     fn ipc_peer_await(waiter: i32, awaited: i32) -> i32;
     fn fs_endpoint() -> i32;
-    fn xfer_buffer_size() -> i32;
-    fn xfer_buffer_acquire(minimum_size: i32) -> i32;
-    fn xfer_buffer_borrow(grantee_endpoint: i32, buffer_id: i32, flags: i32) -> i32;
-    fn xfer_buffer_release(buffer_id: i32) -> i32;
-    fn xfer_buffer_write(buffer_id: i32, ptr: i32, len: i32, offset: i32) -> i32;
     fn xfer_buffer_read(buffer_id: i32, ptr: i32, len: i32, offset: i32) -> i32;
     fn spawn_info_buffer() -> i32;
     fn thread_gettid() -> i32;
@@ -107,48 +103,39 @@ unsafe extern "C" {
 /// this module's own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// A reply arrived but did not match the request: an unexpected message
-    /// type, an error reply carrying no code, or a field out of the range the
-    /// protocol allows.
+    /// A filesystem completion's reply words are out of the range the
+    /// protocol allows: a negative descriptor or offset, or a byte count
+    /// above what the request asked for.
     BadResponse,
-    /// The path plus its NUL does not fit the transfer buffer the FS manager
-    /// reads it from.
-    BufferTooSmall,
-    /// A host call refused the operation (console write, transfer-buffer
-    /// read/write/borrow, or IPC send/receive), or formatting failed.
+    /// A host call refused the operation (console write, the spawn-info
+    /// transfer-buffer read, or IPC send/receive), the libsys fs layer took no
+    /// request record (`wasmos_sys_wasm_fs_request_send` returned no future),
+    /// or formatting failed.
     HostCallFailed,
-    /// A caller-supplied argument is unusable: an empty path, or a `readline`
-    /// buffer with no room for a byte plus the NUL terminator.
+    /// A caller-supplied argument is unusable: an empty path or link target,
+    /// an empty `read_link` or `read_dir` buffer, or a `readline` buffer with
+    /// no room for a byte plus the NUL terminator.
     InvalidArgument,
-    /// The path plus its NUL exceeds the 256-byte staging buffer.
+    /// The path (with a SYMLINK's target) does not fit the fs request record:
+    /// 4064 bytes with its 16-byte header (`WASMOS_SYS_FS_CHAN_MAX_REQUEST`).
     NameTooLong,
     /// A prerequisite does not exist yet: no FS service has registered, no
-    /// endpoint could be created, or no transfer buffer could be acquired.
+    /// endpoint could be created, or memory for a request record could not be
+    /// allocated (`WASMOS_NOMEM` from the fs layer).
     NotAvailable,
     /// The server of an IPC call has no owner, or its owner ended before
-    /// answering (`ipc::call`).
+    /// answering (`ipc::call`); fs-manager ended with a filesystem request
+    /// outstanding, or before it (`WASMOS_PEER_GONE` from the fs layer).
     PeerGone,
-    /// The filesystem refused the request; the value is the negative packed
-    /// code its error reply carried: a `WASMOS_ERR_FS_*` code such as
+    /// The filesystem request failed; the value is the negative packed code
+    /// its completion carried: a `WASMOS_ERR_FS_*` code such as
     /// `WASMOS_ERR_FS_NOT_FOUND`, or a backend's own (a sysfs file's
-    /// `WASMOS_ERR_HRNG_*`), which fs-manager relays unchanged.
+    /// `WASMOS_ERR_HRNG_*`), which fs-manager relays unchanged; or the fs
+    /// layer's own: `WASMOS_ERR_FS_NOT_READY` when there is no fs-manager, the
+    /// channel open's code.
     Fs(i32),
 }
 
-/// `WASMOS_ERR_FS_CLIENT_INFLIGHT` (abi/errors.yaml): fs-manager refused the
-/// request because this context already has 16 plain-IPC requests in flight
-/// (docs/architecture/33-completion-ports.md, "Plain IPC"). It says nothing
-/// about the request itself, which goes again; it is the one retryable fs
-/// code, and `WASMOS_ERR_FS_BUSY` is final.
-const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x0004_0033;
-
-/// How many `WASMOS_ERR_FS_CLIENT_INFLIGHT` answers one FS request takes before
-/// it reports CLIENT_INFLIGHT, as the C binding does
-/// (`WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT`, libsys.h).
-const FS_INFLIGHT_RETRY_LIMIT: u32 = 256;
-
-static mut G_FS_REPLY_ENDPOINT: i32 = -1;
-static mut G_FS_REQUEST_ID: i32 = 1;
 static mut G_IPC_REPLY_ENDPOINT: i32 = -1;
 static mut G_IPC_REQUEST_ID: i32 = 1;
 /// The process-startup contract, mirroring `wasmos_spawn_info_t` in
@@ -439,111 +426,6 @@ fn next_ipc_request_id() -> i32 {
         }
         id
     }
-}
-
-fn ensure_fs_reply_endpoint() -> Result<i32, Error> {
-    unsafe {
-        if G_FS_REPLY_ENDPOINT >= 0 {
-            return Ok(G_FS_REPLY_ENDPOINT);
-        }
-
-        let endpoint = ipc_create_endpoint();
-        if endpoint < 0 {
-            return Err(Error::NotAvailable);
-        }
-        G_FS_REPLY_ENDPOINT = endpoint;
-        Ok(endpoint)
-    }
-}
-
-fn next_fs_request_id() -> i32 {
-    unsafe {
-        let request_id = G_FS_REQUEST_ID;
-        G_FS_REQUEST_ID = G_FS_REQUEST_ID.wrapping_add(1);
-        if G_FS_REQUEST_ID < 1 {
-            G_FS_REQUEST_ID = 1;
-        }
-        request_id
-    }
-}
-
-/// `fs_request`, reporting all four words of the FS_IPC_RESP.
-///
-/// TODO(#139): a synchronous exchange: the call blocks in a receive on the
-/// reply endpoint until fs-manager answers, so a caller with an event loop of
-/// its own stops serving it meanwhile, and an fs-manager that ends with the
-/// request outstanding leaves the call waiting (the endpoint does not await it).
-/// libc's file calls and the AssemblyScript binding wait on a loop instead.
-fn fs_request_words(
-    msg_type: i32,
-    arg0: i32,
-    arg1: i32,
-    arg2: i32,
-    arg3: i32,
-) -> Result<[i32; 4], Error> {
-    let endpoint = unsafe { fs_endpoint() };
-    if endpoint < 0 {
-        return Err(Error::NotAvailable);
-    }
-
-    let reply_endpoint = ensure_fs_reply_endpoint()?;
-    let mut inflight_tries: u32 = 0;
-    loop {
-        let request_id = next_fs_request_id();
-        if unsafe {
-            ipc_send(
-                endpoint,
-                reply_endpoint,
-                msg_type,
-                request_id,
-                arg0,
-                arg1,
-                arg2,
-                arg3,
-            )
-        } != 0
-        {
-            return Err(Error::HostCallFailed);
-        }
-        // A reply carrying another request's id is a leftover from a call that
-        // already returned; it is dropped and the wait goes on.
-        let answer = loop {
-            let message = ipc::recv(reply_endpoint)?;
-            if message.request_id == request_id {
-                break message;
-            }
-        };
-
-        let code = answer.arg0;
-        if answer.r#type == FS_IPC_RESP {
-            return Ok([code, answer.arg1, answer.arg2, answer.arg3]);
-        }
-        if answer.r#type != FS_IPC_ERROR || code >= 0 {
-            return Err(Error::BadResponse);
-        }
-        // Past fs-manager's cap on this context's requests in flight, the
-        // process yields so one of them can be answered, and the request goes
-        // again.
-        inflight_tries += 1;
-        if code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflight_tries < FS_INFLIGHT_RETRY_LIMIT {
-            unsafe {
-                let _ = thread_yield();
-            }
-            continue;
-        }
-        return Err(Error::Fs(code));
-    }
-}
-
-fn fs_request(
-    msg_type: i32,
-    arg0: i32,
-    arg1: i32,
-    arg2: i32,
-    arg3: i32,
-) -> Result<(i32, i32), Error> {
-    let words = fs_request_words(msg_type, arg0, arg1, arg2, arg3)?;
-    Ok((words[0], words[1]))
 }
 
 unsafe extern "C" {
@@ -863,19 +745,68 @@ pub mod ipc {
     }
 }
 
-/// Synchronous filesystem access over the FS manager's IPC protocol. Every call
-/// stages its payload through an owned transfer buffer, sends one request, and
-/// parks until the reply arrives.
+unsafe extern "C" {
+    // The libsys fs layer's synchronous fs client (wasmos/libsys.h, "The
+    // synchronous fs client"), in libc.
+    fn wasmos_sys_wasm_fs_call(
+        opcode: u32,
+        payload: *const u8,
+        length: u32,
+        dst: *mut u8,
+        result_max: u32,
+        out_reply: *mut ipc::Reply,
+    ) -> i32;
+    fn wasmos_sys_wasm_fs_call_write(
+        fd: i32,
+        src: *const u8,
+        len: u32,
+        out_reply: *mut ipc::Reply,
+    ) -> i32;
+    fn malloc(size: usize) -> *mut u8;
+    fn free(ptr: *mut u8);
+}
+
+/// Synchronous filesystem access: every call is one request of the libsys fs
+/// layer's synchronous fs client (wasmos/libsys.h, "The synchronous fs
+/// client"), libc's own, waited for before the call returns. Each request goes
+/// over the fs channel of the process's synchronous fs loop
+/// (docs/architecture/33-completion-ports.md, "First User: fs-manager"), the
+/// one libc's file calls use, so nothing reaches fs-manager's message queue and
+/// nothing is sent twice. Results land straight in the caller's buffer. A
+/// refusal is `Error::Fs` with the completion's packed code
+/// (`WASMOS_ERR_FS_BUSY` is final) or `WASMOS_ERR_FS_NOT_READY` when there is
+/// no fs-manager; fs-manager's end is `Error::PeerGone`, as in the Zig port,
+/// and an allocation the layer could not make `Error::NotAvailable`.
 pub mod fs {
     use super::{
-        fs_endpoint, fs_request, fs_request_words, xfer_buffer_acquire, xfer_buffer_borrow,
-        xfer_buffer_read, xfer_buffer_release, xfer_buffer_size, xfer_buffer_write, Error,
-        FS_IPC_CLOSE_REQ, FS_IPC_MKDIR_REQ, FS_IPC_OPEN_REQ, FS_IPC_READDIR_REQ,
+        free, fs_endpoint, ipc, malloc, wasmos_sys_wasm_fs_call, wasmos_sys_wasm_fs_call_write,
+        Error, FS_IPC_CLOSE_REQ, FS_IPC_MKDIR_REQ, FS_IPC_OPEN_REQ, FS_IPC_READDIR_REQ,
         FS_IPC_READLINK_REQ, FS_IPC_READ_REQ, FS_IPC_RMDIR_REQ, FS_IPC_SEEK_REQ, FS_IPC_STAT_REQ,
-        FS_IPC_SYMLINK_REQ, FS_IPC_UNLINK_REQ, FS_IPC_WRITE_REQ, FS_PATH_NOFOLLOW, O_APPEND,
-        O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, S_IFMT, XFER_GRANT_RW,
+        FS_IPC_SYMLINK_REQ, FS_IPC_UNLINK_REQ, FS_PATH_NOFOLLOW, O_APPEND, O_CREAT, O_RDONLY,
+        O_TRUNC, O_WRONLY, S_IFMT, WASMOS_ERR_FS_SPAN_TOO_SMALL, WASMOS_NOMEM, WASMOS_PEER_GONE,
     };
+
+    /// The error a code of the synchronous fs client names: fs-manager's end
+    /// is `PeerGone`, an allocation the layer could not make `NotAvailable`,
+    /// any other code `Fs` with it unchanged.
+    fn fs_error(rc: i32) -> Error {
+        match rc {
+            WASMOS_PEER_GONE => Error::PeerGone,
+            WASMOS_NOMEM => Error::NotAvailable,
+            _ => Error::Fs(rc),
+        }
+    }
+    use crate::wasmos::chan::{FsFdReq, FsPathReq, FsReaddirReq};
     use crate::wasmos::coroutine::{EventLoop, FsRequest, Future};
+
+    /// The largest request record the channel carries
+    /// (`WASMOS_SYS_FS_CHAN_MAX_REQUEST`, libsys.h).
+    const FS_CHAN_MAX_REQUEST: usize = 4064;
+    /// The most one READ or WRITE moves (`WASMOS_SYS_FS_IO_MAX`, libsys.h).
+    const FS_IO_MAX: usize = 2 * 1024 * 1024;
+    /// The longest path fs-manager resolves (`FSMGR_PATH_MAX`): a link target
+    /// read in full fits.
+    const FS_PATH_MAX: usize = 1024;
 
     /// Result of `stat` and `lstat`: `size` is the file length in bytes, or a
     /// link's target length; `mode` carries only the `S_IFMT` type bits.
@@ -892,172 +823,203 @@ pub mod fs {
         fd: i32,
     }
 
-    /// Submit a filesystem protocol request through the non-blocking event
-    /// loop. Existing synchronous File APIs remain unchanged. The caller keeps
-    /// request and any transfer buffer named by args[2]/args[3] alive until
-    /// the returned future settles.
+    /// Submit one filesystem request of `opcode` on `loop_`'s fs channel
+    /// without blocking (`FsRequest::send`): `payload` is its request record
+    /// (doc 33 "Request payloads"), copied before the call returns; the result
+    /// lands in `dst`. The caller keeps `request` and `dst` alive until the
+    /// returned future settles.
     pub fn request_async<'a>(
         loop_: &'a mut EventLoop,
         request: &'a mut FsRequest,
-        reply_endpoint: i32,
-        msg_type: i32,
-        args: [i32; 4],
-    ) -> Result<(&'a mut Future, i32), Error> {
+        opcode: u32,
+        payload: &[u8],
+        dst: Option<&'a mut [u8]>,
+    ) -> Result<&'a mut Future, Error> {
         let endpoint = unsafe { fs_endpoint() };
-        if endpoint < 0 || reply_endpoint < 0 {
+        if endpoint < 0 {
             return Err(Error::NotAvailable);
         }
-        request.init();
         request
-            .send(loop_, endpoint, reply_endpoint, msg_type, args)
+            .send(loop_, endpoint, opcode, payload, dst)
             .ok_or(Error::HostCallFailed)
     }
 
-    struct BorrowedBuffer {
-        bid: i32,
-        b1: i32,
+    /// One request of `opcode` with `payload`, its result of at most
+    /// `dst_len` bytes written to `dst`: the completion's four reply words, or
+    /// `Error::Fs` with the packed code it carried.
+    fn call(opcode: i32, payload: &[u8], dst: *mut u8, dst_len: usize) -> Result<[i32; 4], Error> {
+        let mut reply = ipc::Reply::default();
+        let rc = unsafe {
+            wasmos_sys_wasm_fs_call(
+                opcode as u32,
+                payload.as_ptr(),
+                payload.len() as u32,
+                dst,
+                dst_len as u32,
+                &mut reply,
+            )
+        };
+        if rc != 0 {
+            return Err(fs_error(rc));
+        }
+        Ok([reply.arg0, reply.arg1, reply.arg2, reply.arg3])
     }
 
-    impl Drop for BorrowedBuffer {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = xfer_buffer_release(self.bid);
-            }
+    /// The bytes of a request record.
+    fn record_bytes<T>(record: &T) -> &[u8] {
+        unsafe {
+            core::slice::from_raw_parts(record as *const T as *const u8, core::mem::size_of::<T>())
         }
     }
 
-    struct StagedPath {
-        xfer: BorrowedBuffer,
-        path_len: usize,
+    /// An fd request (`wasmos_fs_fd_req_t`); a READ's count is `dst_len`.
+    fn fd_call(
+        opcode: i32,
+        fd: i32,
+        arg1: i32,
+        arg2: i32,
+        dst: *mut u8,
+        dst_len: usize,
+    ) -> Result<[i32; 4], Error> {
+        let record = FsFdReq {
+            fd: fd as u32,
+            arg1: arg1 as u32,
+            arg2: arg2 as u32,
+            reserved: 0,
+        };
+        call(opcode, record_bytes(&record), dst, dst_len)
     }
 
-    fn borrow_fs_buffer(size: i32) -> Result<BorrowedBuffer, Error> {
-        let bid = unsafe { xfer_buffer_acquire(size) };
-        if bid < 0 {
+    /// A request record on the heap: a shadow stack of 8 KiB does not hold the
+    /// largest one.
+    struct HeapRecord {
+        ptr: *mut u8,
+        len: usize,
+    }
+
+    impl Drop for HeapRecord {
+        fn drop(&mut self) {
+            unsafe { free(self.ptr) }
+        }
+    }
+
+    /// A path request (`wasmos_fs_path_req_t`): `flags`, then `path`, then,
+    /// for SYMLINK, a NUL and `second` (the link's target). The result, at most
+    /// `dst_len` bytes, goes to `dst`.
+    fn path_call(
+        opcode: i32,
+        path: &str,
+        second: Option<&str>,
+        flags: i32,
+        dst: *mut u8,
+        dst_len: usize,
+    ) -> Result<[i32; 4], Error> {
+        let p = path.as_bytes();
+        let t = second.map(str::as_bytes);
+        if p.is_empty() || t.is_some_and(<[u8]>::is_empty) {
+            return Err(Error::InvalidArgument);
+        }
+        let header = core::mem::size_of::<FsPathReq>();
+        let total = header + p.len() + t.map_or(0, |t| 1 + t.len());
+        if total > FS_CHAN_MAX_REQUEST {
+            return Err(Error::NameTooLong);
+        }
+        let ptr = unsafe { malloc(total) };
+        if ptr.is_null() {
             return Err(Error::NotAvailable);
         }
-        let b1 = unsafe { xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW) };
-        if b1 < 0 {
-            unsafe {
-                let _ = xfer_buffer_release(bid);
-            }
-            return Err(Error::HostCallFailed);
+        let record = HeapRecord { ptr, len: total };
+        let fields = FsPathReq {
+            path_len: p.len() as u32,
+            flags: flags as u32,
+            second_len: t.map_or(0, |t| t.len() as u32),
+            opener_context: 0,
+        };
+        let bytes = unsafe { core::slice::from_raw_parts_mut(record.ptr, record.len) };
+        bytes[..header].copy_from_slice(record_bytes(&fields));
+        bytes[header..header + p.len()].copy_from_slice(p);
+        if let Some(t) = t {
+            let at = header + p.len();
+            bytes[at] = 0;
+            bytes[at + 1..].copy_from_slice(t);
         }
-        Ok(BorrowedBuffer { bid, b1 })
+        call(opcode, bytes, dst, dst_len)
     }
 
     impl File {
         /// Reads up to `buffer.len()` bytes at the file's current offset and
         /// returns how many were stored.
         ///
-        /// Loops over transfer-buffer-sized chunks, so a short reply ends the
-        /// read: 0 means end of file, and a value below `buffer.len()` is not an
-        /// error. An empty `buffer` is a 0-byte success that issues no request.
-        /// The transfer buffer is released when the call returns, which also
-        /// revokes the FS manager's borrow.
+        /// Requests of at most 2 MiB go in turn while each fills all it asked
+        /// for; one that fills less ends the read with the count so far. That
+        /// count is not the end of the file -- it may be what a stream has, or
+        /// a request the fs layer shortened to a 4 KiB slice while the read
+        /// buffer is held or cannot be had -- and is not an error; only 0 is
+        /// the end of the file, so a caller after the whole file reads until
+        /// 0. An empty `buffer` is a 0-byte success that issues no request.
         pub fn read(&self, buffer: &mut [u8]) -> Result<usize, Error> {
-            if buffer.is_empty() {
-                return Ok(0);
-            }
-
-            let max_buffer = unsafe { xfer_buffer_size() };
-            if max_buffer <= 0 {
-                return Err(Error::NotAvailable);
-            }
-            let xfer = borrow_fs_buffer(max_buffer)?;
-
             let mut done = 0usize;
             while done < buffer.len() {
-                let remaining = buffer.len() - done;
-                let chunk_len = remaining.min(max_buffer as usize);
-                let (chunk_read, _) = fs_request(
-                    FS_IPC_READ_REQ,
-                    self.fd,
-                    chunk_len as i32,
-                    xfer.bid,
-                    xfer.b1,
-                )?;
-                if chunk_read < 0 {
+                let chunk = (buffer.len() - done).min(FS_IO_MAX);
+                let dst = unsafe { buffer.as_mut_ptr().add(done) };
+                let n = match fd_call(FS_IPC_READ_REQ, self.fd, 0, 0, dst, chunk) {
+                    Ok(r) => r[0],
+                    Err(e) if done == 0 => return Err(e),
+                    Err(_) => break,
+                };
+                if n < 0 || n as usize > chunk {
                     return Err(Error::BadResponse);
                 }
-                if chunk_read == 0 {
-                    break;
-                }
-                if chunk_read > max_buffer || chunk_read as usize > chunk_len {
-                    return Err(Error::BadResponse);
-                }
-                let dst_ptr = unsafe { buffer.as_mut_ptr().add(done) } as i32;
-                if unsafe { xfer_buffer_read(xfer.bid, dst_ptr, chunk_read, 0) } != 0 {
-                    return Err(Error::HostCallFailed);
-                }
-                done += chunk_read as usize;
-                if chunk_read as usize != chunk_len {
+                done += n as usize;
+                if n as usize != chunk {
                     break;
                 }
             }
-
             Ok(done)
         }
 
         /// Releases the descriptor at the FS manager, consuming the handle. A
-        /// refusal fails with `Error::Fs`; the status word of a successful
-        /// response is ignored.
+        /// refusal fails with `Error::Fs`.
         pub fn close(self) -> Result<(), Error> {
-            let _ = fs_request(FS_IPC_CLOSE_REQ, self.fd, 0, 0, 0)?;
+            fd_call(FS_IPC_CLOSE_REQ, self.fd, 0, 0, core::ptr::null_mut(), 0)?;
             Ok(())
         }
 
         /// Writes `buffer` at the file's current offset and returns how many
         /// bytes the FS manager accepted.
         ///
-        /// Chunked like `read`: a chunk only partially accepted ends the loop,
-        /// so a short return is a real short write rather than an error. An
-        /// empty `buffer` is a 0-byte success that issues no request.
+        /// Requests go in turn until all of `buffer` is written or one writes
+        /// nothing; a request may write less than it carries (one that finds
+        /// the loop's write buffer held carries at most what fits in its
+        /// record), and the next goes on from there. An empty `buffer` is a
+        /// 0-byte success that issues no request.
         pub fn write(&self, buffer: &[u8]) -> Result<usize, Error> {
-            if buffer.is_empty() {
-                return Ok(0);
-            }
-
-            let max_buffer = unsafe { xfer_buffer_size() };
-            if max_buffer <= 0 {
-                return Err(Error::NotAvailable);
-            }
-            let xfer = borrow_fs_buffer(max_buffer)?;
-
             let mut done = 0usize;
             while done < buffer.len() {
-                let remaining = buffer.len() - done;
-                let chunk_len = remaining.min(max_buffer as usize);
-                if unsafe {
-                    xfer_buffer_write(
-                        xfer.bid,
-                        buffer.as_ptr().add(done) as i32,
-                        chunk_len as i32,
-                        0,
+                let chunk = (buffer.len() - done).min(FS_IO_MAX);
+                let mut reply = ipc::Reply::default();
+                let rc = unsafe {
+                    wasmos_sys_wasm_fs_call_write(
+                        self.fd,
+                        buffer.as_ptr().add(done),
+                        chunk as u32,
+                        &mut reply,
                     )
-                } != 0
-                {
-                    return Err(Error::HostCallFailed);
-                }
-                let (chunk_written, _) = fs_request(
-                    FS_IPC_WRITE_REQ,
-                    self.fd,
-                    chunk_len as i32,
-                    xfer.bid,
-                    xfer.b1,
-                )?;
-                if chunk_written < 0 {
-                    return Err(Error::BadResponse);
-                }
-                if chunk_written as usize > chunk_len {
-                    return Err(Error::BadResponse);
-                }
-                done += chunk_written as usize;
-                if chunk_written == 0 || chunk_written as usize != chunk_len {
+                };
+                if rc != 0 {
+                    if done == 0 {
+                        return Err(fs_error(rc));
+                    }
                     break;
                 }
+                if reply.arg0 < 0 || reply.arg0 as usize > chunk {
+                    return Err(Error::BadResponse);
+                }
+                if reply.arg0 == 0 {
+                    break;
+                }
+                done += reply.arg0 as usize;
             }
-
             Ok(done)
         }
 
@@ -1066,73 +1028,33 @@ pub mod fs {
         /// A target outside [0, size] is refused by the backend
         /// (`WASMOS_ERR_FS_RANGE`); seeking past the end does not extend the file.
         pub fn seek(&self, offset: i32, whence: i32) -> Result<i32, Error> {
-            let (position, _) = fs_request(FS_IPC_SEEK_REQ, self.fd, offset, whence, 0)?;
-            if position < 0 {
+            let r = fd_call(
+                FS_IPC_SEEK_REQ,
+                self.fd,
+                offset,
+                whence,
+                core::ptr::null_mut(),
+                0,
+            )?;
+            if r[0] < 0 {
                 return Err(Error::BadResponse);
             }
-            Ok(position)
+            Ok(r[0])
         }
-    }
-
-    fn stage_path(path: &str) -> Result<StagedPath, Error> {
-        let path_bytes = path.as_bytes();
-        let max_buffer = unsafe { xfer_buffer_size() };
-        let mut path_buf = [0u8; 256];
-
-        if path_bytes.is_empty() {
-            return Err(Error::InvalidArgument);
-        }
-        if max_buffer <= 0 {
-            return Err(Error::NotAvailable);
-        }
-        if path_bytes.len() + 1 > path_buf.len() {
-            return Err(Error::NameTooLong);
-        }
-        if path_bytes.len() + 1 > max_buffer as usize {
-            return Err(Error::BufferTooSmall);
-        }
-
-        path_buf[..path_bytes.len()].copy_from_slice(path_bytes);
-        path_buf[path_bytes.len()] = 0;
-
-        let xfer = borrow_fs_buffer((path_bytes.len() + 1) as i32)?;
-        if unsafe {
-            xfer_buffer_write(
-                xfer.bid,
-                path_buf.as_ptr() as i32,
-                (path_bytes.len() + 1) as i32,
-                0,
-            )
-        } != 0
-        {
-            return Err(Error::HostCallFailed);
-        }
-        Ok(StagedPath {
-            xfer,
-            path_len: path_bytes.len(),
-        })
     }
 
     fn open_with_flags(path: &str, flags: i32) -> Result<File, Error> {
-        let staged = stage_path(path)?;
-
-        let (fd, _) = fs_request(
-            FS_IPC_OPEN_REQ,
-            staged.path_len as i32,
-            flags,
-            staged.xfer.bid,
-            staged.xfer.b1,
-        )?;
-        if fd < 0 {
+        let r = path_call(FS_IPC_OPEN_REQ, path, None, flags, core::ptr::null_mut(), 0)?;
+        if r[0] < 0 {
             return Err(Error::BadResponse);
         }
-
-        Ok(File { fd })
+        Ok(File { fd: r[0] })
     }
 
     /// Opens an existing file for reading. `path` is borrowed for the call and
-    /// must be non-empty and shorter than 256 bytes including its NUL. A missing
-    /// file fails with `WASMOS_ERR_FS_NOT_FOUND`.
+    /// must be non-empty (`Error::InvalidArgument`) and fit the request record
+    /// (`Error::NameTooLong`). A missing file fails with
+    /// `WASMOS_ERR_FS_NOT_FOUND`.
     pub fn open_read(path: &str) -> Result<File, Error> {
         open_with_flags(path, O_RDONLY)
     }
@@ -1167,21 +1089,13 @@ pub mod fs {
     }
 
     fn stat_flags(path: &str, flags: i32) -> Result<Stat, Error> {
-        let staged = stage_path(path)?;
-        let (size, mode) = fs_request(
-            FS_IPC_STAT_REQ,
-            staged.path_len as i32,
-            flags,
-            staged.xfer.bid,
-            staged.xfer.b1,
-        )?;
-        if size < 0 {
+        let r = path_call(FS_IPC_STAT_REQ, path, None, flags, core::ptr::null_mut(), 0)?;
+        if r[0] < 0 {
             return Err(Error::BadResponse);
         }
-
         Ok(Stat {
-            size: size as u32,
-            mode: mode as u32 & S_IFMT,
+            size: r[0] as u32,
+            mode: r[1] as u32 & S_IFMT,
         })
     }
 
@@ -1190,40 +1104,13 @@ pub mod fs {
     /// `WASMOS_ERR_FS_EXISTS`, a filesystem with no links (FAT) with
     /// `WASMOS_ERR_FS_UNSUPPORTED`.
     pub fn symlink(target: &str, link_path: &str) -> Result<(), Error> {
-        let link = link_path.as_bytes();
-        let tgt = target.as_bytes();
-        if link.is_empty() || tgt.is_empty() {
-            return Err(Error::InvalidArgument);
-        }
-        let max_buffer = unsafe { xfer_buffer_size() };
-        if max_buffer <= 0 {
-            return Err(Error::NotAvailable);
-        }
-        // The link path at 0 and the target at link.len() + 1, each
-        // NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
-        let total = link.len() + tgt.len() + 2;
-        if total > max_buffer as usize {
-            return Err(Error::BufferTooSmall);
-        }
-        let xfer = borrow_fs_buffer(total as i32)?;
-        let nul = [0u8; 1];
-        let target_at = (link.len() + 1) as i32;
-        let failed = unsafe {
-            xfer_buffer_write(xfer.bid, link.as_ptr() as i32, link.len() as i32, 0) != 0
-                || xfer_buffer_write(xfer.bid, nul.as_ptr() as i32, 1, target_at - 1) != 0
-                || xfer_buffer_write(xfer.bid, tgt.as_ptr() as i32, tgt.len() as i32, target_at)
-                    != 0
-                || xfer_buffer_write(xfer.bid, nul.as_ptr() as i32, 1, (total - 1) as i32) != 0
-        };
-        if failed {
-            return Err(Error::HostCallFailed);
-        }
-        let _ = fs_request(
+        path_call(
             FS_IPC_SYMLINK_REQ,
-            link.len() as i32,
-            tgt.len() as i32,
-            xfer.bid,
-            xfer.b1,
+            link_path,
+            Some(target),
+            0,
+            core::ptr::null_mut(),
+            0,
         )?;
         Ok(())
     }
@@ -1233,126 +1120,86 @@ pub mod fs {
     /// copied. A path whose last component is not a link fails with
     /// `WASMOS_ERR_FS_NOT_SYMLINK`.
     pub fn read_link(path: &str, buffer: &mut [u8]) -> Result<usize, Error> {
-        let p = path.as_bytes();
-        if p.is_empty() || buffer.is_empty() {
+        if buffer.is_empty() {
             return Err(Error::InvalidArgument);
         }
-        let cap = unsafe { xfer_buffer_size() };
-        if cap <= 0 {
+        // The target is read whole into a buffer of fs-manager's longest path,
+        // so a target longer than `buffer` is truncated rather than refused.
+        let target = unsafe { malloc(FS_PATH_MAX) };
+        if target.is_null() {
             return Err(Error::NotAvailable);
         }
-        if p.len() + 1 > cap as usize {
-            return Err(Error::BufferTooSmall);
-        }
-        // One buffer of the full transfer size carries the path in and the
-        // target out, so every target fs-manager can resolve fits.
-        let xfer = borrow_fs_buffer(cap)?;
-        let nul = [0u8; 1];
-        let failed = unsafe {
-            xfer_buffer_write(xfer.bid, p.as_ptr() as i32, p.len() as i32, 0) != 0
-                || xfer_buffer_write(xfer.bid, nul.as_ptr() as i32, 1, p.len() as i32) != 0
+        let held = HeapRecord {
+            ptr: target,
+            len: FS_PATH_MAX,
         };
-        if failed {
-            return Err(Error::HostCallFailed);
-        }
-        let (len, _) = fs_request(FS_IPC_READLINK_REQ, p.len() as i32, cap, xfer.bid, xfer.b1)?;
-        if len < 0 || len > cap {
+        let r = path_call(FS_IPC_READLINK_REQ, path, None, 0, held.ptr, held.len)?;
+        if r[0] < 0 || r[0] as usize > held.len {
             return Err(Error::BadResponse);
         }
-        let take = (len as usize).min(buffer.len());
-        if take > 0
-            && unsafe { xfer_buffer_read(xfer.bid, buffer.as_mut_ptr() as i32, take as i32, 0) }
-                != 0
-        {
-            return Err(Error::HostCallFailed);
-        }
+        let take = (r[0] as usize).min(buffer.len());
+        let src = unsafe { core::slice::from_raw_parts(held.ptr, take) };
+        buffer[..take].copy_from_slice(src);
         Ok(take)
     }
 
     /// Removes a file. A refusal by the backend (missing file, directory,
-    /// read-only mount) fails with `Error::Fs` and its code; the status word of
-    /// a successful response is not inspected.
+    /// read-only mount) fails with `Error::Fs` and its code.
     pub fn unlink(path: &str) -> Result<(), Error> {
-        let staged = stage_path(path)?;
-        let _ = fs_request(
-            FS_IPC_UNLINK_REQ,
-            staged.path_len as i32,
-            0,
-            staged.xfer.bid,
-            staged.xfer.b1,
-        )?;
+        path_call(FS_IPC_UNLINK_REQ, path, None, 0, core::ptr::null_mut(), 0)?;
         Ok(())
     }
 
     /// Creates a directory. Reports failure the same way as `unlink`.
     pub fn mkdir(path: &str) -> Result<(), Error> {
-        let staged = stage_path(path)?;
-        let _ = fs_request(
-            FS_IPC_MKDIR_REQ,
-            staged.path_len as i32,
-            0,
-            staged.xfer.bid,
-            staged.xfer.b1,
-        )?;
+        path_call(FS_IPC_MKDIR_REQ, path, None, 0, core::ptr::null_mut(), 0)?;
         Ok(())
     }
 
     /// Removes a directory. Reports failure the same way as `unlink`.
     pub fn rmdir(path: &str) -> Result<(), Error> {
-        let staged = stage_path(path)?;
-        let _ = fs_request(
-            FS_IPC_RMDIR_REQ,
-            staged.path_len as i32,
-            0,
-            staged.xfer.bid,
-            staged.xfer.b1,
-        )?;
+        path_call(FS_IPC_RMDIR_REQ, path, None, 0, core::ptr::null_mut(), 0)?;
         Ok(())
     }
 
     /// Lists the current directory into `buffer` as a NUL-terminated text blob
     /// -- one line per entry, a directory's with a trailing '/' and a symbolic
-    /// link's with a trailing "/@" -- and returns
-    /// its length excluding the terminator.
+    /// link's with a trailing "/@" -- and returns its length excluding the
+    /// terminator.
     ///
-    /// The listing is fetched chunk by chunk through one transfer buffer lent to
-    /// the FS manager (FS_IPC_READDIR_REQ). A `buffer` too small is filled,
-    /// terminated and returned truncated, possibly mid-line; the rest is not
-    /// asked for.
+    /// Each READDIR writes whole lines straight into the rest of `buffer` and
+    /// names the cursor the next starts at. A `buffer` too small holds the
+    /// lines that fit, terminated: the chunk whose room takes not even the
+    /// next line is refused `WASMOS_ERR_FS_SPAN_TOO_SMALL`, which ends the
+    /// listing once a line is held and fails the call when none is. An empty
+    /// `buffer` is `Error::InvalidArgument`.
     pub fn read_dir(buffer: &mut [u8]) -> Result<usize, Error> {
         if buffer.is_empty() {
-            return Err(Error::NotAvailable);
+            return Err(Error::InvalidArgument);
         }
-        let chunk_max = unsafe { xfer_buffer_size() };
-        if chunk_max <= 0 {
-            return Err(Error::NotAvailable);
-        }
-        let xfer = borrow_fs_buffer(chunk_max)?;
         let mut done = 0usize;
-        let mut cursor = 0i32;
-        loop {
-            let r = fs_request_words(FS_IPC_READDIR_REQ, cursor, chunk_max, xfer.bid, xfer.b1)?;
-            if r[1] < 0 || r[1] > chunk_max || r[3] < 0 {
+        let mut cursor = 0u32;
+        while done < buffer.len() - 1 {
+            let room = (buffer.len() - 1 - done).min(FS_IO_MAX);
+            let record = FsReaddirReq {
+                cursor,
+                path_len: 0,
+            };
+            let dst = unsafe { buffer.as_mut_ptr().add(done) };
+            let r = match call(FS_IPC_READDIR_REQ, record_bytes(&record), dst, room) {
+                Err(Error::Fs(WASMOS_ERR_FS_SPAN_TOO_SMALL)) if done > 0 => break,
+                other => other?,
+            };
+            if r[1] < 0 || r[1] as usize > room || r[3] < 0 {
                 return Err(Error::BadResponse);
             }
-            let take = (r[1] as usize).min(buffer.len() - 1 - done);
-            if take > 0
-                && unsafe {
-                    xfer_buffer_read(
-                        xfer.bid,
-                        buffer.as_mut_ptr().add(done) as i32,
-                        take as i32,
-                        0,
-                    )
-                } != 0
-            {
-                return Err(Error::HostCallFailed);
-            }
-            done += take;
-            if r[3] == 0 || done == buffer.len() - 1 {
+            done += r[1] as usize;
+            // Done when the backend says so; a chunk that brings nothing would
+            // never end the listing.
+            if r[3] == 0 || r[1] == 0 {
                 break;
             }
-            cursor = r[3];
+            cursor = r[3] as u32;
         }
         buffer[done] = 0;
         Ok(done)

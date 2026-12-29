@@ -60,13 +60,13 @@
 //! READDIR names the directory it lists in the request itself; see
 //! docs/architecture/18-filesystem-stack.md.
 //!
-//! Two transports
-//! --------------
-//! A request arrives as a plain IPC message or as a record on a completion
-//! channel fs-manager opened (docs/architecture/33-completion-ports.md, "The
-//! backend protocol"). One set of handlers serves both through `Rq`, which
-//! reads a request's arguments and answers it in its own transport's form.
-//! The channel service runs on the same event loop, and the trust rule
+//! Channels only
+//! -------------
+//! An fs request arrives as a record on a completion channel fs-manager opened
+//! (docs/architecture/33-completion-ports.md, "The backend protocol"); `Rq`
+//! reads its arguments and completes it. One arriving as a plain IPC message
+//! is refused WASMOS_ERR_FS_UNSUPPORTED; on IPC only the quiesce and
+//! BACKEND_INFO are served. The channel service runs on the same event loop, and the trust rule
 //! (driver.trust) decides which context's channels are admitted and believed:
 //! fs-manager's, as the `fs.vfs` holder, owns the mount.
 //!
@@ -314,72 +314,42 @@ fn endpoint() i32 {
 
 // --- request plumbing --------------------------------------------------------
 
-/// A path taken out of a client's transfer buffer, or the packed reason it could
-/// not be.
+/// A path copied out of a request record, or the packed reason it could not
+/// be.
 const Path = union(enum) { ok: []const u8, err: i32 };
 
-/// Copy a path out of the buffer the client lent this backend.
+/// One request: a record on a completion channel
+/// (docs/architecture/33-completion-ports.md, "The backend protocol"), the
+/// only way this backend takes fs requests. The handlers read its arguments
+/// and answer it through the methods here.
 ///
-/// An EMPTY path is bad-args rather than too-long: a caller told "too long"
-/// would shorten a name it never sent. `out` is one of the static scratch
-/// buffers, so the returned slice is valid until the next request reuses it.
-fn takePath(buffer_id: i32, len: i32, offset: i32, out: []u8) Path {
-    if (buffer_id <= 0 or len <= 0) return .{ .err = status.WASMOS_ERR_FS_BAD_ARGS };
-    if (offset < 0) return .{ .err = status.WASMOS_ERR_FS_BAD_ARGS };
-    const want: usize = @intCast(len);
-    if (want >= out.len) return .{ .err = status.WASMOS_ERR_FS_PATH_TOO_LONG };
-    if (want + @as(usize, @intCast(offset)) > driver.xferBufferSize()) {
-        return .{ .err = status.WASMOS_ERR_FS_PATH_TOO_LONG };
-    }
-    if (!driver.bufferReadBytes(buffer_id, out[0..want], offset)) {
-        return .{ .err = status.WASMOS_ERR_FS_BUFFER };
-    }
-    return .{ .ok = out[0..want] };
-}
-
-/// One request, as it arrived: a message (plain IPC) or a record on a
-/// completion channel (docs/architecture/33-completion-ports.md, "The backend
-/// protocol"). The handlers read its arguments and answer it through the
-/// methods here, so one set of handlers serves both transports and a request
-/// means the same on either.
-///
-/// On IPC the arguments are the message's words and the bytes travel in the
-/// client's buffer (arg2). On a channel they are the payload's record
-/// (wasmos_driver_abi.h, "Completion-channel fs requests"), paths and inline
-/// write data follow it, results go into the request's result target, and the
-/// completion carries the IPC response's words in reply[] (doc 33,
-/// "Completion encoding").
+/// The arguments are the payload's record (wasmos_driver_abi.h,
+/// "Completion-channel fs requests"), paths and inline write data follow it,
+/// results go into the request's result target, and the completion carries
+/// the FS_IPC_* response's words in reply[] (doc 33, "Completion encoding").
 const Rq = struct {
-    msg: ?*const co.IpcMessage = null,
-    req: ?*const chan.Req = null,
+    req: *const chan.Req,
 
     fn opcode(self: *const Rq) i32 {
-        if (self.msg) |m| return m.type;
-        return @bitCast(self.req.?.opcode);
+        return @bitCast(self.req.opcode);
     }
 
     /// The channel payload's leading record of type `T` (driver.FsPathReq,
     /// FsFdReq, FsWriteReq, FsReaddirReq: wasmos_driver_abi.h,
     /// "Completion-channel fs requests"), null for a payload too short.
     fn record(self: *const Rq, comptime T: type) ?T {
-        const b = self.req.?.bytes();
+        const b = self.req.bytes();
         if (b.len < @sizeOf(T)) return null;
         return std.mem.bytesToValue(T, b[0..@sizeOf(T)]);
     }
 
     /// The request's path `which` (0: the path; 1: RENAME's destination or
-    /// SYMLINK's target) copied into `out`. On IPC the first is at offset 0 of
-    /// the client's buffer (arg0 bytes) and the second after it and a NUL
-    /// (arg1 bytes); on a channel they follow the path record in the same
-    /// order (path_len and second_len).
+    /// SYMLINK's target) copied into `out`: they follow the path record, the
+    /// second after the first and a NUL (path_len and second_len). An empty
+    /// path is bad-args rather than too-long: a caller told "too long" would
+    /// shorten a name it never sent.
     fn path(self: *const Rq, which: u1, out: []u8) Path {
-        if (self.msg) |m| {
-            return if (which == 0)
-                takePath(m.arg2, m.arg0, 0, out)
-            else
-                takePath(m.arg2, m.arg1, m.arg0 + 1, out);
-        }
-        const b = self.req.?.bytes();
+        const b = self.req.bytes();
         const rec = self.record(driver.FsPathReq) orelse
             return .{ .err = status.WASMOS_ERR_FS_BAD_ARGS };
         const head: usize = @sizeOf(driver.FsPathReq);
@@ -396,7 +366,6 @@ const Rq = struct {
 
     /// OPEN's flags and STAT's FS_PATH_NOFOLLOW.
     fn flags(self: *const Rq) i32 {
-        if (self.msg) |m| return m.arg1;
         const rec = self.record(driver.FsPathReq) orelse return 0;
         return @bitCast(rec.flags);
     }
@@ -405,54 +374,41 @@ const Rq = struct {
     /// whose fd is also its first word); -1, which names no fd, for a payload
     /// too short.
     fn fd(self: *const Rq) i32 {
-        if (self.msg) |m| return m.arg0;
         const rec = self.record(driver.FsFdReq) orelse return -1;
         return @bitCast(rec.fd);
     }
 
     /// SEEK's delta and whence.
     fn seekArgs(self: *const Rq) [2]i32 {
-        if (self.msg) |m| return .{ m.arg1, m.arg2 };
         const rec = self.record(driver.FsFdReq) orelse return .{ 0, -1 };
         return .{ @bitCast(rec.arg1), @bitCast(rec.arg2) };
     }
 
-    /// The bytes a READ reads at most: arg1 on IPC; on a channel the
-    /// request's result_max, which is its count (doc 33, "Completion
-    /// encoding"). Negative for a bad count.
+    /// The bytes a READ reads at most: the request's result_max, which is its
+    /// count (doc 33, "Completion encoding").
     fn readCount(self: *const Rq) i64 {
-        if (self.msg) |m| return m.arg1;
-        return self.req.?.result_max;
+        return self.req.result_max;
     }
 
-    /// The bytes a WRITE writes: arg1 on IPC, the write record's length on a
-    /// channel.
+    /// The bytes a WRITE writes: the write record's length; -1 for a payload
+    /// too short.
     fn writeCount(self: *const Rq) i64 {
-        if (self.msg) |m| return m.arg1;
         const rec = self.record(driver.FsWriteReq) orelse return -1;
         return rec.length;
     }
 
-    /// Place `bytes` at offset `at` of a READ's result: the client's buffer on
-    /// IPC, the request's result target on a channel. 0, or the packed reason
-    /// they could not be placed.
+    /// Place `bytes` at offset `at` of a READ's result: the request's result
+    /// target. 0, or the packed reason they could not be placed.
     fn putResult(self: *const Rq, at: usize, bytes: []const u8) i32 {
-        if (self.msg) |m| {
-            return if (driver.bufferWrite(m.arg2, bytes, @intCast(at))) 0 else status.WASMOS_ERR_FS_BUFFER;
-        }
-        return g_svc.resultWrite(self.req.?.ref, @intCast(at), bytes);
+        return g_svc.resultWrite(self.req.ref, @intCast(at), bytes);
     }
 
-    /// Take a WRITE's bytes from offset `at` of its data into `out`: the
-    /// client's buffer on IPC; on a channel the bytes after the write record,
-    /// or the buffer it names (data_buffer_id), which must be lent READ to
-    /// this backend by the channel's client (fs-manager's reborrow on the
-    /// backend hop). 0, or the packed reason.
+    /// Take a WRITE's bytes from offset `at` of its data into `out`: the bytes
+    /// after the write record, or the buffer it names (data_buffer_id), which
+    /// must be lent READ to this backend by the channel's client (fs-manager's
+    /// reborrow on the backend hop). 0, or the packed reason.
     fn takeData(self: *const Rq, at: usize, out: []u8) i32 {
-        if (self.msg) |m| {
-            return if (driver.bufferReadBytes(m.arg2, out, @intCast(at))) 0 else status.WASMOS_ERR_FS_BUFFER;
-        }
-        const r = self.req.?;
+        const r = self.req;
         const b = r.bytes();
         const rec = self.record(driver.FsWriteReq) orelse return status.WASMOS_ERR_FS_BAD_ARGS;
         if (rec.data_buffer_id == 0) {
@@ -474,8 +430,7 @@ const Rq = struct {
     }
 
     /// Answer with the datum `a0` (>= 0) and `a1`, or the packed reason `a0`
-    /// (< 0): FS_IPC_RESP or FS_IPC_ERROR on IPC; on a channel the completion's
-    /// status and reply[0..1].
+    /// (< 0): the completion's status and reply[0..1].
     fn reply(self: *const Rq, a0: i32, a1: i32) void {
         self.answer(a0, .{ a0, a1, 0, 0 }, null);
     }
@@ -485,26 +440,19 @@ const Rq = struct {
     }
 
     /// Answer with the four words `w` (w[0] the datum or the packed reason) and
-    /// on a channel the result bytes `result`.
+    /// the result bytes `result`.
     fn answer(self: *const Rq, a0: i32, w: [4]i32, result: ?[]const u8) void {
-        if (self.msg) |m| {
-            const kind: i32 = if (a0 >= 0) op.FS_IPC_RESP else op.FS_IPC_ERROR;
-            _ = driver.send(m.source, endpoint(), kind, m.request_id, w[0], w[1], w[2], w[3]);
-            return;
-        }
         const words: [4]u32 = if (a0 >= 0)
             .{ @bitCast(w[0]), @bitCast(w[1]), @bitCast(w[2]), @bitCast(w[3]) }
         else
             .{ 0, 0, 0, 0 };
-        _ = g_svc.complete(self.req.?.ref, if (a0 >= 0) 0 else a0, &words, result);
+        _ = g_svc.complete(self.req.ref, if (a0 >= 0) 0 else a0, &words, result);
     }
 
     /// Answer a request whose walk met the link `r.node`: the target, `which`
-    /// the request's path that was walked (1: RENAME's destination). On IPC
-    /// FS_IPC_SYMLINK_REDIRECT (abi/opcodes.yaml) with the target at offset 0
-    /// of the request's path buffer, which fs-manager owns and lends
-    /// READ|WRITE; on a channel WASMOS_ERR_FS_SYMLINK_REDIRECT with the same
-    /// words and the target as its result (doc 33, "The backend protocol").
+    /// the request's path that was walked (1: RENAME's destination):
+    /// WASMOS_ERR_FS_SYMLINK_REDIRECT with the words {consumed, length, which}
+    /// and the target as its result (doc 33, "The backend protocol").
     /// fs-manager follows it. This filesystem never follows a link itself: a
     /// target may name another mount.
     fn redirect(self: *const Rq, r: Redirect, which: i32) void {
@@ -512,24 +460,8 @@ const Rq = struct {
         if (len == 0 or len != g_nodes[r.node].size) {
             return self.fail(status.WASMOS_ERR_FS_CORRUPT);
         }
-        if (self.msg) |m| {
-            if (!driver.bufferWrite(m.arg2, g_link[0..len], 0)) {
-                return self.fail(status.WASMOS_ERR_FS_BUFFER);
-            }
-            _ = driver.send(
-                m.source,
-                endpoint(),
-                op.FS_IPC_SYMLINK_REDIRECT,
-                m.request_id,
-                @intCast(r.consumed),
-                @intCast(len),
-                which,
-                0,
-            );
-            return;
-        }
         const words: [4]u32 = .{ @intCast(r.consumed), @intCast(len), @bitCast(which), 0 };
-        _ = g_svc.complete(self.req.?.ref, status.WASMOS_ERR_FS_SYMLINK_REDIRECT, &words, g_link[0..len]);
+        _ = g_svc.complete(self.req.ref, status.WASMOS_ERR_FS_SYMLINK_REDIRECT, &words, g_link[0..len]);
     }
 };
 
@@ -762,14 +694,12 @@ fn handleClose(rq: *const Rq) void {
     rq.reply(0, 0);
 }
 
-/// READDIR: list the directory the request NAMES into the client's buffer,
+/// READDIR: list the directory the request NAMES into its result target,
 /// from the request's cursor, as many whole lines as fit (driver.FsListing),
 /// and answer once with bytes, entries and the cursor to continue from.
 ///
-/// On IPC the request carries a descriptor and the path in fs-manager's buffer
-/// (arg0 = their size, arg2 = the buffer); on a channel a cursor and the path
-/// follow in the payload and the listing goes into the result target. This
-/// driver holds no working directory of
+/// The cursor and the path follow the record in the payload. This driver
+/// holds no working directory of
 /// its own: fs-manager owns the cwd and resolves it to a mount-relative path
 /// before forwarding, so a listing depends on the request rather than on
 /// whatever the previous request left behind.
@@ -786,15 +716,10 @@ fn handleReaddir(rq: *const Rq) void {
     var listing: driver.FsListing = .{};
     var inline_sink: [FS_INLINE_MAX]u8 = undefined;
     var target: chan.ResultTarget = .{};
-    const path: []const u8 = if (rq.msg) |m|
-        switch (listing.begin(m.arg2, m.arg0, driver.endpointOwner(m.source), &g_path)) {
-            .err => |code| return rq.fail(code),
-            .ok => |p| p,
-        }
-    else listed: {
-        // A channel request: the cursor and the path after it; the listing
-        // goes into the request's result target, inline or at its offset.
-        const r = rq.req.?;
+    const path: []const u8 = listed: {
+        // The cursor and the path after it; the listing goes into the
+        // request's result target, inline or at its offset.
+        const r = rq.req;
         const b = r.bytes();
         const rec = rq.record(driver.FsReaddirReq) orelse
             return rq.fail(status.WASMOS_ERR_FS_BAD_ARGS);
@@ -833,7 +758,7 @@ fn handleReaddir(rq: *const Rq) void {
     }
     if (listing.failure() != 0) return rq.fail(listing.failure());
     const words = listing.reply();
-    const result: ?[]const u8 = if (rq.req != null and target.kind == chan.RESULT_INLINE)
+    const result: ?[]const u8 = if (target.kind == chan.RESULT_INLINE)
         inline_sink[0..@intCast(words[0])]
     else
         null;
@@ -978,7 +903,7 @@ fn handleSymlink(cwd: u16, rq: *const Rq) void {
 
 // --- dispatch ----------------------------------------------------------------
 
-/// Serve one FS_IPC_* request, from either transport.
+/// Serve one FS_IPC_* request taken from a channel.
 ///
 /// Every path is resolved from ROOT: this driver holds no working directory.
 /// fs-manager owns the cwd and rewrites each path to a mount-relative absolute
@@ -1089,8 +1014,9 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         if (msg.arg0 == SHUTDOWN_REASON_UNMOUNT) _ = unmountFrom(contextOf(msg.source));
         return;
     }
-    const rq: Rq = .{ .msg = msg };
-    dispatch(&rq);
+    // fs requests travel on channels only (doc 33, "The backend link"): any
+    // other request arriving as IPC is refused once.
+    _ = driver.send(msg.source, endpoint(), op.FS_IPC_ERROR, msg.request_id, status.WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
 }
 
 // --- the channel ---------------------------------------------------------------
@@ -1105,7 +1031,7 @@ var g_hangup_hook: co.HangupHook = .{};
 /// The largest inline result this backend writes (driver.trust.LIMIT_INLINE_BYTES).
 const FS_INLINE_MAX: usize = driver.trust.LIMIT_INLINE_BYTES;
 
-/// The service's on_request: every request completes inside it, as on IPC.
+/// The service's on_request: every request completes inside it.
 /// The UNMOUNT `WASMOS_IPC_SHUTDOWN_REQ` ({u32 reason}) is honoured only on the
 /// mount owner's channels and completes WASMOS_ERR_FS_NOT_AUTHORIZED on any
 /// other; an opcode outside the backend protocol (an FSMGR_IPC_* administration

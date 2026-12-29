@@ -15,9 +15,10 @@
  * the control endpoint (docs/architecture/09-process-and-ipc.md, "Synchronous
  * request/response IPC").
  *
- * Two transports reach the same ops: plain IPC on the service endpoint and
- * completion channels (docs/architecture/33-completion-ports.md, "How each
- * backend serves"). The channel service's doorbell is in the select set and
+ * File requests arrive on completion channels only
+ * (docs/architecture/33-completion-ports.md, "How each backend serves"); one
+ * arriving as IPC on the service endpoint is refused
+ * WASMOS_ERR_FS_UNSUPPORTED with one send. The channel service's doorbell is in the select set and
  * every turn polls it; a channel record that finds the op pool full is
  * deferred, left in its submission queue, and taken again once an op frees, so
  * a channel client is never answered a capacity FS_BUSY. Which context is
@@ -306,14 +307,12 @@ static void fat_volume_claim(int32_t claim) {
 /* Send a reply, treating a full receiver queue as backpressure rather than
  * failure: retry up to FAT_REPLY_SEND_RETRIES times, yielding between tries.
  *
- * A dropped reply is unrecoverable for the peer. It is waiting on exactly this
- * message and has no timeout, so IPC_ERR_FULL discarded here strands the
- * requester, and behind it every client of that requester -- which is how a
- * single refused FS_IPC_RESP wedges a whole session.
- *
- * Every request is answered with this one message -- a listing goes into the
- * client's buffer, not out as a message per entry -- so this driver never
- * fills its requester's endpoint by itself.
+ * The replies this backend sends on IPC -- a halt's or an unmount's DONE,
+ * BACKEND_INFO, a pull refused before the volume is advertised -- each answer
+ * a peer waiting on exactly this message, so IPC_ERR_FULL discarded here
+ * would strand it. fs requests travel on channels, where a completion cannot
+ * be refused (doc 33, "The backend link"); one arriving as IPC is refused
+ * with a single send (fat_refuse_ipc).
  *
  * Returns the final send result; a caller with nowhere to report it may ignore
  * it, but exhausting the retries means the peer is stranded. */
@@ -773,36 +772,7 @@ static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
         fat_quiesce_done(op, r);
         return;
     }
-    if (op->on_chan) {
-        fat_chan_respond(op, r);
-        return;
-    }
-    if (r == FAT_R_DONE && op->op == FAT_OP_READDIR) {
-        /* The listing went into the client's buffer; the answer says how much,
-         * and where the next chunk starts (wasmos/fs_listing.h). */
-        const int32_t status = fs_listing_status(&op->readdir.listing);
-        int32_t bytes = 0;
-        int32_t entries = 0;
-        int32_t next = 0;
-        if (status != WASMOS_ERR_NONE) {
-            (void)fat_send_reply(op->source, FS_IPC_ERROR, op->request_id, status, 0, 0, 0);
-            return;
-        }
-        fs_listing_reply(&op->readdir.listing, &bytes, &entries, &next);
-        (void)fat_send_reply(op->source, FS_IPC_RESP, op->request_id, 0, bytes, entries, next);
-        return;
-    }
-    if (r == FAT_R_DONE) {
-        int32_t a0 = op->resp_override ? op->resp_arg0 : 0;
-        int32_t a1 = op->resp_override ? op->resp_arg1 : 0;
-        (void)fat_send_reply(op->source, FS_IPC_RESP, op->request_id, a0, a1, 0, 0);
-    } else {
-        /* A step that returns FAT_R_ERR without recording a code -- the
-         * fat_block_read_direct submit paths -- failed talking to the block
-         * device, which is what IO names. */
-        int32_t err = op->err ? op->err : WASMOS_ERR_FS_IO;
-        (void)fat_send_reply(op->source, FS_IPC_ERROR, op->request_id, err, 0, 0, 0);
-    }
+    fat_chan_respond(op, r);
 }
 
 /* Drive the active op one step, completing it (answer + free) on DONE/ERR or
@@ -936,8 +906,8 @@ static int32_t fat_chan_get_inline(fat_op_ctx_t* op, void* dst, uint32_t n, uint
 
 /* A path request's record (wasmos_fs_path_req_t) and the path after it into
  * op->path, and RENAME's destination, after a NUL, into op->rename_path; arg0
- * and arg1 then say what an IPC request's would (the lengths and OPEN's or
- * STAT's flags). Returns 0 or the packed reason. */
+ * and arg1 then hold the lengths and OPEN's or STAT's flags, as the op steps
+ * read them. Returns 0 or the packed reason. */
 static int32_t fat_chan_accept_paths(fat_op_ctx_t* op, const wasmos_sys_chan_req_t* req) {
     wasmos_fs_path_req_t h;
     uint32_t room;
@@ -967,7 +937,6 @@ static int32_t fat_chan_accept_paths(fat_op_ctx_t* op, const wasmos_sys_chan_req
         op->rename_path[h.second_len] = '\0';
         op->arg1 = (int32_t)h.second_len;
     }
-    op->paths_in = 1;
     return 0;
 }
 
@@ -1061,8 +1030,8 @@ static int32_t fat_chan_accept(fat_op_ctx_t* op, const wasmos_sys_chan_req_t* re
         return 0;
     }
     case FAT_OP_READDIR: {
-        /* The mount-relative directory after the record; empty is refused, as
-         * on IPC, rather than read as the mount root. */
+        /* The mount-relative directory after the record; empty is refused
+         * rather than read as the mount root. */
         wasmos_fs_readdir_req_t h;
         if (req->length < (uint32_t)sizeof(h)) {
             return WASMOS_ERR_FS_BAD_ARGS;
@@ -1134,7 +1103,8 @@ static void fat_chan_shutdown(const wasmos_sys_chan_req_t* req) {
 }
 
 /* The service's on_request: one validated record. BACKEND_INFO goes to the
- * trust rule, refused FS_NOT_READY before the volume is advertised as on IPC.
+ * trust rule, refused FS_NOT_READY before the volume is advertised, as its
+ * IPC form is.
  * An opcode outside the backend protocol completes CHAN_BAD_REQUEST, from
  * anyone. Every other request is served only from the `fs.vfs` holder's
  * context (fsbt_may_serve): it waits in its SQ while the name is unbound and
@@ -1219,6 +1189,7 @@ static const wasmos_sys_chan_service_ops_t k_chan_ops = {
     fat_on_open,
     fat_on_request,
     fat_on_drop,
+    0,
 };
 
 /* Answer a BACKEND_INFO, IPC or channel; the trust rule has decided whether
@@ -1249,6 +1220,20 @@ static void fat_trust_ready(void* user) {
 }
 
 static const fsbt_ops_t k_trust_ops = {fat_trust_answer, fat_trust_ready};
+
+/* fs requests travel on channels only (doc 33, "The backend link"): any
+ * other request arriving as IPC is answered WASMOS_ERR_FS_UNSUPPORTED with
+ * one send that is not retried -- the sender is no peer waiting on this
+ * backend, and a retry would hold the loop for a sender whose queue is full.
+ * A message only the kernel sends (abi/opcodes.yaml `sender: kernel`) is no
+ * request and is never answered. */
+static void fat_refuse_ipc(const wasmos_ipc_message_t* m) {
+    if (wasmos_opcode_kernel_only((uint32_t)m->type)) {
+        return;
+    }
+    (void)wasmos_ipc_send(
+        m->source, g_fs_endpoint, FS_IPC_ERROR, m->request_id, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
+}
 
 /* One message from the service endpoint that is not a request: an offer to
  * the channel service, a hangup to it and to the trust rule. Returns 1 when
@@ -1439,7 +1424,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         }
         if (ready == g_fs_endpoint) {
             int32_t type = -1;
-            fat_op_ctx_t* op;
             wasmos_ipc_message_t m;
             if (wasmos_ipc_recv_message(g_fs_endpoint, &m) < 0) {
                 continue;
@@ -1476,54 +1460,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 fat_accept_shutdown(m.source, m.request_id, m.arg0);
                 continue;
             }
-            if (type == FS_IPC_READY_REQ) {
-                (void)fat_send_reply(m.source, FS_IPC_RESP, (uint32_t)m.request_id, 0, 0, 0, 0);
-                continue;
-            }
-            op = fat_op_alloc();
-            if (!op) {
-                (void)fat_send_reply(
-                    m.source, FS_IPC_ERROR, (uint32_t)m.request_id, WASMOS_ERR_FS_BUSY, 0, 0, 0);
-                continue;
-            }
-            op->type = type;
-            op->op = fat_op_for_type(type);
-            op->request_id = m.request_id;
-            op->arg0 = m.arg0;
-            op->arg1 = m.arg1;
-            op->arg2 = m.arg2;
-            op->arg3 = m.arg3;
-            op->source = m.source;
-            op->owner = wasmos_ipc_endpoint_owner(op->source);
-            if (op->op == FAT_OP_READDIR) {
-                /* READDIR carries a descriptor and the directory to list in
-                 * the sender's buffer (arg0 = their size, arg2 = buffer id),
-                 * and names the client's buffer the listing goes into
-                 * (wasmos/fs_listing.h). Reading them here, before the op is
-                 * queued, keeps the op steps free of buffer handling. An empty
-                 * path would read as the mount root in fat_resolve_dir and list
-                 * a directory the caller did not name, so it is refused. */
-                uint32_t path_len = 0;
-                int32_t rc = fs_listing_begin(&op->readdir.listing,
-                                              op->arg2,
-                                              op->arg0,
-                                              op->owner,
-                                              op->dir_name,
-                                              (uint32_t)sizeof(op->dir_name),
-                                              &path_len);
-                if (rc == WASMOS_ERR_NONE && path_len == 0u) {
-                    rc = WASMOS_ERR_FS_BAD_ARGS;
-                }
-                if (rc != WASMOS_ERR_NONE) {
-                    /* Answered here rather than queued, and the op is given
-                     * back: it never ran, and kept in use it would count
-                     * against FAT_MAX_INFLIGHT forever. */
-                    (void)fat_send_reply(op->source, FS_IPC_ERROR, op->request_id, rc, 0, 0, 0);
-                    fat_op_free(op);
-                    continue;
-                }
-            }
-            fat_fifo_push(op);
+            fat_refuse_ipc(&m);
         }
     }
     return 0;

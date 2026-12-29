@@ -149,7 +149,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_EXISTS` | -0x00040008 | create target already exists (fail-if-exists) |
 | `WASMOS_ERR_FS_NOT_EMPTY` | -0x00040009 | rmdir target directory is not empty |
 | `WASMOS_ERR_FS_NO_FD` | -0x0004000A | open-file table is full |
-| `WASMOS_ERR_FS_BUSY` | -0x0004000B | backend has no free op-context slot (retryable) |
+| `WASMOS_ERR_FS_BUSY` | -0x0004000B | the object is in use; final |
 | `WASMOS_ERR_FS_NO_IMAGE` | -0x0004000C | the backing image is not present at all (e.g. no initfs was loaded), as distinct from a path missing inside one |
 | `WASMOS_ERR_FS_IO` | -0x0004000D | block-device I/O error |
 | `WASMOS_ERR_FS_NOT_READY` | -0x0004000E | mount/backend not ready |
@@ -165,7 +165,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_NOT_ABSOLUTE` | -0x00040018 | path must be absolute (does not start with '/') |
 | `WASMOS_ERR_FS_NO_BACKEND` | -0x00040019 | no registered backend serves the requested mount |
 | `WASMOS_ERR_FS_REBORROW` | -0x0004001A | reborrowing the client's xfer-buffer grant to the backend failed |
-| `WASMOS_ERR_FS_BACKEND_IPC` | -0x0004001B | request could not be delivered to the backend, or no reply arrived |
+| `WASMOS_ERR_FS_BACKEND_IPC` | -0x0004001B | the request did not reach the backend or fs-manager, or the backend ended or left its class before it completed |
 | `WASMOS_ERR_FS_BAD_FD` | -0x0004001C | fd is not present in this client's fd table |
 | `WASMOS_ERR_FS_REPLY_SEND` | -0x0004001D | the reply could not be delivered to the client |
 | `WASMOS_ERR_FS_BAD_MAGIC` | -0x0004001E | not a volume of this filesystem type |
@@ -191,7 +191,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_SYMLINK_REDIRECT` | -0x00040032 | backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) |
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` | -0x00040033 | the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) |
 | `WASMOS_ERR_FS_STREAM_LIMIT` | -0x00040034 | the client already holds as many waiting stream reads at fs-manager as one client may; final |
-| `WASMOS_ERR_FS_MOUNT_PENDING` | -0x00040035 | fs-manager is placing another mount (retryable once that mount completes) |
+| `WASMOS_ERR_FS_MOUNT_PENDING` | -0x00040035 | a MOUNT refused while fs-manager places another; a later MOUNT may succeed |
 
 ### `net` (domain 5) — networking stack / socket failures (was NET_STATUS_*)
 

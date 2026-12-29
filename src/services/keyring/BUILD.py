@@ -12,10 +12,7 @@ def build(b):
             b.src("keyring.c"),
             b.src("keyring_pem.c"),
         ],
-        flags=[
-            *b.exports["monocypher"]["include"],
-            f"-DKEYRING_CA_READ_FAULTS={b.cfg.flag('WASMOS_KEYRING_CA_READ_FAULTS')}",
-        ],
+        flags=[*b.exports["monocypher"]["include"]],
         libs=["-lmonocypher"],
     )
     install(b, "system/services/keyring.wap", wap)

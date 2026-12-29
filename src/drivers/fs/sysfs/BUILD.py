@@ -23,6 +23,7 @@ def build(b):
             b.root / "src/libc/zig/c_alloc_shim.c",
             b.root / "src/libsys/common/chan.c",
             b.root / "src/libsys/wasm/chan_wasm.c",
+            b.root / "src/libsys/wasm/chan_loop_wasm.c",
             b.root / "src/drivers/fs/common/fs_backend_trust.c",
             *libsys_sources.wasm_runtime(b.root),
             b.root / "src/libsys/wasm/service_async_entry_wasm.c",

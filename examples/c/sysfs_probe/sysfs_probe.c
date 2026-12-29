@@ -19,7 +19,9 @@
  *     echo           STREAM served here (40-sysfs.md, "Owner Streams"): a
  *                          WRITE queues its bytes, a READ takes what is
  *                          queued and, while nothing is, waits for the next
- *                          WRITE; a CLOSE drops a READ still waiting
+ *                          WRITE; each descriptor may have one READ waiting,
+ *                          and a WRITE answers the one waiting longest; a
+ *                          CLOSE drops its descriptor's READ still waiting
  *     echo_opener    LEAF  the context that last opened echo, as sysfs named it
  *     echo_open      LEAF  how many echo descriptors are open: an OPEN counts
  *                          one, its CLOSE takes it back
@@ -35,6 +37,7 @@
 #include <stdint.h>
 
 #include "stdio.h"
+#include "stdlib.h"
 #include "string.h"
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
@@ -105,11 +108,16 @@ static uint8_t g_echo[ECHO_CAP];
 static uint32_t g_echo_len;
 static uint32_t g_echo_opener;
 static uint32_t g_echo_open;
-static int g_echo_waiting;
-static uint32_t g_echo_wait_stream;
-static wasmos_ipc_message_t g_echo_wait_msg;
-static int32_t g_echo_wait_buffer;
-static uint32_t g_echo_wait_len;
+/* A READ on echo waiting for a WRITE: at most one per descriptor (sysfs
+ * refuses a second READ on a stream with one in flight), oldest first. */
+typedef struct echo_wait {
+    struct echo_wait* next;
+    uint32_t stream;
+    wasmos_ipc_message_t msg;
+    int32_t buffer;
+    uint32_t len;
+} echo_wait_t;
+static echo_wait_t* g_echo_waits;
 
 static void probe_log(const char* what) {
     char line[128];
@@ -328,8 +336,8 @@ static void serve(const wasmos_ipc_message_t* msg) {
     answer(msg, 0, (int32_t)at, 0, 0);
 }
 
-/* Give the waiting READ (or `msg`'s, when `msg` is not NULL) what echo holds,
- * up to `len` bytes into `buffer`, and answer it with the count. */
+/* Give `msg`'s READ what echo holds, up to `len` bytes into `buffer`, and
+ * answer it with the count. */
 static void echo_take(const wasmos_ipc_message_t* msg, int32_t buffer, uint32_t len) {
     uint32_t n = g_echo_len < len ? g_echo_len : len;
     if (wasmos_xfer_buffer_write(buffer, g_echo, (int32_t)n, 0) != 0) {
@@ -339,6 +347,27 @@ static void echo_take(const wasmos_ipc_message_t* msg, int32_t buffer, uint32_t 
     memmove(g_echo, g_echo + n, g_echo_len - n);
     g_echo_len -= n;
     answer(msg, 0, (int32_t)n, 0, 0);
+}
+
+/* Forget the READ waiting on `stream`, if any, unanswered. */
+static void echo_wait_drop(uint32_t stream) {
+    for (echo_wait_t** w = &g_echo_waits; *w; w = &(*w)->next) {
+        if ((*w)->stream == stream) {
+            echo_wait_t* gone = *w;
+            *w = gone->next;
+            free(gone);
+            return;
+        }
+    }
+}
+
+/* Forget every waiting READ: the sysfs that sent them is gone. */
+static void echo_wait_clear(void) {
+    while (g_echo_waits) {
+        echo_wait_t* gone = g_echo_waits;
+        g_echo_waits = gone->next;
+        free(gone);
+    }
 }
 
 /* SYSFS_STREAM_*_REQ for echo: the request record at offset 0 of the buffer
@@ -367,9 +396,7 @@ static void serve_stream(const wasmos_ipc_message_t* msg) {
         }
         /* The descriptor is gone, and so is whoever waited on it: its READ is
          * dropped unanswered. */
-        if (g_echo_waiting && g_echo_wait_stream == req.stream) {
-            g_echo_waiting = 0;
-        }
+        echo_wait_drop(req.stream);
         answer(msg, 0, 0, 0, 0);
         return;
     case SYSFS_STREAM_WRITE_REQ: {
@@ -383,9 +410,11 @@ static void serve_stream(const wasmos_ipc_message_t* msg) {
         }
         g_echo_len += n;
         answer(msg, 0, (int32_t)n, 0, 0);
-        if (g_echo_waiting && g_echo_len > 0) {
-            g_echo_waiting = 0;
-            echo_take(&g_echo_wait_msg, g_echo_wait_buffer, g_echo_wait_len);
+        if (g_echo_waits && g_echo_len > 0) {
+            echo_wait_t* w = g_echo_waits;
+            g_echo_waits = w->next;
+            echo_take(&w->msg, w->buffer, w->len);
+            free(w);
         }
         return;
     }
@@ -394,17 +423,22 @@ static void serve_stream(const wasmos_ipc_message_t* msg) {
             echo_take(msg, req.data_buffer, req.len);
             return;
         }
-        if (g_echo_waiting) {
-            answer(msg, WASMOS_ERR_FS_BUSY, 0, 0, 0);
+        /* Nothing queued: the READ waits for the next WRITE, with no
+         * deadline, behind the READs already waiting. */
+        echo_wait_t* w = calloc(1, sizeof(*w));
+        if (!w) {
+            answer(msg, WASMOS_NOMEM, 0, 0, 0);
             return;
         }
-        /* Nothing queued: the READ waits for the next WRITE, with no
-         * deadline. */
-        g_echo_waiting = 1;
-        g_echo_wait_stream = req.stream;
-        g_echo_wait_msg = *msg;
-        g_echo_wait_buffer = req.data_buffer;
-        g_echo_wait_len = req.len;
+        w->stream = req.stream;
+        w->msg = *msg;
+        w->buffer = req.data_buffer;
+        w->len = req.len;
+        echo_wait_t** tail = &g_echo_waits;
+        while (*tail) {
+            tail = &(*tail)->next;
+        }
+        *tail = w;
         return;
     default:
         answer(msg, WASMOS_ERR_SYSFS_BAD_REQUEST, 0, 0, 0);
@@ -557,7 +591,7 @@ int main(void) {
                 /* A new sysfs holds no descriptor of echo: none is open and no
                  * READ waits. */
                 g_echo_open = 0;
-                g_echo_waiting = 0;
+                echo_wait_clear();
                 g_sysfs_ep = msg.arg2;
                 probe_log("sysfs added; registering again");
                 register_tree();

@@ -179,9 +179,10 @@ request. The supervisor answers once it has accepted the unit; the mount is
 answered when the backend has registered, with the backend's pid, or refused
 with `WASMOS_ERR_FS_NOT_READY` when it has not registered within 15 s, in which
 case its unit is retracted. One mount request is in flight at a time; a second
-is refused with `WASMOS_ERR_FS_BUSY`, as is a mount at a path whose unit is
-still held -- its backend restarting, or the previous mount there still being
-retracted.
+is refused with `WASMOS_ERR_FS_MOUNT_PENDING`, final for that request (nothing
+retries it; a later MOUNT may succeed). A mount at a path whose unit is still
+held -- its backend restarting, or the previous mount there still being
+retracted -- is refused with `WASMOS_ERR_FS_BUSY`, final as well.
 
 This is the general shape for any request `fs_manager` cannot answer from its own
 state: defer, do not block. `fs_manager` is below everything that needs a file.
@@ -191,7 +192,7 @@ mounts do not stack), `WASMOS_ERR_FS_MOUNT_FSTYPE` (no driver for that type, or 
 type/source mismatch), `WASMOS_ERR_FS_NOT_READY` (the driver did not come up),
 `WASMOS_ERR_FS_NOT_DIR` (the path names something other than a directory),
 `WASMOS_ERR_FS_PATH_TOO_LONG` (the path or the unit name derived from it does not
-fit), `WASMOS_ERR_FS_BUSY` (above).
+fit), `WASMOS_ERR_FS_MOUNT_PENDING` and `WASMOS_ERR_FS_BUSY` (above).
 
 #### Removing a Mount
 
@@ -366,8 +367,9 @@ So every request `fs_manager` sends a backend is a RECORD
   refusable, so `fs_manager` has no release endpoint and no retry timer.
 - The main loop parks on the service endpoint, the reply endpoint (the process
   manager's start-up answers and every backend's `WASMOS_IPC_HANGUP`), the
-  sysfs owner endpoint and the channel client's doorbell, and polls the
-  channel client every turn. The owner endpoint carries the renders of
+  sysfs owner endpoint, the channel client's doorbell (the backend channels)
+  and the channel service's doorbell (the client channels), and polls both
+  channel cores every turn. The owner endpoint carries the renders of
   `/sys/mounts` ([sysfs](40-sysfs.md), "Never Blocking"): a read of it is a
   request `fs_manager` routes to sysfs and holds as a record, and sysfs asks
   `fs_manager` for the value, which this loop answers while the record waits.
@@ -576,7 +578,11 @@ no name contains '/', so neither marker can be mistaken for part of one), a
 `arg1` = bytes, `arg2` = entries, `arg3` = the cursor to continue from, 0 once
 the directory is listed to its end (`wasmos/fs_listing.h` in C,
 `driver.FsListing` in Zig). A listing larger than the buffer takes several
-requests, never more than one reply each. (`FS_IPC_READ_APP` is retired along
+requests, never more than one reply each. A request whose capacity holds not
+even the next entry's line is refused `WASMOS_ERR_FS_SPAN_TOO_SMALL`, with
+nothing written; a client listing into a buffer of fixed size (libc's
+`listdir`, the language ports, keyring) ends the listing there with the lines
+it already holds, and reports the refusal only when it holds none. (`FS_IPC_READ_APP` is retired along
 with spawn-by-name.)
 
 ---
@@ -984,9 +990,12 @@ through `driver.zig`'s `mayServe`, the Zig ones):
   else it completes `WASMOS_ERR_FS_NOT_AUTHORIZED` and changes nothing.
 - **The opener.** An OPEN's `opener_context` is believed only from the
   holder; from anyone else it reads as 0.
-- **Plain IPC.** Backends still serve `FS_IPC_*` messages beside their
-  channels; refusing those from a non-holder is C12c of the channel series,
-  which closes #690.
+- **Plain IPC.** Backends serve `FS_IPC_*` requests only on their channels,
+  to `fs_manager`. An `FS_IPC_*` request that arrives as a plain IPC message
+  is answered once, `WASMOS_ERR_FS_UNSUPPORTED` (one send, no retry), from
+  any sender. Plain IPC left at a backend is the process manager's halt and
+  reboot SHUTDOWN, class events, block traffic, volume claims and the
+  `fs.vfs` lookup answer.
 
 ---
 

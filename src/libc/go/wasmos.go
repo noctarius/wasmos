@@ -5,7 +5,6 @@ import "unsafe"
 const (
 	fsIPCOpenReq     int32 = 0x400
 	fsIPCReadReq     int32 = 0x401
-	fsIPCWriteReq    int32 = 0x406
 	fsIPCCloseReq    int32 = 0x402
 	fsIPCStatReq     int32 = 0x403
 	fsIPCSeekReq     int32 = 0x405
@@ -18,14 +17,7 @@ const (
 	// fsPathNoFollow is FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a
 	// final link itself.
 	fsPathNoFollow int32 = 0x20000
-	fsIPCResp      int32 = 0x480
-	fsIPCError     int32 = 0x4FF
 )
-
-// fsInflightRetryLimit is how many WASMOS_ERR_FS_CLIENT_INFLIGHT answers one FS
-// request takes before it reports CLIENT_INFLIGHT, as the C binding does
-// (WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT, src/libsys/wasm/include/wasmos/libsys.h).
-const fsInflightRetryLimit = 256
 
 const (
 	// WASMOS_IPC_HANGUP (abi/opcodes.yaml) and WASMOS_NOENT (abi/errors.yaml).
@@ -48,28 +40,29 @@ const (
 // refuses a symbolic link named by the last component (FS_PATH_NOFOLLOW). There
 // is no read/write mode: any other bit is rejected.
 const (
-	SeekSet     int32 = 0
-	SeekCur     int32 = 1
-	SeekEnd     int32 = 2
-	SIFMT       int32 = 0xF000
-	SIFREG      int32 = 0x8000
-	SIFDIR      int32 = 0x4000
-	SIFLNK      int32 = 0xA000
-	SIFCHR      int32 = 0x2000 // a character device: a sysfs stream such as /dev/null
-	O_RDONLY    int32 = 0
-	O_WRONLY    int32 = 1
-	O_APPEND    int32 = 0x0008
-	O_CREAT     int32 = 0x0040
-	O_TRUNC     int32 = 0x0200
-	O_NOFOLLOW  int32 = 0x20000
-	xferGrantRW int32 = 0x3
+	SeekSet    int32 = 0
+	SeekCur    int32 = 1
+	SeekEnd    int32 = 2
+	SIFMT      int32 = 0xF000
+	SIFREG     int32 = 0x8000
+	SIFDIR     int32 = 0x4000
+	SIFLNK     int32 = 0xA000
+	SIFCHR     int32 = 0x2000 // a character device: a sysfs stream such as /dev/null
+	O_RDONLY   int32 = 0
+	O_WRONLY   int32 = 1
+	O_APPEND   int32 = 0x0008
+	O_CREAT    int32 = 0x0040
+	O_TRUNC    int32 = 0x0200
+	O_NOFOLLOW int32 = 0x20000
 )
 
 // Error is a call's outcome. ErrOK and the positive values below are this
 // port's own; a NEGATIVE value is a packed abi/errors.yaml code passed through
-// unchanged -- a request the filesystem refuses fails with the code its error
-// reply carries, a WASMOS_ERR_FS_* code or a backend's own that fs-manager
-// relays, so int32(err) == WASMOS_ERR_FS_NOT_FOUND tests for a missing path. The
+// unchanged -- a filesystem request that fails returns the code its completion
+// carries, a WASMOS_ERR_FS_* code or a backend's own that fs-manager relays, or
+// the fs layer's own (WASMOS_PEER_GONE when fs-manager ended,
+// WASMOS_ERR_FS_NOT_READY when there is none), so int32(err) ==
+// WASMOS_ERR_FS_NOT_FOUND tests for a missing path. The
 // constants are generated beside this file (wasmos_status.go).
 type Error int32
 
@@ -79,17 +72,17 @@ type Error int32
 //	ErrBadResponse     a reply arrived but did not match the request: an
 //	                   unexpected message type, an error reply carrying no
 //	                   code, or a field out of the range the protocol allows
-//	ErrBufferTooSmall  the path plus its NUL does not fit the transfer buffer
 //	ErrHostCallFailed  a host call refused the operation
-//	ErrInvalidArgument an empty path, or a ReadLine buffer under two bytes
-//	ErrNameTooLong     the path plus its NUL exceeds the 256-byte staging buffer
-//	ErrNotAvailable    no FS service, no endpoint, or no transfer buffer
+//	ErrInvalidArgument an empty path or link target, an empty ReadLink or
+//	                   ReadDir buffer, or a ReadLine buffer under two bytes
+//	ErrNameTooLong     the path (with a SYMLINK's target) does not fit the fs
+//	                   request record: 4064 bytes with its 16-byte header
+//	ErrNotAvailable    no FS service or no endpoint
 //	ErrPeerGone        the server of an IPC call has no owner, or its owner
 //	                   ended before answering
 const (
 	ErrOK Error = iota
 	ErrBadResponse
-	ErrBufferTooSmall
 	ErrHostCallFailed
 	ErrInvalidArgument
 	ErrNameTooLong
@@ -131,20 +124,11 @@ func ipcPeerAwait(waiter int32, awaited int32) int32
 //go:wasmimport wasmos fs_endpoint
 func fsEndpoint() int32
 
-//go:wasmimport wasmos xfer_buffer_size
-func fsBufferSize() int32
-
 //go:wasmimport wasmos xfer_buffer_acquire
 func xferBufferAcquire(minimumSize int32) int32
 
-//go:wasmimport wasmos xfer_buffer_borrow
-func xferBufferBorrow(granteeEndpoint int32, bufferID int32, flags int32) int32
-
 //go:wasmimport wasmos xfer_buffer_release
 func xferBufferRelease(bufferID int32) int32
-
-//go:wasmimport wasmos xfer_buffer_write
-func fsBufferWrite(bufferID int32, ptr uint32, len uint32, offset uint32) int32
 
 //go:wasmimport wasmos xfer_buffer_read
 func fsBufferCopy(bufferID int32, ptr uint32, len uint32, offset uint32) int32
@@ -164,8 +148,6 @@ func mutexUnlock(ptr uint32) int32
 //go:wasmimport wasmos spawn_info_buffer
 func spawnInfoBuffer() int32
 
-var fsReplyEndpoint int32 = -1
-var fsRequestID int32 = 1
 var ipcReplyEndpoint int32 = -1
 var ipcRequestID int32 = 1
 var startup = startupAPI{}
@@ -517,76 +499,119 @@ type fsAPI struct{}
 
 var fs = fsAPI{}
 
-// RequestAsync submits one filesystem protocol request without blocking. The
-// caller owns request and any transfer buffer referenced by arg2/arg3 until
-// the returned future settles; replyEndpoint must be the EventLoop endpoint.
-func (fsAPI) RequestAsync(loop *EventLoop, request *FSRequest, replyEndpoint int32, msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (*Future, int32, Error) {
+// RequestAsync submits one filesystem request of opcode on loop's fs channel
+// without blocking (FSRequest.Send): payload is its request record (doc 33
+// "Request payloads"), copied before the call returns, and the result lands in
+// dst. The caller keeps request and dst live until the returned future
+// settles.
+func (fsAPI) RequestAsync(loop *EventLoop, request *FSRequest, opcode uint32, payload []byte, dst []byte) (*Future, Error) {
 	endpoint := fsEndpoint()
-	if endpoint < 0 || replyEndpoint < 0 || loop == nil || request == nil {
-		return nil, 0, ErrNotAvailable
+	if endpoint < 0 || loop == nil || request == nil {
+		return nil, ErrNotAvailable
 	}
-	request.Init()
-	future, requestID := request.Send(loop, endpoint, replyEndpoint, msgType, arg0, arg1, arg2, arg3)
+	future := request.Send(loop, endpoint, opcode, payload, dst)
 	if future == nil {
-		return nil, 0, ErrHostCallFailed
+		return nil, ErrHostCallFailed
 	}
-	return future, requestID, ErrOK
+	return future, ErrOK
 }
 
-type stagedPath struct {
-	bid     int32
-	b1      int32
-	pathLen int
+// The libsys fs layer's synchronous fs client (wasmos/libsys.h, "The
+// synchronous fs client"), compiled into the module from the SDK's share/go/c
+// or taken from libc.wlp. Every pointer is a linear-memory address the call
+// reads or writes before it returns and keeps no reference to, so nothing
+// escapes: the records below are package storage, off a heap that never frees
+// (heap.go).
+//
+//export wasmos_sys_wasm_fs_call
+//go:noescape
+func wasmFSCall(opcode uint32, payload unsafe.Pointer, length uint32, dst unsafe.Pointer, resultMax uint32, outReply unsafe.Pointer) int32
+
+//export wasmos_sys_wasm_fs_call_write
+//go:noescape
+func wasmFSCallWrite(fd int32, src unsafe.Pointer, length uint32, outReply unsafe.Pointer) int32
+
+// fsChanMaxRequest is WASMOS_SYS_FS_CHAN_MAX_REQUEST, the largest request
+// record; fsIOMax is WASMOS_SYS_FS_IO_MAX, the most one READ or WRITE moves;
+// fsPathMax is fs-manager's longest path (FSMGR_PATH_MAX), so a link target
+// read in full fits; fsPathReqBytes and fsFdReqBytes are the sizes of
+// wasmos_fs_path_req_t and wasmos_fs_fd_req_t (doc 33 "Request payloads").
+const (
+	fsChanMaxRequest  = 4064
+	fsIOMax           = 2 * 1024 * 1024
+	fsPathMax         = 1024
+	fsPathReqBytes    = 16
+	fsFdReqBytes      = 16
+	fsReaddirReqBytes = 8
+)
+
+// The one synchronous request's record, reply and link-target buffer. Calls
+// are made one at a time, as the client waits for each before it returns.
+var (
+	fsRecord [fsChanMaxRequest]byte
+	fsReply  IPCReply
+	fsTarget [fsPathMax]byte
+)
+
+func putU32(b []byte, v uint32) {
+	b[0] = byte(v)
+	b[1] = byte(v >> 8)
+	b[2] = byte(v >> 16)
+	b[3] = byte(v >> 24)
 }
 
-type borrowedBuffer struct {
-	bid int32
-	b1  int32
+// fsCall makes one request of opcode with the first length bytes of fsRecord
+// as its record and a result of at most len(dst) bytes into dst. It returns
+// the completion's reply words in fsReply, or the packed code the request
+// failed with: the completion's (WASMOS_ERR_FS_BUSY is final),
+// WASMOS_PEER_GONE when fs-manager ended, WASMOS_ERR_FS_NOT_READY when there
+// is none.
+func fsCall(opcode int32, length int, dst []byte) Error {
+	var dstPtr unsafe.Pointer
+	if len(dst) > 0 {
+		dstPtr = unsafe.Pointer(&dst[0])
+	}
+	rc := wasmFSCall(uint32(opcode), unsafe.Pointer(&fsRecord[0]), uint32(length), dstPtr, uint32(len(dst)), unsafe.Pointer(&fsReply))
+	if rc != 0 {
+		return Error(rc)
+	}
+	return ErrOK
 }
 
-func borrowFSBuffer(size int32) (borrowedBuffer, Error) {
-	bid := xferBufferAcquire(size)
-	if bid < 0 {
-		return borrowedBuffer{}, ErrNotAvailable
-	}
-	b1 := xferBufferBorrow(fsEndpoint(), bid, xferGrantRW)
-	if b1 < 0 {
-		_ = xferBufferRelease(bid)
-		return borrowedBuffer{}, ErrHostCallFailed
-	}
-	return borrowedBuffer{bid: bid, b1: b1}, ErrOK
+// fsFdCall is an fd request (wasmos_fs_fd_req_t); a READ's count is len(dst).
+func fsFdCall(opcode int32, fd int32, arg1 int32, arg2 int32, dst []byte) Error {
+	putU32(fsRecord[0:], uint32(fd))
+	putU32(fsRecord[4:], uint32(arg1))
+	putU32(fsRecord[8:], uint32(arg2))
+	putU32(fsRecord[12:], 0)
+	return fsCall(opcode, fsFdReqBytes, dst)
 }
 
-func stagePath(path string) (stagedPath, Error) {
-	pathLen := len(path)
-	maxBuffer := fsBufferSize()
-	var pathBuf [256]byte
-
-	if pathLen == 0 {
-		return stagedPath{}, ErrInvalidArgument
+// fsPathCall is a path request (wasmos_fs_path_req_t): flags, then path, then
+// for SYMLINK a NUL and second (the link's target), with a result of at most
+// len(dst) bytes into dst. An empty path or second is ErrInvalidArgument, and
+// one the record cannot carry ErrNameTooLong.
+func fsPathCall(opcode int32, path string, second string, hasSecond bool, flags int32, dst []byte) Error {
+	if len(path) == 0 || (hasSecond && len(second) == 0) {
+		return ErrInvalidArgument
 	}
-	if maxBuffer <= 0 {
-		return stagedPath{}, ErrNotAvailable
+	total := fsPathReqBytes + len(path)
+	if hasSecond {
+		total += 1 + len(second)
 	}
-	if pathLen+1 > len(pathBuf) {
-		return stagedPath{}, ErrNameTooLong
+	if total > fsChanMaxRequest {
+		return ErrNameTooLong
 	}
-	if pathLen+1 > int(maxBuffer) {
-		return stagedPath{}, ErrBufferTooSmall
+	putU32(fsRecord[0:], uint32(len(path)))
+	putU32(fsRecord[4:], uint32(flags))
+	putU32(fsRecord[8:], uint32(len(second)))
+	putU32(fsRecord[12:], 0)
+	at := fsPathReqBytes + copy(fsRecord[fsPathReqBytes:], path)
+	if hasSecond {
+		fsRecord[at] = 0
+		copy(fsRecord[at+1:], second)
 	}
-
-	copy(pathBuf[:], path)
-	pathBuf[pathLen] = 0
-
-	xfer, err := borrowFSBuffer(int32(pathLen + 1))
-	if err != ErrOK {
-		return stagedPath{}, err
-	}
-	if fsBufferWrite(xfer.bid, uint32(uintptr(unsafe.Pointer(&pathBuf[0]))), uint32(pathLen+1), 0) != 0 {
-		_ = xferBufferRelease(xfer.bid)
-		return stagedPath{}, ErrHostCallFailed
-	}
-	return stagedPath{bid: xfer.bid, b1: xfer.b1, pathLen: pathLen}, ErrOK
+	return fsCall(opcode, total, dst)
 }
 
 type startupAPI struct{}
@@ -687,94 +712,6 @@ func wasmos_main() int32 {
 	return rc
 }
 
-func ensureFSReplyEndpoint() (int32, Error) {
-	if fsReplyEndpoint >= 0 {
-		return fsReplyEndpoint, ErrOK
-	}
-	endpoint := ipcCreateEndpoint()
-	if endpoint < 0 {
-		return -1, ErrNotAvailable
-	}
-	fsReplyEndpoint = endpoint
-	return endpoint, ErrOK
-}
-
-func nextFSRequestID() int32 {
-	requestID := fsRequestID
-	fsRequestID++
-	if fsRequestID < 1 {
-		fsRequestID = 1
-	}
-	return requestID
-}
-
-// fsRequest is fsExchange returning the answer's arg0 and arg1, which is all
-// most requests carry back.
-func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (int32, int32, Error) {
-	reply, err := fsExchange(msgType, arg0, arg1, arg2, arg3)
-	if err != ErrOK {
-		return -1, 0, err
-	}
-	return reply.Arg0, reply.Arg1, ErrOK
-}
-
-// fsExchange sends one request to fs-manager and returns its FS_IPC_RESP
-// whole. An FS_IPC_ERROR returns the packed code it carries;
-// WASMOS_ERR_FS_CLIENT_INFLIGHT is retried up to fsInflightRetryLimit times
-// (docs/architecture/33-completion-ports.md, "Plain IPC") and every other code,
-// WASMOS_ERR_FS_BUSY included, is final; any other reply is ErrBadResponse.
-//
-// TODO(#139): a synchronous exchange: the call blocks in a receive on the
-// reply endpoint until fs-manager answers, so a caller with an event loop of
-// its own stops serving it meanwhile, and an fs-manager that ends with the
-// request outstanding leaves the call waiting (the endpoint does not await it).
-// libc's file calls and the AssemblyScript binding wait on a loop instead.
-func fsExchange(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (IPCReply, Error) {
-	endpoint := fsEndpoint()
-	if endpoint < 0 {
-		return IPCReply{}, ErrNotAvailable
-	}
-
-	replyEndpoint, err := ensureFSReplyEndpoint()
-	if err != ErrOK {
-		return IPCReply{}, err
-	}
-
-	for inflightTries := 1; ; inflightTries++ {
-		requestID := nextFSRequestID()
-		if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
-			return IPCReply{}, ErrHostCallFailed
-		}
-		// A reply carrying another request's id is a leftover from a call that
-		// already returned; it is dropped and the wait goes on.
-		var reply IPCReply
-		for {
-			reply, err = ipc.Recv(replyEndpoint)
-			if err != ErrOK {
-				return IPCReply{}, err
-			}
-			if reply.RequestID == requestID {
-				break
-			}
-		}
-		code := reply.Arg0
-		if reply.Type == fsIPCResp {
-			return reply, ErrOK
-		}
-		if reply.Type != fsIPCError || code >= 0 {
-			return IPCReply{}, ErrBadResponse
-		}
-		// CLIENT_INFLIGHT says nothing about the request: this context already
-		// has 16 plain-IPC requests in flight at fs-manager. The process yields
-		// so one of them can be answered, and the request goes again.
-		if code == WASMOS_ERR_FS_CLIENT_INFLIGHT && inflightTries < fsInflightRetryLimit {
-			_ = threadYield()
-			continue
-		}
-		return IPCReply{}, Error(code)
-	}
-}
-
 // WriteString writes s verbatim to the console. No newline is added, an empty
 // string is a no-op success, and ErrHostCallFailed means the console write was
 // refused.
@@ -848,110 +785,71 @@ func (File) Invalid() File {
 // Read reads up to len(buffer) bytes at the file's current offset and returns
 // how many were stored.
 //
-// It loops over transfer-buffer-sized chunks, so a short reply ends the read: 0
-// means end of file, and a value below len(buffer) is not an error. An empty
-// buffer is a 0-byte success that issues no request. On failure the count read
-// so far is returned along with the error, and the transfer buffer is released
-// on every path, which also revokes the FS manager's borrow.
+// Requests of at most 2 MiB go in turn while each fills all it asked for; one
+// that fills less ends the read with the count so far. That count is not the
+// end of the file -- it may be what a stream has, or a request the fs layer
+// shortened to a 4 KiB slice while the read buffer is held or cannot be had --
+// and is not an error; only 0 is the end of the file, so a caller after the
+// whole file reads until 0. An empty buffer is a 0-byte success that issues no
+// request. On failure the count read so far is returned along with the error.
 func (f File) Read(buffer []byte) (int, Error) {
-	if len(buffer) == 0 {
-		return 0, ErrOK
-	}
-
-	maxBuffer := fsBufferSize()
-	if maxBuffer <= 0 {
-		return 0, ErrNotAvailable
-	}
-	xfer, err := borrowFSBuffer(maxBuffer)
-	if err != ErrOK {
-		return 0, err
-	}
-	defer xferBufferRelease(xfer.bid)
-
 	done := 0
 	for done < len(buffer) {
-		remaining := len(buffer) - done
-		chunkLen := remaining
-		if chunkLen > int(maxBuffer) {
-			chunkLen = int(maxBuffer)
+		chunk := len(buffer) - done
+		if chunk > fsIOMax {
+			chunk = fsIOMax
 		}
-
-		chunkRead, _, err := fsRequest(fsIPCReadReq, f.fd, int32(chunkLen), xfer.bid, xfer.b1)
-		if err != ErrOK {
+		if err := fsFdCall(fsIPCReadReq, f.fd, 0, 0, buffer[done:done+chunk]); err != ErrOK {
 			return done, err
 		}
-		if chunkRead < 0 {
+		n := fsReply.Arg0
+		if n < 0 || int(n) > chunk {
 			return done, ErrBadResponse
 		}
-		if chunkRead == 0 {
-			break
-		}
-		if chunkRead > maxBuffer || int(chunkRead) > chunkLen {
-			return done, ErrBadResponse
-		}
-		if fsBufferCopy(xfer.bid, uint32(uintptr(unsafe.Pointer(&buffer[done]))), uint32(chunkRead), 0) != 0 {
-			return done, ErrHostCallFailed
-		}
-		done += int(chunkRead)
-		if int(chunkRead) != chunkLen {
+		done += int(n)
+		if int(n) != chunk {
 			break
 		}
 	}
-
 	return done, ErrOK
 }
 
 // Close releases the descriptor at the FS manager. A refusal fails with its
-// WASMOS_ERR_FS_* code and the status word of a successful response is ignored; the
-// File value itself is unchanged, so closing twice sends a second request.
+// packed code; the File value itself is unchanged, so closing twice sends a
+// second request.
 func (f File) Close() Error {
-	_, _, err := fsRequest(fsIPCCloseReq, f.fd, 0, 0, 0)
-	return err
+	return fsFdCall(fsIPCCloseReq, f.fd, 0, 0, nil)
 }
 
 // Write writes buffer at the file's current offset and returns how many bytes
 // the FS manager accepted.
 //
-// Chunked like Read: a chunk only partially accepted ends the loop, so a short
-// return is a real short write rather than an error. An empty buffer is a 0-byte
-// success that issues no request.
+// Requests go in turn until all of buffer is written or one writes nothing; a
+// request may write less than it carries (one that finds the synchronous
+// loop's write buffer held carries at most what fits in its record), and the
+// next goes on from there. An empty buffer is a 0-byte success that issues no
+// request. On failure the count written so far is returned along with the
+// error.
 func (f File) Write(buffer []byte) (int, Error) {
-	if len(buffer) == 0 {
-		return 0, ErrOK
-	}
-
-	maxBuffer := fsBufferSize()
-	if maxBuffer <= 0 {
-		return 0, ErrNotAvailable
-	}
-	xfer, err := borrowFSBuffer(maxBuffer)
-	if err != ErrOK {
-		return 0, err
-	}
-	defer xferBufferRelease(xfer.bid)
-
 	done := 0
 	for done < len(buffer) {
-		chunkLen := len(buffer) - done
-		if chunkLen > int(maxBuffer) {
-			chunkLen = int(maxBuffer)
+		chunk := len(buffer) - done
+		if chunk > fsIOMax {
+			chunk = fsIOMax
 		}
-		if fsBufferWrite(xfer.bid, uint32(uintptr(unsafe.Pointer(&buffer[done]))), uint32(chunkLen), 0) != 0 {
-			return done, ErrHostCallFailed
+		rc := wasmFSCallWrite(f.fd, unsafe.Pointer(&buffer[done]), uint32(chunk), unsafe.Pointer(&fsReply))
+		if rc != 0 {
+			return done, Error(rc)
 		}
-		chunkWritten, _, err := fsRequest(fsIPCWriteReq, f.fd, int32(chunkLen), xfer.bid, xfer.b1)
-		if err != ErrOK {
-			return done, err
-		}
-		if chunkWritten < 0 || int(chunkWritten) > chunkLen {
+		n := fsReply.Arg0
+		if n < 0 || int(n) > chunk {
 			return done, ErrBadResponse
 		}
-		done += int(chunkWritten)
-		if chunkWritten == 0 || int(chunkWritten) != chunkLen {
+		if n == 0 {
 			break
 		}
+		done += int(n)
 	}
-
 	return done, ErrOK
 }
 
@@ -960,36 +858,28 @@ func (f File) Write(buffer []byte) (int, Error) {
 // [0, size] is refused by the backend with WASMOS_ERR_FS_RANGE;
 // seeking past the end does not extend the file.
 func (f File) Seek(offset int32, whence int32) (int32, Error) {
-	position, _, err := fsRequest(fsIPCSeekReq, f.fd, offset, whence, 0)
-	if err != ErrOK {
+	if err := fsFdCall(fsIPCSeekReq, f.fd, offset, whence, nil); err != ErrOK {
 		return -1, err
 	}
-	if position < 0 {
+	if fsReply.Arg0 < 0 {
 		return -1, ErrBadResponse
 	}
-	return position, ErrOK
+	return fsReply.Arg0, ErrOK
 }
 
 func (fsAPI) openWithFlags(path string, flags int32) (File, Error) {
-	staged, err := stagePath(path)
-	if err != ErrOK {
+	if err := fsPathCall(fsIPCOpenReq, path, "", false, flags, nil); err != ErrOK {
 		return File{fd: -1}, err
 	}
-	defer xferBufferRelease(staged.bid)
-
-	fd, _, err := fsRequest(fsIPCOpenReq, int32(staged.pathLen), flags, staged.bid, staged.b1)
-	if err != ErrOK {
-		return File{fd: -1}, err
-	}
-	if fd < 0 {
+	if fsReply.Arg0 < 0 {
 		return File{fd: -1}, ErrBadResponse
 	}
-	return File{fd: fd}, ErrOK
+	return File{fd: fsReply.Arg0}, ErrOK
 }
 
-// OpenRead opens an existing file for reading. path must be non-empty and
-// shorter than 256 bytes including its NUL. A missing file fails with
-// WASMOS_ERR_FS_NOT_FOUND.
+// OpenRead opens an existing file for reading. path must be non-empty
+// (ErrInvalidArgument) and fit the request record (ErrNameTooLong). A missing
+// file fails with WASMOS_ERR_FS_NOT_FOUND.
 func (api fsAPI) OpenRead(path string) (File, Error) {
 	return api.openWithFlags(path, O_RDONLY)
 }
@@ -1026,20 +916,13 @@ func (fsAPI) Lstat(path string) (FileStat, Error) {
 }
 
 func statFlags(path string, flags int32) (FileStat, Error) {
-	staged, err := stagePath(path)
-	if err != ErrOK {
+	if err := fsPathCall(fsIPCStatReq, path, "", false, flags, nil); err != ErrOK {
 		return FileStat{}, err
 	}
-	defer xferBufferRelease(staged.bid)
-
-	size, mode, err := fsRequest(fsIPCStatReq, int32(staged.pathLen), flags, staged.bid, staged.b1)
-	if err != ErrOK {
-		return FileStat{}, err
-	}
-	if size < 0 {
+	if fsReply.Arg0 < 0 {
 		return FileStat{}, ErrBadResponse
 	}
-	return FileStat{Size: size, Mode: mode & SIFMT}, ErrOK
+	return FileStat{Size: fsReply.Arg0, Mode: fsReply.Arg1 & SIFMT}, ErrOK
 }
 
 // Symlink creates a symbolic link at linkPath holding target verbatim. The
@@ -1047,169 +930,86 @@ func statFlags(path string, flags int32) (FileStat, Error) {
 // WASMOS_ERR_FS_EXISTS, a filesystem with no links (FAT) with
 // WASMOS_ERR_FS_UNSUPPORTED.
 func (fsAPI) Symlink(target string, linkPath string) Error {
-	if len(target) == 0 || len(linkPath) == 0 {
-		return ErrInvalidArgument
-	}
-	maxBuffer := fsBufferSize()
-	if maxBuffer <= 0 {
-		return ErrNotAvailable
-	}
-	// The link path at 0 and the target at len(linkPath)+1, each
-	// NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
-	total := len(linkPath) + len(target) + 2
-	if total > int(maxBuffer) {
-		return ErrBufferTooSmall
-	}
-	staged := make([]byte, total)
-	copy(staged, linkPath)
-	copy(staged[len(linkPath)+1:], target)
-	xfer, err := borrowFSBuffer(int32(total))
-	if err != ErrOK {
-		return err
-	}
-	defer xferBufferRelease(xfer.bid)
-	if fsBufferWrite(xfer.bid, uint32(uintptr(unsafe.Pointer(&staged[0]))), uint32(total), 0) != 0 {
-		return ErrHostCallFailed
-	}
-	_, _, err = fsRequest(fsIPCSymlinkReq, int32(len(linkPath)), int32(len(target)), xfer.bid, xfer.b1)
-	return err
+	return fsPathCall(fsIPCSymlinkReq, linkPath, target, true, 0, nil)
 }
 
 // ReadLink copies the target of the symbolic link path into buffer, at most
 // len(buffer) bytes and with no NUL appended, and returns how many were copied.
-// A path whose last component is not a link fails with WASMOS_ERR_FS_NOT_SYMLINK.
+// The target is read whole, so a longer one is truncated rather than refused.
+// A path whose last component is not a link fails with
+// WASMOS_ERR_FS_NOT_SYMLINK.
 func (fsAPI) ReadLink(path string, buffer []byte) (int, Error) {
-	if len(path) == 0 || len(buffer) == 0 {
+	if len(buffer) == 0 {
 		return 0, ErrInvalidArgument
 	}
-	capacity := fsBufferSize()
-	if capacity <= 0 {
-		return 0, ErrNotAvailable
-	}
-	if len(path)+1 > int(capacity) {
-		return 0, ErrBufferTooSmall
-	}
-	staged := make([]byte, len(path)+1)
-	copy(staged, path)
-	// One buffer of the full transfer size carries the path in and the target
-	// out, so every target fs-manager can resolve fits.
-	xfer, err := borrowFSBuffer(capacity)
-	if err != ErrOK {
+	if err := fsPathCall(fsIPCReadlinkReq, path, "", false, 0, fsTarget[:]); err != ErrOK {
 		return 0, err
 	}
-	defer xferBufferRelease(xfer.bid)
-	if fsBufferWrite(xfer.bid, uint32(uintptr(unsafe.Pointer(&staged[0]))), uint32(len(staged)), 0) != 0 {
-		return 0, ErrHostCallFailed
-	}
-	n, _, err := fsRequest(fsIPCReadlinkReq, int32(len(path)), capacity, xfer.bid, xfer.b1)
-	if err != ErrOK {
-		return 0, err
-	}
-	if n < 0 || n > capacity {
+	n := fsReply.Arg0
+	if n < 0 || int(n) > len(fsTarget) {
 		return 0, ErrBadResponse
 	}
-	take := int(n)
-	if take > len(buffer) {
-		take = len(buffer)
-	}
-	if take > 0 && fsBufferCopy(xfer.bid, uint32(uintptr(unsafe.Pointer(&buffer[0]))), uint32(take), 0) != 0 {
-		return 0, ErrHostCallFailed
-	}
-	return take, ErrOK
+	return copy(buffer, fsTarget[:n]), ErrOK
 }
 
 // Unlink removes a file. A refusal by the backend (missing file, directory,
-// read-only mount) fails with its WASMOS_ERR_FS_* code; the status word of a
-// successful response is not inspected.
+// read-only mount) fails with its packed code.
 func (fsAPI) Unlink(path string) Error {
-	staged, err := stagePath(path)
-	if err != ErrOK {
-		return err
-	}
-	defer xferBufferRelease(staged.bid)
-	_, _, err = fsRequest(fsIPCUnlinkReq, int32(staged.pathLen), 0, staged.bid, staged.b1)
-	return err
+	return fsPathCall(fsIPCUnlinkReq, path, "", false, 0, nil)
 }
 
 // Mkdir creates a directory. It reports failure the same way as Unlink.
 func (fsAPI) Mkdir(path string) Error {
-	staged, err := stagePath(path)
-	if err != ErrOK {
-		return err
-	}
-	defer xferBufferRelease(staged.bid)
-	_, _, err = fsRequest(fsIPCMkdirReq, int32(staged.pathLen), 0, staged.bid, staged.b1)
-	return err
+	return fsPathCall(fsIPCMkdirReq, path, "", false, 0, nil)
 }
 
 // Rmdir removes a directory. It reports failure the same way as Unlink.
 func (fsAPI) Rmdir(path string) Error {
-	staged, err := stagePath(path)
-	if err != ErrOK {
-		return err
-	}
-	defer xferBufferRelease(staged.bid)
-	_, _, err = fsRequest(fsIPCRmdirReq, int32(staged.pathLen), 0, staged.bid, staged.b1)
-	return err
+	return fsPathCall(fsIPCRmdirReq, path, "", false, 0, nil)
 }
-
-// readDirChunk is the capacity of each READDIR request: a listing larger than
-// it is read in several, so a call costs a buffer this size rather than the
-// whole transfer-buffer capacity.
-const readDirChunk = 4096
 
 // ReadDir lists the current directory into buffer as a NUL-terminated text blob
 // and returns its length excluding the terminator: one line per entry, the name
 // followed by "/" for a directory or "/@" for a symbolic link, then '\n'.
 //
-// The listing is written by the filesystem into a buffer this call owns and
-// lends fs-manager WRITE (READDIR, docs/architecture/18-filesystem-stack.md):
-// arg0 = the cursor, arg1 = the capacity, arg2 = the buffer, arg3 = the grant.
-// Each answer carries whole lines -- arg1 = bytes, arg3 = the cursor to go on
-// from, 0 at the end -- and a listing longer than one chunk takes several
-// requests. A buffer too small is filled, terminated and returned truncated,
-// possibly inside a line; the rest of the listing is not asked for.
+// Each READDIR (wasmos_fs_readdir_req_t, cursor 0 first) writes whole lines
+// straight into the rest of buffer and answers the bytes in reply[1] and the
+// cursor to go on from in reply[3], 0 at the end. A buffer too small holds the
+// lines that fit, terminated: the chunk whose room takes not even the next
+// line is refused WASMOS_ERR_FS_SPAN_TOO_SMALL, which ends the listing once a
+// line is held and fails the call when none is. An empty buffer is
+// ErrInvalidArgument.
 func (fsAPI) ReadDir(buffer []byte) (int, Error) {
 	if len(buffer) == 0 {
-		return 0, ErrNotAvailable
+		return 0, ErrInvalidArgument
 	}
-	chunk := fsBufferSize()
-	if chunk <= 0 {
-		return 0, ErrNotAvailable
-	}
-	if chunk > readDirChunk {
-		chunk = readDirChunk
-	}
-	lent, err := borrowFSBuffer(chunk)
-	if err != ErrOK {
-		return 0, err
-	}
-	defer xferBufferRelease(lent.bid)
-
 	done := 0
-	cursor := int32(0)
-	for {
-		reply, err := fsExchange(fsIPCReaddirReq, cursor, chunk, lent.bid, lent.b1)
-		if err != ErrOK {
+	cursor := uint32(0)
+	for done < len(buffer)-1 {
+		room := len(buffer) - 1 - done
+		if room > fsIOMax {
+			room = fsIOMax
+		}
+		putU32(fsRecord[0:], cursor)
+		putU32(fsRecord[4:], 0)
+		if err := fsCall(fsIPCReaddirReq, fsReaddirReqBytes, buffer[done:done+room]); err != ErrOK {
+			if int32(err) == WASMOS_ERR_FS_SPAN_TOO_SMALL && done > 0 {
+				break
+			}
 			return 0, err
 		}
-		size := reply.Arg1
-		next := reply.Arg3
-		if size < 0 || size > chunk || next < 0 {
+		size := fsReply.Arg1
+		next := fsReply.Arg3
+		if size < 0 || int(size) > room || next < 0 {
 			return 0, ErrBadResponse
 		}
-		take := int(size)
-		if room := len(buffer) - 1 - done; take > room {
-			take = room
-		}
-		if take > 0 && fsBufferCopy(lent.bid, uint32(uintptr(unsafe.Pointer(&buffer[done]))), uint32(take), 0) != 0 {
-			return 0, ErrHostCallFailed
-		}
-		done += take
-		if next == 0 || done == len(buffer)-1 {
+		done += int(size)
+		// Done when the backend says so; a chunk that brings nothing would
+		// never end the listing.
+		if next == 0 || size == 0 {
 			break
 		}
-		cursor = next
+		cursor = uint32(next)
 	}
 	buffer[done] = 0
 	return done, ErrOK

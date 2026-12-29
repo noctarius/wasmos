@@ -20,8 +20,10 @@ heap_pages = 32
 # FSMGR_PATH_MAX paths rewritten on every symbolic-link hop. Every backend
 # channel maps its client windows (SQ, CQ) into linear memory: about 3 MiB for
 # FS_BACKEND_CAP backends' control, ipc and data channels and sysfs's stream
-# pool (docs/architecture/33-completion-ports.md, "Memory budget"). 64 MiB
-# leaves the heap room for the process manager's reserve and every capped
+# pool; the channels clients open to fs.vfs map theirs too, at most
+# FSMGR_CHAN_WINDOW_BYTES (24 MiB, fs_manager_budget.h) in all
+# (docs/architecture/33-completion-ports.md, "Memory budget"). 64 MiB leaves
+# the heap the rest: room for the process manager's reserve and every capped
 # client's requests at once.
 [link]
 initial_memory = 262144

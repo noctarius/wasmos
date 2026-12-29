@@ -985,6 +985,10 @@ static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply);
  * keeps the state machine small and makes the Python QEMU tests deterministic.
  * Returns 0, WASMOS_ERR_FS_NOT_READY when the command found no fs-manager
  * (g_fs_endpoint negative), or cli_file_fs_send's code. */
+/* TODO(#1062): cd, ls and readlink reach fs-manager as plain IPC
+ * (cli_file_fs_send), which a full fs-manager queue or its plain-IPC cap per
+ * context refuses, so under load the command fails where a request on the
+ * shell loop's fs channel would wait. */
 static int32_t cli_send_fs(int32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
                            uint32_t arg3) {
     if (g_fs_endpoint < 0) {

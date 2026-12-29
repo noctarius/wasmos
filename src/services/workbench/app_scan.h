@@ -115,6 +115,25 @@ int32_t app_scan_set_lookup(app_scan_t* scan, app_scan_lookup_fn lookup, void* u
 /* Whether a scan is in flight. */
 int app_scan_busy(const app_scan_t* scan);
 
+/* The search path is no longer wanted from the scan in flight (the app
+ * registry's listing names its apps): no further directory or package of it is
+ * asked about, and a request of it waiting to be sent again after an
+ * FS_CLIENT_INFLIGHT refusal is not sent. Once the request in flight is
+ * answered -- a package it opened is closed first -- the scan lists the
+ * desktop directory when asked for it, moves the working directory back to the
+ * root and ends as before, with APP_SCAN_APPS cleared from its result's `what`
+ * and an empty catalog. That holds also for a drop while the scan moves back to
+ * the root after a search path it read to its end and no desktop directory:
+ * the catalog it had built is discarded. Nothing happens when no scan is in
+ * flight, the scan was not asked for the search path, or it has moved on to
+ * the desktop directory, whose listing it then ends with the catalog whole. */
+void app_scan_drop_apps(app_scan_t* scan);
+
+/* The filesystem answers the scan record has taken since app_scan_create,
+ * over all its scans: a count that only grows (wrapping at 2^32), for an owner
+ * that reports how far a scan has come. */
+uint32_t app_scan_steps(const app_scan_t* scan);
+
 /* Drive the scan's timers; call it from the owner's loop on every pass. A
  * request refused FS_CLIENT_INFLIGHT is sent again once its pause is over, and
  * a request that has waited more than `stall_ticks` scheduler ticks (the

@@ -249,6 +249,12 @@ var g_loader: loader_t = .{};
 // costs each face this much, instead of holding readiness back forever.
 const LOADER_REPLY_TIMEOUT: u32 = 10 * c.WASMOS_SCHED_TICK_HZ;
 
+// TODO(#1062): the loader's requests reach fs-manager as plain IPC, not on an
+// fs channel: a full fs-manager queue refuses the send (WASMOS_FULL, which has
+// no event for room), and fs-manager refuses a request past its cap on this
+// context's plain-IPC requests in flight (WASMOS_ERR_FS_CLIENT_INFLIGHT); the
+// face in flight then fails. Under load a face fails to load where a channel
+// request would wait.
 fn loader_send(step: loader_step_t, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) bool {
     g_loader.step = step;
     g_loader.sent_at = api().sched_ticks.?();

@@ -19,11 +19,11 @@
  * table, the DER. KEYRING_IPC_CA_ROOTS_REQ copies the store into a transfer
  * buffer the requesting process owns and lends WRITE for the request
  * (libtls.wlp's system trust load, docs/architecture/41-dynamic-libraries.md),
- * so each process holds its own copy and nothing is shared between them. A
- * read that fails for want of a resource is retried a few times, further
- * apart each time. The store is loaded once: a bundle changed later is read at
- * the next start. A bundle that is absent or holds no root that decodes leaves
- * no store, and the request answers WASMOS_ERR_KEYRING_NO_CA_ROOTS.
+ * so each process holds its own copy and nothing is shared between them. The
+ * bundle is read once per start, with no retry, so a bundle changed later is
+ * read at the next start. A failed read, an absent bundle, or one that holds
+ * no root that decodes leaves no store, and the request answers
+ * WASMOS_ERR_KEYRING_NO_CA_ROOTS.
  *
  * Once ready it serves the KEYRING_IPC_* requests of the trust utility. LIST
  * describes what the keyring holds, from its own table of what it registered,
@@ -34,9 +34,11 @@
  * or deleted -- so an answered request survives a restart.
  *
  * Every filesystem and process-manager exchange is a future on the async
- * runtime's loop, never a blocking call. The directory listing is one future
- * per chunk: fs-manager writes it into a buffer the keyring lends it and
- * answers each FS_IPC_READDIR_REQ once, with where the next chunk starts. */
+ * runtime's loop, never a blocking call; the filesystem ones are requests of
+ * the libsys fs layer on that loop's fs channel. The directory listing is one
+ * request per chunk: each FS_IPC_READDIR_REQ completes with as many whole
+ * lines as the rest of the listing buffer takes and where the next chunk
+ * starts. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -70,22 +72,13 @@
  * tables. */
 #define KEYRING_MAX_KEYS 32u
 #define KEYRING_MAX_ALLOWED 64u
-/* The CA bundle the TLS CA roots come from, and the largest one read: the size
- * of the transfer buffer fs-manager reads it into. A bundle that fills it may
+/* The CA bundle the TLS CA roots come from, and the largest one read: the
+ * size of the heap buffer it is read into, the READ_PATH's result_max (a
+ * longer file comes back truncated to it, docs/architecture/
+ * 33-completion-ports.md "Completion encoding"). A bundle that fills it may
  * be cut short, and yields no root. */
 #define KEYRING_CA_BUNDLE "/boot/system/net/certificates/ca-certs.pem"
 #define KEYRING_CA_BUNDLE_MAX (1024u * 1024u)
-/* Reads of the bundle that fail for want of a resource (keyring_ca_transient):
- * how many are made in all, and the pause before the first retry, doubled for
- * each one after it. */
-#define KEYRING_CA_TRIES 5u
-#define KEYRING_CA_RETRY_MS 50
-/* With WASMOS_KEYRING_CA_READ_FAULTS (a test build) the answers to this many
- * first reads of the bundle are replaced with fs.CLIENT_INFLIGHT, so the retry
- * runs. */
-#if KEYRING_CA_READ_FAULTS
-#define KEYRING_CA_FAULTS 2u
-#endif
 
 typedef enum {
     KEYRING_START = 0,
@@ -100,7 +93,6 @@ typedef enum {
     KEYRING_ALLOW_CLOSING,
     KEYRING_CA_START,
     KEYRING_CA_READING,
-    KEYRING_CA_WAITING,
     KEYRING_REGISTERING,
     KEYRING_READYING,
     KEYRING_IDLE,
@@ -152,7 +144,7 @@ typedef struct {
     keyring_state_t state;
     int32_t fs_endpoint;
     int32_t fd;
-    int32_t staged; /* transfer buffer of the CHDIR path or the service descriptor */
+    int32_t staged; /* transfer buffer of the service descriptor */
     uint32_t pos;   /* position in the listing */
     uint32_t listing_len;
     int listing_cut; /* the listing ran past KEYRING_LISTING_MAX */
@@ -187,34 +179,25 @@ typedef struct {
     int32_t job_status; /* the head job's answer once written: 0 or PERSIST */
     int idle_armed;
     wasmos_sys_wasm_fs_request_t chdir;
-    wasmos_sys_wasm_fs_operation_t op;
+    wasmos_sys_wasm_fs_request_t op;
     wasmos_sys_wasm_ipc_future_t ipc;
     wasmos_future_t* pending;
-    /* The READDIR of KEYRING_DIR in flight, and the buffer the listing comes
-     * back in, held across its chunks: its id, the grant to fs-manager and its
-     * size. */
+    /* The READDIR of KEYRING_DIR in flight; each chunk lands in `listing`. */
     wasmos_sys_wasm_fs_request_t list;
-    int32_t list_buf;
-    int32_t list_grant;
-    int32_t list_cap;
     wasmos_future_t idle;
     wasmos_promise_t idle_promise;
     /* The TLS CA roots (KEYRING_IPC_CA_ROOTS_REQ): the store in the keyring's
      * heap (wasmos_keyring_ca_store_t), NULL when no root was loaded, and its
-     * size in bytes. ca_bundle is the buffer the bundle is read into, held
-     * only while it is read and decoded. ca_tries counts the reads made;
-     * ca_pause and ca_wake are the pause before the next one, which the
-     * event loop's timeout ends. */
+     * size in bytes. ca_text is the heap buffer the bundle is read into
+     * (KEYRING_CA_BUNDLE_MAX bytes), held only while it is read and decoded;
+     * ca_read is its request. */
     uint8_t* ca_store;
     uint32_t ca_size;
-    int32_t ca_bundle;
-    uint32_t ca_tries;
+    char* ca_text;
     wasmos_sys_wasm_fs_request_t ca_read;
-    wasmos_future_t ca_pause;
-    wasmos_promise_t ca_wake;
 } keyring_t;
 
-static keyring_t g_keyring = {.ca_bundle = -1};
+static keyring_t g_keyring;
 
 /* The keyring cannot offer its service: logged, and `rc` (a packed code) ends the
  * task. Only registering the name and reporting ready end it; the keys are
@@ -236,28 +219,36 @@ static void keyring_no_keys(keyring_t* kr, const char* what, int32_t rc) {
     kr->state = KEYRING_CA_START;
 }
 
-/* Ask for the chunk of the listing at `cursor` into kr->list_buf. */
+/* Ask for the chunk of the listing at `cursor`, written after what
+ * kr->listing holds, as many whole lines as the rest of it takes. */
 static wasmos_future_t* keyring_list_send(keyring_t* kr, wasmos_sys_event_loop_t* loop,
-                                          int32_t reply_ep, int32_t cursor) {
-    wasmos_sys_wasm_fs_request_init(&kr->list);
+                                          uint32_t cursor) {
+    const wasmos_fs_readdir_req_t req = {.cursor = cursor};
     return wasmos_sys_wasm_fs_request_send(loop,
                                            &kr->list,
                                            kr->fs_endpoint,
-                                           reply_ep,
                                            FS_IPC_READDIR_REQ,
-                                           cursor,
-                                           kr->list_cap,
-                                           kr->list_buf,
-                                           kr->list_grant,
-                                           0);
+                                           &req,
+                                           (uint32_t)sizeof(req),
+                                           kr->listing + kr->listing_len,
+                                           KEYRING_LISTING_MAX - kr->listing_len);
 }
 
-/* Release the listing buffer, which revokes fs-manager's grant on it. */
-static void keyring_list_release(keyring_t* kr) {
-    if (kr->list_buf >= 0) {
-        (void)wasmos_xfer_buffer_release(kr->list_buf);
+/* Send a path request of `opcode` for `path`, with a result of at most
+ * `result_max` bytes into `dst`, on `request`. */
+static wasmos_future_t* keyring_path_send(keyring_t* kr, wasmos_sys_event_loop_t* loop,
+                                          wasmos_sys_wasm_fs_request_t* request, uint32_t opcode,
+                                          const char* path, void* dst, uint32_t result_max) {
+    uint8_t rec[sizeof(wasmos_fs_path_req_t) + 64u];
+    const uint32_t len = (uint32_t)strlen(path);
+    const wasmos_fs_path_req_t p = {.path_len = len};
+    if (len > sizeof(rec) - sizeof(p)) {
+        return 0;
     }
-    kr->list_buf = -1;
+    memcpy(rec, &p, sizeof(p));
+    memcpy(rec + sizeof(p), path, len);
+    return wasmos_sys_wasm_fs_request_send(
+        loop, request, kr->fs_endpoint, opcode, rec, (uint32_t)sizeof(p) + len, dst, result_max);
 }
 
 static void keyring_hex(const uint8_t* bytes, uint32_t len, char* out) {
@@ -538,10 +529,10 @@ static void keyring_no_ca(const char* what, int32_t rc) {
            rc < 0 ? wasmos_error_code_name((wasmos_error_code_t)rc) : "no status");
 }
 
-/* Build the CA store from the `len` bytes of the bundle in kr->ca_bundle: each
+/* Build the CA store from the `len` bytes of the bundle in kr->ca_text: each
  * CERTIFICATE block decoded to DER, in bundle order, behind a header and an
  * offset/length table (wasmos_keyring_ca_store_t), in the keyring's heap. The
- * heap is sized before the bundle is mapped, since a store is never larger
+ * heap is sized before the bundle is parsed, since a store is never larger
  * than its bundle and 16 bytes: a block's BEGIN and END lines alone outweigh
  * its table entry, and base64 is longer than what it decodes to. Blocks of
  * other labels are passed over; a malformed CERTIFICATE block is skipped. 0
@@ -553,12 +544,7 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
     if (!out) {
         return WASMOS_ERR_KEYRING_NO_MEMORY;
     }
-    int32_t at = wasmos_xfer_buffer_map(kr->ca_bundle);
-    if (at < 0) {
-        free(out);
-        return at;
-    }
-    const char* pem = (const char*)(uintptr_t)at;
+    const char* pem = kr->ca_text;
     uint32_t pos = 0;
     uint32_t count = 0;
     uint32_t skipped = 0;
@@ -575,7 +561,6 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
                (unsigned)skipped);
     }
     if (count == 0u) {
-        (void)wasmos_xfer_buffer_unmap(kr->ca_bundle);
         free(out);
         return WASMOS_ERR_KEYRING_NO_CA_ROOTS;
     }
@@ -593,7 +578,6 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
         used += (uint32_t)n;
         ++i;
     }
-    (void)wasmos_xfer_buffer_unmap(kr->ca_bundle);
     if (i < count) {
         /* The table was sized for `count`: the store holds `i` entries, so
          * the DER that follows the table moves down over the unused ones. */
@@ -628,48 +612,6 @@ static int32_t keyring_ca_build(keyring_t* kr, uint32_t len) {
            (unsigned)header.generation,
            (unsigned)used);
     return 0;
-}
-
-/* Whether a failure to read the bundle is for want of a resource -- a full
- * queue, fs-manager's cap on this process's plain-IPC requests in flight
- * (WASMOS_ERR_FS_CLIENT_INFLIGHT, the one retryable fs code,
- * docs/architecture/33-completion-ports.md, "Plain IPC"), a not yet ready
- * backend, a lost delivery -- that a later read may have; any other is the
- * bundle's own answer, WASMOS_ERR_FS_BUSY included. fs-manager's end is not one:
- * it is a critical unit of the supervisor's boot chain, whose end halts the
- * system (src/services/supervisor/supervisor.c), so it is never restarted
- * under a running keyring. */
-static int keyring_ca_transient(int32_t rc) {
-    return rc == WASMOS_FULL || rc == WASMOS_AGAIN || rc == WASMOS_TIMEOUT ||
-           rc == WASMOS_ERR_FS_CLIENT_INFLIGHT || rc == WASMOS_ERR_FS_NOT_READY ||
-           rc == WASMOS_ERR_FS_NO_CLIENT_SLOT || rc == WASMOS_ERR_FS_BACKEND_IPC ||
-           rc == WASMOS_ERR_FS_REPLY_SEND || rc == WASMOS_ERR_KEYRING_STAGE;
-}
-
-/* The event loop's timeout during a pause between reads of the bundle: it
- * ends the pause (keyring_t.ca_wake). */
-static void keyring_ca_wake(void* user) {
-    keyring_t* kr = (keyring_t*)user;
-    (void)wasmos_promise_resolve(&kr->ca_wake, 0);
-}
-
-/* A read of the bundle failed with `rc`: logged as the reason there are no
- * roots, unless it is transient and a try is left, when the next read waits
- * out a pause on the event loop. The next state. */
-static keyring_state_t keyring_ca_failed(keyring_t* kr, wasmos_sys_event_loop_t* loop,
-                                         const char* what, int32_t rc) {
-    if (!keyring_ca_transient(rc) || kr->ca_tries >= KEYRING_CA_TRIES) {
-        keyring_no_ca(what, rc);
-        return KEYRING_REGISTERING;
-    }
-    printf("[keyring] %s (%s), read again: " KEYRING_CA_BUNDLE "\n",
-           what,
-           wasmos_error_code_name((wasmos_error_code_t)rc));
-    wasmos_future_init(&kr->ca_pause, &kr->ca_wake);
-    loop->poll_timeout_ms = KEYRING_CA_RETRY_MS << (kr->ca_tries - 1u);
-    loop->on_timeout = keyring_ca_wake;
-    loop->timeout_user = kr;
-    return KEYRING_CA_WAITING;
 }
 
 /* The hex digits a withdrawal names, read from the caller's buffer into `hex`
@@ -995,27 +937,6 @@ static void keyring_finish_job(keyring_t* kr, keyring_job_t* job, int32_t status
     keyring_reply(job->source, job->request_id, status);
 }
 
-/* Stage `len` bytes at the start of a buffer of `size` bytes for `endpoint` to
- * read and write: the buffer id, or the packed code of the step that failed. */
-static int32_t keyring_stage(const void* data, int32_t len, int32_t size, int32_t endpoint,
-                             int32_t* borrow) {
-    int32_t bid = wasmos_xfer_buffer_acquire(size);
-    if (bid < 0) {
-        return bid;
-    }
-    if (wasmos_xfer_buffer_write(bid, data, len, 0) != 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return WASMOS_ERR_KEYRING_STAGE;
-    }
-    *borrow = wasmos_xfer_buffer_borrow(endpoint, bid, 3 /* READ|WRITE */);
-    if (*borrow < 0) {
-        int32_t rc = *borrow;
-        (void)wasmos_xfer_buffer_release(bid);
-        return rc;
-    }
-    return bid;
-}
-
 static int32_t keyring_resume(void* user, uintptr_t* out_value) {
     keyring_t* kr = (keyring_t*)user;
     wasmos_sys_event_loop_t* loop = wasmos_sys_wasm_async_event_loop();
@@ -1049,28 +970,11 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 keyring_no_keys(kr, "no filesystem service", kr->fs_endpoint);
                 break;
             }
-            /* fs-manager lists the client's working directory. */
-            static const char dir[] = KEYRING_DIR;
-            int32_t borrow = 0;
-            kr->staged = keyring_stage(
-                dir, (int32_t)sizeof(dir), (int32_t)sizeof(dir), kr->fs_endpoint, &borrow);
-            if (kr->staged < 0) {
-                keyring_no_keys(kr, "cannot stage the directory path", kr->staged);
-                break;
-            }
-            wasmos_sys_wasm_fs_request_init(&kr->chdir);
-            kr->pending = wasmos_sys_wasm_fs_request_send(loop,
-                                                          &kr->chdir,
-                                                          kr->fs_endpoint,
-                                                          reply_ep,
-                                                          FS_IPC_CHDIR_REQ,
-                                                          (int32_t)(sizeof(dir) - 1u),
-                                                          0,
-                                                          kr->staged,
-                                                          borrow,
-                                                          0);
+            /* fs-manager lists the client's working directory. The resolved
+             * path comes back into kr->path, which holds KEYRING_DIR. */
+            kr->pending = keyring_path_send(
+                kr, loop, &kr->chdir, FS_IPC_CHDIR_REQ, KEYRING_DIR, kr->path, sizeof(kr->path));
             if (!kr->pending) {
-                (void)wasmos_xfer_buffer_release(kr->staged);
                 keyring_no_keys(kr, "cannot change to " KEYRING_DIR, WASMOS_ERR_KEYRING_STAGE);
                 break;
             }
@@ -1082,24 +986,14 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            (void)wasmos_xfer_buffer_release(kr->staged);
-            if (rc != 0 || wasmos_sys_wasm_fs_request_reply(&kr->chdir)->arg0 < 0) {
-                keyring_no_keys(kr,
-                                "no " KEYRING_DIR " directory",
-                                rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->chdir)->arg0);
+            if (rc != 0) {
+                keyring_no_keys(kr, "no " KEYRING_DIR " directory", rc);
                 break;
             }
             kr->listing_len = 0;
             kr->listing_cut = 0;
-            kr->list_cap = wasmos_xfer_buffer_size();
-            kr->list_buf = kr->list_cap > 0 ? wasmos_xfer_buffer_acquire(kr->list_cap) : -1;
-            kr->list_grant = kr->list_buf >= 0
-                                 ? wasmos_xfer_buffer_borrow(
-                                       kr->fs_endpoint, kr->list_buf, WASMOS_BUFFER_GRANT_WRITE)
-                                 : -1;
-            kr->pending = kr->list_grant >= 0 ? keyring_list_send(kr, loop, reply_ep, 0) : NULL;
+            kr->pending = keyring_list_send(kr, loop, 0);
             if (!kr->pending) {
-                keyring_list_release(kr);
                 keyring_no_keys(kr, "cannot list " KEYRING_DIR, WASMOS_ERR_KEYRING_STAGE);
                 break;
             }
@@ -1110,42 +1004,30 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
+            /* Each chunk holds whole lines, as many as the rest of
+             * KEYRING_LISTING_MAX takes; a listing that goes on once it is
+             * full, or whose next line does not fit the room left (the chunk
+             * refused FS_SPAN_TOO_SMALL), is cut, and the rest not asked
+             * for. */
             const wasmos_ipc_message_t* chunk = wasmos_sys_wasm_fs_request_reply(&kr->list);
-            if (rc != 0 || chunk->type != FS_IPC_RESP || chunk->arg0 != 0 || chunk->arg1 < 0 ||
-                chunk->arg1 > kr->list_cap) {
-                keyring_list_release(kr);
-                /* An FS_IPC_ERROR rejects the future with a bare failure, so
-                 * the reply's packed code is the reason when there is one. */
-                keyring_no_keys(kr,
-                                "cannot list " KEYRING_DIR,
-                                chunk->arg0 < 0 ? chunk->arg0
-                                                : (rc != 0 ? rc : WASMOS_ERR_FS_BUFFER));
-                break;
-            }
-            /* As much of the chunk as KEYRING_LISTING_MAX still holds; a
-             * listing that runs past it is cut, and the rest not asked for. */
-            uint32_t take = (uint32_t)chunk->arg1;
-            if (take > KEYRING_LISTING_MAX - kr->listing_len) {
-                take = KEYRING_LISTING_MAX - kr->listing_len;
-                kr->listing_cut = 1;
-            }
-            if (take > 0u &&
-                wasmos_xfer_buffer_read(
-                    kr->list_buf, kr->listing + kr->listing_len, (int32_t)take, 0) != 0) {
-                keyring_list_release(kr);
+            const int span = rc == WASMOS_ERR_FS_SPAN_TOO_SMALL;
+            const int step =
+                rc != 0 && !span
+                    ? KEYRING_LISTING_BAD
+                    : keyring_listing_chunk(
+                          span, chunk->arg1, chunk->arg3, KEYRING_LISTING_MAX, &kr->listing_len);
+            if (step == KEYRING_LISTING_BAD) {
                 keyring_no_keys(
-                    kr, "cannot read the listing of " KEYRING_DIR, WASMOS_ERR_FS_BUFFER);
+                    kr, "cannot list " KEYRING_DIR, rc != 0 ? rc : WASMOS_ERR_FS_BUFFER);
                 break;
             }
-            kr->listing_len += take;
-            if (chunk->arg3 > 0 && !kr->listing_cut) {
-                kr->pending = keyring_list_send(kr, loop, reply_ep, chunk->arg3);
+            if (step == KEYRING_LISTING_MORE) {
+                kr->pending = keyring_list_send(kr, loop, (uint32_t)chunk->arg3);
                 if (kr->pending) {
                     break; /* the next chunk */
                 }
-                kr->listing_cut = 1;
             }
-            keyring_list_release(kr);
+            kr->listing_cut = step != KEYRING_LISTING_WHOLE;
             if (kr->listing_cut) {
                 printf("[keyring] the listing of " KEYRING_DIR
                        " is longer than %u bytes; the keys past it are not read\n",
@@ -1162,13 +1044,13 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 /* An absent allowlist is the usual case: nothing is allowed. */
                 kr->allow_len = 0;
                 kr->pending = wasmos_sys_wasm_fs_open_async(
-                    loop, &kr->op, kr->fs_endpoint, reply_ep, KEYRING_ALLOW_FILE, O_RDONLY, 0);
+                    loop, &kr->op, kr->fs_endpoint, KEYRING_ALLOW_FILE, O_RDONLY);
                 kr->state = kr->pending ? KEYRING_ALLOW_OPENING : KEYRING_CA_START;
                 break;
             }
             snprintf(kr->path, sizeof(kr->path), "%s/%s", KEYRING_DIR, kr->name);
-            kr->pending = wasmos_sys_wasm_fs_open_async(
-                loop, &kr->op, kr->fs_endpoint, reply_ep, kr->path, O_RDONLY, 0);
+            kr->pending =
+                wasmos_sys_wasm_fs_open_async(loop, &kr->op, kr->fs_endpoint, kr->path, O_RDONLY);
             if (!kr->pending) {
                 printf("[keyring] skipped, cannot open: %s\n", kr->name);
                 break;
@@ -1180,7 +1062,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            kr->fd = wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0);
+            kr->fd = wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             if (rc != 0 || kr->fd < 0) {
                 printf("[keyring] skipped, cannot open: %s\n", kr->name);
                 kr->state = KEYRING_NEXT;
@@ -1198,18 +1080,16 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                     kr->pending = wasmos_sys_wasm_fs_read_async(loop,
                                                                 &kr->op,
                                                                 kr->fs_endpoint,
-                                                                reply_ep,
                                                                 kr->fd,
-                                                                0,
-                                                                KEYRING_PEM_MAX - kr->pem_len,
-                                                                0);
+                                                                kr->pem + kr->pem_len,
+                                                                KEYRING_PEM_MAX - kr->pem_len);
                 }
                 if (!kr->pending) {
                     if (kr->pem_len < KEYRING_PEM_MAX) {
                         kr->pem_len = -1; /* the read could not be started */
                     }
-                    kr->pending = wasmos_sys_wasm_fs_close_async(
-                        loop, &kr->op, kr->fs_endpoint, reply_ep, kr->fd, 0);
+                    kr->pending =
+                        wasmos_sys_wasm_fs_close_async(loop, &kr->op, kr->fs_endpoint, kr->fd);
                     kr->state = KEYRING_CLOSING;
                 }
                 break;
@@ -1218,8 +1098,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            got = wasmos_sys_wasm_fs_operation_finish(
-                &kr->op, kr->pem + kr->pem_len, KEYRING_PEM_MAX - kr->pem_len, 0);
+            got = wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             kr->pending = 0;
             if (rc != 0 || got < 0) {
                 kr->pem_len = -1;
@@ -1227,8 +1106,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 kr->pem_len += got;
                 break; /* read on */
             }
-            kr->pending =
-                wasmos_sys_wasm_fs_close_async(loop, &kr->op, kr->fs_endpoint, reply_ep, kr->fd, 0);
+            kr->pending = wasmos_sys_wasm_fs_close_async(loop, &kr->op, kr->fs_endpoint, kr->fd);
             kr->state = KEYRING_CLOSING;
             break;
         case KEYRING_CLOSING:
@@ -1237,7 +1115,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 if (rc == WASMOS_WASM_AWAIT_PENDING) {
                     return WASMOS_WASM_TASK_YIELDED;
                 }
-                (void)wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0);
+                (void)wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             }
             if (kr->pem_len > 0) {
                 keyring_take_key(kr);
@@ -1251,7 +1129,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            kr->fd = wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0);
+            kr->fd = wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             kr->pending = 0;
             if (rc != 0 || kr->fd < 0) {
                 kr->state = KEYRING_CA_START;
@@ -1269,11 +1147,9 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                                          : wasmos_sys_wasm_fs_read_async(loop,
                                                                          &kr->op,
                                                                          kr->fs_endpoint,
-                                                                         reply_ep,
                                                                          kr->fd,
-                                                                         0,
-                                                                         (int32_t)room,
-                                                                         0);
+                                                                         kr->allow + kr->allow_len,
+                                                                         (int32_t)room);
                 if (!kr->pending) {
                     kr->state = KEYRING_ALLOW_CLOSING;
                 }
@@ -1283,10 +1159,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            got = wasmos_sys_wasm_fs_operation_finish(&kr->op,
-                                                      kr->allow + kr->allow_len,
-                                                      (int32_t)(KEYRING_ALLOW_MAX - kr->allow_len),
-                                                      0);
+            got = wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             kr->pending = 0;
             if (rc != 0 || got <= 0) {
                 kr->state = KEYRING_ALLOW_CLOSING;
@@ -1296,8 +1169,8 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             break;
         case KEYRING_ALLOW_CLOSING:
             if (!kr->pending) {
-                kr->pending = wasmos_sys_wasm_fs_close_async(
-                    loop, &kr->op, kr->fs_endpoint, reply_ep, kr->fd, 0);
+                kr->pending =
+                    wasmos_sys_wasm_fs_close_async(loop, &kr->op, kr->fs_endpoint, kr->fd);
                 if (!kr->pending) {
                     keyring_take_allowlist(kr);
                     kr->state = KEYRING_CA_START;
@@ -1308,51 +1181,37 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            (void)wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0);
+            (void)wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             kr->pending = 0;
             keyring_take_allowlist(kr);
             kr->state = KEYRING_CA_START;
             break;
         case KEYRING_CA_START: {
-            /* The bundle comes back in the buffer the path goes out in: the
-             * keyring owns it and lends fs-manager READ|WRITE for the one
-             * FS_IPC_READ_PATH_REQ (docs/architecture/12-dma-transfers.md). */
-            static const char bundle[] = KEYRING_CA_BUNDLE;
-            int32_t grant = 0;
+            /* The bundle comes back into a heap buffer of KEYRING_CA_BUNDLE_MAX
+             * bytes, through the loop's read buffer (one FS_IPC_READ_PATH_REQ,
+             * wasmos/libsys.h "The libsys fs layer"). */
             kr->pending = 0;
             kr->state = KEYRING_REGISTERING;
             if (kr->fs_endpoint < 0) {
                 keyring_no_ca("no filesystem service", kr->fs_endpoint);
                 break;
             }
-            ++kr->ca_tries;
-            kr->ca_bundle = keyring_stage(bundle,
-                                          (int32_t)(sizeof(bundle) - 1u),
-                                          (int32_t)KEYRING_CA_BUNDLE_MAX,
-                                          kr->fs_endpoint,
-                                          &grant);
-            if (kr->ca_bundle < 0) {
-                rc = kr->ca_bundle;
-                kr->ca_bundle = -1;
-                kr->state = keyring_ca_failed(kr, loop, "cannot stage the bundle's path", rc);
+            kr->ca_text = (char*)malloc(KEYRING_CA_BUNDLE_MAX);
+            if (!kr->ca_text) {
+                keyring_no_ca("cannot hold the bundle", WASMOS_ERR_KEYRING_NO_MEMORY);
                 break;
             }
-            wasmos_sys_wasm_fs_request_init(&kr->ca_read);
-            kr->pending = wasmos_sys_wasm_fs_request_send(loop,
-                                                          &kr->ca_read,
-                                                          kr->fs_endpoint,
-                                                          reply_ep,
-                                                          FS_IPC_READ_PATH_REQ,
-                                                          (int32_t)(sizeof(bundle) - 1u),
-                                                          (int32_t)KEYRING_CA_BUNDLE_MAX,
-                                                          kr->ca_bundle,
-                                                          grant,
-                                                          0);
+            kr->pending = keyring_path_send(kr,
+                                            loop,
+                                            &kr->ca_read,
+                                            FS_IPC_READ_PATH_REQ,
+                                            KEYRING_CA_BUNDLE,
+                                            kr->ca_text,
+                                            KEYRING_CA_BUNDLE_MAX);
             if (!kr->pending) {
-                (void)wasmos_xfer_buffer_release(kr->ca_bundle);
-                kr->ca_bundle = -1;
-                kr->state = keyring_ca_failed(
-                    kr, loop, "cannot ask for the bundle", WASMOS_ERR_KEYRING_STAGE);
+                free(kr->ca_text);
+                kr->ca_text = 0;
+                keyring_no_ca("cannot ask for the bundle", WASMOS_ERR_KEYRING_STAGE);
                 break;
             }
             kr->state = KEYRING_CA_READING;
@@ -1367,14 +1226,9 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             kr->state = KEYRING_REGISTERING;
             /* An FS_IPC_ERROR rejects the future with the code its reply
              * carries; an answer is the bundle's length. */
-            int32_t len = rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
-#if KEYRING_CA_READ_FAULTS
-            if (kr->ca_tries <= KEYRING_CA_FAULTS) {
-                len = WASMOS_ERR_FS_CLIENT_INFLIGHT;
-            }
-#endif
+            const int32_t len = rc != 0 ? rc : wasmos_sys_wasm_fs_request_reply(&kr->ca_read)->arg0;
             if (len < 0) {
-                kr->state = keyring_ca_failed(kr, loop, "cannot read the bundle", len);
+                keyring_no_ca("cannot read the bundle", len);
             } else if (len == 0) {
                 keyring_no_ca("the bundle is empty", WASMOS_ERR_KEYRING_NO_CA_ROOTS);
             } else if ((uint32_t)len >= KEYRING_CA_BUNDLE_MAX) {
@@ -1386,20 +1240,10 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                                   : "cannot build the store",
                               rc);
             }
-            (void)wasmos_xfer_buffer_release(kr->ca_bundle);
-            kr->ca_bundle = -1;
+            free(kr->ca_text);
+            kr->ca_text = 0;
             break;
         }
-        case KEYRING_CA_WAITING:
-            rc = wasmos_future_await(&kr->ca_pause, &value);
-            if (rc == WASMOS_WASM_AWAIT_PENDING) {
-                return WASMOS_WASM_TASK_YIELDED;
-            }
-            loop->poll_timeout_ms = 0;
-            loop->on_timeout = NULL;
-            loop->timeout_user = NULL;
-            kr->state = KEYRING_CA_START;
-            break;
         case KEYRING_REGISTERING:
             if (!kr->pending) {
                 /* The keys are in force: announce the service, as sysinit's
@@ -1502,13 +1346,8 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
         case KEYRING_SAVE_OPENING: {
             keyring_job_t* job = &kr->jobs[kr->job_head];
             if (!kr->pending) {
-                kr->pending = wasmos_sys_wasm_fs_open_async(loop,
-                                                            &kr->op,
-                                                            kr->fs_endpoint,
-                                                            reply_ep,
-                                                            job->path,
-                                                            O_WRONLY | O_CREAT | O_TRUNC,
-                                                            0);
+                kr->pending = wasmos_sys_wasm_fs_open_async(
+                    loop, &kr->op, kr->fs_endpoint, job->path, O_WRONLY | O_CREAT | O_TRUNC);
                 if (!kr->pending) {
                     kr->fd = -1;
                     kr->job_status = WASMOS_ERR_KEYRING_PERSIST;
@@ -1520,7 +1359,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            kr->fd = wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0);
+            kr->fd = wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             kr->pending = 0;
             if (rc != 0 || kr->fd < 0) {
                 kr->fd = -1;
@@ -1540,11 +1379,9 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 kr->pending = wasmos_sys_wasm_fs_write_async(loop,
                                                              &kr->op,
                                                              kr->fs_endpoint,
-                                                             reply_ep,
                                                              kr->fd,
                                                              kr->save_data + kr->written,
-                                                             kr->save_len - kr->written,
-                                                             0);
+                                                             kr->save_len - kr->written);
                 if (!kr->pending) {
                     kr->job_status = WASMOS_ERR_KEYRING_PERSIST;
                     kr->state = KEYRING_SAVE_CLOSING;
@@ -1555,7 +1392,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            got = wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0);
+            got = wasmos_sys_wasm_fs_request_result(&kr->op, 0);
             kr->pending = 0;
             if (rc != 0 || got <= 0) {
                 kr->job_status = WASMOS_ERR_KEYRING_PERSIST;
@@ -1567,7 +1404,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
         case KEYRING_SAVE_UNLINKING:
             if (!kr->pending) {
                 kr->pending = wasmos_sys_wasm_fs_unlink_async(
-                    loop, &kr->op, kr->fs_endpoint, reply_ep, kr->jobs[kr->job_head].path, 0);
+                    loop, &kr->op, kr->fs_endpoint, kr->jobs[kr->job_head].path);
                 if (!kr->pending) {
                     kr->job_status = WASMOS_ERR_KEYRING_PERSIST;
                     kr->state = KEYRING_SAVE_CLOSING;
@@ -1578,7 +1415,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            if (rc != 0 || wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0) < 0) {
+            if (rc != 0 || wasmos_sys_wasm_fs_request_result(&kr->op, 0) < 0) {
                 kr->job_status = WASMOS_ERR_KEYRING_PERSIST;
             }
             kr->pending = 0;
@@ -1587,8 +1424,8 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
         case KEYRING_SAVE_CLOSING: {
             keyring_job_t* job = &kr->jobs[kr->job_head];
             if (!kr->pending && kr->fd >= 0) {
-                kr->pending = wasmos_sys_wasm_fs_close_async(
-                    loop, &kr->op, kr->fs_endpoint, reply_ep, kr->fd, 0);
+                kr->pending =
+                    wasmos_sys_wasm_fs_close_async(loop, &kr->op, kr->fs_endpoint, kr->fd);
                 kr->fd = -1;
                 if (kr->pending) {
                     break;
@@ -1599,7 +1436,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 if (rc == WASMOS_WASM_AWAIT_PENDING) {
                     return WASMOS_WASM_TASK_YIELDED;
                 }
-                if (rc != 0 || wasmos_sys_wasm_fs_operation_finish(&kr->op, 0, 0, 0) < 0) {
+                if (rc != 0 || wasmos_sys_wasm_fs_request_result(&kr->op, 0) < 0) {
                     kr->job_status = WASMOS_ERR_KEYRING_PERSIST;
                 }
                 kr->pending = 0;

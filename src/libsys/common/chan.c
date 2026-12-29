@@ -1565,14 +1565,23 @@ int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
             chan_finish(chan, WASMOS_PEER_GONE, closing ? 0 : WASMOS_PEER_GONE);
         }
     }
-    /* Its borrows went with it: forget its attachments. */
-    wasmos_sys_chan_att_t* a = cl->atts;
-    while (a) {
-        wasmos_sys_chan_att_t* next = a->next;
-        if (a->service_ep == msg->arg0) {
-            chan_att_free(cl, a);
+    /* Its borrows went with it: forget its attachments. A detach waiting for
+     * one (an unborrow refused DMA_MAPPED) ends now, with WASMOS_PEER_GONE;
+     * its callback may change the list, so the walk starts over after it. */
+    for (;;) {
+        wasmos_sys_chan_att_t* a = cl->atts;
+        while (a && a->service_ep != msg->arg0) {
+            a = a->next;
         }
-        a = next;
+        if (!a) {
+            break;
+        }
+        wasmos_sys_chan_status_cb cb = a->on_detached;
+        void* user = a->detached_user;
+        chan_att_free(cl, a);
+        if (cb) {
+            cb(user, WASMOS_PEER_GONE);
+        }
     }
     return 0;
 }
@@ -1583,6 +1592,27 @@ static void chan_deadline_min(uint32_t now, uint32_t tick, uint32_t* best, int* 
         *best = tick;
         *found = 1;
     }
+}
+
+/* Whether any channel of the client, or any of their requests, carries a
+ * deadline. A client with none reads no clock: a reading is a host call, and a
+ * client polls every turn of its loop. */
+static int chan_client_any_deadline(const wasmos_sys_chan_client_t* cl) {
+    for (const wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
+        if (chan->has_deadline) {
+            return 1;
+        }
+        const wasmos_sys_chan_op_t* const lists[3] = {
+            chan->admitted, chan->wait_head, chan->slice_head};
+        for (int i = 0; i < 3; ++i) {
+            for (const wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
+                if (op->has_deadline && !op->ended && !op->end_pending) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 /* End what has passed its deadline at `now`: the open, the close, and every
@@ -1638,11 +1668,13 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
     do {
         cl->repoll = 0;
         (void)cl->kops->take(cl->k, cl->doorbell);
-        /* One clock reading per pass, for every channel: a client holds many
-         * channels (fs-manager one set per backend) and polls every turn of
-         * its loop, and each reading is a host call. A deadline that passes
-         * during the pass expires at the next one. */
-        const uint32_t now = cl->kops->ticks(cl->k);
+        /* At most one clock reading per pass, for every channel: a client
+         * holds many channels (fs-manager one set per backend) and polls every
+         * turn of its loop, and each reading is a host call. A pass with no
+         * deadline anywhere reads none; a deadline that passes during the pass
+         * expires at the next one. */
+        const int timed = chan_client_any_deadline(cl);
+        const uint32_t now = timed ? cl->kops->ticks(cl->k) : 0u;
         wasmos_sys_chan_t* chan = cl->chans;
         while (chan) {
             uint32_t gen = cl->list_gen;
@@ -1650,7 +1682,9 @@ void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl) {
             /* TODO(#1153): an open whose acceptance is already in the
              * descriptor expires here before chan_check_open reads it, and the
              * service keeps a channel the client forgot. */
-            chan_expire(chan, now);
+            if (timed) {
+                chan_expire(chan, now);
+            }
             if (gen != cl->list_gen || chan->state == WASMOS_SYS_CHAN_CLOSED) {
                 /* expired; the list may have changed */
             } else if (chan->state == WASMOS_SYS_CHAN_OPENING) {
@@ -1679,6 +1713,10 @@ int32_t wasmos_sys_chan_client_next_deadline(const wasmos_sys_chan_client_t* cl,
         return 0;
     }
     int found = 0;
+    if (!chan_client_any_deadline(cl)) {
+        *out_tick = 0;
+        return 0;
+    }
     uint32_t now = cl->kops->ticks(cl->k);
     uint32_t best = 0;
     for (const wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
@@ -1847,6 +1885,9 @@ static void svc_handle_free(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_hand
 /* Service: channels                                                     */
 /* ===================================================================== */
 
+/* Unmap a channel's SQ and CQ windows, once, and report it through on_unmap:
+ * from here the channel holds no window and no place in limit_channels. Only
+ * a channel on_open accepted reaches it. */
 static void svc_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t* sc) {
     if (sc->unmapped) {
         return;
@@ -1860,6 +1901,9 @@ static void svc_unmap(wasmos_sys_chan_service_t* svc, wasmos_sys_chan_svc_chan_t
     }
     sc->sq_base = 0;
     sc->cq_base = 0;
+    if (svc->ops && svc->ops->on_unmap) {
+        svc->ops->on_unmap(svc, sc, sc->context, svc->user);
+    }
 }
 
 /* Write one completion slot and advance the private CQ write shadow. The
@@ -2071,9 +2115,11 @@ static int32_t svc_check_offer(wasmos_sys_chan_service_t* svc, const wasmos_sys_
         (d->result_bytes != 0u) != (d->result_buffer_id != 0u)) {
         return WASMOS_ERR_CHAN_BAD_OPEN;
     }
+    /* A channel counts while it holds windows: a closed one whose
+     * acknowledgement waits for a handle still has its SQ and CQ mapped. */
     uint32_t open = 0;
     for (uint32_t i = 0; i < svc->chan_count; ++i) {
-        open += !svc->chans[i]->dropped && svc->chans[i]->context == o->lender;
+        open += !svc->chans[i]->unmapped && svc->chans[i]->context == o->lender;
     }
     if (open >= l->channels) {
         return WASMOS_ERR_CHAN_BAD_OPEN;

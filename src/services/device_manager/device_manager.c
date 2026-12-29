@@ -512,6 +512,9 @@ static void kick_boot_rules_read_async(void) {
         console_write("[device-manager] boot rules buffer grant failed; skipping\n");
         return;
     }
+    /* TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
+     * serves only up to its client cap and refuses with WASMOS_FULL when its
+     * queue is full; it moves to the fs channel (the libsys fs layer) in PR 4. */
     g_dm.rules_boot_request_id = g_dm.request_id++;
     if (wasmos_ipc_send(g_dm.fs_endpoint,
                         g_dm.rule_reply_endpoint,
@@ -3997,7 +4000,7 @@ static void handle_query_message_fields(const wasmos_ipc_message_t* msg) {
  * so a filesystem that cannot be placed is retried a bounded number of times and
  * then dropped, instead of re-arming forever.
  *
- * TODO: a WASMOS_ERR_FS_BUSY refusal -- fs-manager already has a mount in flight
+ * TODO: a WASMOS_ERR_FS_MOUNT_PENDING refusal -- fs-manager already has a mount in flight
  * -- spends one of those retries even though nothing was attempted, and the
  * retries are immediate, so a run of them can exhaust the budget and drop the
  * mount within microseconds. Harmless today: only boot rules reach here, and they

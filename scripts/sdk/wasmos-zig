@@ -171,7 +171,8 @@ if [ "$loads_libc" = 1 ]; then
             */shared/libsys/svc_watch.c | */libsys/wasm/ipc_future_wasm.c | \
             */libsys/wasm/service_runtime_wasm.c | */shared/libsys/sysfs_owner.c | \
             */shared/libsys/event_loop.c | */libsys/common/chan.c | \
-            */libsys/wasm/chan_wasm.c)
+            */libsys/wasm/chan_wasm.c | */libsys/wasm/chan_loop_wasm.c | \
+            */libsys/wasm/fs_wasm.c)
             echo "wasmos-zig: $a: the link set loads libc.wlp, which carries the service" \
                  "runtime; the module must not compile it as well" >&2
             exit 1
@@ -199,7 +200,8 @@ mkdir -p "$stage"
 cp "$source" "$stage/$name.zig"
 cp "$zigdir/wasmos.zig" "$zigdir/coroutine.zig" "$zigdir/wasmos_io.zig" "$zigdir/wasmos_status.zig" "$stage/"
 # The completion-channel binding, beside the coroutine.zig it imports; a module
-# that uses it compiles chan.c and chan_wasm.c (src/libsys) as extra sources.
+# that uses it compiles chan.c, chan_wasm.c and chan_loop_wasm.c (src/libsys) as
+# extra sources.
 cp "$zigdir/chan.zig" "$stage/"
 # The bindings of the system libraries the SDK carries (libcbor.wlp,
 # libvg.wlp, libtls.wlp and every switched-on library such as libz.wlp):
@@ -258,7 +260,11 @@ fi
 initmem_flag=
 [ -n "$initmem" ] && initmem_flag="--initial-memory=$initmem"
 maxmem_flag=
-[ -n "$maxmem" ] && maxmem_flag="--max-memory=$maxmem"
+# A declared max_memory links with the channel allowance on top, linear memory
+# for the windows libsys maps for its file calls
+# (WASMOS_SDK_CHAN_MEMORY_ALLOWANCE, scripts/sdk/BUILD.py; docs/toolchain.md);
+# a module without one has no maximum to raise.
+[ -n "$maxmem" ] && maxmem_flag="--max-memory=$((maxmem + WASMOS_SDK_CHAN_MEMORY_ALLOWANCE))"
 
 # -mcpu generic+atomics matches wasmos-clang's -matomics, for the Zig code and
 # for the C cores compiled alongside it (vring publishes to devices with atomic

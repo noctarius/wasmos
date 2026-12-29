@@ -1534,6 +1534,35 @@ function testATimerAParkHookArmsBoundsThePark(): i32 {
     return 0;
 }
 
+/**
+ * drain runs the due timers, takes every doorbell and dispatches what is
+ * already queued, up to its budget, without parking and without running the
+ * pre-park hooks; with nothing queued it returns 0 at once.
+ */
+function testDrainDispatchesWithoutParking(): i32 {
+    const loop = freshLoop();
+    order = "";
+    const handler = new Recorder();
+    loop.setDefault(handler);
+    const bell = new Mark("b");
+    const park = new MarkPark("p");
+    if (loop.addDoorbell(BELL, bell) != 0) return 3301;
+    loop.addParkHook(park);
+    const timer = new Timer();
+    loop.addTimer(timer, 0, new Mark("t"));
+    plant(SELF, TYPE_NOTIFY, 0, PEER, 1, 0, 0, 0);
+    plant(SELF, TYPE_NOTIFY, 0, PEER, 2, 0, 0, 0);
+    plant(SELF, TYPE_NOTIFY, 0, PEER, 3, 0, 0, 0);
+    ring(BELL);
+    if (loop.drain(2) != 2) return 3302;
+    if (handler.calls != 2 || pending(SELF) != 1) return 3303;
+    if (order != "tb" || bell.calls != 1) return 3304;
+    if (loop.drain(8) != 1 || handler.calls != 3) return 3305;
+    if (loop.drain(8) != 0) return 3306;
+    if (waitCount() != 0 || park.calls != 0) return 3307;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1572,6 +1601,7 @@ export function runTests(): i32 {
         testHangupHooksAndTheHandlerSeeOneHangup,
         testParkHooksRunBeforeEveryPark,
         testATimerAParkHookArmsBoundsThePark,
+        testDrainDispatchesWithoutParking,
     ];
     return runShuffled(cases);
 }

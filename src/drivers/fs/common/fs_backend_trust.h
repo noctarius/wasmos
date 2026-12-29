@@ -75,6 +75,10 @@ extern "C" {
  * traffic on the same endpoint by (type, request id). */
 #define FSBT_HAND_REQUEST_BASE 0x46540000
 
+/* TODO(#1182): fs-manager asks BACKEND_INFO on its control channel only, and
+ * nothing sends it as a message; the IPC form stays served, so any process
+ * that finds a backend through the `fs.backend` class can still have it write
+ * the mount name into a buffer it lends. */
 typedef enum {
     FSBT_INFO_IPC = 1,  /* FSMGR_IPC_BACKEND_INFO_REQ as a message */
     FSBT_INFO_CHAN = 2, /* FSMGR_IPC_BACKEND_INFO_REQ as a channel request */

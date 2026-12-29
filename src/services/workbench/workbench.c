@@ -1788,6 +1788,10 @@ static void on_registry_listing(void* user, app_catalog_t* catalog, uint32_t gen
            (unsigned)generation);
     g_registry_listing = 1;
     g_apps_rescan = 0;
+    /* A scan of the search path in flight is the fallback this listing
+     * replaces: it stops reading packages, and the launches waiting for it go
+     * once it has moved the working directory back to the root. */
+    app_scan_drop_apps(g_scan);
     app_catalog_clear(&g_pending);
     g_pending = *catalog;
     memset(catalog, 0, sizeof(*catalog));

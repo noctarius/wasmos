@@ -428,8 +428,8 @@ prints nothing.
 The shell reads every script file itself (the runner's `on_load`, `on_read`
 and `on_unload` hooks): one filesystem job per open file
 (`src/services/cli/cli_file.c`) opens it, reads it a chunk at a time and closes
-it through the libsys FS futures on the shell's loop
-(`wasmos_sys_wasm_fs_*_async`, doc 32 §51), and feeds each chunk to the runner
+it through the libsys fs layer on the shell's loop, whose fs channel carries
+its requests (`wasmos_sys_wasm_fs_*_async`, doc 32 §51), and feeds each chunk to the runner
 as it arrives (`wasmos_script_runner_feed()`). The runner asks for the next
 chunk only when it holds no whole line of the file, and runs a line as soon as
 it is whole -- at its newline, at `WASMOS_SCRIPT_LINE_MAX - 1` bytes, or at the
@@ -490,10 +490,9 @@ name through the command lookup (`cli_lookup_start`):
      failed directory may hold -- and prints `could not look up <cmd>:
      <domain>/<code>`; when every probe found its candidate absent the shell
      prints `no such command found: <cmd>`. In a script the command's `${?}`
-     is that failure, or `fs.NOT_FOUND`. A probe or read that finds
-     fs-manager's queue full is sent again from the job's next step, a yield
-     apart, up to `WASMOS_SYS_FS_SEND_RETRY_LIMIT` sends, then fails with
-     `fs.BACKEND_IPC`.
+     is that failure, or `fs.NOT_FOUND`. The probes are requests on the
+     shell loop's fs channel, so a full fs-manager queue refuses none of
+     them.
    The probes run from the main loop between polls, so the shell serves its
    loop while fs-manager answers them.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.
@@ -608,7 +607,14 @@ is told. The first pass waits for `/user` to be mounted
 (`FSMGR_IPC_MOUNT_WAIT_REQ`, doc 18), five seconds at most; when `/user` is
 mounted after a pass has begun without it, one more pass runs. A pass also runs
 on each `APPREG_IPC_REFRESH_REQ`, which is answered once a pass begun after it
-has ended; requests arriving during a pass share the next one. A trust change
+has ended; requests arriving during a pass share the next one. A pass takes as
+long as there are packages to read and verify, so while it moves on, every
+REFRESH, INSTALL and REMOVE waiting for it -- those it answers and those
+queued for the next pass behind it -- gets `APPREG_IPC_PROGRESS` with its own
+request id and the running pass's step count (filesystem answers to its scan,
+then packages verified; it starts over with each pass) at most once a second
+(`appreg_waiters.c`); a full queue drops one, and the next carries the newer
+count. A trust change
 (`trust allow`, a key added or removed) starts no pass: a listing shows it after
 the next refresh.
 
@@ -682,7 +688,8 @@ tab: `renamed`, `unchecked`, `icon` (the icon is served), `withheld` or
 `<role>\t<trust>\t<name>\t<path>` and the notes; `pkg describe <absolute
 path>` prints one line as `pkg list` does, for any package file; `pkg refresh`
 has the
-registry run a pass and prints the generation it ended with; `pkg watch` waits
+registry run a pass and prints the generation it ended with, waiting as long
+as the registry reports progress and giving up after 30 s without any; `pkg watch` waits
 for the listing to change, five minutes at most. `pkg install <absolute path>` and
 `pkg remove <file>` (`name.wap`, `name`, or its path in `/user/apps`) make the
 two changes; `pkg` declares `apps.install`, which follows the requester, so it

@@ -1,13 +1,15 @@
-/* unistd.h - POSIX-like file I/O declarations backed by FS IPC (open/read/write/close).
+/* unistd.h - POSIX-like file I/O declarations over the libsys fs layer
+ * (open/read/write/close).
  *
- * Each FS call is one or more requests to fs-manager from an endpoint libc
- * owns, and the call waits for each answer on libc's own event loop, parked on
- * the loop's select set (docs/architecture/14-libsys-and-service-runtime.md,
- * "libc File Calls"). The caller's endpoints are not received from, so no
- * message meant for the caller is taken by a file call. A program that serves
- * an event loop of its own uses the libsys FS futures
- * (wasmos_sys_wasm_fs_*_async) instead, so its loop keeps serving while a file
- * request is outstanding. */
+ * Each FS call is one or more requests on the fs channel of libc's own event
+ * loop, over an endpoint libc owns, and the call waits for each completion on
+ * that loop, parked on the loop's select set
+ * (docs/architecture/14-libsys-and-service-runtime.md, "libc File Calls").
+ * The caller's endpoints are not received from, so no message meant for the
+ * caller is taken by a file call. A program that serves an event loop of its
+ * own uses the libsys fs layer's requests (wasmos_sys_wasm_fs_*_async) on its
+ * loop instead, so its loop keeps serving while a file request is
+ * outstanding. */
 #ifndef WASMOS_LIBC_UNISTD_H
 #define WASMOS_LIBC_UNISTD_H
 
@@ -38,37 +40,38 @@ extern "C" {
  * (abi/errors.yaml) naming why the call failed: the code fs-manager answered
  * with (a missing path, a full open-file table and an I/O error are
  * distinguishable); WASMOS_PEER_GONE when fs-manager has ended or ends before
- * it answers, a request that cannot be sent because its endpoint is gone
- * included; WASMOS_ERR_FS_NOT_READY when there is no fs-manager to ask or
- * libc's endpoint cannot be set up; WASMOS_ERR_FS_BACKEND_IPC when a request
- * cannot be sent for another reason, fs-manager's queue stays full for
- * WASMOS_SYS_FS_SEND_RETRY_LIMIT sends, or the answer is malformed (neither a
- * response nor an error carrying a code, or a count larger than asked for);
- * the code of a transfer-buffer call that failed, or WASMOS_ERR_FS_BUFFER when
- * the process has no transfer buffer to use or the data cannot be copied into
- * or out of the request's transfer buffer; or, when this library rejects the call
- * before any IPC, WASMOS_ERR_FS_BAD_ARGS (a NULL pointer, an empty path,
- * unsupported flags), WASMOS_ERR_FS_BAD_FD (a console descriptor used the
- * wrong way), WASMOS_ERR_FS_RANGE or WASMOS_ERR_FS_PATH_TOO_LONG.
+ * it answers; WASMOS_ERR_FS_NOT_READY when there is no fs-manager to ask or
+ * libc's endpoint cannot be set up; the code of the fs channel's open when
+ * libc's channel to fs-manager cannot be opened (wasmos/libsys.h, "The libsys
+ * fs layer"); WASMOS_ERR_FS_BACKEND_IPC when an answer is malformed (a count
+ * larger than asked for); WASMOS_ERR_FS_BUFFER when a result cannot be copied
+ * out of libc's read buffer; WASMOS_NOMEM; or, when this library rejects the
+ * call before any request, WASMOS_ERR_FS_BAD_ARGS (a NULL pointer, an empty
+ * path, unsupported flags), WASMOS_ERR_FS_BAD_FD (a console descriptor used
+ * the wrong way), WASMOS_ERR_FS_RANGE or WASMOS_ERR_FS_PATH_TOO_LONG (paths
+ * one request cannot carry).
  *
  * POSIX spells every failure as -1 with errno. This does not: the reason is the
  * return value (AGENTS.md on bare -1 at a subsystem boundary).
  * `wasmos_strerror` renders a packed code. */
 
 /* Close an FS descriptor. Returns 0 on success, or the packed reason when the
- * FS manager is unreachable or answers with anything but a plain FS_IPC_RESP. */
+ * FS manager is unreachable or refuses the close. */
 int close(int fd);
-/* Read up to `count` bytes into `buf`, in transfer-buffer-sized chunks.
+/* Read up to `count` bytes into `buf`, at most WASMOS_SYS_FS_IO_MAX per request.
  * `buf` is borrowed for the call. Returns the number of bytes read (0 at end of
- * file, and a short count when the file ends mid-request), or the packed
+ * file; a short count when the file ends mid-request, when a stream has no
+ * more yet, or when the fs layer shortened a request to a slice because the
+ * loop's read buffer is held or cannot be had -- so only 0 is the end), or the
+ * packed
  * reason for a NULL `buf`, a stdout/stderr descriptor, or a failure with
  * nothing read yet — a failure part-way through still reports the bytes
  * already delivered. count == 0 returns 0 without contacting the FS manager.
- * Waits on libc's loop for each chunk's answer. A read on STDIN_FILENO instead takes the console
- * path, which delivers at most one byte per call and returns 0 when no input is waiting — a 0 there
- * means "nothing buffered", not end of input. */
+ * Waits on libc's private loop for each chunk's answer. A read on STDIN_FILENO instead takes the
+ * console path, which delivers at most one byte per call and returns 0 when no input is waiting — a
+ * 0 there means "nothing buffered", not end of input. */
 ssize_t read(int fd, void* buf, size_t count);
-/* Write up to `count` bytes from `buf`, in transfer-buffer-sized chunks.
+/* Write up to `count` bytes from `buf`, at most WASMOS_SYS_FS_IO_MAX per request.
  * `buf` is borrowed for the call. Returns the number of bytes accepted (a short
  * count when the FS manager stops accepting), or the packed reason for a NULL
  * `buf`, a stdin descriptor, or a failure with nothing written yet. count == 0 returns 0.
@@ -121,12 +124,14 @@ int rename(const char* old_path, const char* new_path);
 int rmdir(const char* path);
 /* List the FS manager's current directory into `buf`: one newline-terminated
  * entry per name, a directory's with a trailing '/' and a symbolic link's with
- * a trailing "/@", fetched chunk by chunk
- * through one transfer buffer (FS_IPC_READDIR_REQ). The result is always
+ * a trailing "/@", fetched chunk by chunk (FS_IPC_READDIR_REQ), each chunk
+ * written straight into the rest of `buf`. The result is always
  * NUL-terminated. Returns the number of bytes written excluding the terminator,
- * or the packed reason on a NULL or zero-length buffer or a failed request. A
- * listing longer than `count` is truncated, possibly mid-line, and reported as
- * the truncated length, not as an error. Returns once the listing is complete. */
+ * or the packed reason on a NULL or zero-length buffer, a failed request, or a
+ * buffer that holds not even the first line (WASMOS_ERR_FS_SPAN_TOO_SMALL). A
+ * listing longer than `count` is truncated after the last whole line that
+ * fits, and reported as the truncated length, not as an error. Returns once
+ * the listing is complete. */
 ssize_t listdir(char* buf, size_t count);
 
 /* Block the calling thread for at least `seconds` seconds (the sched_sleep_ms

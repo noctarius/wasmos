@@ -2928,31 +2928,35 @@ would settle the future otherwise. The native bridge
 (`WASMOS_SYS_NATIVE_IPC_FUTURE_RESENT`, §50) and the AssemblyScript
 `ReplyStatus` (`IPC_FUTURE_RESENT`) answer it the same way.
 
-The FS request future (`wasmos_sys_wasm_fs_request_t`) is the one FS exchange
-of the C bindings: libc's file calls are this record, sent from libc's own
-endpoint and waited on by libc's own loop (doc 14, "libc File Calls"). The
-Rust, Go and Zig shims keep a synchronous exchange of their own (`fsRequest`,
-#139); their additive async entry points (`fs.RequestAsync`,
-`wasmos::fs::request_async`, and `wasmos.fs.requestAsync`) submit an FS
-protocol message through a caller-owned `FSRequest` and return its future. The
-future resolves on `FS_IPC_RESP`, rejects with the packed code an
-`FS_IPC_ERROR` reply carries, and on `WASMOS_ERR_FS_CLIENT_INFLIGHT` (doc 33,
-"Plain IPC") yields and sends the recorded message again, up to
-`WASMOS_SYS_FS_INFLIGHT_RETRY_LIMIT` (256) tries; `WASMOS_ERR_FS_BUSY` is
-final. Each send -- the first and every CLIENT_INFLIGHT resend -- is made once, and a failed one
-rejects the future: with `WASMOS_FULL` when fs-manager's queue is full (the
-record never retries; a caller with a retry policy sends again on a later turn
-of its loop, as libc does), with `WASMOS_PEER_GONE` when fs-manager's endpoint
-no longer exists, and with `WASMOS_ERR_FS_BACKEND_IPC` for any other send
-failure or a reply that is neither. Any transfer buffer named by the request
-remains caller-owned until that future settles.
+The fs request (`wasmos_sys_wasm_fs_request_t`, the libsys fs layer of
+`wasmos/libsys.h`) is the one FS exchange of the C bindings: a future submitted
+on the fs channel of the event loop it is sent on (doc 33 §"First User:
+fs-manager"). The layer opens a loop's channel at that loop's first file call
+and keeps one channel per loop, so a future settles only through polls of its
+own loop; libc's file calls are this record on libc's private loop, waited
+for by libc's synchronous fs client (`wasmos_sys_wasm_fs_call`; doc 14, "libc
+File Calls"). The future resolves when the request completes with status 0,
+the completion's reply words kept in the record, and rejects with the packed
+code the completion carries (`WASMOS_ERR_FS_BUSY` is final), with
+`WASMOS_PEER_GONE` when fs-manager ends or has ended, or with the channel's
+own code. Nothing goes to fs-manager's message queue, so nothing is refused or
+sent again. A read's destination and a write's source stay live until the
+future settles, since the layer moves the bytes when the request completes.
+The Rust, Go and Zig shims' synchronous calls (`wasmos::fs`, Go's `fs`,
+`wasmos.fs`) are requests of libc's synchronous fs client; the AssemblyScript
+binding's (`File`, `fs`) are requests of its port of that client over the AS
+channel client (`chan.ts`; doc 14, "libc File Calls"), and it has no
+asynchronous fs entry point. The other shims' additive
+async entry points (`fs.RequestAsync`,
+`wasmos::fs::request_async`, and `wasmos.fs.requestAsync`) submit one request
+of the layer through a caller-owned `FSRequest` and return its future.
 
-Typed operations build on it: `wasmos_sys_wasm_fs_{open,read,write,close,unlink,stat}_async`
-own the transfer buffer of one operation in a `wasmos_sys_wasm_fs_operation_t` until
-`wasmos_sys_wasm_fs_operation_finish()` copies the result out. Rust, Zig, and Go wrap
-them as chainable operations (`open_async`, `openAsync`, and `OpenAsync`, and their
-siblings). Two more layers return futures: a service await
-(`wasmos_sys_svc_await_start`) and the generated request stubs in
+Typed requests build on it: `wasmos_sys_wasm_fs_{open,read,write,close,unlink,stat}_async`
+fill the request record of their opcode, and `wasmos_sys_wasm_fs_request_result()`
+reports the settled outcome (the reply's arg0 or the rejection's code). Rust,
+Zig, and Go wrap them as chainable operations (`open_async`, `openAsync`, and
+`OpenAsync`, and their siblings). Two more layers return futures: a service
+await (`wasmos_sys_svc_await_start`) and the generated request stubs in
 `abi/generated/c/wasmos_rpc_wasm.h`.
 
 Per-future deadlines, transport cancellation, CQ dispatch, and parallel workers are

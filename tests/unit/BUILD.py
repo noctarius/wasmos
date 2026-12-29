@@ -273,6 +273,9 @@ ZSTD_LIB = 'unit_zstd.a'
 # libzstd.c allocates through test_libzstd.c's recording pair.
 LIBZSTD = ['-iquote', R('src/libzstd/include'), '-iquote', R('src/libc/include'), "-I" + R(zstd_sources.DIR),
            '-DLIBZSTD_MALLOC=test_zstd_malloc', '-DLIBZSTD_FREE=test_zstd_free']
+LIBC_HEAP = ['-DWASMOS_LIBC_HEAP_TEST_SEAMS=1', '-Dmalloc=heap_malloc', '-Dfree=heap_free',
+             '-Drealloc=heap_realloc', '-Dcalloc=heap_calloc', '-iquote', R('src/libc/include'),
+             '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h')]
 # libtsm in libterm.wlp's configuration (scripts/buildgen/libtsm_sources.py),
 # compiled once by build() outside -Werror. A test binary is never
 # distributed, so libtsm's LGPL hash table is linked into it statically
@@ -799,6 +802,14 @@ TESTS = [
     (RUN, 'test_libc_args', []),
     (CC, 'test_libc_stdlib', [*C11, '-Wno-error=implicit-function-declaration', '-Wno-sign-compare', '-D__builtin_wasm_memory_size(x)=((int)(0))', '-D__builtin_wasm_memory_grow(x,y)=((int)(-1))', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdlib.c'), R('tests/unit/stubs_wasm_stdlib.c'), R('src/libc/src/stdlib.c'), R('src/libc/src/qsort.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stdlib', []),
+    # The wasm libc allocator (stdlib.c malloc/free/calloc/realloc) over a host
+    # arena: WASMOS_LIBC_HEAP_TEST_SEAMS supplies the heap range and
+    # memory.size/grow, and the renames keep the host's allocator for the C
+    # runtime.
+    (CC, 'test_libc_heap', [*C11, *LIBC_HEAP, R('tests/unit/test_libc_heap.c'), R('src/libc/src/stdlib.c')]),
+    (RUN, 'test_libc_heap', []),
+    (SAN, 'test_libc_heap_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBC_HEAP, R('tests/unit/test_libc_heap.c'), R('src/libc/src/stdlib.c')]),
+    (RUN, 'test_libc_heap_asan', []),
     (CC, 'test_midi_synth', [*C11, "-I" + R('src/services/midi'), '-DMIDI_TEST_FONT="' + R('libs/tinysoundfont/examples/florestan-subset.sf2') + '"', R('tests/unit/test_midi_synth.c'), R('src/services/midi/midi_synth.c'), '-lm']),
     (RUN, 'test_midi_synth', []),
     # libaudiocodec's decoders, compiled unmodified from libs/stb and libs/dr_libs

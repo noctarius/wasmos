@@ -123,34 +123,39 @@ static void heap_init(void) {
  * memory.grow appends pages at the CURRENT end of linear memory, which is past
  * g_heap_limit whenever the kernel committed a mapping above the heap; the
  * range in between belongs to the mapping, so the heap resumes at the end and
- * never hands that range out. Returns 0, or -1 when memory cannot grow. */
+ * never hands that range out. g_heap_limit moves only on success, together
+ * with the caller's cursor moving to *start + total, so the heap never owns a
+ * range below its limit that lies above the cursor and is not its own.
+ * Returns 0, or -1 when memory cannot grow, with g_heap_limit and *start as
+ * they were. */
 static int heap_extend(uintptr_t* start, uintptr_t total) {
     uint64_t end = (uint64_t)*start + total;
     if (end <= g_heap_limit)
         return 0;
+    uint64_t at = *start;
+    uint64_t limit = g_heap_limit;
     for (;;) {
         uint64_t mem_end = (uint64_t)HEAP_MEMORY_SIZE() * 65536u;
-        if (mem_end > g_heap_limit) {
+        if (mem_end > limit) {
             uint64_t resume = (mem_end + (sizeof(void*) - 1u)) & ~(uint64_t)(sizeof(void*) - 1u);
             if (resume > UINTPTR_MAX)
                 return -1;
-            *start = (uintptr_t)resume;
+            at = resume;
             end = resume + total;
-            g_heap_limit = (uintptr_t)mem_end;
-            if (end <= g_heap_limit)
-                return 0;
+            limit = mem_end;
         }
         if (end - 1u > UINTPTR_MAX)
             return -1;
-        size_t pages = (size_t)((end - g_heap_limit + 65535u) / 65536u);
+        size_t pages = (size_t)((end - limit + 65535u) / 65536u);
         size_t old = HEAP_MEMORY_GROW(pages);
         if (old == (size_t)-1)
             return -1;
         /* The pages land at the end that was current at the call; if that was
          * not the heap's limit, someone committed memory in between, and the
          * loop resumes above it instead. */
-        if ((uint64_t)old * 65536u == g_heap_limit) {
-            g_heap_limit += (uintptr_t)(pages * 65536u);
+        if ((uint64_t)old * 65536u == limit) {
+            g_heap_limit = (uintptr_t)(limit + (uint64_t)pages * 65536u);
+            *start = (uintptr_t)at;
             return 0;
         }
     }

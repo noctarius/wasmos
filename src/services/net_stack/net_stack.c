@@ -1347,21 +1347,20 @@ static void net_stack_kick_ifcfg_load(void) {
 }
 
 /* A failed attempt of a loader: counted, and the next one is due after
- * `retry_ticks`; at `max` the loader gives up and `give_up_msg` is logged.
- * Returns whether it gave up. */
-static int net_stack_loader_retry(uint32_t* attempts, uint32_t* next_tick, uint8_t* loaded,
+ * `retry_ticks`; at `max` the loader gives up (`loaded` set) and
+ * `give_up_msg` is logged. */
+static void net_stack_loader_retry(uint32_t* attempts, uint32_t* next_tick, uint8_t* loaded,
                                   uint32_t max, uint32_t retry_ticks, const char* give_up_msg,
                                   int give_up_len) {
     (*attempts)++;
     *next_tick = (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + retry_ticks;
     if (*attempts < max) {
-        return 0;
+        return;
     }
     *loaded = 1u;
     if (g_api->console_write != NULL) {
         g_api->console_write(give_up_msg, give_up_len);
     }
-    return 1;
 }
 
 /* A request that ended because fs-manager is gone (it ended, or the channel
@@ -1376,7 +1375,7 @@ static void net_stack_fs_status(int32_t status) {
 
 static void net_stack_ifcfg_failed(void) {
     static const char msg[] = "[net-stack] no interface config\n";
-    (void)net_stack_loader_retry(&g_ifcfg_attempts,
+    net_stack_loader_retry(&g_ifcfg_attempts,
                                  &g_ifcfg_next_tick,
                                  &g_ifcfg_loaded,
                                  NET_STACK_IFCFG_MAX_ATTEMPTS,
@@ -1389,7 +1388,7 @@ static void net_stack_ca_failed(void) {
     static const char msg[] = "[net-stack] tls: no CA trust store\n";
     /* Giving up leaves g_ca_bytes NULL: TLS opens fail (no fall back to
      * no-verify). */
-    (void)net_stack_loader_retry(&g_ca_attempts,
+    net_stack_loader_retry(&g_ca_attempts,
                                  &g_ca_next_tick,
                                  &g_ca_loaded,
                                  NET_STACK_CA_MAX_ATTEMPTS,
@@ -1425,7 +1424,7 @@ static void net_stack_fs_lookup_reply(void* user, const nd_ipc_message_t* reply)
         return;
     }
     static const char msg[] = "[net-stack] no interface config (fs unavailable)\n";
-    (void)net_stack_loader_retry(&g_ifcfg_attempts,
+    net_stack_loader_retry(&g_ifcfg_attempts,
                                  &g_ifcfg_next_tick,
                                  &g_ifcfg_loaded,
                                  NET_STACK_IFCFG_MAX_ATTEMPTS,

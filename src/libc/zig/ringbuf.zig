@@ -12,6 +12,14 @@ extern fn ringbuf_zig_free(handle: *const anyopaque) u32;
 extern fn ringbuf_zig_capacity(handle: *const anyopaque) u32;
 extern fn ringbuf_zig_write(handle: *anyopaque, src: [*]const u8, len: u32) u32;
 extern fn ringbuf_zig_read(handle: *anyopaque, dst: [*]u8, len: u32) u32;
+extern fn ringbuf_zig_flags(handle: *const anyopaque) u32;
+extern fn ringbuf_zig_space_waiter(handle: *anyopaque) i32;
+
+/// Header flags (WASMOS_RINGBUF_FLAG_*): raised by either party, never
+/// cleared.
+pub const FLAG_PEER_CLOSED: u32 = 1 << 0;
+pub const FLAG_RESET: u32 = 1 << 1;
+pub const FLAG_OVERFLOW_DROPPED: u32 = 1 << 2;
 
 /// Bytes of the region's fixed header; the data region follows it.
 pub const HDR_BYTES: u32 = 64;
@@ -76,5 +84,18 @@ pub const Ring = struct {
     pub fn read(self: *Ring, dst: []u8) u32 {
         if (!self.live) return 0;
         return ringbuf_zig_read(self.handle(), dst.ptr, @intCast(dst.len));
+    }
+
+    /// The header flags (FLAG_*), a snapshot the peer may already have added
+    /// to.
+    pub fn flags(self: *Ring) u32 {
+        return if (self.live) ringbuf_zig_flags(self.handle()) else 0;
+    }
+
+    /// Consumer, after reading: whether the producer armed a wait for room
+    /// since the last answer (wasmos_ringbuf_space_waiter). True answers the
+    /// wait, and the caller wakes the producer through the ring's transport.
+    pub fn spaceWaiter(self: *Ring) bool {
+        return self.live and ringbuf_zig_space_waiter(self.handle()) != 0;
     }
 };

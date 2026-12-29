@@ -1,8 +1,9 @@
-//! The graphical terminal's key mapping (src/utils/terminal/keys.zig): a key
-//! sends what the vt's keyboard path queues for a raw-mode slot -- cursor and
-//! editing keys as ANSI escape sequences, Ctrl+letter as its control byte,
-//! anything else as the decoded character, and a key without one nothing;
-//! Shift+Page Up/Down page the view of earlier output instead of typing.
+//! The graphical terminal's key mapping (src/utils/terminal/keys.zig): the
+//! cursor and editing keys go to libterm as its keys (it encodes them as the
+//! program's modes ask) with the event's Shift and Ctrl as its modifiers, and
+//! send no bytes of their own; Ctrl+letter sends its control byte, anything
+//! else the decoded character, and a key without one nothing; Shift+Page
+//! Up/Down page the view of earlier output instead of typing.
 const std = @import("std");
 const keys = @import("keys");
 
@@ -26,18 +27,32 @@ test "Ctrl+letter sends its control byte" {
     try std.testing.expectEqualStrings("\x10", send(0x1950, keys.FLAG_CTRL));
 }
 
-test "the cursor and editing keys send ANSI escape sequences" {
+test "the cursor and editing keys are libterm's keys and send no bytes themselves" {
     const ext = keys.FLAG_EXTENDED;
-    try std.testing.expectEqualStrings("\x1b[A", send(0x4800, ext));
-    try std.testing.expectEqualStrings("\x1b[B", send(0x5000, ext));
-    try std.testing.expectEqualStrings("\x1b[C", send(0x4D00, ext));
-    try std.testing.expectEqualStrings("\x1b[D", send(0x4B00, ext));
-    try std.testing.expectEqualStrings("\x1b[H", send(0x4700, ext));
-    try std.testing.expectEqualStrings("\x1b[F", send(0x4F00, ext));
-    try std.testing.expectEqualStrings("\x1b[5~", send(0x4900, ext));
-    try std.testing.expectEqualStrings("\x1b[6~", send(0x5100, ext));
-    try std.testing.expectEqualStrings("\x1b[2~", send(0x5200, ext));
-    try std.testing.expectEqualStrings("\x1b[3~", send(0x5300, ext));
+    const cases = [_][2]u32{
+        .{ 0x4800, keys.TERM_KEY_UP },      .{ 0x5000, keys.TERM_KEY_DOWN },
+        .{ 0x4D00, keys.TERM_KEY_RIGHT },   .{ 0x4B00, keys.TERM_KEY_LEFT },
+        .{ 0x4700, keys.TERM_KEY_HOME },    .{ 0x4F00, keys.TERM_KEY_END },
+        .{ 0x4900, keys.TERM_KEY_PAGE_UP }, .{ 0x5100, keys.TERM_KEY_PAGE_DOWN },
+        .{ 0x5200, keys.TERM_KEY_INSERT },  .{ 0x5300, keys.TERM_KEY_DELETE },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c[1], keys.termKeyFor(c[0], ext));
+        try std.testing.expectEqual(@as(usize, 0), send(c[0], ext).len);
+    }
+    // The main block's keys with the same scancodes type digits or nothing.
+    try std.testing.expectEqual(@as(u32, 0), keys.termKeyFor(0x4800, 0));
+    try std.testing.expectEqual(@as(u32, 0), keys.termKeyFor(0x1C00, ext));
+}
+
+test "Shift and Ctrl become libterm's modifiers" {
+    try std.testing.expectEqual(@as(u32, 0), keys.termModsFor(keys.FLAG_EXTENDED));
+    try std.testing.expectEqual(keys.TERM_MOD_SHIFT, keys.termModsFor(keys.FLAG_SHIFT));
+    try std.testing.expectEqual(keys.TERM_MOD_CTRL, keys.termModsFor(keys.FLAG_CTRL));
+    try std.testing.expectEqual(
+        keys.TERM_MOD_SHIFT | keys.TERM_MOD_CTRL,
+        keys.termModsFor(keys.FLAG_SHIFT | keys.FLAG_CTRL | keys.FLAG_EXTENDED),
+    );
 }
 
 test "keypad Enter and keypad '/' send what their main keys send" {

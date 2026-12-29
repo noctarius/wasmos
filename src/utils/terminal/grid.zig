@@ -1,47 +1,30 @@
-//! grid.zig — the terminal's view of a vt pseudo slot's grid: the wire layouts
-//! of src/libc/include/wasmos/vt_pty.h, the vt's 16-colour palette, and the
-//! cell arithmetic the canvas paints with. No host calls, so the host unit
-//! suite tests it directly (tests/unit/test_terminal_grid.zig).
+//! grid.zig — the cells the terminal's canvas paints: libterm's cell layout,
+//! the 16-colour palette its indices name, and the cell arithmetic of the
+//! canvas. No host calls, so the host unit suite tests it directly
+//! (tests/unit/test_terminal_grid.zig).
 
 const std = @import("std");
 
-/// vt_pty_grid_header_t: the master writes magic..rows before VT_PTY_ATTACH;
-/// the vt writes the rest during each VT_PTY_FETCH.
-pub const Header = extern struct {
-    magic: u32,
-    version: u32,
-    header_size: u32,
-    cols: u16,
-    rows: u16,
-    cursor_col: u16 = 0,
-    cursor_row: u16 = 0,
-    flags: u32 = 0,
-    generation: u32 = 0,
-};
-
-/// vt_pty_cell_t: a codepoint (0 = blank), 4-bit palette indices, attributes.
+/// wasmos_term_cell_t (wasmos/libterm.h, libterm.zig Cell): a code point (0 =
+/// blank), palette indices, attributes. terminal.zig checks the two layouts
+/// agree.
 pub const Cell = extern struct {
     ch: u32 = 0,
-    fg: u8 = 7,
+    fg: u8 = 15,
     bg: u8 = 0,
     attr: u8 = 0,
     _pad: u8 = 0,
 };
 
-pub const MAGIC: u32 = 0x59545056; // "VPTY"
-pub const VERSION: u32 = 1;
-/// Header.flags: the vt shows the cursor.
-pub const CURSOR_VISIBLE: u32 = 0x1;
-/// VT_PTY_MAX_COLS / VT_PTY_MAX_ROWS: the largest grid the vt lays a slot out
-/// to; an attach past either is refused.
+/// The largest grid the canvas lays out: the cells the terminal keeps for a
+/// paint.
 pub const MAX_COLS: u16 = 160;
 pub const MAX_ROWS: u16 = 64;
-/// Cell.attr: bold.
+/// Cell.attr: bold (WASMOS_TERM_ATTR_BOLD).
 pub const ATTR_BOLD: u8 = 0x1;
 
 comptime {
-    if (@sizeOf(Header) != 28) @compileError("Header must match vt_pty_grid_header_t");
-    if (@sizeOf(Cell) != 8) @compileError("Cell must match vt_pty_cell_t");
+    if (@sizeOf(Cell) != 8) @compileError("Cell must match wasmos_term_cell_t");
 }
 
 /// The palette the framebuffer console draws the same indices in
@@ -122,11 +105,6 @@ pub const Geometry = struct {
 
     pub fn cells(g: Geometry) usize {
         return @as(usize, g.cols) * g.rows;
-    }
-
-    /// Bytes of a grid buffer for this geometry: the header, then the cells.
-    pub fn bufferSize(g: Geometry) i32 {
-        return @intCast(@sizeOf(Header) + g.cells() * @sizeOf(Cell));
     }
 };
 

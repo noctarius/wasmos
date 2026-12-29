@@ -91,7 +91,7 @@ static uint32_t fake_pid_of(void* user, int32_t endpoint) {
 
 static void init_fixed(vt_slots_t* slots) {
     memset(slots, 0, sizeof(*slots));
-    CHECK(vt_slots_init(slots, VT_FIXED_SLOTS, VT_TEST_OWNER, NULL) == WASMOS_OK, "init");
+    CHECK(vt_slots_init(slots, VT_FIXED_SLOTS, VT_TEST_OWNER, NULL, NULL) == WASMOS_OK, "init");
 }
 
 static vt_sysfs_view_t view_of(vt_slots_t* slots) {

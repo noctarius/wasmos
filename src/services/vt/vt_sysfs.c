@@ -59,19 +59,6 @@ static const char* kind_name(vt_slot_kind_t kind) {
     return "unknown";
 }
 
-/* The geometry `cols` and `rows` show: the slot's text geometry, which for a
- * pseudo slot is the size its master set. Returns WASMOS_OK, or
- * WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for the GUI slot, which has no text grid and
- * registers neither leaf; a token for one renders "node gone". */
-static int slot_geometry(const vt_slot_t* slot, uint16_t* cols, uint16_t* rows) {
-    if (slot->kind == VT_SLOT_GUI) {
-        return WASMOS_ERR_VT_NO_TTY_FOR_SOURCE;
-    }
-    *cols = slot->tty.cols;
-    *rows = slot->tty.rows;
-    return WASMOS_OK;
-}
-
 static uint32_t pid_of(const vt_sysfs_view_t* view, int32_t endpoint) {
     return endpoint >= 0 && view->pid_of ? view->pid_of(view->user, endpoint) : 0u;
 }
@@ -99,7 +86,10 @@ int32_t vt_sysfs_render(const vt_sysfs_view_t* view, uint64_t token, char* out, 
         case VT_SYSFS_ROWS: {
             uint16_t cols = 0;
             uint16_t rows = 0;
-            if (slot_geometry(slot, &cols, &rows) != WASMOS_OK) {
+            /* The slot's text geometry, for a pseudo slot the size its master
+             * set (VT_PTY_WINSIZE_REQ); the GUI slot has none, registers
+             * neither leaf, and a token for one renders "node gone". */
+            if (vt_slot_winsize(slot, &cols, &rows) != WASMOS_OK) {
                 return WASMOS_ERR_SYSFS_NODE_GONE;
             }
             n = snprintf(out,

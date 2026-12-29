@@ -39,9 +39,10 @@
 typedef struct appreg_job appreg_job_t;
 
 /* How a job ended. `trust` is the installed copy's APP_TRUST_* on a successful
- * install, 0 otherwise. Called from an intent's callback or from
- * appreg_job_tick, never from a start function; the job is idle again when it
- * runs, so the callback may start the next one. */
+ * install, 0 otherwise. Called from the callback of one of the job's fs
+ * requests (the libsys fs layer's callback form), from the callback of its
+ * verify intent, or from appreg_job_tick, never from a start function; the job
+ * is idle again when it runs, so the callback may start the next one. */
 typedef void (*appreg_job_done_fn)(void* user, int32_t status, uint32_t trust);
 
 /* A job record, idle; NULL when memory is short. */

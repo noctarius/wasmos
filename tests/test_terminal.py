@@ -13,6 +13,10 @@ instead:
 - `ps` on the serial console, which lists every process with its parent. The
   shell is a process; so is whatever the shell starts for a command typed into
   the window, with the shell as its parent.
+- /sys/tty on the serial console (docs/architecture/40-sysfs.md, "`tty/`"):
+  vt registers the pseudo slot's directory when the terminal opens it -- kind
+  `pseudo`, the window's geometry, the shell as its reader -- and removes it
+  when the session ends.
 
 Keys are typed with the monitor's `sendkey`: the keyboard reaches the vt, the
 vt forwards it to the compositor while the GUI slot is visible, and the
@@ -159,6 +163,24 @@ class TerminalTest(unittest.TestCase):
             f"ps shows no shell with pid {self.shell_pid}\n--- tail ---\n{self.session.tail()}\n",
         )
 
+    def _console(self, cmd: str) -> bytes:
+        """What `cmd` on the serial console printed before the next prompt,
+        without the log lines ("[name] ...") that share the console."""
+        start = self.session.send_command(cmd, timeout_s=20)
+        self.assertTrue(
+            self.session.expect_from(start, b"wamos> ", timeout_s=20),
+            f"no prompt after {cmd!r}\n--- tail ---\n{self.session.tail()}\n",
+        )
+        out = bytes(self.session.buf[start:])
+        cut = out.index(b"wamos> ")
+        line_start = out.rfind(b"\n", 0, cut)
+        out = out[: line_start + 1 if line_start >= 0 else 0].replace(b"\r\n", b"\n")
+        lines = out.split(b"\n")
+        return b"\n".join(ln for ln in lines if ln and not ln.startswith(b"[")).strip()
+
+    def _slot_dir(self) -> str:
+        return f"/sys/tty/{int(SESSION.search(self.session_output).group(1))}"
+
     def test_a_command_typed_into_the_window_runs_in_its_shell(self):
         """`spawn linmem_hold` typed into the window starts it as the shell's
         child. linmem_hold blocks for good and opens no window, so the
@@ -213,6 +235,26 @@ class TerminalTest(unittest.TestCase):
             ),
             f"Shift+Page Down did not return to the live screen\n"
             f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_sys_tty_describes_the_pseudo_slot(self):
+        """/sys/tty/<n> for the session's slot: kind pseudo, a geometry, and
+        the shell's pid as its reader."""
+        self._require_session()
+        slot = self._slot_dir()
+        number = slot.rsplit("/", 1)[1].encode()
+        self._console("cd /sys/tty")
+        listed = self._console("ls")
+        self._console("cd /")
+        self.assertIn(number, [t.rstrip(b"/") for t in listed.split()], listed)
+        self.assertEqual(self._console(f"cat {slot}/kind"), b"pseudo")
+        self.assertRegex(self._console(f"cat {slot}/cols"), rb"^[1-9][0-9]*$")
+        self.assertRegex(self._console(f"cat {slot}/rows"), rb"^[1-9][0-9]*$")
+        self.assertRegex(
+            self._console(f"cat {slot}/mode"), rb"^(cooked|raw), echo (on|off)$"
+        )
+        self.assertEqual(
+            self._console(f"cat {slot}/shell"), str(self.shell_pid).encode()
         )
 
     def test_the_wheel_moves_the_view(self):
@@ -278,6 +320,18 @@ class TerminalTest(unittest.TestCase):
             ps_row(self.shell_pid, "cli").search(bytes(self.session.buf[listed:])),
             f"the shell (pid {self.shell_pid}) is still listed\n"
             f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+        # The slot closed with the session, and its directory with it.
+        slot = self._slot_dir()
+        gone = False
+        for _ in range(20):
+            if b"failed" in self._console(f"cat {slot}/kind"):
+                gone = True
+                break
+            self.session._pump(0.5)
+        self.assertTrue(
+            gone, f"{slot} outlived the session\n--- tail ---\n{self.session.tail()}\n"
         )
 
 

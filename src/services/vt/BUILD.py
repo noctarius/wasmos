@@ -43,6 +43,7 @@ def build(b):
             b.src("vt_stream.c"),
             b.src("vt_ttydev.c"),
             b.src("vt_keymap_load.c"),
+            b.src("vt_sysfs.c"),
             *(shared / s for s in SHARED),
         ],
         flags=flags,

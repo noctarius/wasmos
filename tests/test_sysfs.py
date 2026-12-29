@@ -36,6 +36,10 @@ check from the shell what a reader sees:
 - vt serves /dev/tty: a write reaches the writer's own terminal, a process
   with no controlling terminal is refused, and a line typed on the terminal
   reaches both a /dev/tty reader and the shell.
+- vt describes its slot table under /sys/tty, registered again for the
+  restarted sysfs: the visible and serial-bound slots, and per slot its kind,
+  geometry, input mode and the pid of its reader, the console's shell on the
+  serial-bound slot (a pseudo slot's directory is tests/test_terminal.py's).
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -577,6 +581,39 @@ class SysfsTest(unittest.TestCase):
             f"the shell never ran its copy\n{self.session.tail()}",
         )
         self.assertTrue(self.session.expect_from(typed, PROMPT, timeout_s=30))
+
+    def test_9g_vt_describes_its_slots(self):
+        """/sys/tty (40-sysfs.md, "`tty/`"), registered again for the sysfs
+        test_8 restarted: the serial console the test types into is vt-1, the
+        serial-bound slot, and its reader is the shell answering here. The
+        visible slot is the desktop's vt-0 once the compositor has switched to
+        it, vt-1 before."""
+        self._until(
+            "vt registered tty",
+            lambda: {b"0", b"1", b"2", b"3", b"visible", b"serial"}
+            <= set(self._names("/sys/tty")),
+        )
+        self.assertIn(self._value("/sys/tty/visible"), (b"0", b"1"))
+        self.assertEqual(self._value("/sys/tty/serial"), b"1")
+        self.assertEqual(self._value("/sys/tty/0/kind"), b"gui")
+        for n in ("1", "2", "3"):
+            self.assertEqual(self._value(f"/sys/tty/{n}/kind"), b"text", n)
+        slot = "/sys/tty/1"
+        self.assertEqual(
+            set(self._names(slot)), {b"kind", b"cols", b"rows", b"mode", b"shell"}
+        )
+        self.assertRegex(self._value(f"{slot}/cols"), rb"^[1-9][0-9]*$")
+        self.assertRegex(self._value(f"{slot}/rows"), rb"^[1-9][0-9]*$")
+        self.assertRegex(self._value(f"{slot}/mode"), rb"^(cooked|raw), echo (on|off)$")
+        shell = self._value(f"{slot}/shell")
+        self.assertRegex(shell, rb"^[1-9][0-9]*$", f"{slot}/shell")
+        # The shell is the cli process `ps` lists under that pid.
+        listing = self._run("ps")
+        self.assertRegex(
+            listing, rb"(?m)^\s*%s\s.*\scli\r?$" % shell, f"ps\n{listing!r}"
+        )
+        # A slot that does not exist has no directory.
+        self.assertIn(b"failed", self._run("cat /sys/tty/4000/kind"))
 
 
 if __name__ == "__main__":

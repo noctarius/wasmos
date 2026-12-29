@@ -2888,6 +2888,12 @@ linked feature documents for rationale and rollout plans.
   descriptor's own queue (`vt_ttydev.c`), and waiting READs are answered after
   the message that committed input. A closed pseudo slot reads end of file
   and refuses writes (`vt.TTY_HUNG_UP`).
+  `tty/` (#1205): vt registers its slot table under `/sys/tty` (`visible`,
+  `serial`, and per slot `kind cols rows mode shell`), rendered at read time by `src/services/vt/vt_sysfs.c`; a pseudo
+  slot's directory is registered at `VT_PTY_OPEN_REQ` and unregistered on its
+  close. Tests: `tests/unit/test_vt_sysfs.c`, `tests/test_sysfs.py`
+  (`test_9g`, text slots), `tests/test_terminal.py` (a pseudo slot's
+  directory and its shell's pid, gone after the session).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last

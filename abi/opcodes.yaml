@@ -1223,7 +1223,7 @@ subsystems:
           text geometry of a fixed slot, the size its master set for a pseudo
           slot.  No arguments.  RESP arg0=columns, arg1=rows; ERROR
           WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender without a controlling
-          slot the vt holds.
+          slot the vt holds, or one whose controlling slot is the GUI slot.
       - { symbol: VT_IPC_RESP, value: 0x780, kind: resp }
       - symbol: VT_IPC_INPUT_NOTIFY
         value: 0x781

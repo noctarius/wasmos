@@ -1022,7 +1022,7 @@ enum {
      * text geometry of a fixed slot, the size its master set for a pseudo
      * slot.  No arguments.  RESP arg0=columns, arg1=rows; ERROR
      * WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender without a controlling
-     * slot the vt holds.
+     * slot the vt holds, or one whose controlling slot is the GUI slot.
      */
     VT_IPC_GET_WINSIZE_REQ = 0x710,
     VT_IPC_RESP = 0x780,

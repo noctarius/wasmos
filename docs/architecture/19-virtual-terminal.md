@@ -171,8 +171,11 @@ with its own shadow stack (the vt's 64 KiB from `stack_pages`, 64 KiB per
 library). `max_memory` bounds the whole set. Each text slot's terminal holds
 its main and alternate screens at 24 bytes a cell (libtsm's `struct cell` on
 wasm32), about 0.5 MiB for a 160x64 slot, and keeps no scrollback. A pseudo
-slot has no terminal in the vt: it costs a mapping of its master's ring and a
-backlog of up to `VT_PTY_BACKLOG_MAX` (256 KiB) while the ring is full.
+slot has no terminal in the vt: it costs a mapping of its master's ring
+buffer -- at most `VT_PTY_RING_MAX_BYTES` rounded up to `VT_PTY_PAGE_BYTES`,
+since the vt refuses a buffer larger than its ring and a ring another slot
+streams into -- and a backlog of up to `VT_PTY_BACKLOG_MAX` (256 KiB) while
+the ring is full.
 Pseudo slots are held to `VT_PTY_SLOTS_MAX` open at once across all masters
 and `VT_PTY_PER_OWNER_MAX` per master (`vt_slots.h`), which keeps their worst
 case inside `max_memory`.
@@ -255,7 +258,8 @@ typedef struct {
 The table (`vt_slots_t`) also holds the callback every slot's terminal answers
 through (`vt_slots_t.reply`, `vt_term_reply` in `vt_main.c`): an answer to a
 query the program wrote, or an encoded key, enters the slot's input queue past
-line editing and echo.
+line editing and echo. A pseudo slot has no terminal in the vt; its master's
+terminal answers through `VT_PTY_INPUT` (see "Pseudo Slots", Input).
 
 #### Constants
 
@@ -1045,9 +1049,11 @@ the stream itself is `src/services/vt/vt_stream.c`).
   touches a buffer a request names, the vt asks the kernel whether that
   buffer's grant came from the requester with the rights the request uses
   (`xfer_buffer_lent_by`): READ for every descriptor, READ and WRITE for the
-  ring `VT_PTY_STREAM` names. A buffer lent by another context, or without
-  those rights, fails with `PTY_NOT_LENT`, so one master cannot have the vt
-  read another's input or write into another's ring.
+  ring `VT_PTY_STREAM` names. A descriptor buffer lent by another context, or
+  without READ, fails with `PTY_NOT_LENT`; a ring buffer lent by another
+  context, or without READ and WRITE, fails with `PTY_BAD_STREAM`. So one
+  master cannot have the vt read another's input or write into another's
+  ring.
 - **Output stream.** The master is the client of every `VT_PTY_*` exchange, so
   it owns the ring (doc 12, "The object / owner / borrow model"): it acquires
   a transfer buffer, initialises a byte ring in it as the consumer
@@ -1056,11 +1062,27 @@ the stream itself is `src/services/vt/vt_stream.c`).
   to the vt READ and WRITE, and grants the vt a notification endpoint of its
   own (`ipc_notify_grant`, doc 09). `VT_PTY_STREAM` names the ring's buffer,
   its size and that endpoint; the vt maps the borrow into its memory for the
-  slot's life, attaches to the ring as its producer (`PTY_BAD_STREAM` for a
-  descriptor of another version, a ring that is not initialised at the size it
-  states, or an endpoint the vt cannot ring) and replies with its own
-  notification endpoint, which it granted the master before the reply. A
-  second `VT_PTY_STREAM` replaces the first; the vt unmaps a ring no stream
+  slot's life, attaches to the ring as its producer and replies with its own
+  notification endpoint, which it grants the master once the stream is
+  attached, before the reply. `PTY_BAD_STREAM` answers, and the slot keeps
+  any earlier stream, for:
+  - a descriptor of another version, or a ring that is not initialised at the
+    size it states;
+  - a ring buffer larger than its ring: the vt maps the buffer's whole object
+    and never gets that range of its memory back, so the object may hold the
+    ring and no more than the rest of its last page (`VT_PTY_PAGE_BYTES`,
+    `vt_pty_ring_object_fits`) -- a buffer acquired for the ring alone;
+  - a ring another slot streams into: a borrower holds one borrow per buffer,
+    so two slots would share one window, and one ring serves one stream;
+  - a doorbell that is not a notification endpoint the master owns
+    (`ipc_endpoint_owner`), the vt's own included, or one the vt cannot ring;
+  - a vt whose own notification endpoint could not be set up, or whose grant
+    of it to the master fails; a failed grant leaves the stream attached, and
+    its output waits in the backlog until the master streams again or closes
+    the slot.
+
+  A second `VT_PTY_STREAM` replaces the first, and the vt unmaps the earlier
+  ring; closing the slot unmaps its ring. No ring stays mapped that no stream
   uses. Everything a program on the slot prints, and the slot's echo, is
   written into the ring with every `\n` as `\r\n` (ONLCR), and the vt rings
   the master's endpoint after every write that put bytes in: a doorbell
@@ -1076,8 +1098,11 @@ the stream itself is `src/services/vt/vt_stream.c`).
   (`wasmos_ringbuf_space_waiter`) rings the vt's endpoint, and the vt moves
   the backlog into the ring. Past the backlog the vt drops output and, once
   the backlog has drained, writes one line into the stream that says how many
-  bytes it dropped (`[vt: <n> bytes of output dropped]`); output arriving
-  before that line is queued is dropped too, so the line marks the one gap.
+  bytes of the program's output it dropped, counted before ONLCR
+  (`[vt: <n> bytes of output dropped]`), and raises the ring's
+  `WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED` flag -- at the attach for a loss
+  before the ring was attached; output arriving before that line is queued is
+  dropped too, so the line marks the one gap.
   The kernel console ring does not hold back a writing program (TODO #1206:
   a per-slot flow control that stalls the writer instead of dropping its
   output past the backlog).
@@ -1098,7 +1123,13 @@ the stream itself is `src/services/vt/vt_stream.c`).
   request is taken whole or not at all: the vt reads the bytes it takes before
   feeding any of them, so a request that fails typed nothing and is safe to
   resend. A descriptor whose bytes do not fit the size it was sent with, or a
-  buffer the vt cannot read, fails with `PTY_BAD_INPUT`.
+  buffer the vt cannot read, fails with `PTY_BAD_INPUT`. The master's
+  terminal answers a program's queries (device attributes, a cursor position
+  report) as master input too, so they pass through the line discipline, with
+  echo and line editing in canonical mode, as xterm's answers pass through a
+  Unix pty's; a program that queries switches its slot to raw mode first. A
+  text slot's terminal is the vt's own, and its answers enter the input queue
+  past the line discipline (`vt_term_reply`).
 - **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
   (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager

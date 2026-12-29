@@ -928,7 +928,7 @@ export const VT_PTY_WINSIZE_REQ: i32 = 0x70F;
 // text geometry of a fixed slot, the size its master set for a pseudo
 // slot.  No arguments.  RESP arg0=columns, arg1=rows; ERROR
 // WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender without a controlling
-// slot the vt holds.
+// slot the vt holds, or one whose controlling slot is the GUI slot.
 export const VT_IPC_GET_WINSIZE_REQ: i32 = 0x710;
 export const VT_IPC_RESP: i32 = 0x780;
 // vt -> a slot's registered reader: input is available on your slot; drain

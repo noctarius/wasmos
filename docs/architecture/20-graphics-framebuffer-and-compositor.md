@@ -1644,7 +1644,9 @@ as a gfx client and a libterm host.
   modified forms with Shift or Ctrl); Ctrl+key as its control byte; anything
   else as the decoded character. They join the terminal's own answers to the
   program (device attributes, cursor reports) in one queue fed to the slot
-  with `VT_PTY_INPUT`, one request in flight.
+  with `VT_PTY_INPUT`, one request in flight, from the moment the stream is
+  attached. The answers are master input like typed keys and pass through
+  the slot's line discipline, as on a Unix pty (doc 19, "Pseudo Slots").
 - **Scrollback.** The terminal keeps 1000 lines that scrolled off its screen.
   Shift+Page Up/Down page the view into them by a screen less one line, and
   `GFX_EVENT_WHEEL` moves it three lines a notch; the view counts lines back

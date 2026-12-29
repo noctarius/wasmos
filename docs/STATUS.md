@@ -3359,17 +3359,23 @@ linked feature documents for rationale and rollout plans.
   endpoint when a read finds the vt waiting for room. What does not fit waits
   in a per-slot backlog of up to 256 KiB; past it output is dropped and
   reported once in the stream (`[vt: <n> bytes of output dropped]`); stalling
-  the writer instead is #1206. The window size is a slot property: the master
+  the writer instead is #1206. One ring serves one stream, its buffer holds
+  the ring and no more than the rest of its last page, and the doorbell is a
+  notification endpoint the master owns; the vt grants its own endpoint only
+  to a master whose stream it attached. The window size is a slot property: the master
   sets it (`VT_PTY_WINSIZE_REQ`), any process reads its controlling slot's
   (`VT_IPC_GET_WINSIZE_REQ`); no resize notification (#425). The grid
   protocol (`VT_PTY_ATTACH_REQ`, `VT_PTY_FETCH_REQ`, `VT_PTY_DIRTY`) is
   retired. Tests: `tests/test_pty_stream.py` (128 KiB through a 1 KiB ring
   drained at 128 bytes a millisecond: every line once, in order, no drop
   report, the ring found full on about a thousand reads; a 0-column window
-  refused, the size the master set read back on the slot) and
+  refused, the size the master set read back on the slot; streams refused
+  for a ring in a larger buffer, the vt's own endpoint as doorbell and a
+  second slot naming the first slot's ring, which then closes) and
   `tests/unit/test_vt_slots.c` (stream attach and refusals, a 200 KiB burst
-  through a 1 KiB ring, the backlog's drop report, unmapping, window-size
-  bounds).
+  through a 1 KiB ring, the backlog's drop report in the program's bytes,
+  unmapping, one ring per stream, the doorbell's owner, the ring buffer's
+  bound, window-size bounds).
 - The wasm libc heap (`src/libc/src/stdlib.c`) keeps blocks in address order
   with a separate free list: `malloc` is first fit over free blocks only,
   `free` merges with both neighbours in constant time and ignores a repeated

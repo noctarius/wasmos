@@ -85,3 +85,21 @@ def wasm_runtime(root):
         *sysfs_owner(root),
         *(root / s for s in WASM_RUNTIME),
     ]
+
+
+# The completion-channel core shared with the WASM libsys and its native glue:
+# the kernel ops over the driver API, the loop-less initialisers and the loop
+# form on the native event loop (wasmos/libsys_native.h, "completion
+# channels"; docs/architecture/33-completion-ports.md).
+NATIVE_CHAN = [
+    "src/libsys/common/chan.c",
+    "src/libsys/native/chan_native.c",
+]
+
+
+def native_chan(root):
+    """The channel library for a native module (NATIVE_CHAN), compiled with
+    the module's NATIVE_DEFINE event loop. It calls malloc, calloc, realloc
+    and free, which a native module has from src/libsys/native/heap_native.c,
+    and the memcpy/memset/strlen the module's own string sources supply."""
+    return [Path(root) / s for s in NATIVE_CHAN]

@@ -99,7 +99,9 @@ NATIVE_CHAN = [
 
 def native_chan(root):
     """The channel library for a native module (NATIVE_CHAN), compiled with
-    the module's NATIVE_DEFINE event loop. It calls malloc, calloc, realloc
-    and free, which a native module has from src/libsys/native/heap_native.c,
-    and the memcpy/memset/strlen the module's own string sources supply."""
+    NATIVE_DEFINE like the module's event loop. It calls malloc, calloc,
+    realloc and free, which a native module has from
+    src/libsys/native/heap_native.c, the memcpy/memset/strlen the module's
+    own string sources supply, and the futures of the native coroutine
+    runtime (coroutines_sources.native and its context switch)."""
     return [Path(root) / s for s in NATIVE_CHAN]

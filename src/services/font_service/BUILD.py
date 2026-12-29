@@ -1,5 +1,6 @@
 """font_service: native ring-3 Zig TTF service (static ELF for the target architecture)."""
 
+import coroutines_sources
 import libsys_sources
 import openlibm_sources
 from toolchains import arch
@@ -70,13 +71,24 @@ def build(b):
         flags=CFLAGS + [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"],
         subdir="obj/font_service",
     )
-    # The event loop, built for the native runtime: the define selects it, and
-    # no other source of this module reads it.
+    # The event loop and the channel library the font loader reads through,
+    # with the native coroutine runtime whose futures the library's loop form
+    # settles, built for the native runtime: the define selects it, and no
+    # other source of this module reads it.
     objs += tc.compile(
-        libsys_sources.event_loop(root),
+        [
+            *libsys_sources.event_loop(root),
+            *libsys_sources.native_chan(root),
+            *coroutines_sources.native(root),
+        ],
         flags=CFLAGS
         + [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"]
         + [libsys_sources.NATIVE_DEFINE],
+        subdir="obj/font_service",
+    )
+    objs += tc.compile(
+        [root / coroutines_sources.DIR / arch(b.cfg).coroutine_asm],
+        flags=[],
         subdir="obj/font_service",
     )
     objs += tc.compile(

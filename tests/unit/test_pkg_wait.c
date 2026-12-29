@@ -153,12 +153,12 @@ int32_t wasmos_xfer_buffer_write(int32_t b, const void* src, int32_t len, int32_
 
 /* ---- the service-name watch and the registry's script ------------------------- */
 
-static int g_idle_polls;      /* pkg's polls that took nothing */
-static int g_answer_after;    /* idle polls after the REFRESH until its answer */
-static int g_progress_every;  /* idle polls between PROGRESS notices, 0: none */
-static int g_progress_until;  /* the last idle poll a PROGRESS may follow */
-static int g_since_refresh;   /* idle polls since the REFRESH */
-static int32_t g_steps;       /* the pass's step count PROGRESS carries */
+static int g_idle_polls;     /* pkg's polls that took nothing */
+static int g_answer_after;   /* idle polls after the REFRESH until its answer */
+static int g_progress_every; /* idle polls between PROGRESS notices, 0: none */
+static int g_progress_until; /* the last idle poll a PROGRESS may follow */
+static int g_since_refresh;  /* idle polls since the REFRESH */
+static int32_t g_steps;      /* the pass's step count PROGRESS carries */
 
 int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
                                       wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {

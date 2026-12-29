@@ -43,8 +43,8 @@
  * docs/architecture/23-cli-and-user-space.md, "App Registry"). Nothing waits on
  * a reply: the requests are intents on this process's event loop, which parks
  * between messages, and an idle deadline the registry's progress renews bounds
- * the run. A LIST's or an OPENERS' descriptor, the file name, and the records it is answered with share
- * one transfer buffer this process owns and lends the registry READ|WRITE. A listing read in
+ * the run. A LIST's or an OPENERS' descriptor, the file name, and the records it is answered with
+ * share one transfer buffer this process owns and lends the registry READ|WRITE. A listing read in
  * several requests is started over when its generation changes between them. An INSTALL's or a
  * REMOVE's descriptor and path are in the same buffer.
  *

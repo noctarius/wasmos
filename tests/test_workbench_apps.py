@@ -30,7 +30,9 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROBE_LINE = b"Tests\tLaunch Probe\t/boot/examples/launch_probe.wap"
 PROMPT = b"wamos> "
-REGISTRY_LISTING = re.compile(rb"\[workbench\] applications: \d+ \(registry generation \d+\)")
+REGISTRY_LISTING = re.compile(
+    rb"\[workbench\] applications: \d+ \(registry generation \d+\)"
+)
 FALLBACK_SCAN_DONE = re.compile(rb"\[workbench\] applications: \d+ \(status 0\)")
 
 
@@ -107,7 +109,9 @@ class WorkbenchAppsTest(unittest.TestCase):
     def run_svc(self, args: str, expect: bytes) -> None:
         start = self.session.send_command(f"svc {args}", timeout_s=60)
         if not self.session.expect_from(start, PROMPT, timeout_s=60):
-            self.fail(f"`svc {args}` did not finish\n--- tail ---\n{self.session.tail()}")
+            self.fail(
+                f"`svc {args}` did not finish\n--- tail ---\n{self.session.tail()}"
+            )
         out = bytes(self.session.buf)[start:]
         self.assertIn(expect, out[: out.find(PROMPT)], f"`svc {args}`: {out!r}")
 
@@ -148,7 +152,9 @@ class WorkbenchAppsTest(unittest.TestCase):
 
         mark = self.session.mark()
         self.run_svc("stop appreg", b"svc: stopping appreg")
-        self.wait_for(mark, b"[workbench] the app registry ended", "the workbench missed the end")
+        self.wait_for(
+            mark, b"[workbench] the app registry ended", "the workbench missed the end"
+        )
         mark = self.session.mark()
         self.run_svc("start appreg", b"svc: starting appreg")
         self.wait_for(mark, REGISTRY_LISTING, "the registry never listed again")

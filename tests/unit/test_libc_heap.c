@@ -31,6 +31,7 @@ void* heap_realloc(void* ptr, size_t size);
 static uint8_t* g_arena;    /* 64 KiB aligned */
 static uintptr_t g_mem_end; /* current end of "linear memory" */
 static uintptr_t g_arena_end;
+static int g_refuse_grow; /* memory.grow fails while set */
 
 uintptr_t wasmos_heap_test_base(void) {
     return (uintptr_t)g_arena;
@@ -47,7 +48,7 @@ size_t wasmos_heap_test_memory_size(void) {
 
 size_t wasmos_heap_test_memory_grow(size_t pages) {
     uintptr_t old = g_mem_end;
-    if (pages > (g_arena_end - g_mem_end) / WASM_PAGE) {
+    if (g_refuse_grow || pages > (g_arena_end - g_mem_end) / WASM_PAGE) {
         return (size_t)-1;
     }
     g_mem_end += (uintptr_t)pages * WASM_PAGE;
@@ -64,6 +65,7 @@ static void arena_init(void) {
     }
     g_mem_end = (uintptr_t)g_arena + WASM_PAGE;
     g_arena_end = (uintptr_t)g_arena + bytes;
+    g_refuse_grow = 0;
     wasmos_heap_test_reset();
 }
 
@@ -249,6 +251,37 @@ static int test_foreign_memory_is_skipped_and_never_merged(void) {
     return 0;
 }
 
+/* Regression: #1203 -- with memory committed above the heap by someone else
+ * (a transfer-buffer window) and memory.grow refused, a failed malloc moved
+ * the heap's limit over the window while its cursor stayed below it, and the
+ * next smaller malloc was placed on the window. A refused grow leaves the
+ * window outside the heap, and a later grow still resumes above it. */
+static int test_a_refused_grow_never_hands_out_a_window(void) {
+    arena_init();
+    uint8_t* low = heap_malloc(60000u);
+    if (!low)
+        return __LINE__;
+    uintptr_t window = g_mem_end;
+    if (wasmos_heap_test_memory_grow(1) == (size_t)-1)
+        return __LINE__;
+    g_refuse_grow = 1;
+    if (heap_malloc(200000u) != NULL)
+        return __LINE__;
+    uint8_t* small = heap_malloc(8000u);
+    if (small && (uintptr_t)small < window + WASM_PAGE && (uintptr_t)small + 8000u > window)
+        return __LINE__;
+    g_refuse_grow = 0;
+    uint8_t* later = heap_malloc(8000u);
+    if (!later)
+        return __LINE__;
+    if ((uintptr_t)later < window + WASM_PAGE && (uintptr_t)later + 8000u > window)
+        return __LINE__;
+    heap_free(later);
+    heap_free(small);
+    heap_free(low);
+    return 0;
+}
+
 /* Many blocks of mixed sizes, freed and reallocated out of order: contents
  * stay intact and the heap stays usable (each block is filled with its own
  * pattern and checked before it is freed). */
@@ -338,6 +371,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_realloc_shrink_keeps_the_block),
         WASMOS_TEST_CASE(test_calloc_zeroes_a_reused_block),
         WASMOS_TEST_CASE(test_foreign_memory_is_skipped_and_never_merged),
+        WASMOS_TEST_CASE(test_a_refused_grow_never_hands_out_a_window),
         WASMOS_TEST_CASE(test_mixed_churn_keeps_every_block_intact),
         WASMOS_TEST_CASE(test_steady_free_and_allocate_does_not_grow),
     };

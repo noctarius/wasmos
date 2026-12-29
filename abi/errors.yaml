@@ -299,7 +299,7 @@ domains:
       - { name: TTY_NO_MEMORY,       description: "no /dev/tty descriptor could be recorded: the vt's memory is exhausted" }
       - { name: TTY_HUNG_UP,         description: "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output" }
       # VT_PTY_STREAM_REQ and VT_PTY_WINSIZE_REQ (the byte-stream pseudo slot).
-      - { name: PTY_BAD_STREAM,      description: "the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung" }
+      - { name: PTY_BAD_STREAM,      description: "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung" }
       - { name: PTY_BAD_WINSIZE,     description: "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS" }
 
   chardev:

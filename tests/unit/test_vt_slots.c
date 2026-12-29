@@ -151,8 +151,8 @@ static int fake_map(void* user, int32_t buffer, uint32_t lender, uint32_t bytes,
         return rc;
     }
     fake_buffer_t* b = fake_get(buffer);
-    if (b->size < bytes) {
-        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    if (!vt_pty_ring_object_fits(b->size, bytes)) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
     *out_base = b->bytes;
     *out_borrow = FAKE_BORROW_BASE + buffer;
@@ -192,8 +192,28 @@ static int fake_notify(void* user, int32_t endpoint) {
     return 0;
 }
 
+/* Every endpoint is VT_TEST_MASTER's but FAKE_OTHERS_BELL, which is
+ * VT_TEST_OTHER's, and FAKE_VT_BELL, the vt's own. */
+#define FAKE_OTHERS_BELL 50
+#define FAKE_VT_BELL 60
+
+static int fake_owner(void* user, int32_t endpoint, uint32_t* out_context) {
+    (void)user;
+    *out_context = endpoint == FAKE_OTHERS_BELL ? VT_TEST_OTHER
+                   : endpoint == FAKE_VT_BELL   ? VT_TEST_OWNER
+                                                : VT_TEST_MASTER;
+    return 0;
+}
+
 static const vt_pty_xfer_t g_fake_xfer = {
-    fake_read, fake_lent_by, fake_map, fake_unmap, fake_notify, NULL};
+    .read = fake_read,
+    .lent_by = fake_lent_by,
+    .map = fake_map,
+    .unmap = fake_unmap,
+    .notify = fake_notify,
+    .owner = fake_owner,
+    .user = NULL,
+};
 
 static fake_buffer_t* fake_reset(int32_t buffer, uint32_t size) {
     fake_buffer_t* b = &g_fake[buffer - 1];
@@ -1089,10 +1109,10 @@ static void test_a_master_cannot_use_another_masters_buffer(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    /* A's ring in buffer 2; B's descriptors in buffer 1. */
+    /* A's ring in buffer 2; B's descriptors in buffer 1, naming B's doorbell. */
     wasmos_ringbuf_t consumer;
     fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
-    int32_t size = fake_put_stream(1, b->number, 2, 1024u, 40);
+    int32_t size = fake_put_stream(1, b->number, 2, 1024u, FAKE_OTHERS_BELL);
     g_fake[0].lender = VT_TEST_OTHER;
     CHECK(vt_slots_pty_stream(&slots, VT_TEST_OTHER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
           "B cannot attach A's ring");
@@ -1338,6 +1358,143 @@ static void test_reattaching_and_closing_unmap_the_ring(void) {
     vt_slots_destroy(&slots);
 }
 
+/* A borrower holds one borrow per buffer, so two slots naming one ring would
+ * share its borrow and window, and the first to let go would unmap the window
+ * the other still writes into. One ring serves one stream: a second slot
+ * naming it is refused and the window stays with the first, through every
+ * refusal and the second slot's close. */
+static void test_a_ring_serves_one_stream_only(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* a = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* b = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(a != NULL && b != NULL, "open");
+    if (!a || !b) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    wasmos_ringbuf_t ring_a;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &ring_a);
+    int32_t size = fake_put_stream(1, a->number, 2, 1024u, 40);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "A attaches");
+    size = fake_put_stream(1, b->number, 2, 1024u, 41);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "B naming A's ring is refused");
+    CHECK(!b->stream.attached && b->pty_ring_borrow < 0, "B has no stream");
+    size = fake_put_stream(1, a->number, 2, 1024u, FAKE_DEAD_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "A again with a doorbell the vt cannot ring");
+    CHECK(g_log.unmaps == 0u, "no refusal unmaps the window A holds");
+    vt_slots_close_pseudo(&slots, b, NULL);
+    CHECK(g_log.unmaps == 0u, "nor does closing B");
+    vt_slots_pty_output(&slots, a, (const uint8_t*)"a", 1u);
+    CHECK(wasmos_ringbuf_used(&ring_a) == 1u, "A's output still reaches its ring");
+
+    b = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    wasmos_ringbuf_t ring_b;
+    fake_put_ring(3, VT_TEST_MASTER, 1024u, &ring_b);
+    size = fake_put_stream(1, b ? b->number : 0u, 3, 1024u, 41);
+    CHECK(b && vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK,
+          "B attaches a ring of its own");
+    vt_slots_close_pseudo(&slots, a, NULL);
+    CHECK(g_log.unmaps == 1u && g_log.unmapped[0] == FAKE_BORROW_BASE + 2,
+          "closing A unmaps A's ring only");
+    if (b) {
+        vt_slots_pty_output(&slots, b, (const uint8_t*)"b", 1u);
+    }
+    CHECK(wasmos_ringbuf_used(&ring_b) == 1u, "B's output reaches B's ring");
+    vt_slots_destroy(&slots);
+    CHECK(g_log.unmaps == 2u && g_log.unmapped[1] == FAKE_BORROW_BASE + 3, "and B's at the end");
+}
+
+/* The doorbell the vt rings for a slot is the master's own: an endpoint of
+ * another master or of the vt itself is refused before anything is mapped. */
+static void test_a_streams_doorbell_is_the_masters_own(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, FAKE_OTHERS_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "another master's endpoint");
+    size = fake_put_stream(1, slot->number, 2, 1024u, FAKE_VT_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "the vt's own endpoint");
+    CHECK(!slot->stream.attached && g_log.rings == 0u && g_log.unmaps == 0u,
+          "no stream, nothing rung");
+    vt_slots_destroy(&slots);
+}
+
+/* A ring's buffer holds the ring and at most the rest of its last page: the
+ * vt maps the whole object, and its window is never given back to the heap,
+ * so a small ring in a large buffer would take the vt's memory. */
+static void test_a_rings_buffer_holds_the_ring_and_no_more(void) {
+    const uint32_t small = wasmos_ringbuf_bytes_for(1024u);
+    CHECK(vt_pty_ring_object_fits(VT_PTY_PAGE_BYTES * 1u, small), "one page for a small ring");
+    CHECK(vt_pty_ring_object_fits(VT_PTY_PAGE_BYTES, VT_PTY_PAGE_BYTES), "an exact page");
+    CHECK(vt_pty_ring_object_fits(2u * VT_PTY_PAGE_BYTES, VT_PTY_PAGE_BYTES + 1u),
+          "the rest of the last page");
+    CHECK(!vt_pty_ring_object_fits(small - 1u, small), "a buffer shorter than its ring");
+    CHECK(!vt_pty_ring_object_fits(2u * VT_PTY_PAGE_BYTES, small), "a page past the ring");
+    CHECK(!vt_pty_ring_object_fits(16u * 1024u * 1024u, small), "a small ring in 16 MiB");
+    const uint32_t max_object =
+        (VT_PTY_RING_MAX_BYTES + VT_PTY_PAGE_BYTES - 1u) & ~(VT_PTY_PAGE_BYTES - 1u);
+    CHECK(vt_pty_ring_object_fits(max_object, VT_PTY_RING_MAX_BYTES), "the largest ring");
+}
+
+/* Output lost before a ring is attached still raises the ring's overflow flag,
+ * when the ring arrives. */
+static void test_a_loss_before_the_ring_raises_its_flag_at_attach(void) {
+    static uint8_t burst[VT_PTY_BACKLOG_MAX + 10u];
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    memset(burst, 'x', sizeof(burst));
+    vt_slots_pty_output(&slots, slot, burst, (uint32_t)sizeof(burst));
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, 40);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "attach");
+    CHECK(wasmos_ringbuf_flags(&consumer) & WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED,
+          "the overflow flag is raised");
+    vt_slots_destroy(&slots);
+}
+
+/* The report counts the bytes the program wrote, not the CR the vt would
+ * have added before each of its newlines. */
+static void test_the_drop_report_counts_the_programs_bytes(void) {
+    enum { RING = 1024u };
+    static uint8_t got[VT_PTY_BACKLOG_MAX + 4096u];
+    static uint8_t fill[RING + VT_PTY_BACKLOG_MAX];
+    vt_slots_t slots;
+    wasmos_ringbuf_t consumer;
+    vt_slot_t* slot = open_streamed(&slots, RING, &consumer);
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    memset(fill, 'x', sizeof(fill));
+    vt_slots_pty_output(&slots, slot, fill, (uint32_t)sizeof(fill));
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"ab\ncd\n", 6u);
+    uint32_t n = drain_ring(&slots, &consumer, got, (uint32_t)sizeof(got));
+    const char* report = "\r\n[vt: 6 bytes of output dropped]\r\n";
+    uint32_t report_len = (uint32_t)strlen(report);
+    CHECK(n == sizeof(fill) + report_len && memcmp(got + n - report_len, report, report_len) == 0,
+          "six bytes written, six reported");
+    vt_slots_destroy(&slots);
+}
+
 static void test_the_window_size_is_set_by_its_owner_within_bounds(void) {
     vt_slots_t slots;
     init_fixed(&slots);
@@ -1429,6 +1586,11 @@ int main(void) {
     test_a_burst_through_a_full_ring_arrives_whole();
     test_output_past_the_backlog_is_dropped_and_reported();
     test_reattaching_and_closing_unmap_the_ring();
+    test_a_ring_serves_one_stream_only();
+    test_a_streams_doorbell_is_the_masters_own();
+    test_a_rings_buffer_holds_the_ring_and_no_more();
+    test_a_loss_before_the_ring_raises_its_flag_at_attach();
+    test_the_drop_report_counts_the_programs_bytes();
     test_the_window_size_is_set_by_its_owner_within_bounds();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);

@@ -89,11 +89,13 @@ typedef struct {
  *   lent_by  whether the vt's grant on `buffer` was lent by `lender_context`
  *            with at least `rights` (WASMOS_BUFFER_GRANT_READ / WRITE)
  *            (xfer_buffer_lent_by)
- *   map      map `buffer`, lent by `lender_context` READ|WRITE and holding at
- *            least `bytes`, into the vt's memory: *out_base and *out_borrow
- *            (the borrow to unmap) on success
+ *   map      map `buffer`, lent by `lender_context` READ|WRITE, whose object
+ *            fits a ring of `bytes` (vt_pty_ring_object_fits), into the vt's
+ *            memory: *out_base and *out_borrow (the borrow to unmap) on
+ *            success; mapping a borrow again returns its window
  *   unmap    unmap the window of `borrow`
- *   notify   ring notification endpoint `endpoint` (ipc_notify) */
+ *   notify   ring notification endpoint `endpoint` (ipc_notify)
+ *   owner    the context that owns endpoint `endpoint` (ipc_endpoint_owner) */
 typedef struct {
     int (*read)(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset);
     int (*lent_by)(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights);
@@ -101,6 +103,7 @@ typedef struct {
                int32_t* out_borrow);
     void (*unmap)(void* user, int32_t borrow);
     int (*notify)(void* user, int32_t endpoint);
+    int (*owner)(void* user, int32_t endpoint, uint32_t* out_context);
     void* user;
 } vt_pty_xfer_t;
 
@@ -175,10 +178,12 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
 
 /* Pseudo slots open at once, all masters together: the bound that keeps the
  * vt's memory inside its max_memory (linker.metadata). A pseudo slot holds at
- * most VT_PTY_BACKLOG_MAX bytes of backlog on the heap and maps a ring of at
- * most VT_PTY_RING_MAX_BYTES (wasmos/vt_pty.h), so these take at most 10 MiB
- * beside the text slots and the link set. A heap the vt exhausts fails every
- * later allocation, the fixed slots' included. */
+ * most VT_PTY_BACKLOG_MAX bytes of backlog on the heap and maps one ring
+ * buffer of at most VT_PTY_RING_MAX_BYTES rounded up to VT_PTY_PAGE_BYTES
+ * (wasmos/vt_pty.h; vt_pty_ring_object_fits refuses a larger buffer, and no
+ * two slots share one), so these take at most 8 x (256 KiB + 1 MiB + 4 KiB),
+ * about 10 MiB, beside the text slots and the link set. A heap the vt
+ * exhausts fails every later allocation, the fixed slots' included. */
 #define VT_PTY_SLOTS_MAX 8u
 
 /* What closing a pseudo slot tells the rest of the vt. Either hook may be
@@ -279,18 +284,27 @@ int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, uint32_t request
  * offsets). Returns 1 when it does. */
 int vt_pty_desc_check(int32_t offset, int32_t size, uint32_t need);
 
+/* Whether a ring buffer of `object_bytes` (its transfer object's size) may
+ * carry a ring of `ring_bytes`. Returns 1 when it does. */
+int vt_pty_ring_object_fits(uint32_t object_bytes, uint32_t ring_bytes);
+
 /* Serve VT_PTY_STREAM_REQ for `requester_context_id`: the vt_pty_stream_t at
  * `offset` of `buffer`, sent with `size` in a buffer the requester lent the vt
  * READ, names the slot, which only its owner may attach. The vt maps the
- * ring buffer it names (lent READ|WRITE, at least ring_bytes, which lie in
- * VT_PTY_RING_MIN_BYTES..VT_PTY_RING_MAX_BYTES), attaches it as the slot's
- * stream (vt_stream_attach) and rings the doorbell once, which proves the
- * grant; the earlier ring, if any, is unmapped, and the backlog goes to the
- * new ring. Returns WASMOS_OK; WASMOS_ERR_VT_PTY_NOT_LENT for a descriptor
- * buffer not lent READ; WASMOS_ERR_VT_PTY_BAD_STREAM for a descriptor that
- * cannot be read or is malformed, a ring that cannot be mapped or holds no
- * valid ring, or a doorbell that cannot be rung -- the slot keeps its earlier
- * stream then; or vt_slots_pty_lookup's codes. */
+ * ring buffer it names (lent READ|WRITE, ring_bytes in
+ * VT_PTY_RING_MIN_BYTES..VT_PTY_RING_MAX_BYTES, its object holding them and
+ * no more than their last page: vt_pty_ring_object_fits), attaches it as the
+ * slot's stream (vt_stream_attach) and rings the doorbell -- a notification
+ * endpoint the requester owns -- once, which proves the grant; the earlier
+ * ring, if any, is unmapped, and the backlog goes to the new ring. One ring
+ * serves one stream: a buffer whose ring another slot streams into is
+ * refused, and its window stays mapped for that slot. Returns WASMOS_OK;
+ * WASMOS_ERR_VT_PTY_NOT_LENT for a descriptor buffer not lent READ;
+ * WASMOS_ERR_VT_PTY_BAD_STREAM for a descriptor that cannot be read or is
+ * malformed, a doorbell the requester does not own or the vt cannot ring, a
+ * ring buffer that cannot be mapped, is larger than its ring, holds no valid
+ * ring or is another slot's -- the slot keeps its earlier stream then; or
+ * vt_slots_pty_lookup's codes. */
 int vt_slots_pty_stream(vt_slots_t* slots, uint32_t requester_context_id, int32_t buffer,
                         int32_t offset, int32_t size);
 

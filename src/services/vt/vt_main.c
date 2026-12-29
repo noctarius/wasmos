@@ -39,7 +39,10 @@
  *                          slot, independently of the visible one.  RESP
  *                          arg0=the bound slot.
  *   VT_IPC_GET_WINSIZE_REQ no arguments.  RESP arg0=columns, arg1=rows of the
- *                          sender's controlling slot (vt_slot_winsize).
+ *                          sender's controlling slot (vt_slot_winsize);
+ *                          ERROR WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender
+ *                          with no controlling slot the vt holds, or one on
+ *                          the GUI slot.
  *   VT_PTY_*               a pseudo slot's master protocol (vt_slots.h,
  *                          wasmos/vt_pty.h).
  *
@@ -1639,7 +1642,9 @@ static int vt_xfer_lent_by(void* user, int32_t buffer, uint32_t lender_context, 
 
 /* The borrow is the one the kernel says the lender granted
  * (xfer_buffer_lent_borrow), never an id the master names, and its object
- * must hold the bytes the descriptor states before it is mapped
+ * must hold the bytes the descriptor states, and no more than their last page
+ * (vt_pty_ring_object_fits), before it is mapped: the window covers the whole
+ * object and the vt's memory never gets its range back
  * (docs/architecture/12-dma-transfers.md). */
 static int vt_xfer_map(void* user, int32_t buffer, uint32_t lender_context, uint32_t bytes,
                        void** out_base, int32_t* out_borrow) {
@@ -1653,7 +1658,7 @@ static int vt_xfer_map(void* user, int32_t buffer, uint32_t lender_context, uint
     if (size < 0) {
         return size;
     }
-    if ((uint32_t)size < bytes) {
+    if (!vt_pty_ring_object_fits((uint32_t)size, bytes)) {
         return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
     int32_t offset = wasmos_xfer_buffer_map_borrow(borrow, rights);
@@ -1675,8 +1680,25 @@ static int vt_xfer_notify(void* user, int32_t endpoint) {
     return wasmos_ipc_notify(endpoint);
 }
 
+static int vt_xfer_owner(void* user, int32_t endpoint, uint32_t* out_context) {
+    (void)user;
+    int32_t context = wasmos_ipc_endpoint_owner(endpoint);
+    if (context <= 0) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
+    }
+    *out_context = (uint32_t)context;
+    return 0;
+}
+
 static const vt_pty_xfer_t g_pty_xfer = {
-    vt_xfer_read, vt_xfer_lent_by, vt_xfer_map, vt_xfer_unmap, vt_xfer_notify, 0};
+    .read = vt_xfer_read,
+    .lent_by = vt_xfer_lent_by,
+    .map = vt_xfer_map,
+    .unmap = vt_xfer_unmap,
+    .notify = vt_xfer_notify,
+    .owner = vt_xfer_owner,
+    .user = 0,
+};
 
 /* g_pty_bell rang: a master drained its ring. */
 static void vt_on_pty_bell(void* user) {
@@ -1989,16 +2011,19 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         if (msg.source < 0 || msg.request_id == 0) {
             break;
         }
-        /* The master needs the vt's bell before it can report room, so the
-         * grant comes first; a vt without one refuses the stream. A grant to
-         * a requester whose descriptor is then refused gives it nothing but
-         * a ring of a doorbell that flushes backlogs. */
-        int status = g_pty_bell >= 0 && wasmos_ipc_notify_grant(g_pty_bell, msg.source) == 0
-                         ? WASMOS_OK
+        /* The master reports room by ringing the vt's bell, which it learns
+         * from this reply, so a vt without one refuses the stream. Only a
+         * master whose stream was attached is granted the bell, before the
+         * reply names it. A grant that fails then answers PTY_BAD_STREAM and
+         * the slot keeps the stream: its output waits in the backlog, which
+         * no ring of the master can flush, until the master streams again or
+         * closes the slot. */
+        int status = g_pty_bell >= 0
+                         ? vt_slots_pty_stream(
+                               &g_slots, vt_context_of(msg.source), msg.arg0, msg.arg1, msg.arg2)
                          : WASMOS_ERR_VT_PTY_BAD_STREAM;
-        if (status == WASMOS_OK) {
-            status = vt_slots_pty_stream(
-                &g_slots, vt_context_of(msg.source), msg.arg0, msg.arg1, msg.arg2);
+        if (status == WASMOS_OK && wasmos_ipc_notify_grant(g_pty_bell, msg.source) != 0) {
+            status = WASMOS_ERR_VT_PTY_BAD_STREAM;
         }
         (void)vt_ipc_reply_retry(msg.source,
                                  status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
@@ -2125,7 +2150,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_tty_init(proc_endpoint);
 
     /* Without the bell the pseudo slots have no way to hear of room in a
-     * full ring, so VT_PTY_STREAM_REQ is refused; everything else works. */
+     * full ring, so VT_PTY_STREAM_REQ is refused; everything else works. A
+     * notification endpoint has no release call, so one the loop cannot
+     * watch stays the vt's, unused, until the vt ends. */
     uint32_t bell = 0;
     if (wasmos_ipc_notification_create(&bell) == 0) {
         if (wasmos_sys_event_loop_add_doorbell(&g_loop, (int32_t)bell, vt_on_pty_bell, 0) == 0) {

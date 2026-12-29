@@ -32,6 +32,9 @@ int32_t vt_stream_attach(vt_stream_t* stream, void* base, uint32_t region_bytes)
         return rc;
     }
     stream->attached = 1;
+    if (stream->dropped != 0u) {
+        wasmos_ringbuf_set_flags(&stream->ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
+    }
     return 0;
 }
 
@@ -72,11 +75,12 @@ static int vt_stream_reserve(vt_stream_t* stream, uint32_t need) {
     return 1;
 }
 
-/* Append to the backlog, up to VT_PTY_BACKLOG_MAX waiting bytes; what does not
- * fit, or what arrives while earlier drops are unreported, is dropped.
+/* Append to the backlog, up to VT_PTY_BACKLOG_MAX waiting bytes; returns how
+ * many it took. What does not fit, or what arrives while earlier drops are
+ * unreported, is the caller's to count as dropped (vt_stream_drop).
  * TODO(#1206): nothing stalls the writing program, so output printed faster
  * than the master drains it is lost past the backlog (reported, not silent). */
-static void vt_stream_queue(vt_stream_t* stream, const uint8_t* bytes, uint32_t len) {
+static uint32_t vt_stream_queue(vt_stream_t* stream, const uint8_t* bytes, uint32_t len) {
     uint32_t pending = vt_stream_pending(stream);
     uint32_t room = pending < VT_PTY_BACKLOG_MAX ? VT_PTY_BACKLOG_MAX - pending : 0u;
     /* Once output is lost, everything up to the report is: the report then
@@ -89,14 +93,30 @@ static void vt_stream_queue(vt_stream_t* stream, const uint8_t* bytes, uint32_t 
         memcpy(stream->backlog + stream->len, bytes, take);
         stream->len += take;
     }
-    if (take < len) {
-        uint32_t lost = len - take;
-        stream->dropped =
-            stream->dropped + lost < stream->dropped ? UINT32_MAX : stream->dropped + lost;
-        if (stream->attached) {
-            wasmos_ringbuf_set_flags(&stream->ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
-        }
+    return take;
+}
+
+/* Count `lost` bytes of the program's output as dropped and raise the ring's
+ * overflow flag (vt_stream_attach raises it for a ring attached later). */
+static void vt_stream_drop(vt_stream_t* stream, uint32_t lost) {
+    stream->dropped =
+        stream->dropped + lost < stream->dropped ? UINT32_MAX : stream->dropped + lost;
+    if (stream->attached) {
+        wasmos_ringbuf_set_flags(&stream->ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
     }
+}
+
+/* The bytes among `bytes[0, len)` whose translation (ONLCR) does not lie
+ * wholly within its first `kept` bytes: the program's bytes a loss of the
+ * translation's tail took. */
+static uint32_t vt_stream_lost_source(const uint8_t* bytes, uint32_t len, uint32_t kept) {
+    uint32_t end = 0u;
+    uint32_t lost = 0u;
+    for (uint32_t i = 0; i < len; ++i) {
+        end += bytes[i] == '\n' ? 2u : 1u;
+        lost += end > kept;
+    }
+    return lost;
 }
 
 /* Move waiting bytes into the ring; returns how many moved. */
@@ -160,8 +180,6 @@ uint32_t vt_stream_output(vt_stream_t* stream, const uint8_t* bytes, uint32_t le
             }
             chunk[n++] = bytes[i];
         }
-        bytes += step;
-        len -= step;
         uint32_t direct = 0u;
         /* Straight into the ring while nothing waits ahead of it, so output
          * never overtakes the backlog. */
@@ -170,9 +188,14 @@ uint32_t vt_stream_output(vt_stream_t* stream, const uint8_t* bytes, uint32_t le
             total += direct;
         }
         if (direct < n) {
-            vt_stream_queue(stream, chunk + direct, n - direct);
+            uint32_t kept = direct + vt_stream_queue(stream, chunk + direct, n - direct);
+            if (kept < n) {
+                vt_stream_drop(stream, vt_stream_lost_source(bytes, step, kept));
+            }
             total += vt_stream_flush(stream);
         }
+        bytes += step;
+        len -= step;
     }
     return total;
 }

@@ -11,7 +11,11 @@ and then numbered lines as fast as it can, and reports what arrived:
 - every line arrives once, in order, and the vt reports no dropped output,
   although the ring was found full on many reads,
 - the vt refuses a window of 0 columns, and the child reads the size its
-  master set (VT_IPC_GET_WINSIZE_REQ).
+  master set (VT_IPC_GET_WINSIZE_REQ),
+- the vt refuses three streams: a ring in a buffer pages larger than the ring
+  (the vt maps the whole buffer), the vt's own notification endpoint as a
+  slot's doorbell, and the first slot's ring for a second slot -- which the
+  master then closes, and the burst still runs through the first slot's ring.
 """
 
 import os
@@ -35,6 +39,7 @@ LINES = 2048
 RESULT = re.compile(rb"\[pty-stream\] (ok|FAIL)[^\r\n]*")
 OK = re.compile(
     rb"\[pty-stream\] ok lines (\d+) bytes (\d+) winsize (\d+)x(\d+) full (\d+)"
+    rb" refused (\d+)"
 )
 
 
@@ -65,12 +70,13 @@ class PtyStreamTest(unittest.TestCase):
             f"the probe failed: {RESULT.search(out).group(0)!r}\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
-        lines, nbytes, cols, rows, full = (int(g) for g in found.groups())
+        lines, nbytes, cols, rows, full, refused = (int(g) for g in found.groups())
         self.assertEqual(lines, LINES)
         # Each line and the end line with "\r\n" (ONLCR), and the size line.
         self.assertGreaterEqual(nbytes, LINES * 65)
         self.assertEqual((cols, rows), (100, 30))
         self.assertGreater(full, 0, "the ring was never found full")
+        self.assertEqual(refused, 3, "the vt took a stream it must refuse")
 
 
 if __name__ == "__main__":

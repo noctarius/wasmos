@@ -4,10 +4,15 @@
  *
  *   pty_stream_probe [lines]
  *
- * The master opens a pseudo slot, attaches a byte ring of RING_CAPACITY bytes
- * it owns and lends the vt READ|WRITE with its doorbell granted to the vt
- * (VT_PTY_STREAM_REQ), and sets the slot's window size: first one the vt must
- * refuse (0 columns), then WIN_COLS x WIN_ROWS. It then starts itself on the
+ * The master opens a pseudo slot. The vt must refuse (PTY_BAD_STREAM) a ring
+ * in a buffer pages larger than the ring. The master then attaches a byte
+ * ring of RING_CAPACITY bytes it owns and lends the vt READ|WRITE with its
+ * doorbell granted to the vt (VT_PTY_STREAM_REQ). The vt must refuse that
+ * slot a doorbell that is the vt's own notification endpoint (the reply's
+ * arg0), and a second slot the master opens the first slot's ring; the
+ * master closes the second slot again, and the burst below then runs through
+ * a ring whose window outlived it. It sets the slot's window size: first one the vt must refuse (0
+ * columns), then WIN_COLS x WIN_ROWS. It then starts itself on the
  * slot as the child ("child <lines>"), which reads its window size
  * (VT_IPC_GET_WINSIZE_REQ) and prints it, then `lines` numbered lines and an
  * end line, as fast as it can.
@@ -21,7 +26,7 @@
  * terminal and exits 0 if every line arrived once, in order, with no drop
  * report from the vt, and the child read the size the master set:
  *
- *   [pty-stream] ok lines <n> bytes <n> winsize <c>x<r> full <n>
+ *   [pty-stream] ok lines <n> bytes <n> winsize <c>x<r> full <n> refused <n>
  *   [pty-stream] FAIL <what> ...
  *
  * The bytes counted are the ring's: the vt translates each "\n" to "\r\n"
@@ -52,6 +57,12 @@
 
 #define WIN_COLS 100u
 #define WIN_ROWS 30u
+
+/* The streams the vt must refuse before the real one (master_refusals). */
+#define REFUSALS 3u
+
+/* The ring buffer of the first refusal: pages past what its ring needs. */
+#define BIG_RING_BUFFER_BYTES (3u * VT_PTY_PAGE_BYTES)
 
 /* The control buffer: the stream and window-size descriptors. */
 #define CTL_STREAM_OFF 0
@@ -120,6 +131,9 @@ static uint32_t g_lines;
 static int32_t g_shell_pid;
 static int g_child_exited;
 static int g_draining;
+static int32_t g_big_bid = -1;
+static int32_t g_second_slot = -1;
+static uint32_t g_refused;
 
 /* What the stream carried. */
 static uint32_t g_bytes;
@@ -151,6 +165,11 @@ static void master_finish(const char* why) {
                (unsigned)g_end_count,
                g_drop_report);
         g_status = 1;
+    } else if (g_refused != REFUSALS) {
+        printf("[pty-stream] FAIL refused %u of %u streams\n",
+               (unsigned)g_refused,
+               (unsigned)REFUSALS);
+        g_status = 1;
     } else if (g_seen_cols != WIN_COLS || g_seen_rows != WIN_ROWS) {
         printf("[pty-stream] FAIL winsize %ux%u, set %ux%u\n",
                g_seen_cols,
@@ -159,12 +178,13 @@ static void master_finish(const char* why) {
                (unsigned)WIN_ROWS);
         g_status = 1;
     } else {
-        printf("[pty-stream] ok lines %u bytes %u winsize %ux%u full %u\n",
+        printf("[pty-stream] ok lines %u bytes %u winsize %ux%u full %u refused %u\n",
                (unsigned)g_lines,
                (unsigned)g_bytes,
                g_seen_cols,
                g_seen_rows,
-               (unsigned)g_full);
+               (unsigned)g_full,
+               (unsigned)g_refused);
         g_status = 0;
     }
     g_done = 1;
@@ -219,7 +239,7 @@ static void master_drain(void* user) {
     }
     uint32_t n = wasmos_ringbuf_read(&g_ring, chunk, sizeof(chunk));
     master_take(chunk, n);
-    if (wasmos_ringbuf_space_waiter(&g_ring) && g_vt_bell >= 0) {
+    if (g_vt_bell >= 0 && wasmos_ringbuf_space_waiter(&g_ring)) {
         (void)wasmos_ipc_notify(g_vt_bell);
     }
     if (wasmos_ringbuf_used(&g_ring) != 0) {
@@ -347,6 +367,99 @@ static void master_on_bad_winsize(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
+/* Send VT_PTY_STREAM for `slot` naming ring buffer `ring` of `ring_bytes`
+ * and `doorbell`. */
+static int master_send_stream(int32_t slot, int32_t ring, uint32_t ring_bytes, int32_t doorbell,
+                              reply_fn on_reply) {
+    vt_pty_stream_t desc = {VT_PTY_STREAM_VERSION, (uint32_t)slot, ring, ring_bytes, doorbell};
+    return wasmos_xfer_buffer_write(g_ctl_bid, &desc, (int32_t)sizeof(desc), CTL_STREAM_OFF) == 0 &&
+           wasmos_sys_intent_send(&g_loop,
+                                  g_vt_ep,
+                                  g_ep,
+                                  VT_PTY_STREAM_REQ,
+                                  g_ctl_bid,
+                                  CTL_STREAM_OFF,
+                                  (int32_t)sizeof(desc),
+                                  0,
+                                  on_reply,
+                                  0,
+                                  0) == 0;
+}
+
+/* Whether `msg` is the refusal every refused stream answers with. */
+static int master_refused(const wasmos_ipc_message_t* msg) {
+    if (msg->type == VT_IPC_ERROR && msg->arg0 == WASMOS_ERR_VT_PTY_BAD_STREAM) {
+        g_refused++;
+        return 1;
+    }
+    return 0;
+}
+
+static void master_on_second_closed(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->type != VT_IPC_RESP) {
+        master_finish("VT_PTY_CLOSE of the second slot");
+        return;
+    }
+    if (!master_send_winsize(0, WIN_ROWS, master_on_bad_winsize)) {
+        master_finish("VT_PTY_WINSIZE send");
+    }
+}
+
+/* The second slot was refused the first slot's ring; closing it must leave
+ * that ring mapped for the first. */
+static void master_on_shared_ring(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (!master_refused(msg)) {
+        master_finish("a second slot was given the first slot's ring");
+        return;
+    }
+    if (wasmos_sys_intent_send(&g_loop,
+                               g_vt_ep,
+                               g_ep,
+                               VT_PTY_CLOSE_REQ,
+                               g_second_slot,
+                               0,
+                               0,
+                               0,
+                               master_on_second_closed,
+                               0,
+                               0) != 0) {
+        master_finish("VT_PTY_CLOSE send");
+    }
+}
+
+static void master_on_second_open(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->type != VT_IPC_RESP) {
+        master_finish("VT_PTY_OPEN of the second slot");
+        return;
+    }
+    g_second_slot = msg->arg0;
+    if (!master_send_stream(g_second_slot,
+                            g_ring_bid,
+                            wasmos_ringbuf_bytes_for(RING_CAPACITY),
+                            g_bell,
+                            master_on_shared_ring)) {
+        master_finish("VT_PTY_STREAM send");
+    }
+}
+
+/* The slot named the vt's own notification endpoint as its doorbell: refused,
+ * and the slot keeps the stream attached before. */
+static void master_on_foreign_bell(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (!master_refused(msg)) {
+        master_finish("the vt's own endpoint was taken as the doorbell");
+        return;
+    }
+    if (wasmos_sys_intent_send(
+            &g_loop, g_vt_ep, g_ep, VT_PTY_OPEN_REQ, 0, 0, 0, 0, master_on_second_open, 0, 0) !=
+        0) {
+        master_finish("VT_PTY_OPEN send");
+    }
+}
+
 static void master_on_stream(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if (msg->type != VT_IPC_RESP) {
@@ -354,8 +467,47 @@ static void master_on_stream(void* user, const wasmos_ipc_message_t* msg) {
         return;
     }
     g_vt_bell = msg->arg0;
-    if (!master_send_winsize(0, WIN_ROWS, master_on_bad_winsize)) {
-        master_finish("VT_PTY_WINSIZE send");
+    if (!master_send_stream(g_slot,
+                            g_ring_bid,
+                            wasmos_ringbuf_bytes_for(RING_CAPACITY),
+                            g_vt_bell,
+                            master_on_foreign_bell)) {
+        master_finish("VT_PTY_STREAM send");
+    }
+}
+
+static void master_on_big_ring(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (!master_refused(msg)) {
+        master_finish("a ring in a buffer larger than it was taken");
+        return;
+    }
+    (void)wasmos_xfer_buffer_release(g_big_bid);
+    g_big_bid = -1;
+    if (!master_send_stream(g_slot,
+                            g_ring_bid,
+                            wasmos_ringbuf_bytes_for(RING_CAPACITY),
+                            g_bell,
+                            master_on_stream)) {
+        master_finish("VT_PTY_STREAM send");
+    }
+}
+
+/* The refusals before the real stream: a valid ring in a buffer pages larger
+ * than it, lent READ|WRITE. */
+static void master_refusals(void) {
+    const uint32_t region = wasmos_ringbuf_bytes_for(RING_CAPACITY);
+    wasmos_ringbuf_t big;
+    g_big_bid = wasmos_xfer_buffer_acquire((int32_t)BIG_RING_BUFFER_BYTES);
+    int32_t off = g_big_bid > 0 ? wasmos_xfer_buffer_map(g_big_bid) : -1;
+    if (off < 0 || wasmos_ringbuf_init(&big, (void*)(uintptr_t)off, region, RING_CAPACITY) != 0 ||
+        wasmos_xfer_buffer_borrow(
+            g_vt_ep, g_big_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0) {
+        master_finish("the large ring buffer");
+        return;
+    }
+    if (!master_send_stream(g_slot, g_big_bid, region, g_bell, master_on_big_ring)) {
+        master_finish("VT_PTY_STREAM send");
     }
 }
 
@@ -389,21 +541,7 @@ static void master_attach(void) {
         master_finish("doorbell");
         return;
     }
-    vt_pty_stream_t desc = {VT_PTY_STREAM_VERSION, (uint32_t)g_slot, g_ring_bid, region, g_bell};
-    if (wasmos_xfer_buffer_write(g_ctl_bid, &desc, (int32_t)sizeof(desc), CTL_STREAM_OFF) != 0 ||
-        wasmos_sys_intent_send(&g_loop,
-                               g_vt_ep,
-                               g_ep,
-                               VT_PTY_STREAM_REQ,
-                               g_ctl_bid,
-                               CTL_STREAM_OFF,
-                               (int32_t)sizeof(desc),
-                               0,
-                               master_on_stream,
-                               0,
-                               0) != 0) {
-        master_finish("VT_PTY_STREAM send");
-    }
+    master_refusals();
 }
 
 static void master_on_open(void* user, const wasmos_ipc_message_t* msg) {

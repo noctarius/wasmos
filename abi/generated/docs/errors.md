@@ -268,7 +268,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_PTY_NOT_LENT` | -0x00080013 | the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs |
 | `WASMOS_ERR_VT_TTY_NO_MEMORY` | -0x00080014 | no /dev/tty descriptor could be recorded: the vt's memory is exhausted |
 | `WASMOS_ERR_VT_TTY_HUNG_UP` | -0x00080015 | the slot this /dev/tty descriptor is bound to has closed, so it takes no more output |
-| `WASMOS_ERR_VT_PTY_BAD_STREAM` | -0x00080016 | the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung |
+| `WASMOS_ERR_VT_PTY_BAD_STREAM` | -0x00080016 | the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung |
 | `WASMOS_ERR_VT_PTY_BAD_WINSIZE` | -0x00080017 | the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS |
 
 ### `chardev` (domain 9) — character-device sample driver failures

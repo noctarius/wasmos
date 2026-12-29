@@ -62,6 +62,12 @@
 #define VT_PTY_RING_MIN_BYTES 1024u
 #define VT_PTY_RING_MAX_BYTES (1024u * 1024u)
 
+/* The page a transfer buffer's size is rounded up to at acquire
+ * (docs/architecture/12-dma-transfers.md). The vt maps a ring's whole buffer,
+ * so the buffer VT_PTY_STREAM_REQ names holds ring_bytes rounded up to this
+ * and no more: a buffer acquired for the ring alone. */
+#define VT_PTY_PAGE_BYTES 4096u
+
 /* Output the vt keeps for one slot while its ring is full, beyond which it
  * drops output (see the ring buffer above). */
 #define VT_PTY_BACKLOG_MAX (256u * 1024u)

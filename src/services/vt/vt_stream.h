@@ -6,13 +6,14 @@
  * for wait in a backlog on the vt's heap, in order, up to VT_PTY_BACKLOG_MAX
  * bytes; the producer then arms the ring's space wait, and a later flush --
  * when the master reports room -- moves them on. Output arriving while the
- * backlog is full is dropped and counted: the ring's
- * WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED flag is raised, and once the backlog
- * has drained a line naming the bytes lost is written in their place. A
- * write never waits: the vt serves every slot from one thread.
+ * backlog is full is dropped and counted in the program's bytes, before
+ * ONLCR: the ring's WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED flag is raised, and
+ * once the backlog has drained a line naming the bytes lost is written in
+ * their place. A write never waits: the vt serves every slot from one thread.
  *
  * Output written before a ring is attached waits in the backlog the same
- * way and reaches the ring when it is attached.
+ * way and reaches the ring when it is attached; a loss before then raises
+ * the flag at the attach.
  *
  * No IPC and no host calls: mapping the ring and ringing doorbells is the
  * caller's. The stream holds no lock; the vt is single-threaded. */

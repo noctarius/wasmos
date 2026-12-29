@@ -281,7 +281,7 @@ pub const WASMOS_ERR_VT_PTY_NOT_CTTY: i32 = -0x00080012; // the sender's control
 pub const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080013; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 pub const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty descriptor could be recorded: the vt's memory is exhausted
 pub const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
-pub const WASMOS_ERR_VT_PTY_BAD_STREAM: i32 = -0x00080016; // the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung
+pub const WASMOS_ERR_VT_PTY_BAD_STREAM: i32 = -0x00080016; // the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung
 pub const WASMOS_ERR_VT_PTY_BAD_WINSIZE: i32 = -0x00080017; // the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
@@ -1002,7 +1002,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_VT_PTY_NOT_LENT => "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs",
         WASMOS_ERR_VT_TTY_NO_MEMORY => "no /dev/tty descriptor could be recorded: the vt's memory is exhausted",
         WASMOS_ERR_VT_TTY_HUNG_UP => "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output",
-        WASMOS_ERR_VT_PTY_BAD_STREAM => "the stream descriptor cannot be read, its ring cannot be mapped or is not an initialised ring of the size it states, or its doorbell cannot be rung",
+        WASMOS_ERR_VT_PTY_BAD_STREAM => "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung",
         WASMOS_ERR_VT_PTY_BAD_WINSIZE => "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",

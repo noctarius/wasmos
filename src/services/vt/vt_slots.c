@@ -445,6 +445,25 @@ int vt_pty_desc_check(int32_t offset, int32_t size, uint32_t need) {
            (int64_t)offset + (int64_t)size <= INT32_MAX;
 }
 
+int vt_pty_ring_object_fits(uint32_t object_bytes, uint32_t ring_bytes) {
+    const uint64_t page = VT_PTY_PAGE_BYTES;
+    const uint64_t most = ((uint64_t)ring_bytes + page - 1u) / page * page;
+    return object_bytes >= ring_bytes && (uint64_t)object_bytes <= most;
+}
+
+/* The slot other than `except` whose stream is mapped through `borrow`, or
+ * NULL. A borrower holds one borrow per buffer, so this is the slot whose ring
+ * lives in that buffer. */
+static vt_slot_t* vt_slots_ring_holder(vt_slots_t* slots, int32_t borrow, const vt_slot_t* except) {
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (slot != except && slot->kind == VT_SLOT_PSEUDO && slot->pty_ring_borrow == borrow) {
+            return slot;
+        }
+    }
+    return NULL;
+}
+
 /* Read the request descriptor of `need` bytes at `offset` of `buffer`, which
  * `requester_context_id` lent the vt READ. Returns WASMOS_OK,
  * WASMOS_ERR_VT_PTY_NOT_LENT, or `malformed` for a descriptor that does not
@@ -483,8 +502,11 @@ int vt_slots_pty_stream(vt_slots_t* slots, uint32_t requester_context_id, int32_
     if (!slot) {
         return status;
     }
+    uint32_t bell_owner = 0;
     if (desc.version != VT_PTY_STREAM_VERSION || desc.ring_bytes < VT_PTY_RING_MIN_BYTES ||
-        desc.ring_bytes > VT_PTY_RING_MAX_BYTES || desc.doorbell < 0) {
+        desc.ring_bytes > VT_PTY_RING_MAX_BYTES || desc.doorbell < 0 ||
+        xfer->owner(xfer->user, desc.doorbell, &bell_owner) != 0 ||
+        bell_owner != requester_context_id) {
         return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
     void* base = NULL;
@@ -494,14 +516,18 @@ int vt_slots_pty_stream(vt_slots_t* slots, uint32_t requester_context_id, int32_
         0) {
         return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
-    /* A borrower holds one borrow per buffer, so a master attaching the ring
-     * it already attached names the same borrow and window: that one stays
-     * mapped. */
+    /* A borrower holds one borrow per buffer and mapping it again returns its
+     * window, so a ring another slot streams into names that slot's borrow:
+     * refused, and the window stays mapped for it. */
+    if (vt_slots_ring_holder(slots, borrow, slot)) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
+    }
     vt_stream_t probe;
     vt_stream_init(&probe);
     if (vt_stream_attach(&probe, base, desc.ring_bytes) != 0 ||
         xfer->notify(xfer->user, desc.doorbell) != 0) {
-        if (borrow != slot->pty_ring_borrow) {
+        /* The slot's own ring, named again, stays mapped for its stream. */
+        if (!vt_slots_ring_holder(slots, borrow, NULL)) {
             xfer->unmap(xfer->user, borrow);
         }
         return WASMOS_ERR_VT_PTY_BAD_STREAM;

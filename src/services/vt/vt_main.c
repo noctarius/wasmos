@@ -1159,11 +1159,13 @@ static int vt_parse_keymap(const char* data, uint32_t len) {
 
 /* Keymap read state: the READ_PATH request, a request of the libsys fs
  * layer's callback form on the vt's loop (wasmos/libsys.h, "The libsys fs
- * layer"), the file's bytes it reads, and whether a read has been started (the
- * layout is loaded once; a restarted filesystem does not reload it). */
+ * layer"), the file's bytes it reads, whether a read has been started (the
+ * layout is loaded once; a restarted filesystem does not reload it), and
+ * whether that read is in flight. */
 static wasmos_sys_wasm_fs_request_t g_keymap_req;
 static char g_keymap_buf[VT_KEYMAP_MAX];
 static uint8_t g_keymap_started = 0;
+static uint8_t g_keymap_pending = 0;
 
 /* The read ended (wasmos_sys_wasm_fs_done_fn). A read the vt cancelled ends
  * nothing more; one the filesystem's end failed (WASMOS_PEER_GONE) is read
@@ -1173,6 +1175,7 @@ static uint8_t g_keymap_started = 0;
 static void vt_keymap_read_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     const int32_t total = status == 0 ? (int32_t)request->reply.arg0 : -1;
     (void)user;
+    g_keymap_pending = 0;
     if (status == WASMOS_ERR_CHAN_CANCELLED) {
         return;
     }
@@ -1188,9 +1191,12 @@ static void vt_keymap_read_done(void* user, wasmos_sys_wasm_fs_request_t* reques
     }
 }
 
-/* The filesystem ended with the read in flight: drop it, and read again from
- * the next filesystem the watch reports. */
+/* The filesystem ended: a read still in flight is dropped and read again
+ * from the next filesystem the watch reports; a read that ended stays done. */
 static void vt_keymap_read_abandon(void) {
+    if (!g_keymap_pending) {
+        return;
+    }
     wasmos_sys_wasm_fs_request_cancel(&g_keymap_req);
     g_keymap_started = 0;
 }
@@ -1202,6 +1208,7 @@ static void vt_keymap_read_start(void) {
         return;
     }
     g_keymap_started = 1;
+    g_keymap_pending = 1;
     const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(&g_loop,
                                                        &g_keymap_req,
                                                        g_fs_ep,
@@ -1213,6 +1220,7 @@ static void vt_keymap_read_start(void) {
                                                        vt_keymap_read_done,
                                                        0);
     if (rc != 0) {
+        g_keymap_pending = 0;
         printf("[vt] keymap load failed (%s); using built-in US\n", VT_KEYMAP_PATH);
     }
 }

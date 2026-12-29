@@ -1350,8 +1350,8 @@ static void net_stack_kick_ifcfg_load(void) {
  * `retry_ticks`; at `max` the loader gives up (`loaded` set) and
  * `give_up_msg` is logged. */
 static void net_stack_loader_retry(uint32_t* attempts, uint32_t* next_tick, uint8_t* loaded,
-                                  uint32_t max, uint32_t retry_ticks, const char* give_up_msg,
-                                  int give_up_len) {
+                                   uint32_t max, uint32_t retry_ticks, const char* give_up_msg,
+                                   int give_up_len) {
     (*attempts)++;
     *next_tick = (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + retry_ticks;
     if (*attempts < max) {
@@ -1376,12 +1376,12 @@ static void net_stack_fs_status(int32_t status) {
 static void net_stack_ifcfg_failed(void) {
     static const char msg[] = "[net-stack] no interface config\n";
     net_stack_loader_retry(&g_ifcfg_attempts,
-                                 &g_ifcfg_next_tick,
-                                 &g_ifcfg_loaded,
-                                 NET_STACK_IFCFG_MAX_ATTEMPTS,
-                                 NET_STACK_IFCFG_RETRY_TICKS,
-                                 msg,
-                                 (int)(sizeof(msg) - 1));
+                           &g_ifcfg_next_tick,
+                           &g_ifcfg_loaded,
+                           NET_STACK_IFCFG_MAX_ATTEMPTS,
+                           NET_STACK_IFCFG_RETRY_TICKS,
+                           msg,
+                           (int)(sizeof(msg) - 1));
 }
 
 static void net_stack_ca_failed(void) {
@@ -1389,12 +1389,12 @@ static void net_stack_ca_failed(void) {
     /* Giving up leaves g_ca_bytes NULL: TLS opens fail (no fall back to
      * no-verify). */
     net_stack_loader_retry(&g_ca_attempts,
-                                 &g_ca_next_tick,
-                                 &g_ca_loaded,
-                                 NET_STACK_CA_MAX_ATTEMPTS,
-                                 NET_STACK_CA_RETRY_TICKS,
-                                 msg,
-                                 (int)(sizeof(msg) - 1));
+                           &g_ca_next_tick,
+                           &g_ca_loaded,
+                           NET_STACK_CA_MAX_ATTEMPTS,
+                           NET_STACK_CA_RETRY_TICKS,
+                           msg,
+                           (int)(sizeof(msg) - 1));
 }
 
 /* fs-manager's endpoint ("fs.vfs", then the legacy "fs"), looked up for the
@@ -1413,8 +1413,8 @@ static void net_stack_fs_lookup_reply(void* user, const nd_ipc_message_t* reply)
             g_ifcfg_next_tick = (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) +
                                 NET_STACK_IFCFG_RETRY_TICKS;
         } else {
-            g_ca_next_tick = (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) +
-                             NET_STACK_CA_RETRY_TICKS;
+            g_ca_next_tick =
+                (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + NET_STACK_CA_RETRY_TICKS;
         }
         return;
     }
@@ -1425,12 +1425,12 @@ static void net_stack_fs_lookup_reply(void* user, const nd_ipc_message_t* reply)
     }
     static const char msg[] = "[net-stack] no interface config (fs unavailable)\n";
     net_stack_loader_retry(&g_ifcfg_attempts,
-                                 &g_ifcfg_next_tick,
-                                 &g_ifcfg_loaded,
-                                 NET_STACK_IFCFG_MAX_ATTEMPTS,
-                                 NET_STACK_IFCFG_RETRY_TICKS,
-                                 msg,
-                                 (int)(sizeof(msg) - 1));
+                           &g_ifcfg_next_tick,
+                           &g_ifcfg_loaded,
+                           NET_STACK_IFCFG_MAX_ATTEMPTS,
+                           NET_STACK_IFCFG_RETRY_TICKS,
+                           msg,
+                           (int)(sizeof(msg) - 1));
 }
 
 static void net_stack_fs_lookup(int for_ca) {
@@ -1502,8 +1502,8 @@ static int net_stack_fs_chan_ready(void) {
         return 1;
     }
     if (g_fs_chan.state != 0u &&
-        (g_fs_chan.state != WASMOS_SYS_CHAN_CLOSED || g_fs_chan.admitted ||
-         g_fs_chan.done_slices || g_ifcfg_read_pending || g_ca_read_pending)) {
+        (g_fs_chan.state != WASMOS_SYS_CHAN_CLOSED || g_fs_chan.admitted || g_fs_chan.done_slices ||
+         g_ifcfg_read_pending || g_ca_read_pending)) {
         return 0;
     }
     const wasmos_sys_chan_params_t params = {.cq_entries = NET_STACK_FS_CHAN_CQ_ENTRIES,
@@ -1589,7 +1589,8 @@ static void net_stack_try_load_ifcfg(void) {
     }
     static const char path[] = NET_STACK_IFCFG_PATH;
     uint8_t req[sizeof(wasmos_fs_path_req_t) + sizeof(path)];
-    uint32_t len = net_stack_path_req(req, (uint32_t)sizeof(req), path, (uint32_t)(sizeof(path) - 1u));
+    uint32_t len =
+        net_stack_path_req(req, (uint32_t)sizeof(req), path, (uint32_t)(sizeof(path) - 1u));
     /* Pending before the submit: the callback never runs inside it, and a
      * refusal clears it again. */
     g_ifcfg_read_pending = 1u;
@@ -1696,7 +1697,8 @@ static void net_stack_try_load_ca(void) {
     }
     static const char path[] = NET_STACK_CA_PATH;
     uint8_t req[sizeof(wasmos_fs_path_req_t) + sizeof(path)];
-    uint32_t len = net_stack_path_req(req, (uint32_t)sizeof(req), path, (uint32_t)(sizeof(path) - 1u));
+    uint32_t len =
+        net_stack_path_req(req, (uint32_t)sizeof(req), path, (uint32_t)(sizeof(path) - 1u));
     const wasmos_sys_chan_target_t target = {.buffer_id = g_ca_buffer_id,
                                              .upstream_borrow = 0u,
                                              .offset = 0u,
@@ -3276,10 +3278,10 @@ static uint32_t net_stack_idle_wait_ms(void) {
     if (g_fs_client_ready && g_api->sched_ticks != NULL &&
         wasmos_sys_chan_client_next_deadline(&g_fs_client, &tick)) {
         int32_t left = (int32_t)(tick - g_api->sched_ticks());
-        uint32_t until = left <= 0 ? 0u
-                                   : (uint32_t)(((uint64_t)(uint32_t)left * 1000u +
-                                                 WASMOS_SCHED_TICK_HZ - 1u) /
-                                                WASMOS_SCHED_TICK_HZ);
+        uint32_t until =
+            left <= 0 ? 0u
+                      : (uint32_t)(((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) /
+                                   WASMOS_SCHED_TICK_HZ);
         if (until < ms) {
             ms = until;
         }
@@ -3390,8 +3392,7 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
     if (wasmos_sys_native_chan_client_init(&g_fs_client, driver_api, g_control_endpoint) == 0) {
         g_fs_hangup_hook.on_hangup = net_stack_fs_hangup;
         g_fs_hangup_hook.user = NULL;
-        if (wasmos_sys_native_event_loop_add_hangup_hook(&g_control_loop, &g_fs_hangup_hook) ==
-            0) {
+        if (wasmos_sys_native_event_loop_add_hangup_hook(&g_control_loop, &g_fs_hangup_hook) == 0) {
             g_fs_client_ready = 1u;
         }
     }

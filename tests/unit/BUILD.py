@@ -16,6 +16,7 @@ from pathlib import Path
 
 import bzip2_sources
 import coroutines_sources
+import libtsm_sources
 import mbedtls_modules
 import minizip_sources
 import openlibm_sources
@@ -272,6 +273,13 @@ ZSTD_LIB = 'unit_zstd.a'
 # libzstd.c allocates through test_libzstd.c's recording pair.
 LIBZSTD = ['-iquote', R('src/libzstd/include'), '-iquote', R('src/libc/include'), "-I" + R(zstd_sources.DIR),
            '-DLIBZSTD_MALLOC=test_zstd_malloc', '-DLIBZSTD_FREE=test_zstd_free']
+# libtsm in libterm.wlp's configuration (scripts/buildgen/libtsm_sources.py),
+# compiled once by build() outside -Werror. A test binary is never
+# distributed, so libtsm's LGPL hash table is linked into it statically
+# (libterm.wlp is its only shipped form).
+LIBTSM_LIB = 'unit_libtsm.a'
+LIBTERM = ['-iquote', R('src/libterm/include'), '-iquote', R('src/libc/include'),
+           *libtsm_sources.include(ROOT)]
 # libbzip2 in libbz2.wlp's configuration (scripts/buildgen/bzip2_sources.py),
 # compiled once by build() outside -Werror.
 BZIP2_LIB = 'unit_bzip2.a'
@@ -461,6 +469,12 @@ TESTS = [
     (RUN, 'test_vt_slots', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
+    # libterm.wlp's API over libtsm (wasmos/libterm.h): cells, colours, the
+    # cursor, scrollback views, resize, answers and key encoding.
+    (CC, 'test_libterm', [*C11, *LIBTERM, R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
+    (RUN, 'test_libterm', []),
+    (SAN, 'test_libterm_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
+    (RUN, 'test_libterm_asan', []),
     (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
     (RUN, 'test_vt_ttydev', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),
@@ -1121,6 +1135,15 @@ def build(b):
     )
     host.archive(ZSTD_LIB, zstd_objs)
     built.append(ZSTD_LIB)
+
+    # libtsm for test_libterm and test_vt_slots (LIBTSM_LIB).
+    libtsm_objs = host.compile(
+        libtsm_sources.sources(ROOT),
+        flags=[*libtsm_sources.include(ROOT), "-w"],
+        subdir="obj/unit_libtsm",
+    )
+    host.archive(LIBTSM_LIB, libtsm_objs)
+    built.append(LIBTSM_LIB)
 
     # libbzip2 for test_libbz2 (BZIP2_LIB).
     bzip2_objs = host.compile(

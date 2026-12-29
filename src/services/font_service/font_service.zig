@@ -1020,6 +1020,8 @@ fn handle_font_ipc_message(msg: *const c.nd_ipc_message_t) void {
     }
 }
 
+// Route the font requests and hangups to handle_font_ipc_message, the default
+// too. Returns 0, or the libsys event-registration code of the first refusal.
 fn register_ipc_handlers() i32 {
     const cb = struct {
         fn onMessage(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
@@ -1030,13 +1032,18 @@ fn register_ipc_handlers() i32 {
             }
         }
     }.onMessage;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_OPEN_FONT_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_GET_METRICS_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_MEASURE_GLYPH_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_RASTER_GLYPH_INTO_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.WASMOS_IPC_HANGUP, cb, null) != 0) return -1;
-    if (sys.eventSetDefault(&g_ipc_loop, cb, null) != 0) return -1;
-    return 0;
+    const types = [_]u32{
+        c.FONT_IPC_OPEN_FONT_REQ,
+        c.FONT_IPC_GET_METRICS_REQ,
+        c.FONT_IPC_MEASURE_GLYPH_REQ,
+        c.FONT_IPC_RASTER_GLYPH_INTO_REQ,
+        c.WASMOS_IPC_HANGUP,
+    };
+    for (types) |t| {
+        const rc = sys.eventRegister(&g_ipc_loop, t, cb, null);
+        if (rc != 0) return rc;
+    }
+    return sys.eventSetDefault(&g_ipc_loop, cb, null);
 }
 
 // Make the face at BUILTIN_FONTS[i] available from its `len` bytes in the owned
@@ -1084,30 +1091,33 @@ fn install_font(i: usize, bid: u32, ptr: [*]u8, len: usize) void {
 /// still answers, but with no font loaded every request fails.
 ///
 /// Does not return in normal operation: it serves the event loop forever,
-/// parked on the loop's select set when idle.  Returns -2 when the native ABI table does
-/// not match this build, and -1 for a startup failure (no spawn info, endpoint
-/// or handler registration failure, name registration refused) or an event-loop
-/// error.
+/// parked on the loop's select set when idle.  Returns abi/errors.yaml driver
+/// codes: WASMOS_ERR_DRIVER_ABI_MISMATCH when the native ABI table does not
+/// match this build, WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT without spawn info or a
+/// process-manager endpoint, WASMOS_ERR_DRIVER_ENDPOINT_CREATE when the service
+/// endpoint cannot be made, WASMOS_ERR_DRIVER_REGISTER when the name is
+/// refused, and WASMOS_ERR_DRIVER_EVENT_LOOP when handler registration or the
+/// event loop fails.
 pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     g_api = driver_api;
     if (driver_api.abi_magic != c.WASMOS_NATIVE_ABI_MAGIC or driver_api.abi_version != c.WASMOS_NATIVE_ABI_VERSION) {
-        return -2;
+        return c.WASMOS_ERR_DRIVER_ABI_MISMATCH;
     }
     wasmos_native_heap_init(driver_api);
 
     var si: c.wasmos_spawn_info_t = undefined;
-    if (driver_api.spawn_info.?(&si, null, 0) != 0) return -1;
+    if (driver_api.spawn_info.?(&si, null, 0) != 0) return c.WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
     g_proc_endpoint = si.proc_endpoint;
-    if (g_proc_endpoint == IPC_ENDPOINT_NONE) return -1;
+    if (g_proc_endpoint == IPC_ENDPOINT_NONE) return c.WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
 
     g_font_endpoint = api().ipc_create_endpoint.?();
-    if (g_font_endpoint == IPC_ENDPOINT_NONE) return -1;
+    if (g_font_endpoint == IPC_ENDPOINT_NONE) return c.WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     sys.eventLoopInit(&g_ipc_loop, api(), g_font_endpoint, REQ_BASE + 0x2000);
-    if (register_ipc_handlers() != 0) return -1;
+    if (register_ipc_handlers() != 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
 
     if (svc_register("font", 1) != 0) {
         logMsg("[font] register failed\n");
-        return -1;
+        return c.WASMOS_ERR_DRIVER_REGISTER;
     }
 
     const fs_ep = sys.svcLookupRetry(api(), g_proc_endpoint, g_font_endpoint, "fs.vfs", 2, 64);
@@ -1127,7 +1137,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
 
     while (true) {
         const handled = sys.eventLoopPoll(&g_ipc_loop, 32);
-        if (handled < 0) return -1;
+        if (handled < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
         if (handled == 0) {
             // Park until a request arrives instead of yield-spinning, so the
             // host CPU can reach idle/hlt: on the loop's select set, which holds
@@ -1137,7 +1147,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
             // and otherwise a liveness backstop (1 wake/sec, negligible). Runs
             // on the kernel-thread stack (directly in initialize), so blocking
             // here is safe (unlike inside a coroutine).
-            if (sys.eventLoopPark(&g_ipc_loop, FONT_IDLE_WAIT_MS) < 0) return -1;
+            if (sys.eventLoopPark(&g_ipc_loop, FONT_IDLE_WAIT_MS) < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
             loader_check_timeout();
             continue;
         }

@@ -78,7 +78,6 @@ static int app_heap(void) {
     return g_app_malloc != NULL && g_app_free != NULL && g_app_realloc != NULL;
 }
 
-static heap_block_t* g_heap_head = NULL;
 static heap_block_t* g_heap_tail = NULL;
 static heap_block_t* g_free_head = NULL;
 static uintptr_t g_heap_cursor = 0;
@@ -113,7 +112,6 @@ static void heap_init(void) {
     g_heap_limit = HEAP_END_ADDR();
     if (g_heap_limit < g_heap_cursor)
         g_heap_limit = g_heap_cursor;
-    g_heap_head = NULL;
     g_heap_tail = NULL;
     g_free_head = NULL;
     g_heap_ready = 1;
@@ -241,8 +239,6 @@ static heap_block_t* heap_request_block(size_t payload_size) {
     blk->free_prev = NULL;
     if (g_heap_tail)
         g_heap_tail->next = blk;
-    else
-        g_heap_head = blk;
     g_heap_tail = blk;
     g_heap_cursor = start + (uintptr_t)total;
     return blk;

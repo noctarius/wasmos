@@ -32,9 +32,10 @@ void free(void* ptr);
 void* calloc(size_t nmemb, size_t size);
 /* Resizes `ptr`. realloc(NULL, size) is malloc(size); realloc(ptr, 0) frees and
  * returns NULL (so a NULL return does not always mean failure). A block already
- * large enough is kept in place and may be split; otherwise the payload is
- * copied into a new block and the old one is freed. Returns NULL and leaves
- * `ptr` valid when a needed allocation fails. */
+ * large enough is kept in place and may be split; a block followed by a free
+ * block it touches grows into it in place when the two together are large
+ * enough; otherwise the payload is copied into a new block and the old one is
+ * freed. Returns NULL and leaves `ptr` valid when a needed allocation fails. */
 void* realloc(void* ptr, size_t size);
 
 /* Absolute value. abs(INT_MIN) / labs(LONG_MIN) / llabs(LLONG_MIN) are not

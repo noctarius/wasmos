@@ -1063,16 +1063,20 @@ def zig_test(
     deps=(),
     module_flags=(),
     module_deps=None,
+    c_source_flags=(),
 ):
     """`zig test` for the host, as a run step. Zig compiles and runs in one
     command; its caches live in the build directory. Zig scopes -I flags by
     their position relative to -M, so `module_flags` follow the module
-    definitions. `module_deps` maps a module name to the modules it imports."""
+    definitions. `module_deps` maps a module name to the modules it imports.
+    `c_source_flags` are clang flags for the C sources alone (a `-cflags ...
+    --` block ahead of them), for flags `zig test` itself does not take."""
     target = ["-target", zig_host_target()] if platform.system() == "Darwin" else []
     argv = [
         b.tools["zig"],
         "test",
         *target,
+        *(["-cflags", *c_source_flags, "--"] if c_source_flags else []),
         *c_sources,
         *c_flags,
         "--cache-dir",
@@ -1735,6 +1739,28 @@ def build(b):
                 {"human": ROOT / "src/utils/ps/human.zig"},
                 unit / "test_ps_human.zig",
                 deps=["human"],
+            )
+        )
+        # libterm.zig against libterm.c over libtsm (wasmos/libterm.h).
+        # wasmos/api.h is reached by -iquote, as test_libterm does, so
+        # libtsm's <assert.h> stays the host's.
+        steps.append(
+            zig_test(
+                b,
+                "libterm-zig",
+                {"libterm": libc / "zig/libterm.zig"},
+                unit / "test_libterm_zig.zig",
+                c_sources=[
+                    ROOT / "src/libterm/libterm.c",
+                    *libtsm_sources.sources(ROOT),
+                ],
+                c_source_flags=[
+                    "-w",
+                    *libtsm_sources.defines(),
+                    *LIBTERM,
+                ],
+                c_flags=[] if platform.system() == "Darwin" else ["-lc"],
+                deps=["libterm"],
             )
         )
         steps.append(

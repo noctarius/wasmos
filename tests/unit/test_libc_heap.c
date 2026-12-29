@@ -28,8 +28,8 @@ void* heap_realloc(void* ptr, size_t size);
 #define ARENA_PAGES 256u /* 16 MiB of "linear memory" */
 #define WASM_PAGE 65536u
 
-static uint8_t* g_arena;     /* 64 KiB aligned */
-static uintptr_t g_mem_end;  /* current end of "linear memory" */
+static uint8_t* g_arena;    /* 64 KiB aligned */
+static uintptr_t g_mem_end; /* current end of "linear memory" */
 static uintptr_t g_arena_end;
 
 uintptr_t wasmos_heap_test_base(void) {

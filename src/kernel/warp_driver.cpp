@@ -568,9 +568,9 @@ static int warp_r3_call_wrapper(const char* what, uint64_t r3_fn_va, uint32_t ar
  * growing; a growth extends to the whole page the access needs
  * (warp_r3_linmem_request_len).  On a real growth the new allocation is republished
  * into the CURRENT user root and the instance's proxy slot is rewritten, because that
- * slot is what the JIT's bounds-check reload dereferences.  The instance is the one whose linear-memory window
- * holds `original_linmem_user_va`: the single module, or a link set's main module, at
- * WARP_R3_LINMEM_BASE with its proxy at WARP_R3_STACK_BASE; link-set library k in its
+ * slot is what the JIT's bounds-check reload dereferences.  The instance is the one whose
+ * linear-memory window holds `original_linmem_user_va`: the single module, or a link set's main
+ * module, at WARP_R3_LINMEM_BASE with its proxy at WARP_R3_STACK_BASE; link-set library k in its
  * member window with its proxy among WARP_R3_FRAME_MEMBER_PROXIES (warp_ring3.h).
  *
  * The current CR3 must already be the calling guest's root — it is, because this runs

@@ -81,7 +81,7 @@ static void feed(wasmos_term_t* t, const char* s) {
 static void screen_size(wasmos_term_t* t, replies_t* r, char* out, size_t out_len) {
     r->len = 0;
     r->bytes[0] = '\0';
-    feed(t, "\x1b" "7\x1b[999;999H\x1b[6n\x1b" "8");
+    feed(t, "\0337\033[999;999H\033[6n\0338"); /* DECSC, CUP, DSR, DECRC */
     snprintf(out, out_len, "%s", r->bytes);
 }
 

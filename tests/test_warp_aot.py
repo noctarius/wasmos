@@ -12,6 +12,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, build_config_enabled, default_config
 
 AOT_USED = "[warp-driver] using AOT binary for "
+AOT_MEMBER_USED = "[warp-driver] link set: using AOT binary for "
 AOT_FAILED = "[warp-driver] AOT load failed for "
 NO_AOT_HERE = "[warp-driver] no AOT binary for this architecture, compiling "
 UNTRUSTED = (
@@ -22,7 +23,11 @@ STALE_ABI = (
 )
 PROBE_OK = b"[test] aot-probe ok sum=5050"
 # Services every boot spawns on both architectures, each packed with `aot = true`.
-BOOT_AOT_MODULES = ("supervisor", "device-manager", "fs-manager", "vt", "cli")
+BOOT_AOT_MODULES = ("supervisor", "device-manager", "fs-manager", "cli")
+# Position-independent boot services (doc 41) and their link sets: every
+# member, the main module and each library it NEEDS, loads its own AOT binary,
+# logged per member.
+BOOT_AOT_LINK_SETS = (("vt", ("vt", "libterm.wlp", "libc.wlp")),)
 # Supervised boot units sysinit.rc starts when their component is built, each
 # packed with `aot = true`: a unit has the supervisor's readiness deadline to
 # send READY in (docs/architecture/14), and compiling it at spawn under TCG
@@ -111,6 +116,14 @@ class WarpAotLoadTest(unittest.TestCase):
                 f"{name} was compiled at load instead of loading its AOT binary"
                 f"\n--- kernel log ---\n{log[-4096:]}",
             )
+        for service, members in BOOT_AOT_LINK_SETS:
+            for member in members:
+                self.assertIn(
+                    AOT_MEMBER_USED + member + "\n",
+                    log,
+                    f"{member} of {service}'s link set was compiled at load instead"
+                    f" of loading its AOT binary\n--- kernel log ---\n{log[-4096:]}",
+                )
 
     def _spawn_probe(self, path: str) -> str:
         start = self.session.send_command(f"spawn {path}", timeout_s=30)

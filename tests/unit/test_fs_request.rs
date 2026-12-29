@@ -28,7 +28,7 @@ mod wasmos;
 #[path = "../../abi/generated/rust/wasmos_status.rs"]
 mod status;
 
-use std::ffi::CString;
+use std::ffi::{c_char, CString};
 use wasmos::chan::{FsFdReq, FsPathReq, FsReaddirReq};
 
 /// The guest entry point wasmos.rs calls from `wasmos_main`; unused here.
@@ -57,8 +57,8 @@ struct FshFile {
 unsafe extern "C" {
     fn fsh_reset();
     fn fsh_endpoint() -> u32;
-    fn fsh_file_set(name: *const i8, data: *const u8, size: u32);
-    fn fsh_file(name: *const i8) -> *const FshFile;
+    fn fsh_file_set(name: *const c_char, data: *const u8, size: u32);
+    fn fsh_file(name: *const c_char) -> *const FshFile;
     fn fsh_fail_next(status: i32);
     fn fsh_end_on_request();
     fn fsh_answer_next(r0: u32, r1: u32, r2: u32, r3: u32, result: *const u8, length: u32);

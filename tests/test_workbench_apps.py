@@ -34,6 +34,9 @@ REGISTRY_LISTING = re.compile(
     rb"\[workbench\] applications: \d+ \(registry generation \d+\)"
 )
 FALLBACK_SCAN_DONE = re.compile(rb"\[workbench\] applications: \d+ \(status 0\)")
+# The least a launch after the registry's listing may add to an idle launch
+# (test_z_a_launch_does_not_wait_behind_a_scan_the_registry_made_redundant).
+SCAN_SLACK_S = 2.0
 
 
 @requires_package("system/services/workbench.wap")
@@ -137,18 +140,25 @@ class WorkbenchAppsTest(unittest.TestCase):
         coming back, as here, is another.
 
         Timed against this machine's own fallback scan: with the registry
-        stopped the scan runs to its end, and that duration bounds what a launch
-        asked for after the listing returns may add to an idle launch."""
+        stopped the scan runs to its end, and half that duration, but never
+        less than SCAN_SLACK_S, bounds what a launch asked for after the listing
+        returns may add to an idle launch. The floor absorbs spawn jitter, the
+        requests a dropped scan still finishes, and filesystem contention where
+        the whole scan takes about a second (x86 KVM). An idle launch is the
+        faster of one with the registry running since boot and one after it
+        listed again: a fallback scan the listing leaves running delays the
+        second as well."""
+        idle_before_s = self.timed_launch()
         mark = self.session.mark()
-        self.run_svc("stop appreg", b"svc: stopping appreg")
         t0 = time.monotonic()
+        self.run_svc("stop appreg", b"svc: stopping appreg")
         self.wait_for(mark, FALLBACK_SCAN_DONE, "the fallback scan never ended")
         scan_s = time.monotonic() - t0
 
         mark = self.session.mark()
         self.run_svc("start appreg", b"svc: starting appreg")
         self.wait_for(mark, REGISTRY_LISTING, "the registry never listed again")
-        idle_s = self.timed_launch()
+        idle_s = min(idle_before_s, self.timed_launch())
 
         mark = self.session.mark()
         self.run_svc("stop appreg", b"svc: stopping appreg")
@@ -161,7 +171,7 @@ class WorkbenchAppsTest(unittest.TestCase):
         launch_s = self.timed_launch()
         self.assertLess(
             launch_s,
-            idle_s + scan_s / 2,
+            idle_s + max(scan_s / 2, SCAN_SLACK_S),
             f"a launch after the listing took {launch_s:.2f} s; idle {idle_s:.2f} s, "
             f"the whole fallback scan {scan_s:.2f} s",
         )

@@ -1100,7 +1100,12 @@ static int32_t explorer_fs_issue(explorer_step_t step) {
 }
 
 static void explorer_nav_links_next(int32_t from);
+static void explorer_fs_gone(void);
 
+/* Start the fs request of `step` on `path`. A send the layer refuses
+ * WASMOS_PEER_GONE (fs-manager ended with no request in flight) ends the
+ * session with the filesystem as a request's PEER_GONE does
+ * (explorer_fs_gone). */
 static void explorer_fs_start(explorer_step_t step, const char* path) {
     int32_t rc;
     str_copy(g_step_path, sizeof(g_step_path), path);
@@ -1110,6 +1115,10 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
         g_stream_failed = 0;
     }
     rc = explorer_fs_issue(step);
+    if (rc == WASMOS_PEER_GONE) {
+        explorer_fs_gone();
+        return;
+    }
     if (rc != 0) {
         g_step = STEP_IDLE;
         if (step == STEP_SIZE) {

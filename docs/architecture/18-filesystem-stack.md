@@ -1027,9 +1027,8 @@ through `driver.zig`'s `mayServe`, the Zig ones):
    `FS_IPC_READ_PATH` is a single open, read and close: it returns at most one
    transfer buffer (or the client's smaller capacity) and reports a longer file
    as a successful read of its first bytes.
-   TODO: its remaining callers (device-manager, net-stack, vt and
-   `wasmos_sys_fs_read_path`) move to the chunked client protocol and the opcode
-   is retired (#152).
+   TODO: its remaining callers (device-manager, net-stack, vt) move to the
+   chunked client protocol and the opcode is retired (#152).
 
 5. **`fs_manager` is the sole client-facing endpoint.** Services never talk
    directly to `fs_fat` or `fs_init`. All FS traffic goes through

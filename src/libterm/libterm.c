@@ -146,6 +146,7 @@ int32_t wasmos_term_resize(wasmos_term_t* term, uint16_t cols, uint16_t rows) {
         return WASMOS_INVAL;
     }
     struct tsm_screen* screen = term->screen;
+    unsigned int old_cols = tsm_screen_get_width(screen);
     unsigned int old_rows = tsm_screen_get_height(screen);
     unsigned int cursor_y = tsm_screen_get_cursor_y(screen);
     /* A shrinking screen keeps its rows from the top down to the cursor's and
@@ -158,21 +159,36 @@ int32_t wasmos_term_resize(wasmos_term_t* term, uint16_t cols, uint16_t rows) {
      * by whichever program next selects it) and truncates the main one at
      * the bottom. A program on the alternate screen keeps libtsm's own
      * behaviour. Cutting moves the cursor up with the alternate screen, so
-     * it is put back on its row, losing a deferred wrap. */
+     * it is put back on its row, losing a deferred wrap.
+     *
+     * tsm_screen_resize allocates only to grow (more lines than it holds,
+     * wider lines) and does so before it changes the screen, so a failure
+     * leaves the screen as it was; the cut, which shrinks the height at the
+     * same width and scrolls only the alternate screen, allocates nothing.
+     * When the resize after a cut fails, the old height is put back, which
+     * reuses the lines the cut kept and so allocates nothing either. */
+    unsigned int cut = 0;
+    unsigned int cursor_x = tsm_screen_get_cursor_x(screen);
     if (rows < old_rows && !(tsm_screen_get_flags(screen) & TSM_SCREEN_ALTERNATE)) {
         unsigned int keep = cursor_y + 1u > rows ? cursor_y + 1u : rows;
         if (keep < old_rows) {
-            unsigned int cursor_x = tsm_screen_get_cursor_x(screen);
             tsm_screen_set_flags(screen, TSM_SCREEN_ALTERNATE);
-            int rc = tsm_screen_resize(screen, tsm_screen_get_width(screen), keep);
+            int rc = tsm_screen_resize(screen, old_cols, keep);
             tsm_screen_reset_flags(screen, TSM_SCREEN_ALTERNATE);
             if (rc != 0) {
                 return WASMOS_NOMEM;
             }
             tsm_screen_move_to(screen, cursor_x, cursor_y);
+            cut = 1;
         }
     }
-    return tsm_screen_resize(screen, cols, rows) == 0 ? WASMOS_OK : WASMOS_NOMEM;
+    if (tsm_screen_resize(screen, cols, rows) == 0) {
+        return WASMOS_OK;
+    }
+    if (cut && tsm_screen_resize(screen, old_cols, old_rows) == 0) {
+        tsm_screen_move_to(screen, cursor_x, cursor_y);
+    }
+    return WASMOS_NOMEM;
 }
 
 void wasmos_term_reset(wasmos_term_t* term) {

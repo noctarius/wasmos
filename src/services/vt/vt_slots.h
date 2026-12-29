@@ -348,8 +348,9 @@ int vt_slot_may_bind_serial(const vt_slot_t* slot);
  * the grid, whose VT_SLOT_CELLS capacity holds any geometry, so only its row
  * stride changes. A slot without a terminal gets a blank grid. Returns
  * WASMOS_OK; WASMOS_INVAL for a dimension of 0 or beyond VT_MAX_COLS /
- * VT_MAX_ROWS, or WASMOS_NOMEM when the terminal could not grow, and the slot
- * is unchanged then. */
+ * VT_MAX_ROWS, or WASMOS_NOMEM when the terminal could not grow: the slot
+ * keeps its geometry then, and its grid shows the terminal as the failed
+ * resize left it (wasmos_term_resize). */
 int vt_slot_regrid(vt_slot_t* slot, uint16_t cols, uint16_t rows);
 
 /* Whether `slot` takes the framebuffer's geometry when it changes: the slots

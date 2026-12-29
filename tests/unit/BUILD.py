@@ -478,6 +478,10 @@ TESTS = [
     (RUN, 'test_libterm', []),
     (SAN, 'test_libterm_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, *libtsm_sources.defines(), R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
     (RUN, 'test_libterm_asan', []),
+    # A resize that cannot allocate: libtsm and libterm.c with the suite's
+    # failing allocator in place of malloc, calloc and realloc.
+    (SAN, 'test_libterm_nomem', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', *LIBTERM, *libtsm_sources.defines(), '-Dmalloc=nomem_malloc', '-Dcalloc=nomem_calloc', '-Drealloc=nomem_realloc', R('tests/unit/test_libterm_nomem.c'), R('src/libterm/libterm.c'), *[str(p) for p in libtsm_sources.sources(ROOT)]]),
+    (RUN, 'test_libterm_nomem', []),
     (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
     (RUN, 'test_vt_ttydev', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),

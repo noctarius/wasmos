@@ -210,6 +210,7 @@ int vt_slot_regrid(vt_slot_t* slot, uint16_t cols, uint16_t rows) {
         return WASMOS_OK;
     }
     if (tty->term && wasmos_term_resize(tty->term, cols, rows) != WASMOS_OK) {
+        vt_slot_sync(slot);
         return WASMOS_NOMEM;
     }
     tty->cols = cols;

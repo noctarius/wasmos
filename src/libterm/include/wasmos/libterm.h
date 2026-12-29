@@ -117,7 +117,11 @@ void wasmos_term_input(wasmos_term_t* term, const uint8_t* bytes, uint32_t len);
  * On the alternate screen it scrolls up by every row lost. A screen that
  * gains rows gains blank ones at the bottom. Columns are cut or blank-padded
  * on the right, and the cursor is clamped into them. Scroll margins and tab
- * stops return to their defaults. */
+ * stops return to their defaults. Returns WASMOS_OK; WASMOS_INVAL for a NULL
+ * term or a geometry wasmos_term_open refuses; or WASMOS_NOMEM when the
+ * larger screen cannot be allocated, which leaves the terminal at its old
+ * geometry with its cursor where it was -- the rows below the cursor blank
+ * when the resize also cut rows. */
 int32_t wasmos_term_resize(wasmos_term_t* term, uint16_t cols, uint16_t rows);
 
 /* Hard reset: modes, colours and tab stops to their defaults, the screen and

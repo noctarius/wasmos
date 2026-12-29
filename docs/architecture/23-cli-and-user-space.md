@@ -609,9 +609,11 @@ mounted after a pass has begun without it, one more pass runs. A pass also runs
 on each `APPREG_IPC_REFRESH_REQ`, which is answered once a pass begun after it
 has ended; requests arriving during a pass share the next one. A pass takes as
 long as there are packages to read and verify, so while it moves on, every
-REFRESH, INSTALL and REMOVE it will answer gets `APPREG_IPC_PROGRESS` (the
-pass's step count: filesystem answers to its scan, then packages verified) at
-most once a second; a full queue drops one, and the next carries the newer
+REFRESH, INSTALL and REMOVE waiting for it -- those it answers and those
+queued for the next pass behind it -- gets `APPREG_IPC_PROGRESS` with its own
+request id and the running pass's step count (filesystem answers to its scan,
+then packages verified; it starts over with each pass) at most once a second
+(`appreg_waiters.c`); a full queue drops one, and the next carries the newer
 count. A trust change
 (`trust allow`, a key added or removed) starts no pass: a listing shows it after
 the next refresh.

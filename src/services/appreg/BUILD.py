@@ -19,6 +19,7 @@ def build(b):
             b.src("appreg_describe.c"),
             b.src("appreg_install.c"),
             b.src("appreg_names.c"),
+            b.src("appreg_waiters.c"),
             b.src("../workbench/app_catalog.c"),
             b.src("../workbench/app_scan.c"),
             b.src("../workbench/pkg_probe.c"),

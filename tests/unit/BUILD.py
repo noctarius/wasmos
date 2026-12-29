@@ -890,6 +890,8 @@ TESTS = [
     (RUN, 'test_libui_style', []),
     (CC, 'test_appreg_names', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/services/workbench'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_names.c'), R('src/services/appreg/appreg_names.c')]),
     (RUN, 'test_appreg_names', []),
+    (CC, 'test_appreg_waiters', [*C11, '-iquote', R('src/services/appreg'), '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_appreg_waiters.c'), R('src/services/appreg/appreg_waiters.c')]),
+    (RUN, 'test_appreg_waiters', []),
     (CC, 'test_appreg_catalog', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_catalog.c'), R('src/services/appreg/appreg_catalog.c')]),
     (RUN, 'test_appreg_catalog', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),

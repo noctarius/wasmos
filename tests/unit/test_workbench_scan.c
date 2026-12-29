@@ -10,7 +10,9 @@
  * the working directory and its transfer buffer released however it ends. The desktop cases pin the
  * desktop directory's listing: every visible entry, directories marked, its
  * packages read into a catalog of their own, a missing directory empty, and
- * a symbolic link a directory when the STAT that follows it finds one.
+ * a symbolic link a directory when the STAT that follows it finds one. The
+ * drop cases pin a scan whose search path is no longer wanted: it asks about
+ * nothing more of it, closes what it opened and still lists the desktop.
  *
  * The fake transport records every send; pump() answers them in order. The
  * transfer buffer is host memory whose size the case chooses, so listings and
@@ -749,6 +751,67 @@ static void test_a_package_the_lookup_knows_is_not_opened(void) {
     finish_case();
 }
 
+/* Answer the scan's sends until the next one to answer is a `type` request,
+ * which is left in flight; 0 when the scan ended first. */
+static int pump_to(int32_t type) {
+    while (!g_done && g_answered < g_sent_count) {
+        if (g_sent[g_answered].type == type)
+            return 1;
+        const wasmos_ipc_message_t req = g_sent[g_answered++];
+        const wasmos_ipc_message_t r = answer(&req);
+        wasmos_sys_event_loop_dispatch(&g_loop, &r);
+    }
+    return 0;
+}
+
+/* Regression: #1192 -- the app registry's listing makes the workbench's
+ * fallback scan of the search path redundant, and a launch waits for a scan in
+ * flight to end. Dropped with a `type` request in flight, the scan asks about
+ * nothing more of the search path: a package that request opens is closed, the
+ * desktop directory is still listed, and the scan ends at the root with no
+ * catalog. */
+static void dropped_with_in_flight(int32_t type, int opens_before) {
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/apps";
+    g_dirs[g_dir_count++] = "/utils";
+    g_dirs[g_dir_count++] = "/desk";
+    add_package("/apps/one.wap", "One", "Games", 0);
+    add_package("/apps/two.wap", "Two", "Games", 0);
+    add_package("/apps/three.wap", "Three", "Games", 0);
+    add_package("/utils/calc.wap", "Calc", "Utilities", 0);
+    add_package("/desk/game.wap", "Game", "Games", 0);
+    start_scan(APP_SCAN_APPS | APP_SCAN_DESKTOP, "/apps:/utils", "/desk");
+    expect(pump_to(type), "the scan reaches the request it is dropped at");
+    expect(g_opens == opens_before, "no package was opened before it");
+    app_scan_drop_apps(g_scan);
+    expect(app_scan_busy(g_scan), "a dropped scan still ends its request in flight");
+    pump(100);
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan ends without an error");
+    expect(g_what == APP_SCAN_DESKTOP, "its result holds the desktop part only");
+    expect(g_result.count == 0, "and no catalog of the search path");
+    expect(g_opens == (type == FS_IPC_READDIR_REQ ? 1 : 2),
+           "no package of the search path is opened after the drop; the desktop's is");
+    expect(g_open_fd < 0, "the package the request in flight opened is closed");
+    expect(g_desktop.found == 1 && g_desktop.packages.count == 1 &&
+               strcmp(g_desktop.packages.items[0].name, "Game") == 0,
+           "the desktop directory is listed and its package read");
+    expect(strcmp(g_cwd, "/") == 0 && g_chdirs_to_root == 1,
+           "the working directory is the root again");
+    finish_case();
+}
+
+static void test_dropped_during_an_open(void) {
+    dropped_with_in_flight(FS_IPC_OPEN_REQ, 0);
+}
+
+static void test_dropped_during_a_read(void) {
+    dropped_with_in_flight(FS_IPC_READ_REQ, 1);
+}
+
+static void test_dropped_during_a_listing(void) {
+    dropped_with_in_flight(FS_IPC_READDIR_REQ, 0);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"lists the apps of every directory", test_lists_the_apps_of_every_directory},
@@ -769,6 +832,12 @@ int main(void) {
         {"a desktop scan leaves the search path alone",
          test_a_desktop_scan_leaves_the_search_path_alone},
         {"a package the lookup knows is not opened", test_a_package_the_lookup_knows_is_not_opened},
+        {"a scan dropped during an open closes the package and lists the desktop",
+         test_dropped_during_an_open},
+        {"a scan dropped during a read closes the package and lists the desktop",
+         test_dropped_during_a_read},
+        {"a scan dropped during a listing opens nothing more of the search path",
+         test_dropped_during_a_listing},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_scan: %d checks, %d failures\n", g_checks, g_failures);

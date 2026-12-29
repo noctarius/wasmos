@@ -57,6 +57,7 @@ struct app_scan {
     int32_t cap;    /* its size */
 
     uint32_t what;     /* APP_SCAN_* */
+    int apps_dropped;  /* app_scan_drop_apps: the search path is not wanted */
     char* path;        /* the search path, empty when the apps are not asked for */
     size_t path_at;    /* where the next directory starts in it */
     char* desktop_dir; /* the desktop directory, NULL when not asked for */
@@ -100,6 +101,12 @@ int32_t app_scan_set_lookup(app_scan_t* scan, app_scan_lookup_fn lookup, void* u
 
 int app_scan_busy(const app_scan_t* scan) {
     return scan && scan->step != SCAN_IDLE;
+}
+
+/* The search path was dropped and the scan is still in it: a reply moves on to
+ * the desktop directory or the root rather than further into it. */
+static int in_dropped_path(const app_scan_t* s) {
+    return s->apps_dropped && !s->in_desktop;
 }
 
 static void on_reply(void* user, const wasmos_ipc_message_t* msg);
@@ -548,12 +555,20 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         s->moved = 1;
+        if (in_dropped_path(s)) {
+            next_directory(s);
+            return;
+        }
         if (s->in_desktop)
             s->desktop.found = 1;
         if (send_list(s) != WASMOS_ERR_NONE)
             fail(s, WASMOS_PEER_GONE);
         return;
     case SCAN_LIST: {
+        if (in_dropped_path(s)) {
+            next_directory(s);
+            return;
+        }
         if (!ok || msg->arg1 < 0 || msg->arg1 > s->cap) {
             names_clear(s);
             next_directory(s); /* a directory that cannot be listed is skipped */
@@ -574,14 +589,18 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         s->fd = msg->arg0;
-        if (prefix_reserve(s, s->need) != WASMOS_ERR_NONE) {
-            close_package(s); /* skipped: memory is short for even its header */
+        if (in_dropped_path(s) || prefix_reserve(s, s->need) != WASMOS_ERR_NONE) {
+            close_package(s); /* dropped, or memory is short for even its header */
             return;
         }
         if (send_read(s) != WASMOS_ERR_NONE)
             fail(s, WASMOS_PEER_GONE);
         return;
     case SCAN_READ: {
+        if (in_dropped_path(s)) {
+            close_package(s);
+            return;
+        }
         const int32_t got = ok ? msg->arg0 : 0;
         if (got <= 0 || (uint32_t)got > s->want ||
             wasmos_xfer_buffer_read(s->buffer, s->prefix + s->prefix_len, got, 0) != 0) {
@@ -655,6 +674,7 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
     scan->done = done;
     scan->user = user;
     scan->what = what;
+    scan->apps_dropped = 0;
     scan->path = strdup((what & APP_SCAN_APPS) ? app_path : "");
     scan->path_at = 0;
     scan->desktop_dir = (what & APP_SCAN_DESKTOP) ? strdup(desktop_dir) : NULL;
@@ -695,6 +715,17 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
     scan->step = SCAN_CHDIR; /* not idle while the first request is set up */
     next_directory(scan);
     return WASMOS_ERR_NONE;
+}
+
+void app_scan_drop_apps(app_scan_t* scan) {
+    if (!scan || scan->step == SCAN_IDLE || !(scan->what & APP_SCAN_APPS) || scan->in_desktop)
+        return;
+    scan->what &= ~APP_SCAN_APPS;
+    scan->apps_dropped = 1;
+    scan->path_at = strlen(scan->path);
+    names_clear(scan);
+    scan->cursor = 0;
+    app_catalog_clear(&scan->catalog);
 }
 
 void app_scan_tick(app_scan_t* scan, int32_t now_ticks, int32_t stall_ticks) {

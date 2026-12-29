@@ -2,9 +2,9 @@
  * Implements irq_init / irq_late_init of irq.h and the IRQ half of the
  * exception path.
  *
- * MSIs arrive as LPIs through the ITS on a GICv3, and as SPIs of the GICv2m
- * frame on a GICv2 (msi_aarch64.c); those SPIs are the MSI layer's, never an
- * irq_line. Line interrupts are GIC SPIs, and the irq_line of irq.h is the
+ * MSIs arrive as LPIs through a GICv3's ITS, or as SPIs of a GICv2m frame on
+ * a GICv2 or a GICv3 without an ITS (msi_aarch64.c); those SPIs are the MSI
+ * layer's, never an irq_line. Line interrupts are GIC SPIs, and the irq_line of irq.h is the
  * SPI's INTID (32..1019). The SPIs
  * a driver holds occupy slots of a small table, and the slot index is the line
  * the arch-neutral sharing layer (irq_sharing.h) keys its bookkeeping on; the

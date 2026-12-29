@@ -28,7 +28,7 @@ under TCG on CI's aarch64-linux runner. Bare-metal hardware is out of scope.
 | CPUs | single or SMP (PSCI `CPU_ON`) | single or SMP (INIT-SIPI-SIPI) |
 | WASM runtime | WARP (AOT and JIT) | WARP (AOT and JIT) |
 | Loader | `BOOTAA64.EFI` | `BOOTX64.EFI` |
-| Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs), or GICv2 + GICv2m (MSI/MSI-X as SPIs) | LAPIC/IOAPIC (or PIC) |
+| Interrupts | GICv3 + ITS (MSI/MSI-X as LPIs), or GICv2 or GICv3 + GICv2m (MSI/MSI-X as SPIs) | LAPIC/IOAPIC (or PIC) |
 | Timer | EL1 virtual timer | LAPIC timer (or PIT) |
 | PCI config | ECAM from the ACPI MCFG | port 0xCF8 |
 | Console | PL011 (ACPI `ARMH0011`) | 16550 on COM1 |
@@ -140,7 +140,7 @@ GIC leaves QEMU virt's addresses.
 | SGIs | `ICC_SGI1R_EL1` / `ICC_SGI0R_EL1` | `GICD_SGIR`, to every interface but the sender's |
 | SPI target | `GICD_IROUTER`, the boot CPU's affinity | `GICD_ITARGETSR`, the boot CPU's interface bit |
 | CPUs | no bound | at most eight interfaces (`GICD_TYPER.CPUNumber`); `smp_init` starts no more |
-| MSI | ITS (LPIs) | GICv2m MSI frame (SPIs) |
+| MSI | ITS (LPIs), else a GICv2m MSI frame (SPIs) | GICv2m MSI frame (SPIs) |
 
 A GICv2 CPU's interface number need not follow its MPIDR: each CPU reads its
 own bit from the banked, read-only `GICD_ITARGETSR0..7` in `gic_cpu_init`
@@ -175,11 +175,15 @@ function (`pci_intx.h`) to the host bridge, whose INTA..INTD are QEMU `virt`'s
 SPIs 3..6, and the INTID written to the register (`pci_cfg_aarch64.c`). Above
 the kernel the line is read as on x86_64.
 
-MSI and MSI-X go through the GIC's MSI controller (`msi_aarch64.c`), chosen
-with the GIC backend. On a GICv3 it is the ITS (`its_aarch64.c`): vector slot
+MSI and MSI-X go through the MSI controller the MADT describes
+(`msi_aarch64.c`), which the GIC version does not decide: QEMU `virt` builds a
+GICv3 with an ITS under TCG or KVM, a GICv3 with a GICv2m frame and no ITS
+under HVF (QEMU 11.2), and a GICv2 with a GICv2m frame. On a GICv3 that has one it is the ITS
+(`its_aarch64.c`): vector slot
 `i` is EventID `i` and LPI 8192 + `i`, and the DeviceID is the requester id of
 the PCI function the calling driver's spawn profile names
-(`pci_function_of_context`). On a GICv2 it is the GICv2m MSI frame the MADT
+(`pci_function_of_context`). An ITS is chosen over a frame the MADT also
+names, and one that fails to initialise leaves MSIs unsupported. Otherwise it is the GICv2m MSI frame the MADT
 names (`gicv2m_aarch64.c`; the GIC MSI frame entry, with the SPI range from the
 entry when its flags select it, else from the frame's `MSI_TYPER`): slot `i` is
 the frame's SPI `first + i`, edge-triggered and routed to the boot CPU, and the

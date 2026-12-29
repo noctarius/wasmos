@@ -1368,6 +1368,14 @@ linked feature documents for rationale and rollout plans.
   `aarch64_warp_smp` job boots `run-qemu-test` on a GICv2, and
   `test_aarch64_firmware_discovery.Gicv2Test` covers the backend choice, SMP
   and MSI-X there (skipped under HVF, which has no GICv2).
+- The aarch64 MSI controller is the one the MADT describes, independent of
+  the GIC version (#1196): the ITS on a GICv3 that has one, else the GICv2m
+  frame. QEMU `virt` under HVF is a GICv3 with a GICv2m frame and no ITS, so
+  HVF boots bind MSI-X through the frame (`[gicv2m] ready`) where they fell
+  back to INTx before. `test_msi_aarch64` covers the choice on the host;
+  `test_aarch64_firmware_discovery.Gicv3Gicv2mTest` boots
+  `gic-version=3,msi=gicv2m` and is skipped where QEMU's `virt` has no `msi=`
+  property (CI's QEMU 8.2, the Pi bench's 10.0) or the host GIC is a GICv2.
 - The aarch64 clock is a Kconfig choice (`WASMOS_RTC_*`, "Real-time clock
   (aarch64)"); both serve the `rtc` protocol through the shared core
   (`src/drivers/rtc/core/rtc_core.ts`), as the x86_64 CMOS driver now does. The

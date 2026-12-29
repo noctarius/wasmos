@@ -81,8 +81,8 @@ vectors. Unrecoverable user-mode faults terminate only the faulting process
 (exit code -11); kernel-mode faults remain fatal with a framebuffer panic screen
 showing exception registers, process identity, and crash metadata.
 On aarch64 a GICv3 or a GICv2 delivers device interrupts as SPIs through the
-same IRQ route table, the ITS delivers MSIs as LPIs (a GICv2's GICv2m frame as
-SPIs), the EL1 virtual timer drives the
+same IRQ route table, the ITS delivers MSIs as LPIs (a GICv2m frame, on a GICv2 or a
+GICv3 without an ITS, as SPIs), the EL1 virtual timer drives the
 tick, and `vectors.S` takes exceptions; the fault report names `esr`, `far`
 and `elr`.
 

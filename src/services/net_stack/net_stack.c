@@ -305,6 +305,12 @@ static uint8_t g_fs_client_ready = 0u;
 static wasmos_sys_native_hangup_hook_t g_fs_hangup_hook;
 static wasmos_sys_chan_t g_fs_chan;
 static uint8_t g_fs_chan_opening = 0u;
+/* The loaders (NET_STACK_LOADER_*) waiting for the open in flight: the one
+ * that started it and each that was due while it ran. A refused open costs
+ * each of them, and no other, an attempt. */
+#define NET_STACK_LOADER_IFCFG 1u
+#define NET_STACK_LOADER_CA 2u
+static uint8_t g_fs_open_waiters = 0u;
 
 /* Interface config (/boot/system/net/interfaces), read when the interface
  * comes up. Strict: absence/failure or DHCP-no-lease leaves it unconfigured. */
@@ -1347,14 +1353,14 @@ static void net_stack_kick_ifcfg_load(void) {
 }
 
 /* A failed attempt of a loader: counted, and the next one is due after
- * `retry_ticks`; at `max` the loader gives up (`loaded` set) and
- * `give_up_msg` is logged. */
+ * `retry_ticks`; at `max`, or at once with `give_up`, the loader gives up
+ * (`loaded` set) and `give_up_msg` is logged. */
 static void net_stack_loader_retry(uint32_t* attempts, uint32_t* next_tick, uint8_t* loaded,
-                                   uint32_t max, uint32_t retry_ticks, const char* give_up_msg,
-                                   int give_up_len) {
+                                   uint32_t max, uint32_t retry_ticks, int give_up,
+                                   const char* give_up_msg, int give_up_len) {
     (*attempts)++;
     *next_tick = (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + retry_ticks;
-    if (*attempts < max) {
+    if (*attempts < max && !give_up) {
         return;
     }
     *loaded = 1u;
@@ -1373,18 +1379,20 @@ static void net_stack_fs_status(int32_t status) {
     }
 }
 
-static void net_stack_ifcfg_failed(void) {
+/* `give_up`: the loader cannot succeed (no channel client) and stops now. */
+static void net_stack_ifcfg_failed(int give_up) {
     static const char msg[] = "[net-stack] no interface config\n";
     net_stack_loader_retry(&g_ifcfg_attempts,
                            &g_ifcfg_next_tick,
                            &g_ifcfg_loaded,
                            NET_STACK_IFCFG_MAX_ATTEMPTS,
                            NET_STACK_IFCFG_RETRY_TICKS,
+                           give_up,
                            msg,
                            (int)(sizeof(msg) - 1));
 }
 
-static void net_stack_ca_failed(void) {
+static void net_stack_ca_failed(int give_up) {
     static const char msg[] = "[net-stack] tls: no CA trust store\n";
     /* Giving up leaves g_ca_bytes NULL: TLS opens fail (no fall back to
      * no-verify). */
@@ -1393,6 +1401,7 @@ static void net_stack_ca_failed(void) {
                            &g_ca_loaded,
                            NET_STACK_CA_MAX_ATTEMPTS,
                            NET_STACK_CA_RETRY_TICKS,
+                           give_up,
                            msg,
                            (int)(sizeof(msg) - 1));
 }
@@ -1420,7 +1429,7 @@ static void net_stack_fs_lookup_reply(void* user, const nd_ipc_message_t* reply)
     }
     g_fs_lookup_stage = 0u;
     if (user != NULL) {
-        net_stack_ca_failed();
+        net_stack_ca_failed(0);
         return;
     }
     static const char msg[] = "[net-stack] no interface config (fs unavailable)\n";
@@ -1429,6 +1438,7 @@ static void net_stack_fs_lookup_reply(void* user, const nd_ipc_message_t* reply)
                            &g_ifcfg_loaded,
                            NET_STACK_IFCFG_MAX_ATTEMPTS,
                            NET_STACK_IFCFG_RETRY_TICKS,
+                           0,
                            msg,
                            (int)(sizeof(msg) - 1));
 }
@@ -1452,13 +1462,19 @@ static void net_stack_fs_lookup(int for_ca) {
         g_fs_lookup_pending = 1u;
 }
 
-/* The service's end arrives on g_control_endpoint as a WASMOS_IPC_HANGUP; the
- * client core ends every request of a channel to it (wasmos/chan.h,
- * wasmos_sys_chan_client_on_message). */
+/* The service's end arrives on g_control_endpoint as a WASMOS_IPC_HANGUP
+ * naming its endpoint in arg0; the client core ends every request of a
+ * channel to it (wasmos/chan.h, wasmos_sys_chan_client_on_message). The end
+ * of fs-manager's endpoint also drops it from g_fs_endpoint, so the next
+ * attempt looks fs-manager up rather than opening to the dead endpoint. */
 static void net_stack_fs_hangup(void* user, const nd_ipc_message_t* msg) {
     (void)user;
     if (!g_fs_client_ready || msg == NULL) {
         return;
+    }
+    if (msg->type == WASMOS_IPC_HANGUP && g_fs_endpoint != 0 &&
+        msg->arg0 == (uint32_t)g_fs_endpoint) {
+        g_fs_endpoint = 0;
     }
     const wasmos_sys_chan_msg_t m = {.type = msg->type,
                                      .source = msg->source,
@@ -1471,31 +1487,40 @@ static void net_stack_fs_hangup(void* user, const nd_ipc_message_t* msg) {
 
 static void net_stack_fs_opened(void* user, int32_t status) {
     (void)user;
+    const uint8_t waiters = g_fs_open_waiters;
     g_fs_chan_opening = 0u;
+    g_fs_open_waiters = 0u;
     if (status == 0) {
         return;
     }
     /* A refused open names an endpoint that may have gone with an ended
-     * fs-manager, whatever the code: it is looked up again. Every loader
-     * waiting for the channel has lost an attempt. */
+     * fs-manager, whatever the code: it is looked up again. Each loader that
+     * was waiting for this open has lost an attempt; one in its backoff has
+     * not. */
     g_fs_endpoint = 0;
-    if (g_ifcfg_kicked && !g_ifcfg_loaded) {
-        net_stack_ifcfg_failed();
+    if ((waiters & NET_STACK_LOADER_IFCFG) != 0u && !g_ifcfg_loaded) {
+        net_stack_ifcfg_failed(0);
     }
-    if (g_ca_kicked && !g_ca_loaded) {
-        net_stack_ca_failed();
+    if ((waiters & NET_STACK_LOADER_CA) != 0u && !g_ca_loaded) {
+        net_stack_ca_failed(0);
     }
 }
 
-/* Whether the fs channel is open, opening it to g_fs_endpoint when it is
- * not: a record never opened, or one CLOSED with nothing of its requests
- * outstanding (no loader pending, nothing admitted, no slice held), is opened
- * afresh, and the answer comes from a later poll. A refused open costs every
- * waiting loader an attempt. An open channel serves whatever endpoint was
- * looked up since: the endpoint is looked up again only after the channel's
- * fs-manager ended, which closes the channel. */
-static int net_stack_fs_chan_ready(void) {
-    if (!g_fs_client_ready || g_fs_endpoint == 0 || g_fs_chan_opening) {
+/* Whether the fs channel is open for `loader` (a due NET_STACK_LOADER_*),
+ * opening it to g_fs_endpoint when it is not: a record never opened, or one
+ * CLOSED with nothing of its requests outstanding (no loader pending, nothing
+ * admitted, no slice held), is opened afresh, and the answer comes from a
+ * later poll. A loader that finds the channel opening, or starts the open,
+ * waits for it, and a refused open costs each waiting loader an attempt. An
+ * open channel serves whatever endpoint was looked up since: the endpoint is
+ * looked up again only after the channel's fs-manager ended, which closes the
+ * channel. The loaders give up before they ask without a client core. */
+static int net_stack_fs_chan_ready(uint8_t loader) {
+    if (!g_fs_client_ready || g_fs_endpoint == 0) {
+        return 0;
+    }
+    if (g_fs_chan_opening) {
+        g_fs_open_waiters |= loader;
         return 0;
     }
     if (g_fs_chan.state == WASMOS_SYS_CHAN_OPEN) {
@@ -1510,6 +1535,7 @@ static int net_stack_fs_chan_ready(void) {
                                              .result_bytes = NET_STACK_FS_CHAN_RESULT_BYTES};
     __builtin_memset(&g_fs_chan, 0, sizeof(g_fs_chan));
     g_fs_chan_opening = 1u;
+    g_fs_open_waiters = loader;
     int32_t rc = wasmos_sys_chan_open_cb(&g_fs_client,
                                          &g_fs_chan,
                                          (uint32_t)g_fs_endpoint,
@@ -1564,7 +1590,7 @@ static void net_stack_ifcfg_read_done(void* user, wasmos_sys_chan_op_t* op) {
         g_ifcfg_loaded = 1u; /* strict: stop retrying once the file was read */
     } else {
         net_stack_fs_status(op->status);
-        net_stack_ifcfg_failed();
+        net_stack_ifcfg_failed(0);
     }
     if (op->holds_slice) {
         wasmos_sys_chan_release_result(&g_fs_chan, op);
@@ -1573,7 +1599,14 @@ static void net_stack_ifcfg_read_done(void* user, wasmos_sys_chan_op_t* op) {
 
 static void net_stack_try_load_ifcfg(void) {
     uint32_t now;
-    if (!g_ifcfg_kicked || g_ifcfg_loaded || g_ifcfg_read_pending || g_fs_lookup_pending) {
+    if (!g_ifcfg_kicked || g_ifcfg_loaded || g_ifcfg_read_pending) {
+        return;
+    }
+    if (!g_fs_client_ready) {
+        net_stack_ifcfg_failed(1); /* no channel can carry the read */
+        return;
+    }
+    if (g_fs_lookup_pending) {
         return;
     }
     now = g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u;
@@ -1584,7 +1617,7 @@ static void net_stack_try_load_ifcfg(void) {
         net_stack_fs_lookup(0);
         return;
     }
-    if (!net_stack_fs_chan_ready()) {
+    if (!net_stack_fs_chan_ready(NET_STACK_LOADER_IFCFG)) {
         return;
     }
     static const char path[] = NET_STACK_IFCFG_PATH;
@@ -1605,7 +1638,7 @@ static void net_stack_try_load_ifcfg(void) {
                                   net_stack_ifcfg_read_done,
                                   NULL) != 0) {
         g_ifcfg_read_pending = 0u;
-        net_stack_ifcfg_failed();
+        net_stack_ifcfg_failed(0);
     }
 }
 
@@ -1648,7 +1681,7 @@ static void net_stack_ca_read_done(void* user, wasmos_sys_chan_op_t* op) {
         g_ca_loaded = 1u; /* strict: stop retrying once the file was read */
     } else {
         net_stack_fs_status(op->status);
-        net_stack_ca_failed();
+        net_stack_ca_failed(0);
     }
     net_stack_ca_release_buffer();
 }
@@ -1662,8 +1695,14 @@ static void net_stack_ca_read_done(void* user, wasmos_sys_chan_op_t* op) {
  * manually from the CLI). */
 static void net_stack_try_load_ca(void) {
     uint32_t now;
-    if (!g_ca_kicked || g_ca_loaded || g_ca_read_pending || g_fs_lookup_pending ||
-        !g_ifcfg_kicked) {
+    if (!g_ca_kicked || g_ca_loaded || g_ca_read_pending) {
+        return;
+    }
+    if (!g_fs_client_ready) {
+        net_stack_ca_failed(1); /* no channel can carry the read */
+        return;
+    }
+    if (g_fs_lookup_pending || !g_ifcfg_kicked) {
         return;
     }
     if (g_fs_endpoint == 0 && !g_ifcfg_loaded) {
@@ -1677,7 +1716,7 @@ static void net_stack_try_load_ca(void) {
         net_stack_fs_lookup(1);
         return;
     }
-    if (!net_stack_fs_chan_ready()) {
+    if (!net_stack_fs_chan_ready(NET_STACK_LOADER_CA)) {
         return;
     }
     g_ca_buffer = (uint8_t*)g_api->xfer_buffer_acquire(
@@ -1692,7 +1731,7 @@ static void net_stack_try_load_ca(void) {
         (void)g_api->xfer_buffer_release(g_ca_buffer_id);
         g_ca_buffer_id = 0u;
         g_ca_buffer = NULL;
-        net_stack_ca_failed();
+        net_stack_ca_failed(0);
         return;
     }
     static const char path[] = NET_STACK_CA_PATH;
@@ -1720,7 +1759,7 @@ static void net_stack_try_load_ca(void) {
                                      NULL) != 0) {
         g_ca_read_pending = 0u;
         net_stack_ca_release_buffer();
-        net_stack_ca_failed();
+        net_stack_ca_failed(0);
     }
 }
 
@@ -3386,9 +3425,9 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
     /* The fs channel's client core: its doorbell is created here and watched
      * below, and fs-manager's end comes to g_control_endpoint, which the
      * control loop hands to the core through the hangup hook. A core that
-     * cannot be made (no doorbell) leaves the loaders without a channel; their
-     * attempts then run out and the interface stays unconfigured, TLS without
-     * a trust store. */
+     * cannot be made (no doorbell) leaves the loaders without a channel: each
+     * gives up at its first turn and logs it, so the interface stays
+     * unconfigured and TLS has no trust store. */
     if (wasmos_sys_native_chan_client_init(&g_fs_client, driver_api, g_control_endpoint) == 0) {
         g_fs_hangup_hook.on_hangup = net_stack_fs_hangup;
         g_fs_hangup_hook.user = NULL;

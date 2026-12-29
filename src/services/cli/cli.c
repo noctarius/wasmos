@@ -73,10 +73,6 @@ static int32_t g_line_len = 0;
 /* The shell's one endpoint: every request is sent from it, and every reply, vt
  * push, service-name event and child lifecycle event arrives on it. */
 static int32_t g_endpoint = -1;
-/* fs-manager's endpoint for the filesystem command in flight (cd, ls),
- * resolved when the command starts (cli_file_fs_endpoint), so a restarted
- * fs-manager is reached at its new endpoint; negative when none was. */
-static int32_t g_fs_endpoint = -1;
 static int32_t g_devmgr_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
 static int32_t g_vt_endpoint = -1;
@@ -137,14 +133,12 @@ static char g_cwd_phys[CLI_PATH_MAX] = "/";
 /* The logical directory a `cd` in flight moves to, committed when fs-manager
  * accepts it; empty for `cd -P`, which adopts the physical answer. */
 static char g_cd_target[CLI_PATH_MAX];
-/* The filesystem command in flight (PENDING_*), and the transfer buffer it
- * lends fs-manager, held until its last reply. */
+/* The filesystem command in flight (PENDING_*), its request on the shell
+ * loop's fs channel (cli_file_fs_command), and the buffer its result lands in:
+ * a listing chunk, a link's target or the directory a `cd` settled on. */
 static int32_t g_pending_kind = 0;
-static int32_t g_fs_bid = -1;
-/* `ls`: the grant on the listing buffer (g_fs_bid) and its size, kept for the
- * requests that fetch the rest of a listing that did not fit. */
-static int32_t g_ls_grant = -1;
-static int32_t g_ls_cap = 0;
+static wasmos_sys_wasm_fs_request_t g_fs_req;
+static char g_fs_result[WASMOS_SYS_FS_SLICE_MAX];
 /* `ls`: the sorted entry printed next; printing pauses at a symbolic link while
  * its target is asked for (PENDING_LS_LINK). */
 static uint32_t g_ls_print_at = 0;
@@ -161,13 +155,6 @@ static cli_env_var_t* g_env = 0;
 static wasmos_script_state_t g_cli_script_state;
 
 static void set_cwd_root(void);
-
-static void cli_fs_release_buffer(void) {
-    if (g_fs_bid >= 0) {
-        (void)wasmos_xfer_buffer_release(g_fs_bid);
-        g_fs_bid = -1;
-    }
-}
 
 /* sched_ticks `ms` from now, rounded up to a whole tick. */
 static uint32_t cli_ticks_after(uint32_t ms) {
@@ -707,7 +694,11 @@ static void cli_on_unclaimed(void* user, const wasmos_ipc_message_t* msg) {
 
 /* Send a request from the shell's endpoint as an intent on its loop: the reply
  * runs `on_resolve` from a later poll, never from here. A full destination
- * queue is retried, a yield apart, CLI_REQ_SEND_RETRIES times. Returns 0 with
+ * queue is retried, a yield apart, CLI_REQ_SEND_RETRIES times.
+ * TODO(#1062): a full queue (WASMOS_FULL) has no event for room, so the shell
+ * spends up to CLI_REQ_SEND_RETRIES yields on one send and then fails the
+ * command, where a send that waited for room would neither spin nor fail.
+ * Returns 0 with
  * the request id in *out_request_id (optional), or the code the send failed
  * with (WASMOS_FULL once the retries are used up, WASMOS_NOENT for an endpoint
  * that no longer exists, a WASMOS_ERR_LIBSYS_* refusal of the loop); nothing is
@@ -978,29 +969,27 @@ static void cli_pack_name(const char* name, uint32_t out[4]) {
     out[3] = (uint32_t)packed[3];
 }
 
-static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply);
+static void cli_on_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status);
 
-/* Send one request to fs-manager; cli_on_fs_reply continues the command with
- * the answer. The shell has one filesystem command in flight at a time, which
- * keeps the state machine small and makes the Python QEMU tests deterministic.
- * Returns 0, WASMOS_ERR_FS_NOT_READY when the command found no fs-manager
- * (g_fs_endpoint negative), or cli_file_fs_send's code. */
-/* TODO(#1062): cd, ls and readlink reach fs-manager as plain IPC
- * (cli_file_fs_send), which a full fs-manager queue or its plain-IPC cap per
- * context refuses, so under load the command fails where a request on the
- * shell loop's fs channel would wait. */
-static int32_t cli_send_fs(int32_t type, uint32_t arg0, uint32_t arg1, uint32_t arg2,
-                           uint32_t arg3) {
-    if (g_fs_endpoint < 0) {
-        return WASMOS_ERR_FS_NOT_READY;
-    }
-    return cli_file_fs_send(g_fs_endpoint,
-                            type,
-                            (int32_t)arg0,
-                            (int32_t)arg1,
-                            (int32_t)arg2,
-                            (int32_t)arg3,
-                            cli_on_fs_reply);
+/* Send one request of the filesystem command in flight (cli_file_fs_command):
+ * the path request `opcode` naming `path`, or a READDIR from `cursor` when
+ * `path` is NULL, its result (at most `result_max` bytes) into g_fs_result;
+ * cli_on_fs_done continues the command with the answer. The shell has one
+ * filesystem command in flight at a time, which keeps the state machine small
+ * and makes the Python QEMU tests deterministic. Returns 0, or the code it
+ * could not be sent with. */
+static int32_t cli_send_fs(uint32_t opcode, const char* path, uint32_t cursor,
+                           uint32_t result_max) {
+    const wasmos_fs_readdir_req_t list = {.cursor = cursor, .path_len = 0};
+    return cli_file_fs_command(&g_fs_req,
+                               opcode,
+                               path,
+                               &list,
+                               (uint32_t)sizeof(list),
+                               g_fs_result,
+                               result_max,
+                               cli_on_fs_done,
+                               0);
 }
 
 static void cli_trim_name(char* name) {
@@ -2051,21 +2040,20 @@ static void cli_ls_put(char c) {
     g_ls_line_len++;
 }
 
-/* Ask fs-manager for the target of the link `name` (`len` bytes) through the
- * listing buffer and return 1; the answer resumes printing (PENDING_LS_LINK).
- * The buffer's grant is READ|WRITE, so READLINK can read the name from it and
- * write the target back. Returns 0 when the request could not be sent. */
+/* Ask fs-manager for the target of the link `name` (`len` bytes, relative to
+ * the working directory) and return 1; the answer resumes printing
+ * (PENDING_LS_LINK). A target longer than CLI_PATH_MAX - 1 bytes is refused
+ * WASMOS_ERR_CHAN_RESULT_TOO_LARGE and the entry prints without one. Returns 0
+ * when the request could not be sent. */
 static int cli_ls_ask_link(const char* name, uint32_t len) {
-    static const char nul = '\0';
+    char path[CLI_PATH_MAX];
 
-    if (len == 0u || (int32_t)len >= g_ls_cap ||
-        wasmos_xfer_buffer_write(g_fs_bid, name, (int32_t)len, 0) != 0 ||
-        wasmos_xfer_buffer_write(g_fs_bid, &nul, 1, (int32_t)len) != 0 ||
-        cli_send_fs(FS_IPC_READLINK_REQ,
-                    len,
-                    (uint32_t)g_ls_cap,
-                    (uint32_t)g_fs_bid,
-                    (uint32_t)g_ls_grant) != 0) {
+    if (len == 0u || len >= sizeof(path)) {
+        return 0;
+    }
+    memcpy(path, name, len);
+    path[len] = '\0';
+    if (cli_send_fs(FS_IPC_READLINK_REQ, path, 0, CLI_PATH_MAX - 1u) != 0) {
         return 0;
     }
     g_pending_kind = PENDING_LS_LINK;
@@ -2228,44 +2216,16 @@ static cli_phase_t cli_handle_line(void) {
          * buffer, so depth and component length are bounded by the buffer rather
          * than by what fits in the request arguments. fs-manager resolves a
          * relative path against this client's physical working directory. */
-        g_fs_endpoint = cli_file_fs_endpoint();
-        uint32_t len = (uint32_t)wasmos_sys_strlen(path);
-        int32_t fs_buf_size = wasmos_xfer_buffer_size();
-        int32_t bid;
-        int32_t b1;
+        const uint32_t len = (uint32_t)wasmos_sys_strlen(path);
 
-        if (g_fs_endpoint < 0 || len == 0u || fs_buf_size <= 0 || (int32_t)len >= fs_buf_size ||
-            len >= (uint32_t)sizeof(g_cwd)) {
+        /* The answer, the directory fs-manager settled on, must fit g_cwd_phys
+         * with its NUL; a longer one is refused before the directory changes
+         * (docs/architecture/33-completion-ports.md, "Completion encoding"). */
+        if (len == 0u || len >= (uint32_t)sizeof(g_cwd) ||
+            cli_send_fs(FS_IPC_CHDIR_REQ, path, 0, (uint32_t)sizeof(g_cwd_phys) - 1u) != 0) {
             console_write("cd failed\n");
             return CLI_PHASE_PROMPT;
         }
-        /* Sized for the ANSWER, not the request: fs-manager writes the resolved
-         * working directory back into this buffer. */
-        bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(g_cwd_phys));
-        if (bid < 0) {
-            console_write("cd failed\n");
-            return CLI_PHASE_PROMPT;
-        }
-        if (wasmos_xfer_buffer_write(bid, path, (int32_t)len, 0) != 0) {
-            (void)wasmos_xfer_buffer_release(bid);
-            console_write("cd failed\n");
-            return CLI_PHASE_PROMPT;
-        }
-        b1 = wasmos_xfer_buffer_borrow(
-            g_fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-        if (b1 < 0) {
-            (void)wasmos_xfer_buffer_release(bid);
-            console_write("cd failed\n");
-            return CLI_PHASE_PROMPT;
-        }
-        if (cli_send_fs(FS_IPC_CHDIR_REQ, (int32_t)len, 0, bid, b1) != 0) {
-            (void)wasmos_xfer_buffer_release(bid);
-            console_write("cd failed\n");
-            return CLI_PHASE_PROMPT;
-        }
-        /* Held until the reply lands: fs-manager reads the path through the
-         * grant, and releasing early would revoke it mid-request. */
-        g_fs_bid = bid;
         g_pending_kind = PENDING_CD;
         return CLI_PHASE_WAIT_IPC;
     }
@@ -2332,29 +2292,13 @@ static cli_phase_t cli_handle_line(void) {
         return CLI_PHASE_PROMPT;
     }
     if (line_eq_ci("ls")) {
-        /* The listing comes back in a buffer this CLI owns and lends
-         * fs-manager, a chunk per request (FS_IPC_READDIR_REQ); the buffer is
-         * held until the last chunk has been read. */
-        g_fs_endpoint = cli_file_fs_endpoint();
-        const int32_t cap = wasmos_xfer_buffer_size();
-        const int32_t bid = g_fs_endpoint >= 0 && cap > 0 ? wasmos_xfer_buffer_acquire(cap) : -1;
-        /* READ as well as WRITE: a link's name goes back out through it to ask
-         * for the target (cli_ls_ask_link). */
-        const int32_t grant =
-            bid >= 0 ? wasmos_xfer_buffer_borrow(
-                           g_fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE)
-                     : -1;
-        if (grant < 0 || cli_send_fs(FS_IPC_READDIR_REQ, 0, (uint32_t)cap, bid, grant) != 0) {
-            if (bid >= 0) {
-                (void)wasmos_xfer_buffer_release(bid);
-            }
+        /* The listing comes back a chunk per request (FS_IPC_READDIR_REQ),
+         * each at most g_fs_result's size. */
+        if (cli_send_fs(FS_IPC_READDIR_REQ, NULL, 0, (uint32_t)sizeof(g_fs_result)) != 0) {
             console_write("ls failed\n");
             return CLI_PHASE_PROMPT;
         }
         cli_ls_reset();
-        g_fs_bid = bid;
-        g_ls_grant = grant;
-        g_ls_cap = cap;
         g_pending_kind = PENDING_LIST;
         return CLI_PHASE_WAIT_IPC;
     }
@@ -2381,114 +2325,93 @@ static void cli_fail_and_stall(const char* msg) {
 }
 
 /* fs-manager's answer to the filesystem command in flight (g_pending_kind): a
- * chunk of a listing, a link's target, or the directory a `cd` settled on. A
- * listing asks for its next chunk or link target from here and stays in flight;
- * everything else ends the command, fs-manager's end (WASMOS_PEER_GONE, from
- * cli_file_fs_send) included. */
-static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply) {
+ * chunk of a listing, a link's target, or the directory a `cd` settled on,
+ * each in g_fs_result. A listing asks for its next chunk or link target from
+ * here and stays in flight; everything else ends the command, fs-manager's end
+ * (WASMOS_PEER_GONE, cli_file_fs_command) included. */
+static void cli_on_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     (void)user;
-    const int32_t resp_type = (int32_t)reply->type;
-    const int32_t resp_status = (int32_t)reply->arg0;
-    if (resp_type == FS_IPC_ERROR && resp_status == WASMOS_PEER_GONE) {
-        /* fs-manager ended with the command in flight (cli_file_fs_send): no
-         * further request can be answered, so whatever the command is -- a cd,
-         * a listing or one of its link targets -- it ends here, and the buffer
-         * lent to the ended fs-manager is released. */
+    const wasmos_ipc_message_t* reply = &request->reply;
+    if (status == WASMOS_PEER_GONE) {
+        /* fs-manager ended with the command in flight: no further request can
+         * be answered, so whatever the command is -- a cd, a listing or one of
+         * its link targets -- it ends here. */
         if (g_pending_kind == PENDING_LS_LINK) {
             console_write("\n");
         }
         console_write("fs failed: ");
-        console_write(wasmos_strerror(resp_status));
+        console_write(wasmos_strerror(status));
         console_write("\n");
         cli_ls_reset();
-        cli_fs_release_buffer();
         g_pending_kind = PENDING_NONE;
         cli_command_done();
         return;
     }
     if (g_pending_kind == PENDING_LS_LINK) {
-        /* A link's target, arg0 bytes at the start of the listing buffer. A
-         * refused READLINK prints the entry without one. */
-        if (resp_type == FS_IPC_RESP && resp_status > 0 && resp_status <= g_ls_cap) {
-            char chunk[65];
+        /* A link's target, reply[0] bytes. A refused READLINK prints the entry
+         * without one. */
+        const int32_t len = (int32_t)reply->arg0;
+        if (status == 0 && len > 0 && len < CLI_PATH_MAX) {
+            g_fs_result[len] = '\0';
             console_write(" -> ");
-            for (int32_t off = 0; off < resp_status;) {
-                const int32_t n = (resp_status - off) < 64 ? (resp_status - off) : 64;
-                if (wasmos_xfer_buffer_read(g_fs_bid, chunk, n, off) != 0) {
-                    break;
-                }
-                chunk[n] = '\0';
-                console_write(chunk);
-                off += n;
-            }
+            console_write(g_fs_result);
         }
         console_write("\n");
         if (cli_ls_print()) {
             return;
         }
-        cli_fs_release_buffer();
         g_pending_kind = PENDING_NONE;
         cli_command_done();
         return;
     }
-    if (g_pending_kind == PENDING_LIST && resp_type == FS_IPC_RESP && resp_status == 0) {
-        /* A chunk of the listing: arg1 bytes in the buffer, and arg3 the
-         * cursor of the next chunk, 0 once there is none. Entries are
-         * collected and sorted when the listing is complete. */
+    if (g_pending_kind == PENDING_LIST && status == WASMOS_ERR_FS_SPAN_TOO_SMALL) {
+        /* Not even the next entry's line fits a chunk: the listing ends with
+         * the entries it holds (docs/architecture/33-completion-ports.md,
+         * "Completion encoding"). */
+        console_write("ls: the listing could not be read in full\n");
+        status = 0;
+    } else if (g_pending_kind == PENDING_LIST && status == 0) {
+        /* A chunk of the listing: reply[1] bytes, and reply[3] the cursor of
+         * the next chunk, 0 once there is none. Entries are collected and
+         * sorted when the listing is complete. */
         const int32_t bytes = (int32_t)reply->arg1;
         const int32_t next = (int32_t)reply->arg3;
-        char chunk[64];
-        int read_failed = bytes < 0 || bytes > g_ls_cap;
-        for (int32_t off = 0; !read_failed && off < bytes;) {
-            const int32_t n =
-                (bytes - off) < (int32_t)sizeof(chunk) ? (bytes - off) : (int32_t)sizeof(chunk);
-            if (wasmos_xfer_buffer_read(g_fs_bid, chunk, n, off) != 0) {
-                read_failed = 1;
-                break;
-            }
-            for (int32_t i = 0; i < n; ++i) {
-                cli_ls_put(chunk[i]);
-            }
-            off += n;
-        }
-        if (read_failed) {
-            /* Bytes that could not be read are not skipped over: the listing
-             * ends here, reported as incomplete. */
+        if (bytes < 0 || bytes > (int32_t)sizeof(g_fs_result)) {
+            /* A chunk longer than asked for is not taken: the listing ends
+             * here, reported as incomplete. */
             console_write("ls: the listing could not be read in full\n");
-        } else if (next > 0) {
-            if (cli_send_fs(FS_IPC_READDIR_REQ,
-                            (uint32_t)next,
-                            (uint32_t)g_ls_cap,
-                            (uint32_t)g_fs_bid,
-                            (uint32_t)g_ls_grant) == 0) {
-                return;
+        } else {
+            for (int32_t i = 0; i < bytes; ++i) {
+                cli_ls_put(g_fs_result[i]);
             }
-            console_write("ls: the rest of the listing could not be asked for\n");
+            if (next > 0) {
+                if (cli_send_fs(FS_IPC_READDIR_REQ,
+                                NULL,
+                                (uint32_t)next,
+                                (uint32_t)sizeof(g_fs_result)) == 0) {
+                    return;
+                }
+                console_write("ls: the rest of the listing could not be asked for\n");
+            }
         }
     }
-    if (resp_type == FS_IPC_ERROR || (resp_type == FS_IPC_RESP && resp_status != 0)) {
-        /* The reply carries a packed code from abi/errors.yaml, which says
-         * WHICH failure: "no such file", "the backend does not implement this"
-         * and "the volume is corrupt" send a reader to three different places. */
+    if (status != 0) {
+        /* A packed code from abi/errors.yaml, which says WHICH failure: "no
+         * such file", "the backend does not implement this" and "the volume is
+         * corrupt" send a reader to three different places. */
         console_write("fs failed: ");
-        console_write(wasmos_strerror(resp_status));
-        console_write("\n");
-    } else if (resp_type != FS_IPC_RESP) {
-        console_write("fs failed: ");
-        console_write(wasmos_strerror(WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY));
+        console_write(wasmos_strerror(status));
         console_write("\n");
     } else if (g_pending_kind == PENDING_CD) {
-        /* fs-manager reports the physical working directory it settled on in
-         * arg1 + the granted buffer. The logical one is what the shell joined,
-         * now known to lead somewhere fs-manager accepted; `cd -P` shows the
-         * physical one. An answer that cannot be read leaves the shell at the
-         * root rather than claiming a directory fs-manager does not agree with. */
-        static char physical[CLI_PATH_MAX];
+        /* fs-manager reports the physical working directory it settled on,
+         * reply[1] bytes. The logical one is what the shell joined, now known
+         * to lead somewhere fs-manager accepted; `cd -P` shows the physical
+         * one. An answer of no length leaves the shell at the root rather than
+         * claiming a directory fs-manager does not agree with. */
         const int32_t cwd_len = (int32_t)reply->arg1;
-        if (cwd_len > 0 && cwd_len < (int32_t)sizeof(physical) && g_fs_bid >= 0 &&
-            wasmos_xfer_buffer_read(g_fs_bid, physical, cwd_len, 0) == 0) {
-            physical[cwd_len] = '\0';
-            cli_cwd_commit(g_cd_target[0] ? g_cd_target : physical, physical);
+        if (cwd_len > 0 && cwd_len < (int32_t)sizeof(g_cwd_phys)) {
+            g_fs_result[cwd_len] = '\0';
+            cli_cwd_commit(g_cd_target[0] ? g_cd_target : g_fs_result, g_fs_result);
         } else {
             set_cwd_root();
         }
@@ -2496,7 +2419,6 @@ static void cli_on_fs_reply(void* user, const wasmos_ipc_message_t* reply) {
     if (g_pending_kind == PENDING_LIST && cli_ls_flush()) {
         return;
     }
-    cli_fs_release_buffer();
     g_pending_kind = PENDING_NONE;
     cli_command_done();
 }
@@ -2611,11 +2533,11 @@ static int cli_peer_settled(const wasmos_future_t* future) {
 static void cli_bringup_finish(void) {
     wasmos_sys_svc_watch_stop(&g_vt_watch);
     g_loop.poll_timeout_ms = CLI_IDLE_WAIT_MS;
-    g_fs_endpoint = cli_peer_endpoint(g_await_fs_future, "fs.vfs");
-    if (g_fs_endpoint >= 0) {
+    const int32_t fs_endpoint = cli_peer_endpoint(g_await_fs_future, "fs.vfs");
+    if (fs_endpoint >= 0) {
         /* fs-manager's end is reported to the shell's endpoint even before it
          * has answered anything there (docs/architecture/09, "Peer Hangup"). */
-        (void)wasmos_ipc_peer_await(g_endpoint, g_fs_endpoint);
+        (void)wasmos_ipc_peer_await(g_endpoint, fs_endpoint);
     }
     g_devmgr_endpoint = cli_peer_endpoint(g_await_devmgr_future, "devmgr.query");
     /* The CLI does NOT force the visible slot: the compositor owns framebuffer

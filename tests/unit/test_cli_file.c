@@ -8,10 +8,8 @@
  * settle only through polls of the loop. The stub serves stream files whose
  * READs wait for typed input (as /dev/tty's do), can end, and can be
  * registered again at a new endpoint. The shell's own cd/ls/readlink commands
- * (cli_file_fs_send) are plain IPC to fs-manager's endpoint, which the stub
- * takes and never answers in the cases that send them. Each case runs in a
- * child process, because the loop's fs channel lives as long as the process
- * does.
+ * (cli_file_fs_command) ride the same channel. Each case runs in a child
+ * process, because the loop's fs channel lives as long as the process does.
  *
  * Regression: #817 -- the shell resolved fs-manager's endpoint once and kept
  * it, so after fs-manager restarted at a new endpoint every job went to the
@@ -269,46 +267,87 @@ static void test_a_hangup_rejects_the_waiting_read(void) {
     CHECK(g_fsh_plain_sends == 0, "nothing went as plain IPC");
 }
 
-/* What fs-manager's answer to one of the shell's own commands carried, as
- * cli_file_fs_send's on_reply saw it. */
+/* What one of the shell's own commands ended with, as cli_file_fs_command's
+ * callback saw it. */
 static struct {
     int calls;
+    int32_t status;
     wasmos_ipc_message_t reply;
 } g_dir_reply;
 
-static void on_dir_reply(void* user, const wasmos_ipc_message_t* reply) {
+static void on_dir_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     (void)user;
     g_dir_reply.calls++;
-    g_dir_reply.reply = *reply;
+    g_dir_reply.status = status;
+    g_dir_reply.reply = request->reply;
 }
 
 /* Regression: #798. fs-manager ends while a cd or ls of the shell's own is in
- * flight: the command's answer cannot come, so it completes as an
- * FS_IPC_ERROR carrying WASMOS_PEER_GONE, once, and the shell's prompt can
- * return. The second command goes to fs-manager registered again. */
+ * flight: the command's answer cannot come, so it completes with
+ * WASMOS_PEER_GONE, once, and the shell's prompt can return. The second
+ * command goes to fs-manager registered again. */
 static void test_a_hangup_completes_a_shell_command_in_flight(void) {
-    static const int32_t kinds[] = {FS_IPC_CHDIR_REQ, FS_IPC_READDIR_REQ};
+    static const uint32_t kinds[] = {FS_IPC_CHDIR_REQ, FS_IPC_READDIR_REQ};
+    static wasmos_sys_wasm_fs_request_t req;
+    static char result[256];
+    const wasmos_fs_readdir_req_t list = {.cursor = 0, .path_len = 0};
     shell_reset();
-    fsh_plain_accept();
     for (int k = 0; k < 2; ++k) {
         if (k > 0) {
             fsh_restart();
         }
         memset(&g_dir_reply, 0, sizeof(g_dir_reply));
-        const int accepted = g_fsh_plain_accepted;
-        const int32_t ep = cli_file_fs_endpoint();
-        CHECK(ep == (int32_t)fsh_endpoint(), "the command goes to the current fs-manager");
-        CHECK(cli_file_fs_send(ep, kinds[k], 1, 0, 0, 0, on_dir_reply) == 0, "the command is sent");
-        CHECK(g_fsh_plain_accepted == accepted + 1, "fs-manager took it");
+        const int requests = g_fsh_requests;
+        fsh_end_on_request();
+        CHECK(cli_file_fs_command(&req,
+                                  kinds[k],
+                                  kinds[k] == FS_IPC_CHDIR_REQ ? "/apps" : NULL,
+                                  &list,
+                                  (uint32_t)sizeof(list),
+                                  result,
+                                  (uint32_t)sizeof(result),
+                                  on_dir_done,
+                                  0) == 0,
+              "the command is sent");
+        CHECK(g_dir_reply.calls == 0, "its callback does not run inside the send");
         run_job(&g_job);
-        CHECK(g_dir_reply.calls == 0, "no answer comes while fs-manager lives");
-        fsh_end();
-        run_job(&g_job);
+        CHECK(g_fsh_requests == requests + 1, "the current fs-manager received it");
         CHECK(g_dir_reply.calls == 1, "the command completes once");
-        CHECK(g_dir_reply.reply.type == FS_IPC_ERROR, "as FS_IPC_ERROR");
-        CHECK((int32_t)g_dir_reply.reply.arg0 == WASMOS_PEER_GONE, "carrying PEER_GONE");
+        CHECK(g_dir_reply.status == WASMOS_PEER_GONE, "with PEER_GONE");
+        CHECK(req.state == WASMOS_SYS_FS_REQUEST_IDLE, "and its record is idle again");
     }
-    CHECK(g_fsh_plain_sends == 0, "no plain send was refused");
+    CHECK(g_fsh_plain_sends == 0, "nothing went as plain IPC");
+}
+
+/* A shell command is answered over the channel: a listing chunk lands in the
+ * command's result buffer with the reply words, though fs-manager's message
+ * queue is full (the stub refuses every plain-IPC send WASMOS_FULL). */
+static void test_a_shell_command_rides_the_channel(void) {
+    static wasmos_sys_wasm_fs_request_t req;
+    static char result[256];
+    const wasmos_fs_readdir_req_t list = {.cursor = 0, .path_len = 0};
+    shell_reset();
+    fsh_file_set("motd", "hi", 2);
+    fsh_file_set("notes", "x", 1);
+    memset(&g_dir_reply, 0, sizeof(g_dir_reply));
+    CHECK(cli_file_fs_command(&req,
+                              FS_IPC_READDIR_REQ,
+                              NULL,
+                              &list,
+                              (uint32_t)sizeof(list),
+                              result,
+                              (uint32_t)sizeof(result),
+                              on_dir_done,
+                              0) == 0,
+          "the listing is asked for");
+    run_job(&g_job);
+    CHECK(g_dir_reply.calls == 1 && g_dir_reply.status == 0, "it completes once, with 0");
+    CHECK(g_dir_reply.reply.arg1 == (int32_t)strlen("motd\nnotes\n") &&
+              g_dir_reply.reply.arg2 == 2 && g_dir_reply.reply.arg3 == 0,
+          "its words: the chunk's bytes, its two entries, no next cursor");
+    CHECK(memcmp(result, "motd\nnotes\n", strlen("motd\nnotes\n")) == 0,
+          "the lines land in the command's buffer");
+    CHECK(g_fsh_plain_sends == 0, "nothing went as plain IPC");
 }
 
 /* A hangup of another endpoint changes nothing: a read waiting on fs-manager
@@ -515,6 +554,7 @@ int main(void) {
     failed += RUN(test_a_close_during_the_open_closes_what_opens);
     failed += RUN(test_a_hangup_rejects_the_waiting_read);
     failed += RUN(test_a_hangup_completes_a_shell_command_in_flight);
+    failed += RUN(test_a_shell_command_rides_the_channel);
     failed += RUN(test_a_hangup_of_another_peer_is_ignored);
     failed += RUN(test_a_job_after_fs_manager_ended_is_peer_gone);
     failed += RUN(test_a_job_goes_to_the_current_fs_manager);

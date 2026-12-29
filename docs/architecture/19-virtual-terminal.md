@@ -156,14 +156,34 @@ Source: `src/services/vt/linker.metadata`
 |--------------------------|---------------------|
 | `kind`                   | `service`           |
 | `entry`                  | `initialize`        |
-| `native`                 | `false` (WASM)      |
+| `native`                 | `false` (WASM), linked `-pie` with `-lterm` |
 | `stack_pages`            | 16 (64 KB)          |
 | `heap_pages`             | 256 (1 MB)          |
 | `[link] initial_memory`  | 1572864 (1.5 MiB)   |
-| `[link] max_memory`      | 4194304 (4 MiB)     |
+| `[link] max_memory`      | 16777216 (16 MiB)   |
 | `[deps] wants`           | `fb`, `kbd`, `sin`, `fs.vfs` |
 | `[deps] provides`        | `vt`                |
 | Capabilities             | `ipc.basic`; `console.owner` (the console ring, COM1); `sysfs.register` (`/dev/tty`); `system.control`, `svc.control`, `keyring.admin`, `apps.install`, `fs.inspect` (held only to start the shell, which holds them, doc 10 "Signed Packages") |
+
+The vt is a position-independent main module (doc 41): its link set is
+`vt.wap`, `libc.wlp` and `libterm.wlp`, all in the vt's one linear memory, each
+with its own shadow stack (the vt's 64 KiB from `stack_pages`, 64 KiB per
+library). `max_memory` bounds the whole set. Each text and pseudo slot's
+terminal holds its main and alternate screens at 24 bytes a cell (libtsm's
+`struct cell` on wasm32), about 0.5 MiB for a 160x64 slot, and a pseudo slot's
+`VT_PTY_HISTORY_LINES` of scrollback up to another 1.9 MiB at 160 columns,
+allocated as lines scroll off.
+
+A text slot's terminal is opened at the largest grid (`VT_MAX_COLS` x
+`VT_MAX_ROWS`) and then set to the default one. libtsm never shrinks a screen's
+lines, so the regrid that lays every text slot out for a new framebuffer
+geometry allocates nothing. That regrid comes as a display comes up, while
+the console ring's doorbells fill the vt's 32-message queue, and first-touching
+fresh linear memory under WARP costs about a millisecond a page: allocating the
+grids there stalls the vt for hundreds of milliseconds, the queue fills, and a
+peer's one-way message (the compositor's switch to vt-0) is refused. A pseudo
+slot is opened at the default grid and takes its master's geometry once, at
+attach.
 
 The vt follows its four peers with service-name watches (`wasmos_sys_svc_watch_t`)
 instead of looking them up once: each is used from the moment it registers, a
@@ -174,30 +194,30 @@ traffic runs through one libsys event loop on `g_vt_ep`.
 
 ### TTY State
 
-Source: `src/services/vt/vt_types.h`. `vt_cell_t` is 8 bytes and
-layout-identical to `fbtext_blit_cell_t` and `vt_pty_cell_t` (static asserts in
-`vt_main.c`).
+Source: `src/services/vt/vt_types.h`. Every slot but the GUI slot owns a
+terminal, a `wasmos_term_t` of libterm.wlp (`wasmos/libterm.h`, see "Escape
+Sequence Parser"), which holds the screen, the scrollback, the cursor, the
+current colours and attributes and every terminal mode. `cells` and the cursor
+fields are that terminal's screen as last drawn (`vt_slot_sync`), the form the
+framebuffer and a pseudo slot's master read. `vt_cell_t` is libterm's
+`wasmos_term_cell_t`: 8 bytes and layout-identical to `fbtext_blit_cell_t`
+and `vt_pty_cell_t` (static asserts in `vt_main.c`).
 
 ```c
-typedef enum { ESC_NORMAL = 0, ESC_ESC, ESC_CSI } esc_state_t;
-
 typedef struct {
-    uint32_t ch;   /* Unicode codepoint (ASCII-only in practice) */
-    uint8_t  fg;   /* 4-bit palette index                        */
-    uint8_t  bg;   /* 4-bit palette index                        */
-    uint8_t  attr; /* bold and other attribute flags             */
-    uint8_t  _pad;
-} vt_cell_t;
+    uint32_t ch;   /* Unicode code point; 0 for an empty cell or a space */
+    uint8_t  fg;   /* palette index 0..15                               */
+    uint8_t  bg;   /* palette index 0..15                               */
+    uint8_t  attr; /* WASMOS_TERM_ATTR_* (bold, underline, italic, blink) */
+    uint8_t  pad;
+} wasmos_term_cell_t; /* vt_cell_t */
 
 typedef struct {
     uint32_t    slot;        /* number of the slot that holds this tty */
     uint16_t    cols, rows;  /* text geometry; the grid's row stride is cols */
-    uint16_t    cursor_row, cursor_col;
-    uint16_t    cursor_saved_row, cursor_saved_col;
-    uint8_t     fg, bg, attr;
-    uint8_t     cursor_visible, cursor_saved_valid;
+    uint16_t    cursor_row, cursor_col; /* as last drawn */
+    uint8_t     cursor_visible;
     uint8_t     input_echo, input_canonical;
-    esc_state_t esc;
     uint16_t    input_q_head, input_q_tail;
     uint16_t    input_line_len, input_line_cursor;
     uint8_t     input_history_count, input_history_head;
@@ -206,12 +226,8 @@ typedef struct {
     uint8_t     input_line[128];
     uint8_t     input_history[8][128];
     uint8_t     input_history_len[8];
-    uint16_t    csi_params[8];
-    uint8_t     csi_count;
-    uint16_t    csi_current;
-    uint8_t     csi_have_current, csi_private;
-    vt_cell_t  *cells;  /* heap-allocated grid; VT_SLOT_CELLS entries, rows × cols used */
-    struct vt_history *history; /* scrolled-off lines; NULL for the fixed slots */
+    wasmos_term_t *term; /* the slot's terminal; NULL for the GUI slot */
+    vt_cell_t  *cells;   /* drawn grid; VT_SLOT_CELLS entries, rows x cols used */
 } vt_tty_t;
 ```
 
@@ -233,9 +249,14 @@ typedef struct {
     uint32_t pty_header_size;  /* offset of the first cell in the buffer */
     uint32_t pty_generation;   /* generation of the last fetch, 0 before the first */
     uint8_t pty_dirty_sent;    /* a VT_PTY_DIRTY is outstanding */
-    vt_history_t history;      /* tty.history points here */
+    uint8_t dirty;             /* output reached the terminal since its last draw */
 } vt_slot_t;
 ```
+
+The table (`vt_slots_t`) also holds the callback every slot's terminal answers
+through (`vt_slots_t.reply`, `vt_term_reply` in `vt_main.c`): an answer to a
+query the program wrote, or an encoded key, enters the slot's input queue past
+line editing and echo.
 
 #### Constants
 
@@ -250,7 +271,7 @@ typedef struct {
 | `VT_FB_SWITCH_CTRL_RETRIES` | 8192  | IPC retry limit for switch control ops     |
 | `VT_FB_SWITCH_CELL_RETRIES` | 4096  | IPC retry limit for switch cell replay     |
 | `VT_IPC_REPLY_RETRIES`      | 1024  | IPC retry limit for client replies         |
-| `VT_PTY_HISTORY_LINES`      | 500   | Scrolled-off lines a pseudo slot keeps     |
+| `VT_PTY_HISTORY_LINES`      | 500   | Scrollback lines a pseudo slot's terminal keeps; a text slot's keeps none |
 | `VT_PTY_PER_OWNER_MAX`      | 8     | Pseudo slots one master holds at once      |
 | `VT_PTY_INPUT_MAX`          | 256   | Bytes one `VT_PTY_INPUT_REQ` feeds at most |
 | `VT_OUTMUX_LINE_MAX`        | 256   | Columns of an open line the merge can repaint; also the log-line buffer |
@@ -274,7 +295,7 @@ typedef struct {
 | `g_ctrl_down`         | 0    | Ctrl modifier state                               |
 | `g_shift_down`        | 0    | Shift modifier state                              |
 | `g_altgr_down`        | 0    | AltGr modifier state                              |
-| `g_render_defer`      | 0    | Set while a console-ring drain batches output; the closing blit repaints |
+| `g_feed_slot`, `g_feed` | —  | Output bytes on their way into one slot's terminal, fed in runs and flushed before every writer returns |
 | `g_klog_ring_ready`   | 0    | Set once the console ring is registered; serial output starts then |
 | `g_vt_cols`           | 80   | Active column count (updated from FB geometry)    |
 | `g_vt_rows`           | 25   | Active row count (updated from FB geometry)       |
@@ -450,10 +471,18 @@ the kernel's `SERIAL_DRIVER_READ_REQ` (`wasmos_console_read`, doc 17) as empty.
 
 ### Output Routing
 
-- **Per-slot fan-out (phase 5, Shipped):** cell/scrollback buffer always;
-  framebuffer iff the slot is visible
-  (`render_now = (slot == g_active_tty) && !g_switch_barrier`); serial iff the slot
-  is serial-bound.
+- **Per-slot fan-out (phase 5, Shipped):** the slot's terminal always, with
+  each `\n` fed as `\r\n` (ONLCR, the Unix tty output default; the terminal's
+  own line feed only moves down, and line-feed/new-line mode is not used
+  because a program can reset it and it changes what Enter sends); serial iff
+  the slot is serial-bound, with the bytes as written. The framebuffer shows
+  the visible slot: output marks the slot dirty, and once a batch of output is
+  in -- after each console-ring drain and after each message the main loop
+  handles -- the visible slot, if dirty and no switch is in progress, is drawn
+  from its terminal (`wasmos_term_draw` into `tty.cells`) and repainted with
+  one `FBTEXT_IPC_BLIT_GRID_REQ` (`vt_render_active`). The terminal reports no
+  scroll or damage, so every repaint is the whole grid; `FBTEXT_IPC_SCROLL_REQ`
+  and per-cell writes are not used for output.
 - **Framebuffer exclusivity (phase 5):** the framebuffer is owned by exactly one
   of {compositor (vt-0), the VT's text render of one vt-x}. The compositor takes
   it by asking `vt` to switch to vt-0 and by locking the overlay
@@ -548,11 +577,13 @@ the kernel's `SERIAL_DRIVER_READ_REQ` (`wasmos_console_read`, doc 17) as empty.
   while one is open erases it, prints, and repaints the open line after it with
   the cursor back on the writer's column. A typed command therefore stays
   contiguous on screen and on serial however late a service logs. The open line
-  is tracked as rendered, one byte per column plus the cursor: `\r` and `\b`
-  move the cursor and the vt's `\b` blanks the cell, so a shell's `\b \b`
-  correction does not accumulate. The line wraps at the vt's width, so the erase
-  is `\r` + `CSI K` on one row and `\r` + `CSI n A` + `CSI J` from the line's
-  first row when it wrapped. An unterminated log tail waits for its newline (or
+  is tracked as the terminal renders it, one byte per column plus the cursor:
+  `\r` returns to the start of the cursor's row and `\b` moves one column left
+  without erasing, so a shell's `\b \b` correction leaves a blank and does not
+  accumulate. The line wraps at the vt's width, deferred as the terminal defers
+  it (a character in the last column leaves the cursor on that row until the
+  next one), so the erase is `\r` + `CSI K` on one row and `\r` + `CSI n A` +
+  `CSI J` from the line's first row when it wrapped. An unterminated log tail waits for its newline (or
   for 256 bytes); an open line that cannot be modeled by column -- longer than
   256 columns, or holding an escape sequence or another control byte -- is not
   repainted, and the log line starts below it instead.
@@ -580,82 +611,66 @@ subscriber; the driver has room for four.
 
 ### Escape Sequence Parser
 
-The parser state machine operates per-slot on each byte fed by `vt_process_byte`.
+Every text and pseudo slot's output is interpreted by a terminal of
+**libterm.wlp** (`src/libterm`, `wasmos/libterm.h`; doc 41), the vt's only
+terminal emulator. Its engine is libtsm (`libs/libtsm`, the Aetf fork,
+vendored unmodified as a git subtree): a VT100/VT220/xterm parser with scroll
+regions, the alternate screen, insert and delete of characters and lines, tab
+stops, origin mode, save and restore of the cursor, the DEC special graphics
+set, UTF-8 and wide characters, 256-colour and truecolour SGR, and scrollback.
+libtsm's hash table is LGPL-2.1-or-later, so libterm ships only as the shared
+library and the vt links it dynamically (`-pie -lterm`); no package carries
+it statically.
 
-```
-ESC_NORMAL ──(0x1B)──▶ ESC_ESC ──('[')──▶ ESC_CSI ──(final 0x40–0x7E)──▶ ESC_NORMAL
-                         └──(other)──▶ ESC_NORMAL
-```
+The vt holds one terminal per slot (`vt_tty_t.term`; none for the GUI slot),
+opened at the slot's geometry when the slot is allocated, re-sized with it
+(`vt_slot_regrid`) and hard-reset with it (`vt_slot_reset`). A pseudo slot's
+terminal keeps `VT_PTY_HISTORY_LINES` of scrollback; a text slot's keeps none.
+A shrinking terminal keeps its rows from the top down to the cursor's and drops
+those below it, scrolling the top lines off (into the scrollback) only as far
+as the cursor's row needs.
 
-In `ESC_CSI`:
-- `?` sets `csi_private = 1`
-- `'0'–'9'` accumulates `csi_current` (decimal)
-- `';'` pushes `csi_current` into `csi_params[csi_count++]` (max 8 params)
-- Final byte (`0x40–0x7E`) pushes the last param if any was given, dispatches to
-  `vt_apply_private_csi` or `vt_apply_csi`, then resets to `ESC_NORMAL`
+What the terminal answers -- device attributes, a cursor position report --
+goes to the program as input: `vt_term_reply` queues it on the slot past line
+editing and echo, as a terminal's answer reaches a program through a pty.
 
-#### Implemented CSI Sequences (non-private)
-
-| Sequence    | Final | Meaning                                                     |
-|-------------|-------|-------------------------------------------------------------|
-| `CSI n A`   | `A`   | Cursor up N (default 1)                                     |
-| `CSI n B`   | `B`   | Cursor down N (default 1)                                   |
-| `CSI n C`   | `C`   | Cursor right N (default 1)                                  |
-| `CSI n D`   | `D`   | Cursor left N (default 1)                                   |
-| `CSI r;c H` | `H`   | Cursor position (1-based row;col, clamped to grid)          |
-| `CSI r;c f` | `f`   | Same as `H`                                                 |
-| `CSI n J`   | `J`   | Erase in display: 0=cursor to end, 1=start to cursor, 2=all |
-| `CSI n K`   | `K`   | Erase in line: 0=cursor to end, 1=start to cursor, 2=all    |
-| `CSI ... m` | `m`   | SGR: multiple params, see table below                       |
-| `CSI s`     | `s`   | Save cursor position                                        |
-| `CSI u`     | `u`   | Restore saved cursor position                               |
-
-#### Private CSI Sequences (`?` prefix)
-
-| Sequence      | Meaning            |
-|---------------|--------------------|
-| `CSI ?25h`    | Show cursor        |
-| `CSI ?25l`    | Hide cursor        |
-
-#### SGR Parameter Codes
-
-| Code(s)   | Effect                                |
-|-----------|---------------------------------------|
-| 0         | Reset: fg=15, bg=0, attr=0            |
-| 1         | Bold                                  |
-| 22        | Bold off                              |
-| 30–37     | Foreground colors 0–7                 |
-| 39        | Default foreground (15)               |
-| 40–47     | Background colors 0–7                 |
-| 49        | Default background (0)                |
-| 90–97     | Bright foreground colors 8–15         |
-| 100–107   | Bright background colors 8–15         |
-
-Multiple SGR params in a single `m` sequence are processed left to right.
+`VT_IPC_SET_ATTR_REQ` sets the colours and attributes of the slot's next
+output by feeding the terminal the SGR that would set them (`vt_slot_set_attr`;
+palette indices 0..15 mapped back to ANSI colours, bold from attr bit 0); the
+SGR reaches neither serial nor the slot's line merge.
 
 ---
 
 ### Character Rendering
 
-`vt_put_char_virtual` handles special characters for text slots:
+`wasmos_term_draw` renders a terminal's screen, or a view into its scrollback,
+into the 8-byte cells the framebuffer and a pseudo slot's master read:
 
-| Character | Action                                                     |
-|-----------|------------------------------------------------------------|
-| `\r`      | cursor_col = 0                                             |
-| `\n`      | cursor_col = 0; scroll or cursor_row++                     |
-| `\b`      | cursor_col-- (not below 0); store space at the new position; re-render |
-| `\t`      | advance to next multiple of 8 (recursive space expansion)  |
-| other     | store in cell; advance cursor; wrap and scroll at edge     |
+- **Characters:** one code point per cell; a combined symbol shows its base
+  character. An empty cell and a space both come out as 0, which every
+  renderer draws blank.
+- **Colours:** indices into the 16-colour palette every text renderer draws
+  (`src/drivers/gpu/framebuffer/render.c`, `cga_palette`, CGA order: 1 is
+  blue, 4 red). ANSI colours 0..15 are mapped to that order; bold brightens
+  colours 0..7; the default colours are 15 on 0. A 256-colour or truecolour SGR
+  is shown as the palette entry nearest in RGB (TODO #1193: the renderers draw
+  16 colours and no attributes).
+- **Inverse video** swaps a cell's colours; bold, underline, italic and blink
+  are `attr` bits, which the renderers do not draw (#1193).
+- **The cursor** is reported apart from the cells (the draw hides libtsm's own
+  inverted cursor cell); the vt sends it with `FBTEXT_IPC_CURSOR_SET_REQ`
+  after a repaint, and a pseudo slot's fetch puts it in the grid header. A
+  cursor whose wrap is pending (a character filled the last column) shows on
+  the last column.
 
-`vt_put_char_tty0` tracks the cursor but routes tty0 output through
-`wasmos_console_write`, which for the vt (a service, with no controlling slot) is
-kernel log and so lands on vt-1. Nothing writes text to vt-0 in practice; it is
-the GUI slot.
+Controls follow the terminal: `\r` returns to column 0, `\n` moves down a row
+(the vt feeds `\r\n` for it, "Output Routing"), `\b` moves left one column
+without erasing and does not wrap back past column 0, `\t` advances to the next
+tab stop. The line discipline therefore echoes an erased character as
+`\b \b`.
 
-Scroll: `vt_scroll_up` pushes the top row into a pseudo slot's history, copies
-rows 1..N-1 up over rows 0..N-2, blanks the last row in the current colors, and,
-when the slot is rendering live, sends `FBTEXT_IPC_SCROLL_REQ(n=1)` to the
-framebuffer driver.
+Nothing writes text to vt-0: it is the GUI slot, and kernel log never targets
+it.
 
 ---
 
@@ -775,18 +790,25 @@ carries the same state for apps that only need chords.
 
 #### Extended Key Mapping (raw mode)
 
-| Scancode | Key       | Output in input queue            |
-|----------|-----------|----------------------------------|
-| 0x48     | Up        | `ESC [ A`                        |
-| 0x50     | Down      | `ESC [ B`                        |
-| 0x4D     | Right     | `ESC [ C`                        |
-| 0x4B     | Left      | `ESC [ D`                        |
-| 0x47     | Home      | `ESC [ H`                        |
-| 0x4F     | End       | `ESC [ F`                        |
-| 0x49     | Page Up   | `ESC [ 5 ~`                      |
-| 0x51     | Page Down | `ESC [ 6 ~`                      |
-| 0x52     | Insert    | `ESC [ 2 ~`                      |
-| 0x53     | Delete    | `ESC [ 3 ~`                      |
+The slot's terminal encodes an extended key (`wasmos_term_key`), so the bytes
+follow the modes the program set; they enter the input queue through
+`vt_term_reply`. With no modifier:
+
+| Scancode | Key       | Normal          | Cursor-key mode (DECCKM) |
+|----------|-----------|-----------------|--------------------------|
+| 0x48     | Up        | `ESC [ A`       | `ESC O A`                |
+| 0x50     | Down      | `ESC [ B`       | `ESC O B`                |
+| 0x4D     | Right     | `ESC [ C`       | `ESC O C`                |
+| 0x4B     | Left      | `ESC [ D`       | `ESC O D`                |
+| 0x47     | Home      | `ESC [ H`       | `ESC O H`                |
+| 0x4F     | End       | `ESC [ F`       | `ESC O F`                |
+| 0x49     | Page Up   | `ESC [ 5 ~`     | `ESC [ 5 ~`              |
+| 0x51     | Page Down | `ESC [ 6 ~`     | `ESC [ 6 ~`              |
+| 0x52     | Insert    | `ESC [ 2 ~`     | `ESC [ 2 ~`              |
+| 0x53     | Delete    | `ESC [ 3 ~`     | `ESC [ 3 ~`              |
+
+Shift and Ctrl give the xterm modified forms (`ESC [ 1 ; 2 A` for Shift+Up,
+`ESC [ 1 ; 5 A` for Ctrl+Up).
 
 In canonical mode, Up/Down arrows instead invoke history navigation
 (`Ctrl+P` / `Ctrl+N` semantics) rather than emitting escape sequences, and the
@@ -828,9 +850,9 @@ processes each byte before it enters the input queue:
 | Input           | Action                                               |
 |-----------------|------------------------------------------------------|
 | `\r` or `\n`    | Flush `input_line` + `\n` to queue; store in history |
-| `\b` or `0x7F`  | Delete last char from line buffer; echo `\b`         |
+| `\b` or `0x7F`  | Delete last char from line buffer; echo `\b \b`      |
 | `0x03` (Ctrl+C) | Clear line buffer; push `0x03` to queue; echo `^C\n` |
-| `0x15` (Ctrl+U) | Clear line buffer, echo `\b` per byte; reset nav     |
+| `0x15` (Ctrl+U) | Clear line buffer, echo `\b \b` per byte; reset nav |
 | `0x10` (Ctrl+P) | Navigate to older history entry                      |
 | `0x0E` (Ctrl+N) | Navigate to newer history entry                      |
 | `< 0x20`        | Ignored (other control bytes)                        |
@@ -903,10 +925,10 @@ destination, so a slot is the only thing that can host it unchanged:
    a shell.
 
 The vt keeps terminal emulation for a pseudo slot exactly as for a text slot:
-escape parsing, line discipline, history, cell grid and scrollback. The master
-renders that grid and supplies key input. There is one ANSI implementation in
-the system; a raw byte-stream pty whose master runs its own emulator would
-duplicate it.
+a libterm terminal (escape parsing, screen and scrollback), line discipline
+and input history. The master renders the grid the vt draws and supplies key
+input. There is one ANSI implementation in the system, libterm.wlp; a master
+that runs its own emulator links the same library.
 
 #### Slot kinds
 
@@ -1033,12 +1055,12 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   `VT_PTY_FETCH`, which copies the grid into the lent buffer and replies. The
   master never reads while the vt writes, updates coalesce, and no per-cell
   traffic reaches the master (the failure *Bulk grid blit* describes).
-- **Scrollback.** A pseudo slot keeps the last `VT_PTY_HISTORY_LINES` (500)
-  lines that scrolled off its screen, each at the width it had then
-  (`src/services/vt/vt_history.c`); a fixed slot keeps none, and a reset
-  empties it. A fetch names a view, the number of lines back from the live
-  screen: the top rows of the grid it writes are history lines, oldest first,
-  cut or blank-padded to the slot's width, and the screen's top rows follow.
+- **Scrollback.** A pseudo slot's terminal keeps the last
+  `VT_PTY_HISTORY_LINES` (500) lines that scrolled off its screen; a fixed
+  slot's keeps none, and a reset empties it. A fetch names a view, the number
+  of lines back from the live screen, and draws it (`wasmos_term_draw`): the
+  top rows of the grid it writes are scrollback lines, oldest first, cut or
+  blank-padded to the slot's width, and the screen's top rows follow.
   The vt caps the view at the lines it holds and answers with the view it
   applied; the cursor moves down with the screen and is hidden once it falls
   below the view. The view is relative to the live screen, so output that
@@ -1047,8 +1069,10 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 - **Resize.** The master acquires a buffer for the new geometry and sends
   `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
   old buffer after the reply. An attached buffer is never resized in place.
-  The re-lay keeps the top-left cells that still fit and clamps the cursor
-  into the new grid. Only the master learns the new geometry: no program on
+  The re-lay keeps the left of every row and, when the slot loses rows, its
+  rows from the top down to the cursor's, scrolling the top ones into the
+  scrollback only as far as the cursor's row needs; the cursor is clamped into
+  the new grid. Only the master learns the new geometry: no program on
   the slot is told and none can ask (#425), which costs nothing while the
   shell is the only reader, since the CLI edits with backspaces and the vt
   wraps at the slot's width.
@@ -1137,6 +1161,7 @@ notification is deferred until one needs it (#425).
 | 5d    | Lazy per-slot CLI spawn, pinned to its slot (console slot still from `sysinit.rc`) | Shipped  |
 | 5e    | Per-process controlling slot; all console output through the slot-tagged console ring; vt owns COM1 (`serial_owner_write`); line merge; `VT_IPC_WRITE_REQ` and vt-1's log-mirror rules retired | Shipped  |
 | 6     | Pseudo slots: growable slot table, slot kinds, per-slot geometry, 32-bit `ctty`, `VT_PTY_*` master protocol, per-slot history, graphical terminal | Shipped  |
+| 7     | libterm.wlp (libtsm) as every slot's terminal emulator; the vt's own parser and cell code retired; ONLCR; whole-grid repaint per output batch (#834 step 1) | Shipped  |
 
 Keymap layouts are data files (`us-qwerty.kmap`, `de-nodeadkeys.kmap` in
 `scripts/system/keymaps/`, installed under `/boot/system/keymaps/`).  The VT holds
@@ -1144,6 +1169,9 @@ the only scancode decoder in the system; no other component carries a keymap.
 
 ### Deferred
 
+- Pseudo slots as byte streams, with the master running libterm itself
+  (#834, the steps after the first).
+- Drawing 256-colour, truecolour and text attributes (#1193).
 - Telling a slot's reader its geometry when it changes (#425).
 - A remote-shell master on pseudo slots (#436).
 - Switching the keyboard layout at run time, and a dedicated `keymapd` service.

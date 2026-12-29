@@ -3327,6 +3327,20 @@ linked feature documents for rationale and rollout plans.
   several rings' worth). Per slot, `vt_outmux` merges writer output with the
   kernel log so a log line never lands inside a typed command (it erases the open
   line, prints, and repaints it). `VT_IPC_WRITE_REQ` is retired.
+- Every vt text and pseudo slot's output is interpreted by a libterm terminal
+  (`libterm.wlp`: libtsm v4.3.0 from `libs/libtsm`, unmodified, plus the glue
+  in `src/libterm`; doc 19, "Escape Sequence Parser"); the vt's own parser,
+  cell code and history are gone (#834 step 1). The vt is a `-pie` module
+  (`-lterm`, `max_memory` 16 MiB). Output is fed with ONLCR; the ldisc echoes
+  erases as `\b \b`; the visible slot is drawn and blitted whole once per
+  output batch (`FBTEXT_IPC_SCROLL_REQ` unused). Colours map to the CGA palette
+  by ANSI order (SGR 31 is red: the old parser showed it blue), 256-colour and
+  truecolour as the nearest of 16; attributes are not drawn (#1193). Raw-mode
+  keys are encoded by the terminal (DECCKM, xterm modifiers); device-attribute
+  and cursor-position queries are answered into the slot's input. Host suites:
+  `tests/unit/test_libterm.c` (plain and ASan/UBSan), `test_vt_slots.c`,
+  `test_vt_outmux.c`, `test_vt_ldisc.c`. Open: byte-stream pseudo slots with
+  libterm in the master (#834), a Zig binding (TODO #834).
 - The bootloader passes `\kernel.cmdline` from the ESP (optional, 255 bytes,
   `boot_info_t.cmdline`, `BOOT_INFO_VERSION` 6); the kernel publishes its
   `key=value` tokens into kenv first thing in `kmain`. The shipped file sets
@@ -4021,7 +4035,7 @@ linked feature documents for rationale and rollout plans.
   - **Tests:** `tests/test_terminal.py` (typed command, paging, wheel, exit),
     `tests/test_terminal_resize.py` (one grip drag, margin click, close
     button), `tests/test_window_resize_churn.py` (repeated resizes), and
-    host suites for the slot table, history, keys and grid fit.
+    host suites for the slot table, scrollback views, keys and grid fit.
   - **Open:** selection and clipboard (#434), tabs and font size (#435), a
     remote-shell master (#436). The pointer tests place the pointer with
     `GuestPointer`, which reads `/sys/gfx/pointer` back (#423).

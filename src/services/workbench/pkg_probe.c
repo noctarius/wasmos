@@ -257,10 +257,14 @@ int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoin
     return probe_start(loop, fs_endpoint, path, NULL, done, user);
 }
 
+/* A probe's end runs its owner's callback, which may start another probe
+ * whose send replaces the loop's fs channel and so ends and frees other
+ * probes inside it (wasmos/libsys.h, the callback form): after each end the
+ * walk starts over from the list's head. Each pass ends one stalled probe,
+ * and a probe started meanwhile has not stalled, so the walk ends. */
 void pkg_probe_tick(int32_t now_ticks, int32_t stall_ticks) {
     probe_t* p = g_probes;
     while (p) {
-        probe_t* next = p->next;
         if (p->pending && now_ticks - p->sent_at > stall_ticks) {
             /* The filesystem stopped answering: give the request up, and the
              * file with it (a CLOSE would not be answered either). */
@@ -268,7 +272,9 @@ void pkg_probe_tick(int32_t now_ticks, int32_t stall_ticks) {
             p->pending = 0;
             p->fd = -1;
             probe_finish(p, WASMOS_TIMEOUT, 0);
+            p = g_probes;
+            continue;
         }
-        p = next;
+        p = p->next;
     }
 }

@@ -126,9 +126,9 @@ int32_t wasmos_ipc_select_one(int32_t endpoint) {
  * from test_fs_complete, never inside the send. */
 int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
                                         wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
-                                        uint32_t opcode, const char* path, int32_t flags,
-                                        void* dst, uint32_t result_max,
-                                        wasmos_sys_wasm_fs_done_fn done, void* user) {
+                                        uint32_t opcode, const char* path, int32_t flags, void* dst,
+                                        uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                        void* user) {
     (void)loop;
     (void)fs_endpoint;
     (void)path;

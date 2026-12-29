@@ -773,9 +773,9 @@ int32_t wasmos_sys_wasm_fs_request_send_cb(wasmos_sys_event_loop_t* loop,
 
 int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
                                         wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
-                                        uint32_t opcode, const char* path, int32_t flags,
-                                        void* dst, uint32_t result_max,
-                                        wasmos_sys_wasm_fs_done_fn done, void* user) {
+                                        uint32_t opcode, const char* path, int32_t flags, void* dst,
+                                        uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                        void* user) {
     if (fs_cb_begin(loop, request, fs_endpoint, opcode, done, user) != 0) {
         return WASMOS_ERR_FS_BAD_ARGS;
     }

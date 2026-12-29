@@ -998,7 +998,7 @@ static int fc_init_ui(void) {
     wasmos_sys_event_loop_t* loop = ui_loop(&g_ctx);
     g_ctx.on_hangup = fc_on_hangup;
     return wasmos_sys_event_register(loop, FILECHOOSER_IPC_OPEN_REQ, fc_on_open, NULL) != 0 ? -1
-                                                                                               : 0;
+                                                                                            : 0;
 }
 
 int main(void) {

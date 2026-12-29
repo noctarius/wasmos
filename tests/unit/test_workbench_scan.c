@@ -63,7 +63,7 @@ typedef struct {
 static sent_t g_sent[256];
 static int g_sent_count, g_answered, g_cancels;
 static int32_t g_ticks = 100;
-static int g_silent; /* the filesystem answers nothing */
+static int g_silent;  /* the filesystem answers nothing */
 static int32_t g_cap; /* the most bytes one answer holds */
 
 int32_t wasmos_sched_ticks(void) {
@@ -101,9 +101,9 @@ int32_t wasmos_sys_wasm_fs_request_send_cb(wasmos_sys_event_loop_t* loop,
 
 int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
                                         wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
-                                        uint32_t opcode, const char* path, int32_t flags,
-                                        void* dst, uint32_t result_max,
-                                        wasmos_sys_wasm_fs_done_fn done, void* user) {
+                                        uint32_t opcode, const char* path, int32_t flags, void* dst,
+                                        uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                        void* user) {
     uint8_t rec[sizeof(wasmos_fs_path_req_t) + 512];
     const size_t len = path ? strlen(path) : 0;
     if (len == 0)

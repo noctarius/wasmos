@@ -38,8 +38,8 @@ typedef void (*pkg_probe_assets_fn)(void* user, int32_t status, uint32_t cap_mas
                                     const uint8_t* bytes, uint32_t len);
 
 /* Start an assets probe of `path` (copied); returns as pkg_probe_start. */
-int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint,
-                               const char* path, pkg_probe_assets_fn done, void* user);
+int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, const char* path,
+                               pkg_probe_assets_fn done, void* user);
 
 /* Drive the probes' timers; call it from the owner's loop on every pass. A
  * request that has waited more than `stall_ticks` scheduler ticks is given up

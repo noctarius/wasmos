@@ -248,8 +248,8 @@ int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, cons
     return probe_start(loop, fs_endpoint, path, done, NULL, user);
 }
 
-int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint,
-                               const char* path, pkg_probe_assets_fn done, void* user) {
+int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, const char* path,
+                               pkg_probe_assets_fn done, void* user) {
     return probe_start(loop, fs_endpoint, path, NULL, done, user);
 }
 

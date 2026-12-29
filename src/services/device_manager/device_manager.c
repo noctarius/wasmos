@@ -429,8 +429,7 @@ static struct {
     int32_t len;    /* bytes read into g_rule_text */
 } g_dm_rules_read;
 
-static void dm_rules_read_done(void* user, wasmos_sys_wasm_fs_request_t* request,
-                               int32_t status) {
+static void dm_rules_read_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     (void)user;
     g_dm_rules_read.done = 1;
     g_dm_rules_read.status = status;
@@ -4465,11 +4464,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
              * bind, both of which arrive as messages, but is retried on the
              * housekeeping tick as well. An orphan's hold ends with no message
              * at all, so the wait ends at the earliest hold instead. */
-            int32_t settled = g_dm.rules_init_loaded && g_dm.rules_boot_loaded &&
-                              g_dm.boot_mount_ready && !dm_rules_read_busy() &&
-                              !g_dm.mount_req_pending && !g_dm.submit_req_pending &&
-                              !g_dm.watch_spawn_pending &&
-                              !dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u);
+            int32_t settled =
+                g_dm.rules_init_loaded && g_dm.rules_boot_loaded && g_dm.boot_mount_ready &&
+                !dm_rules_read_busy() && !g_dm.mount_req_pending && !g_dm.submit_req_pending &&
+                !g_dm.watch_spawn_pending && !dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u);
             uint32_t hold_end = 0;
             int32_t holding = dm_records_orphan_deadline(&hold_end);
             if (g_dm_idle_select_id >= 0) {

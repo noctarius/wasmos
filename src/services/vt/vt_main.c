@@ -1170,8 +1170,7 @@ static uint8_t g_keymap_started = 0;
  * again from the next filesystem the watch reports. A file longer than
  * VT_KEYMAP_MAX comes back cut there (READ_PATH returns at most result_max
  * bytes), and its rows up to the cut are taken. */
-static void vt_keymap_read_done(void* user, wasmos_sys_wasm_fs_request_t* request,
-                                int32_t status) {
+static void vt_keymap_read_done(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
     const int32_t total = status == 0 ? (int32_t)request->reply.arg0 : -1;
     (void)user;
     if (status == WASMOS_ERR_CHAN_CANCELLED) {

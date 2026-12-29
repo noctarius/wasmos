@@ -1364,9 +1364,8 @@ static int32_t launch_path(const char* path, const char* args, uint32_t args_len
             break;
         }
     const int32_t fs = wasmos_fs_endpoint();
-    const int32_t rc = fs < 0
-                           ? WASMOS_ERR_WORKBENCH_NOT_READY
-                           : pkg_probe_start(ui_app_loop(&g_app), fs, path, on_probed, l);
+    const int32_t rc = fs < 0 ? WASMOS_ERR_WORKBENCH_NOT_READY
+                              : pkg_probe_start(ui_app_loop(&g_app), fs, path, on_probed, l);
     if (rc != WASMOS_ERR_NONE) {
         launch_free(l);
         return rc;

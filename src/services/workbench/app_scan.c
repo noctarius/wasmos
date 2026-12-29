@@ -51,8 +51,8 @@ struct app_scan {
     int32_t moved;                    /* the working directory is not the root */
     int32_t status;                   /* what the scan ends with once restored */
 
-    char chunk[SCAN_CHUNK];  /* a READDIR chunk's lines */
-    char cwd[SCAN_CWD_MAX];  /* a CHDIR's result: the directory it moved to */
+    char chunk[SCAN_CHUNK]; /* a READDIR chunk's lines */
+    char cwd[SCAN_CWD_MAX]; /* a CHDIR's result: the directory it moved to */
 
     uint32_t what;     /* APP_SCAN_* */
     int apps_dropped;  /* app_scan_drop_apps: the search path is not wanted */

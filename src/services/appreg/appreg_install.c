@@ -133,10 +133,11 @@ static int32_t send_path(appreg_job_t* j, job_step_t step, uint32_t opcode, cons
                          int32_t flags) {
     const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(
         j->loop, &j->req, j->fs_endpoint, opcode, path, flags, NULL, 0, on_done, j);
-    return sent(
-        j, step, rc == WASMOS_ERR_FS_BAD_ARGS || rc == WASMOS_ERR_FS_PATH_TOO_LONG
-                     ? WASMOS_ERR_APPREG_BAD_REQUEST
-                     : rc);
+    return sent(j,
+                step,
+                rc == WASMOS_ERR_FS_BAD_ARGS || rc == WASMOS_ERR_FS_PATH_TOO_LONG
+                    ? WASMOS_ERR_APPREG_BAD_REQUEST
+                    : rc);
 }
 
 /* RENAME <part> to <target>: the record, then <part>, a NUL and <target>

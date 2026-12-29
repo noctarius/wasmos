@@ -909,8 +909,9 @@ void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request);
 /* Send one fs request on `loop`'s fs channel to fs-manager at `fs_endpoint`
  * (wasmos_fs_endpoint(), resolved by the caller) and return its future, or
  * NULL for a NULL record, a record not idle (in flight, or a callback-form
- * request whose callback has not run), a NULL loop or a negative endpoint. `payload` is the request record of `opcode` with what follows it
- * (doc 33 "Request payloads": a wasmos_fs_path_req_t and the path, a
+ * request whose callback has not run), a NULL loop or a negative endpoint.
+ * `payload` is the request record of `opcode` with what follows it (doc 33
+ * "Request payloads": a wasmos_fs_path_req_t and the path, a
  * wasmos_fs_fd_req_t, a wasmos_fs_readdir_req_t), at most
  * WASMOS_SYS_FS_CHAN_MAX_REQUEST bytes, copied before the call returns. The
  * result, at most `result_max` bytes, is copied to `dst`, which stays live
@@ -992,9 +993,9 @@ int32_t wasmos_sys_wasm_fs_request_send_cb(wasmos_sys_event_loop_t* loop,
                                            void* user);
 int32_t wasmos_sys_wasm_fs_path_send_cb(wasmos_sys_event_loop_t* loop,
                                         wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
-                                        uint32_t opcode, const char* path, int32_t flags,
-                                        void* dst, uint32_t result_max,
-                                        wasmos_sys_wasm_fs_done_fn done, void* user);
+                                        uint32_t opcode, const char* path, int32_t flags, void* dst,
+                                        uint32_t result_max, wasmos_sys_wasm_fs_done_fn done,
+                                        void* user);
 int32_t wasmos_sys_wasm_fs_write_cb(wasmos_sys_event_loop_t* loop,
                                     wasmos_sys_wasm_fs_request_t* request, int32_t fs_endpoint,
                                     int32_t fd, const void* src, int32_t len,

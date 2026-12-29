@@ -2385,10 +2385,9 @@ static void cli_on_fs_done(void* user, wasmos_sys_wasm_fs_request_t* request, in
                 cli_ls_put(g_fs_result[i]);
             }
             if (next > 0) {
-                if (cli_send_fs(FS_IPC_READDIR_REQ,
-                                NULL,
-                                (uint32_t)next,
-                                (uint32_t)sizeof(g_fs_result)) == 0) {
+                if (cli_send_fs(
+                        FS_IPC_READDIR_REQ, NULL, (uint32_t)next, (uint32_t)sizeof(g_fs_result)) ==
+                    0) {
                     return;
                 }
                 console_write("ls: the rest of the listing could not be asked for\n");

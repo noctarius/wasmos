@@ -19,6 +19,13 @@
  * with WASMOS_PEER_GONE; a request naming fs-manager's new endpoint opens a
  * channel to it.
  *
+ * Regression: #1201 -- a request naming fs-manager's OLD endpoint, sent by a
+ * client that cached it before a restart, retired the loop's live channel to
+ * the new fs-manager, so the requests in flight on it ended WASMOS_PEER_GONE
+ * although that fs-manager was alive. A request naming an endpoint the kernel
+ * no longer has is refused WASMOS_PEER_GONE and leaves the live channel and
+ * its requests alone.
+ *
  * The callback form and the cancel: a callback-form request's callback runs
  * once, from a poll of its loop, never inside its send; a refused send runs
  * none; a cancel ends a request waiting for its channel, or one on it, once,
@@ -1088,6 +1095,38 @@ static void test_a_send_from_a_callback_runs_no_other_callback(void) {
     CHECK(!e.in_send, "outside the send");
 }
 
+/* Regression: #1201 -- after a restart, a send naming the old fs-manager's
+ * endpoint (a client that cached it) is refused WASMOS_PEER_GONE; the loop's
+ * channel to the new fs-manager stays, and the READ in flight on it completes
+ * with its data. */
+static void test_a_send_naming_the_old_endpoint_leaves_the_live_channel(void) {
+    static uint8_t got[64];
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t tty;
+    wasmos_sys_wasm_fs_request_t stale;
+    fsh_reset();
+    fsh_file_stream("/tty");
+    fsh_file_set("/file", "abcd", 4);
+    loop_new(&loop);
+    const int32_t old_ep = ep();
+    fsh_restart();
+    CHECK(ep() != old_ep, "fs-manager came back at another endpoint");
+    const int32_t fd = open_on(&loop, "/tty", O_RDONLY);
+    CHECK(fd >= 0, "the stream opens on the new fs-manager");
+    wasmos_sys_wasm_fs_request_init(&tty);
+    wasmos_sys_wasm_fs_request_init(&stale);
+    wasmos_future_t* ft = wasmos_sys_wasm_fs_read_async(&loop, &tty, ep(), fd, got, 1);
+    spin(&loop, 4);
+    CHECK(tty.state == WASMOS_SYS_FS_REQUEST_SUBMITTED, "the READ waits on the live channel");
+    wasmos_future_t* fs = wasmos_sys_wasm_fs_stat_async(&loop, &stale, old_ep, "/file", 0);
+    CHECK(settle(&loop, fs) &&
+              wasmos_sys_wasm_fs_request_result(&stale, NULL) == WASMOS_PEER_GONE,
+          "the send naming the old endpoint is refused PEER_GONE");
+    fsh_type("/tty", "k", 1);
+    CHECK(settle(&loop, ft) && wasmos_sys_wasm_fs_request_result(&tty, NULL) == 1 && got[0] == 'k',
+          "the READ on the live channel completes with its byte");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(NULL);
     int pid = fork();
@@ -1137,6 +1176,7 @@ int main(void) {
     failed += RUN(test_a_cancel_of_an_ended_request_changes_nothing);
     failed += RUN(test_a_cancel_of_an_ended_request_runs_its_callback_first);
     failed += RUN(test_a_send_from_a_callback_runs_no_other_callback);
+    failed += RUN(test_a_send_naming_the_old_endpoint_leaves_the_live_channel);
     printf("test_libsys_fs: %s\n", failed ? "FAILED" : "ok");
     return failed ? 1 : 0;
 }

@@ -751,17 +751,20 @@ VT IPC opcodes:
 | `VT_IPC_SERIAL_INPUT_REQ` | `0x707` | Received serial bytes              |
 | `VT_IPC_BIND_SERIAL_REQ` | `0x708` | Bind the serial console to a slot   |
 | `VT_PTY_OPEN_REQ`        | `0x709` | Open a pseudo slot                  |
-| `VT_PTY_ATTACH_REQ`      | `0x70A` | Lend a pseudo slot its grid buffer  |
-| `VT_PTY_FETCH_REQ`       | `0x70B` | Copy a pseudo slot's screen         |
 | `VT_PTY_INPUT_REQ`       | `0x70C` | Feed a pseudo slot input            |
 | `VT_PTY_CLOSE_REQ`       | `0x70D` | Close a pseudo slot                 |
+| `VT_PTY_STREAM_REQ`      | `0x70E` | Attach a pseudo slot's output ring  |
+| `VT_PTY_WINSIZE_REQ`     | `0x70F` | Set a pseudo slot's window size     |
+| `VT_IPC_GET_WINSIZE_REQ` | `0x710` | Read the caller's slot window size  |
 | `VT_IPC_RESP`            | `0x780` | Response                            |
 | `VT_IPC_INPUT_NOTIFY`    | `0x781` | Notify: input is available          |
 | `VT_IPC_KEY_FORWARD`     | `0x782` | Notify: key event for the compositor |
 | `VT_IPC_VIS_NOTIFY`      | `0x783` | Notify: slot 0 shown or hidden      |
 | `VT_IPC_KLOG_NOTIFY`     | `0x784` | Notify: console records are pending |
-| `VT_PTY_DIRTY`           | `0x785` | Notify: a pseudo slot's grid changed |
 | `VT_IPC_ERROR`           | `0x7FF` | Error                               |
+
+`VT_PTY_ATTACH_REQ` (0x70A), `VT_PTY_FETCH_REQ` (0x70B) and `VT_PTY_DIRTY`
+(0x785) are retired (doc 19, "Pseudo Slots").
 
 Input mode flags: `VT_INPUT_MODE_RAW=0`, `VT_INPUT_MODE_CANONICAL=1<<0`,
 `VT_INPUT_MODE_ECHO=1<<1`.

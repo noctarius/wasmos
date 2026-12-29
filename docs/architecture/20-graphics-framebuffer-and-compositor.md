@@ -1597,10 +1597,17 @@ Font buffers are released and re-acquired on growth, so no id is stranded.
 
 `terminal` is an ordinary libui client whose window hosts a shell. The shell
 does not run in the window: it stays on a vt **pseudo slot** whose master is
-the terminal, and the vt keeps the session's emulation (escape parsing, line
-discipline, the cell grid). The slot protocol is doc 19, "Pseudo Slots"; this
-section covers the terminal as a gfx client.
+the terminal. The vt keeps the slot's line discipline and passes the slot's
+output on as bytes; the terminal runs the emulator, a libterm.wlp terminal
+(`wasmos/libterm.h`, through `libterm.zig`), with its screen and scrollback.
+The slot protocol is doc 19, "Pseudo Slots"; this section covers the terminal
+as a gfx client and a libterm host.
 
+- **Link set.** The terminal is a fixed-layout Zig main module (doc 41,
+  "Consumers in Other Languages") that names `libc.wlp` and `libterm.wlp`;
+  libui and its shim are compiled in, the shim without an allocator of its own
+  (`WASMOS_LIBUI_SHIM_LIBC_WLP`), so the terminal, libui and libterm share
+  `libc.wlp`'s heap.
 - **Window.** One libui window: a root panel padded by 8 pixels around a
   canvas. The canvas is the window's only keyboard target and its default
   focus (`setDefaultFocus`), so a click on the padding keeps the keyboard on
@@ -1608,27 +1615,41 @@ section covers the terminal as a gfx client.
 - **One loop.** Every exchange -- compositor, font service, vt, process
   manager -- is an intent on the window's own endpoint; nothing waits for a
   reply. The session starts from the window's first `ready`: open the slot,
-  lend and attach the grid buffer, spawn `cli.wap` pinned to the slot.
-- **Paint.** `VT_PTY_DIRTY` leads to one `VT_PTY_FETCH` at a time, which
-  copies the grid out of the lent buffer and marks the window dirty. The paint
-  callback draws, per row, the background in runs of one colour, then one
-  glyph per non-blank cell in the monospaced face (`FONT_ID_ROBOTO_MONO` at
-  16 px; bold struck twice), then a block cursor. One glyph per cell keeps the
+  attach the output stream (`VT_PTY_STREAM`), set the slot's window size
+  (`VT_PTY_WINSIZE`), spawn `cli.wap` pinned to the slot.
+- **Output.** The terminal owns a 64 KiB byte ring, initialised as its
+  consumer and lent to the vt READ|WRITE, and a notification endpoint granted
+  to the vt and watched as a doorbell of the window's loop. Each ring drains
+  the ring into the terminal (`wasmos_term_input`) and marks the window dirty;
+  a drain that finds the vt waiting for room rings the vt's endpoint (doc 19,
+  "Backpressure").
+- **Paint.** The paint callback draws the terminal's view
+  (`wasmos_term_draw`): per row, the background in runs of one colour, then
+  one glyph per non-blank cell in the monospaced face (`FONT_ID_ROBOTO_MONO`
+  at 16 px; bold struck twice, a pixel apart), then a block cursor while the
+  program shows it. Colours are the 16-entry palette libterm's indices name
+  (#1193: truecolour and the other attributes). One glyph per cell keeps the
   window's text cache at one small run per distinct character.
-- **Geometry.** The grid is the whole cells the canvas holds. A paint that
-  finds a different fit -- after a resize, or once the face's measured advance
-  replaces the estimate the window opened with -- lends a buffer for the new
-  geometry and re-attaches the slot (`VT_PTY_ATTACH`). A geometry the vt
-  refuses (past `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS`) keeps the current grid
-  until the canvas changes again. The program in the slot is not told
-  (#425).
-- **Keys.** A `GFX_EVENT_KEY` becomes the bytes a serial terminal sends
-  (`keys.zig`): cursor and editing keys as ANSI sequences, Ctrl+key as its
-  control byte, anything else as the decoded character. They are queued and
-  fed to the slot with `VT_PTY_INPUT`, one request in flight.
-- **Scrollback.** Shift+Page Up/Down page the view into the slot's history,
-  and `GFX_EVENT_WHEEL` moves it three lines a notch; every fetch names the
-  view (lines back). A key that types returns to the live screen.
+- **Geometry.** The grid is the whole cells the canvas holds, at most 160 x 64.
+  A paint that finds a different fit -- after a resize, or once the face's
+  measured advance replaces the estimate the window opened with -- resizes the
+  terminal (`wasmos_term_resize`) and sets the slot's window size
+  (`VT_PTY_WINSIZE`, one request in flight, the latest size sent after it), so
+  a program on the slot reads the new size with `VT_IPC_GET_WINSIZE_REQ`. A
+  size the terminal cannot take keeps the current grid until the canvas
+  changes again. A program is not told that the size changed (#425).
+- **Keys.** A `GFX_EVENT_KEY` becomes bytes (`keys.zig`): the cursor and
+  editing keys through the terminal (`wasmos_term_key`), which encodes them
+  as the program's modes ask (`ESC O A` for Up under DECCKM, the xterm
+  modified forms with Shift or Ctrl); Ctrl+key as its control byte; anything
+  else as the decoded character. They join the terminal's own answers to the
+  program (device attributes, cursor reports) in one queue fed to the slot
+  with `VT_PTY_INPUT`, one request in flight.
+- **Scrollback.** The terminal keeps 1000 lines that scrolled off its screen.
+  Shift+Page Up/Down page the view into them by a screen less one line, and
+  `GFX_EVENT_WHEEL` moves it three lines a notch; the view counts lines back
+  from the live screen and stops at the oldest line kept. A key that types
+  returns to the live screen.
 - **End.** The session ends when the shell exits (`PROC_IPC_CHILD_EXITED`),
   when the compositor sends `GFX_EVENT_CLOSE_REQUEST`, or when the compositor,
   the font service or the vt goes away. The terminal logs the cause, sends

@@ -73,7 +73,9 @@ static int vt_stream_reserve(vt_stream_t* stream, uint32_t need) {
 }
 
 /* Append to the backlog, up to VT_PTY_BACKLOG_MAX waiting bytes; what does not
- * fit, or what arrives while earlier drops are unreported, is dropped. */
+ * fit, or what arrives while earlier drops are unreported, is dropped.
+ * TODO(#1206): nothing stalls the writing program, so output printed faster
+ * than the master drains it is lost past the backlog (reported, not silent). */
 static void vt_stream_queue(vt_stream_t* stream, const uint8_t* bytes, uint32_t len) {
     uint32_t pending = vt_stream_pending(stream);
     uint32_t room = pending < VT_PTY_BACKLOG_MAX ? VT_PTY_BACKLOG_MAX - pending : 0u;

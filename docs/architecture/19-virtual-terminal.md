@@ -55,9 +55,9 @@ means the system is up rather than appearing mid-boot.
 Slots live in a growable table (`src/services/vt/vt_slots.h`, an `idtable_t`,
 doc 35) and are named by number, which is the table id minus one. The
 `VT_FIXED_SLOTS` (4) fixed slots vt-0..vt-3 are allocated first at init and
-exist for the vt's lifetime. Each slot's cell grid comes from the vt's libc
-heap, sized for the maximum geometry (`VT_SLOT_CELLS`, 160 x 64 cells of 8
-bytes: 80 KiB).
+exist for the vt's lifetime. Each fixed slot's cell grid comes from the vt's
+libc heap, sized for the maximum geometry (`VT_SLOT_CELLS`, 160 x 64 cells of
+8 bytes: 80 KiB); a pseudo slot has none.
 
 **vt-1 is an ordinary text slot that also shows the kernel log.** Its stream is
 the output of its own processes (its shell and what that shell runs) merged with
@@ -168,18 +168,18 @@ Source: `src/services/vt/linker.metadata`
 The vt is a position-independent main module (doc 41): its link set is
 `vt.wap`, `libc.wlp` and `libterm.wlp`, all in the vt's one linear memory, each
 with its own shadow stack (the vt's 64 KiB from `stack_pages`, 64 KiB per
-library). `max_memory` bounds the whole set. Each text and pseudo slot's
-terminal holds its main and alternate screens at 24 bytes a cell (libtsm's
-`struct cell` on wasm32), about 0.5 MiB for a 160x64 slot, and a pseudo slot's
-`VT_PTY_HISTORY_LINES` of scrollback up to another 1.9 MiB at 160 columns,
-allocated as lines scroll off. Pseudo slots are held to `VT_PTY_SLOTS_MAX`
-open at once across all masters and `VT_PTY_PER_OWNER_MAX` per master
-(`vt_slots.h`), which keeps their worst case inside `max_memory`.
+library). `max_memory` bounds the whole set. Each text slot's terminal holds
+its main and alternate screens at 24 bytes a cell (libtsm's `struct cell` on
+wasm32), about 0.5 MiB for a 160x64 slot, and keeps no scrollback. A pseudo
+slot has no terminal in the vt: it costs a mapping of its master's ring and a
+backlog of up to `VT_PTY_BACKLOG_MAX` (256 KiB) while the ring is full.
+Pseudo slots are held to `VT_PTY_SLOTS_MAX` open at once across all masters
+and `VT_PTY_PER_OWNER_MAX` per master (`vt_slots.h`), which keeps their worst
+case inside `max_memory`.
 
 Every terminal is opened at the default grid. A text slot takes the
 framebuffer's geometry with every other text slot when a display comes up
-(`vt_slots_follow_framebuffer`), growing its screens then; a pseudo slot takes
-its master's geometry once, at attach. The vt's heap is the libc allocator
+(`vt_slots_follow_framebuffer`), growing its screens then. The vt's heap is the libc allocator
 (`src/libc/src/stdlib.c`), whose `free` takes constant time and whose `malloc`
 walks only the free blocks: libtsm allocates and frees a line for every line a
 screen scrolls.
@@ -198,9 +198,10 @@ terminal, a `wasmos_term_t` of libterm.wlp (`wasmos/libterm.h`, see "Escape
 Sequence Parser"), which holds the screen, the scrollback, the cursor, the
 current colours and attributes and every terminal mode. `cells` and the cursor
 fields are that terminal's screen as last drawn (`vt_slot_sync`), the form the
-framebuffer and a pseudo slot's master read. `vt_cell_t` is libterm's
-`wasmos_term_cell_t`: 8 bytes and layout-identical to `fbtext_blit_cell_t`
-and `vt_pty_cell_t` (static asserts in `vt_main.c`).
+framebuffer reads. `vt_cell_t` is libterm's `wasmos_term_cell_t`: 8 bytes and
+layout-identical to `fbtext_blit_cell_t` (static assert in `vt_main.c`). A
+pseudo slot has neither: its `cols`/`rows` are the window size its master
+set, and its output goes to the master as bytes.
 
 ```c
 typedef struct {
@@ -225,8 +226,9 @@ typedef struct {
     uint8_t     input_line[128];
     uint8_t     input_history[8][128];
     uint8_t     input_history_len[8];
-    wasmos_term_t *term; /* the slot's terminal; NULL for the GUI slot */
-    vt_cell_t  *cells;   /* drawn grid; VT_SLOT_CELLS entries, rows x cols used */
+    wasmos_term_t *term; /* the slot's terminal; NULL for the GUI and pseudo slots */
+    vt_cell_t  *cells;   /* drawn grid; VT_SLOT_CELLS entries, rows x cols used;
+                          * NULL for a pseudo slot */
 } vt_tty_t;
 ```
 
@@ -242,12 +244,10 @@ typedef struct {
     int32_t reader_ep;         /* -1 = none; for vt-0 the compositor's key/visibility sink */
     int32_t writer_ep;         /* VT_IPC_REGISTER_WRITER, -1 = none */
     uint8_t cli_spawned;       /* the vt has asked for a shell on this slot */
-    /* Pseudo slots only: */
-    int32_t pty_grid_buffer;   /* the master's grid buffer, -1 = none attached */
-    int32_t pty_master_ep;     /* endpoint that attached it; receives VT_PTY_DIRTY */
-    uint32_t pty_header_size;  /* offset of the first cell in the buffer */
-    uint32_t pty_generation;   /* generation of the last fetch, 0 before the first */
-    uint8_t pty_dirty_sent;    /* a VT_PTY_DIRTY is outstanding */
+    /* Pseudo slots only (VT_PTY_STREAM_REQ): */
+    vt_stream_t stream;        /* the master's ring and the backlog, vt_stream.h */
+    int32_t pty_ring_borrow;   /* the borrow behind the mapped ring, -1 = none */
+    int32_t pty_doorbell;      /* the master's notification endpoint, -1 = none */
     uint8_t dirty;             /* output reached the terminal since its last draw */
 } vt_slot_t;
 ```
@@ -264,15 +264,17 @@ line editing and echo.
 | `VT_FIXED_SLOTS`            | 4     | Fixed slots created at init (vt-0..vt-3)   |
 | `VT_COLS_DEFAULT`           | 80    | Default columns (used when FB unavailable) |
 | `VT_ROWS_DEFAULT`           | 25    | Default rows                               |
-| `VT_MAX_COLS`               | 160   | Maximum columns after geometry clamp; `VT_PTY_MAX_COLS` publishes it to masters |
-| `VT_MAX_ROWS`               | 64    | Maximum rows after geometry clamp; `VT_PTY_MAX_ROWS` publishes it to masters |
+| `VT_MAX_COLS`               | 160   | Maximum columns of a text slot after geometry clamp |
+| `VT_MAX_ROWS`               | 64    | Maximum rows of a text slot after geometry clamp |
 | `VT_FB_SEND_RETRIES`        | 1024  | IPC retry limit for normal cell writes     |
 | `VT_FB_SWITCH_CTRL_RETRIES` | 8192  | IPC retry limit for switch control ops     |
 | `VT_FB_SWITCH_CELL_RETRIES` | 4096  | IPC retry limit for switch cell replay     |
 | `VT_IPC_REPLY_RETRIES`      | 1024  | IPC retry limit for client replies         |
-| `VT_PTY_HISTORY_LINES`      | 500   | Scrollback lines a pseudo slot's terminal keeps; a text slot's keeps none |
-| `VT_PTY_PER_OWNER_MAX`      | 8     | Pseudo slots one master holds at once      |
+| `VT_PTY_SLOTS_MAX`          | 8     | Pseudo slots open at once across all masters |
+| `VT_PTY_PER_OWNER_MAX`      | 4     | Pseudo slots one master holds at once      |
 | `VT_PTY_INPUT_MAX`          | 256   | Bytes one `VT_PTY_INPUT_REQ` feeds at most |
+| `VT_PTY_MAX_COLS` / `_ROWS` | 1024  | Largest window size `VT_PTY_WINSIZE_REQ` takes (`vt_pty.h`) |
+| `VT_PTY_BACKLOG_MAX`        | 256 KiB | Output a pseudo slot holds back while its ring is full (`vt_pty.h`) |
 | `VT_OUTMUX_LINE_MAX`        | 256   | Columns of an open line the merge can repaint; also the log-line buffer |
 | `VT_KLOG_RING_CAPACITY`     | 16384 | Data bytes of the console ring             |
 | `VT_KLOG_CONSUMED_REPORT_BYTES` | 4096 | Drained bytes between two `wasmos_console_ring_consumed` calls |
@@ -350,7 +352,7 @@ Either way `vt` re-lays every slot it renders on the framebuffer (GUI and
 text) out in place (`vt_slots_follow_framebuffer` -> `vt_slot_regrid`: the
 top-left part that fits is kept, cursors are clamped) and repaints the visible
 text slot. Each slot holds its own geometry (`vt_tty_t.cols`/`rows`); a pseudo
-slot keeps the one its master gave it. The driver renders `BLIT_GRID` at its own column count, so a grid laid
+slot's is the window size its master sets. The driver renders `BLIT_GRID` at its own column count, so a grid laid
 out for any other geometry would reach the screen sheared. The blit buffer is
 sized for `VT_BLIT_MAX_CELLS` and is not re-attached on a change.
 
@@ -384,8 +386,10 @@ the VT owns the framebuffer.
 | `VT_IPC_VIS_RELEASED`     | 0x786  | compositor → vt: answers a hide once the compositor has stopped drawing; arg0=the notify's generation |
 | `VT_IPC_ERROR`            | 0x7FF  | Error response; arg0=packed vt-domain code (`abi/errors.yaml`) |
 
-`VT_PTY_OPEN_REQ`..`VT_PTY_CLOSE_REQ` (0x709–0x70D) and `VT_PTY_DIRTY` (0x785)
-are the pseudo-slot master protocol; see *Pseudo Slots*.
+`VT_PTY_OPEN_REQ`, `VT_PTY_INPUT_REQ`, `VT_PTY_CLOSE_REQ`, `VT_PTY_STREAM_REQ`
+and `VT_PTY_WINSIZE_REQ` (0x709, 0x70C–0x70F) are the pseudo-slot master
+protocol, and `VT_IPC_GET_WINSIZE_REQ` (0x710) any process's query of its
+controlling slot's window size; see *Pseudo Slots*.
 
 `VT_IPC_SET_ATTR_REQ` and `VT_IPC_SET_MODE_REQ` carry no slot: they apply to the
 slot whose reader or writer the sender is, and any other sender is refused with
@@ -610,7 +614,7 @@ subscriber; the driver has room for four.
 
 ### Escape Sequence Parser
 
-Every text and pseudo slot's output is interpreted by a terminal of
+Every text slot's output is interpreted by a terminal of
 **libterm.wlp** (`src/libterm`, `wasmos/libterm.h`; doc 41), the vt's only
 terminal emulator. Its engine is libtsm (`libs/libtsm`, the Aetf fork,
 vendored unmodified as a git subtree): a VT100/VT220/xterm parser with scroll
@@ -621,10 +625,11 @@ libtsm's hash table is LGPL-2.1-or-later, so libterm ships only as the shared
 library and the vt links it dynamically (`-pie -lterm`); no package carries
 it statically.
 
-The vt holds one terminal per slot (`vt_tty_t.term`; none for the GUI slot),
-opened at the slot's geometry when the slot is allocated, re-sized with it
-(`vt_slot_regrid`) and hard-reset with it (`vt_slot_reset`). A pseudo slot's
-terminal keeps `VT_PTY_HISTORY_LINES` of scrollback; a text slot's keeps none.
+The vt holds one terminal per text slot (`vt_tty_t.term`; none for the GUI
+slot, and none for a pseudo slot, whose master runs its own), opened at the
+slot's geometry when the slot is allocated, re-sized with it
+(`vt_slot_regrid`) and hard-reset with it (`vt_slot_reset`). It keeps no
+scrollback.
 A shrinking terminal keeps its rows from the top down to the cursor's and drops
 those below it, scrolling the top lines off (into the scrollback) only as far
 as the cursor's row needs.
@@ -643,7 +648,8 @@ SGR reaches neither serial nor the slot's line merge.
 ### Character Rendering
 
 `wasmos_term_draw` renders a terminal's screen, or a view into its scrollback,
-into the 8-byte cells the framebuffer and a pseudo slot's master read:
+into the 8-byte cells the framebuffer reads, and a pseudo slot's master draws
+its own terminal the same way (doc 20):
 
 - **Characters:** one code point per cell; a combined symbol shows its base
   character. An empty cell and a space both come out as 0, which every
@@ -658,7 +664,7 @@ into the 8-byte cells the framebuffer and a pseudo slot's master read:
   are `attr` bits, which the renderers do not draw (#1193).
 - **The cursor** is reported apart from the cells (the draw hides libtsm's own
   inverted cursor cell); the vt sends it with `FBTEXT_IPC_CURSOR_SET_REQ`
-  after a repaint, and a pseudo slot's fetch puts it in the grid header. A
+  after a repaint. A
   cursor whose wrap is pending (a character filled the last column) shows on
   the last column.
 
@@ -923,11 +929,11 @@ destination, so a slot is the only thing that can host it unchanged:
 4. **Writer registration:** `VT_IPC_REGISTER_WRITER` marks the slot as having
    a shell.
 
-The vt keeps terminal emulation for a pseudo slot exactly as for a text slot:
-a libterm terminal (escape parsing, screen and scrollback), line discipline
-and input history. The master renders the grid the vt draws and supplies key
-input. There is one ANSI implementation in the system, libterm.wlp; a master
-that runs its own emulator links the same library.
+The vt keeps the slot's line discipline and input history, as for a text slot,
+and nothing of its screen: it passes the slot's output on to the master as
+bytes, unparsed, and the master runs the terminal emulator, the screen and the
+scrollback. There is one ANSI implementation in the system, libterm.wlp; the
+vt runs it for the text slots and a master links the same library.
 
 #### Slot kinds
 
@@ -941,14 +947,15 @@ that runs its own emulator links the same library.
   `vt.SWITCH_SLOT_PSEUDO`; `VT_IPC_BIND_SERIAL_REQ` refuses it with
   `vt.SERIAL_SLOT_PSEUDO`, as it refuses the GUI slot with `vt.SERIAL_SLOT_GUI`.
 - The vt never spawns a shell onto a `PSEUDO` slot.
+- A `PSEUDO` slot has no terminal and no cells in the vt; its window size is
+  the one its master sets. A framebuffer `GEOMETRY_CHANGED` re-lays the `GUI`
+  and `TEXT` slots only.
 
-The kinds, the three rules above and per-slot geometry are implemented in
+The kinds, the rules above and per-slot geometry are implemented in
 `src/services/vt/vt_slots.c` (`vt_slot_kind_t`, `vt_slot_may_show`,
 `vt_slot_may_bind_serial`, `vt_slot_wants_lazy_cli`, `vt_slot_regrid`,
 `vt_slots_follow_framebuffer`; `tests/unit/test_vt_slots.c`), and `ctty` and
 the console-ring slot are 32 bits wide.
-- A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
-  `GEOMETRY_CHANGED` re-lays the `GUI` and `TEXT` slots only.
 
 #### Slot table and ids
 
@@ -969,46 +976,55 @@ to `VT_CONSOLE_RECORD_TEXT_MAX` bytes of text.
 ```
 master                                     vt                          shell (ctty = N)
   VT_PTY_OPEN ─────────────────────────▶ allocate slot N, owner = master
-  acquire grid buffer, lend WRITE
-  VT_PTY_ATTACH(N, buffer) ────────────▶ record the lent grid; lay N out to its geometry
+  acquire control buffer, lend READ
+  acquire ring buffer, init ring, lend READ|WRITE
+  create notification endpoint, grant vt
+  VT_PTY_STREAM({N, ring, doorbell}) ──▶ map the ring; reply arg0 = vt's endpoint
+  VT_PTY_WINSIZE({N, cols, rows}) ─────▶ set N's window size
   PROC_IPC_SPAWN_WATCHED(tty = N) ───────── (process manager) ─────────▶ REGISTER_WRITER(N)
   VT_PTY_INPUT({N, bytes}) ────────────▶ line discipline / echo ────▶ INPUT_NOTIFY
                                           ◀── ring record slot = N ── console_write
-  ◀── VT_PTY_DIRTY(N) (edge) ──────────── grid changed
-  VT_PTY_FETCH(N) ─────────────────────▶ copy cells + cursor into the lent grid; reply
-  VT_PTY_CLOSE(N) / master ends ───────▶ hang up N's reader and writer; free N
+  ◀── ring bytes, doorbell rung ───────── ONLCR, write into the ring
+  read the ring; vt waiting for room?
+  ipc_notify(vt's endpoint) ───────────▶ write what it held back
+                                          ◀── VT_IPC_GET_WINSIZE_REQ ─ (any program on N)
+  VT_PTY_CLOSE(N) / master ends ───────▶ hang up N's reader and writer; unmap the ring; free N
 ```
 
-The messages and their arguments (`abi/opcodes.yaml`; the buffer layouts are
-`src/libc/include/wasmos/vt_pty.h`). Anything that can grow -- geometry,
-cursor, input bytes -- lives in a buffer the master owns, so the argument words
-carry only identities:
+The messages and their arguments (`abi/opcodes.yaml`; the descriptor layouts
+are `src/libc/include/wasmos/vt_pty.h`). Every request after the open names its
+descriptor in a buffer the master owns, so the argument words carry only where
+it is (`arg0` = buffer, `arg1` = offset, `arg2` = size):
 
 | Opcode | Value | Arguments | Reply |
 |---|---|---|---|
 | `VT_PTY_OPEN_REQ` | 0x709 | — | `arg0` = slot |
-| `VT_PTY_ATTACH_REQ` | 0x70A | `arg0` = slot, `arg1` = grid buffer (lent READ\|WRITE) | `arg0` = slot |
-| `VT_PTY_FETCH_REQ` | 0x70B | `arg0` = slot, `arg1` = view (lines back) | `arg0` = generation, `arg1` = view applied |
-| `VT_PTY_INPUT_REQ` | 0x70C | `arg0` = buffer, `arg1` = offset, `arg2` = size of a `vt_pty_input_t` + its bytes (lent READ) | `arg0` = bytes taken |
+| `VT_PTY_INPUT_REQ` | 0x70C | a `vt_pty_input_t` and its bytes (lent READ) | `arg0` = bytes taken |
 | `VT_PTY_CLOSE_REQ` | 0x70D | `arg0` = slot | `arg0` = slot |
-| `VT_PTY_DIRTY` | 0x785 | notify, `arg0` = slot | — |
+| `VT_PTY_STREAM_REQ` | 0x70E | a `vt_pty_stream_t` (lent READ) | `arg0` = the vt's notification endpoint |
+| `VT_PTY_WINSIZE_REQ` | 0x70F | a `vt_pty_winsize_t` (lent READ) | `arg0` = slot |
+| `VT_IPC_GET_WINSIZE_REQ` | 0x710 | — (any process) | `arg0` = columns, `arg1` = rows of the sender's controlling slot |
 
-Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
-`PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
-`PTY_BAD_INPUT`, `PTY_NOT_LENT`, `PTY_NOT_CTTY`, or `BAD_TTY_ID` for a slot
-that does not exist. The vt serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
-ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
-`vt_slots_pty_lookup`, `vt_slots_close_pseudo`, `vt_slots_release_owner`,
-`vt_slots_pty_input`, `vt_slots_pty_attach`, `vt_slots_pty_fetch`,
-`vt_slot_pty_touch` in `src/services/vt/vt_slots.c`).
+`VT_PTY_ATTACH_REQ` (0x70A), `VT_PTY_FETCH_REQ` (0x70B) and `VT_PTY_DIRTY`
+(0x785) are retired, their values reserved: the vt sends no grid. Failures
+answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`, `PTY_NOT_OWNER`,
+`PTY_NOT_PSEUDO`, `PTY_BAD_STREAM`, `PTY_BAD_WINSIZE`, `PTY_BAD_INPUT`,
+`PTY_NOT_LENT`, `PTY_NOT_CTTY`, `NO_TTY_FOR_SOURCE` for a window-size query
+from a process with no controlling slot or one on the GUI slot, or
+`BAD_TTY_ID` for a slot that does not exist. The vt serves every `VT_PTY_*`
+request with ownership, the per-master quota and the master's end
+(`vt_slots_open_pseudo`, `vt_slots_pty_lookup`, `vt_slots_close_pseudo`,
+`vt_slots_release_owner`, `vt_slots_pty_input`, `vt_slots_pty_stream`,
+`vt_slots_pty_winsize`, `vt_slot_winsize` in `src/services/vt/vt_slots.c`;
+the stream itself is `src/services/vt/vt_stream.c`).
 
 - **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot: the vt
   records the context that owns the request's source endpoint, which the kernel
   has verified belongs to the sender (doc 09), so a master may use any of its
   endpoints. Every other `VT_PTY_*` request for it from another process is
   refused with `PTY_NOT_OWNER`, so one program cannot type into another's
-  session. One master holds at most `VT_PTY_PER_OWNER_MAX` pseudo slots, since
-  each costs the vt a full grid; past that `VT_PTY_OPEN` fails with
+  session. One master holds at most `VT_PTY_PER_OWNER_MAX` pseudo slots, and
+  the vt at most `VT_PTY_SLOTS_MAX`; past either `VT_PTY_OPEN` fails with
   `PTY_NO_SLOT`. The master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc
   09, "Peer Hangup") -- owed to the vt because the master sent it
   `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
@@ -1028,64 +1044,61 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   able to read or write a buffer says nothing about who named it. Before it
   touches a buffer a request names, the vt asks the kernel whether that
   buffer's grant came from the requester with the rights the request uses
-  (`xfer_buffer_lent_by`): READ for `VT_PTY_INPUT`, READ and WRITE for
-  `VT_PTY_ATTACH`, WRITE again at every `VT_PTY_FETCH`. A buffer lent by
-  another context, or without those rights, fails with `PTY_NOT_LENT`, so
-  one master cannot have the vt read another's input or write another's grid.
-- **Grid exchange.** The master is the client of every `VT_PTY_*` exchange, so
-  the master owns the grid buffer and lends it to the vt with READ and WRITE
-  access (doc 12, "The object / owner / borrow model"). This is the reverse of
-  `FBTEXT_IPC_BLIT_ATTACH`, where the vt is the client. The buffer begins with a
-  28-byte `vt_pty_grid_header_t` (`magic` 0x59545056 "VPTY", `version` 1,
-  `header_size`, `cols`, `rows`, `cursor_col`, `cursor_row`, `flags` with bit 0 =
-  cursor visible, `generation`) followed, at `header_size`, by `cols * rows`
-  8-byte `vt_pty_cell_t` cells laid out like `vt_cell_t`. Because the
-  geometry is in the buffer, `VT_PTY_ATTACH` carries only the slot and the
-  buffer id. At attach the vt reads the header, checks it (`PTY_BAD_GRID` for a
-  wrong magic or version, a short `header_size`, or a geometry of 0 or past
-  `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS`, `vt_pty.h`) and reads the grid's last byte, so a buffer too
-  small for its geometry is refused then rather than at a fetch. A refused
-  attach, a grid lent without WRITE among them, leaves the slot's earlier grid
-  and geometry in place. It reads and
-  writes the buffer as a grantee by buffer id and never maps it. The endpoint
-  that attached receives the slot's `VT_PTY_DIRTY`.
-- **Pull, not push.** The vt keeps the slot's grid on its own heap. A change
-  raises one `VT_PTY_DIRTY`, and nothing more is sent until the master's next
-  `VT_PTY_FETCH`, which copies the grid into the lent buffer and replies. The
-  master never reads while the vt writes, updates coalesce, and no per-cell
-  traffic reaches the master (the failure *Bulk grid blit* describes).
-- **Scrollback.** A pseudo slot's terminal keeps the last
-  `VT_PTY_HISTORY_LINES` (500) lines that scrolled off its screen; a fixed
-  slot's keeps none, and a reset empties it. A fetch names a view, the number
-  of lines back from the live screen, and draws it (`wasmos_term_draw`): the
-  top rows of the grid it writes are scrollback lines, oldest first, cut or
-  blank-padded to the slot's width, and the screen's top rows follow.
-  The vt caps the view at the lines it holds and answers with the view it
-  applied; the cursor moves down with the screen and is hidden once it falls
-  below the view. The view is relative to the live screen, so output that
-  arrives while a master views history moves what it shows. The graphical
-  terminal pages it with Shift+Page Up and Shift+Page Down.
-- **Resize.** The master acquires a buffer for the new geometry and sends
-  `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
-  old buffer after the reply. An attached buffer is never resized in place.
-  The re-lay keeps the left of every row and, when the slot loses rows, its
-  rows from the top down to the cursor's, scrolling the top ones into the
-  scrollback only as far as the cursor's row needs; the cursor is clamped into
-  the new grid. Only the master learns the new geometry: no program on
-  the slot is told and none can ask (#425), which costs nothing while the
-  shell is the only reader, since the CLI edits with backspaces and the vt
-  wraps at the slot's width.
+  (`xfer_buffer_lent_by`): READ for every descriptor, READ and WRITE for the
+  ring `VT_PTY_STREAM` names. A buffer lent by another context, or without
+  those rights, fails with `PTY_NOT_LENT`, so one master cannot have the vt
+  read another's input or write into another's ring.
+- **Output stream.** The master is the client of every `VT_PTY_*` exchange, so
+  it owns the ring (doc 12, "The object / owner / borrow model"): it acquires
+  a transfer buffer, initialises a byte ring in it as the consumer
+  (`wasmos/ringbuf.h`: a 64-byte header and a power-of-two data region of
+  `VT_PTY_RING_MIN_BYTES` to `VT_PTY_RING_MAX_BYTES` bytes in all), lends it
+  to the vt READ and WRITE, and grants the vt a notification endpoint of its
+  own (`ipc_notify_grant`, doc 09). `VT_PTY_STREAM` names the ring's buffer,
+  its size and that endpoint; the vt maps the borrow into its memory for the
+  slot's life, attaches to the ring as its producer (`PTY_BAD_STREAM` for a
+  descriptor of another version, a ring that is not initialised at the size it
+  states, or an endpoint the vt cannot ring) and replies with its own
+  notification endpoint, which it granted the master before the reply. A
+  second `VT_PTY_STREAM` replaces the first; the vt unmaps a ring no stream
+  uses. Everything a program on the slot prints, and the slot's echo, is
+  written into the ring with every `\n` as `\r\n` (ONLCR), and the vt rings
+  the master's endpoint after every write that put bytes in: a doorbell
+  coalesces, so a master that drains the ring on each ring loses nothing and
+  is never sent one message per byte. `VT_IPC_SET_ATTR_REQ` on a pseudo slot
+  puts the SGR into the stream. This is the ring and doorbell a socket's
+  receive path uses (doc 22), not a completion channel (doc 33): the slot's
+  output is a byte stream with no request to complete.
+- **Backpressure.** Output never blocks the vt and is never dropped silently.
+  What does not fit in the ring waits in the slot's backlog in the vt, up to
+  `VT_PTY_BACKLOG_MAX` bytes, and the vt arms the ring's wait for room
+  (`wasmos_ringbuf_arm_space`). A master that reads and finds the wait armed
+  (`wasmos_ringbuf_space_waiter`) rings the vt's endpoint, and the vt moves
+  the backlog into the ring. Past the backlog the vt drops output and, once
+  the backlog has drained, writes one line into the stream that says how many
+  bytes it dropped (`[vt: <n> bytes of output dropped]`); output arriving
+  before that line is queued is dropped too, so the line marks the one gap.
+  The kernel console ring does not hold back a writing program (TODO #1206:
+  a per-slot flow control that stalls the writer instead of dropping its
+  output past the backlog).
+- **Window size.** The window size is a property of the slot, held in its tty
+  (`vt_tty_t.cols`/`rows`, `vt_slot_winsize`). A pseudo slot opens at the
+  default size; its master sets it with `VT_PTY_WINSIZE` (`PTY_BAD_WINSIZE`
+  for 0 or past `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS`) whenever its screen
+  changes. Any process asks for its controlling slot's size with
+  `VT_IPC_GET_WINSIZE_REQ`, a text slot's included. Nothing tells a program
+  that the size changed (TODO #425: a resize notification, SIGWINCH's
+  counterpart); a program that lays out to it asks again.
 - **Input.** `VT_PTY_INPUT` feeds slot N's input queue through the path serial
   input takes, so canonical mode, echo and history behave as on a text slot:
   every slot's input goes through one line discipline,
-  `src/services/vt/vt_ldisc.c`. The slot is named in the descriptor, not in an
-  argument. One request feeds at most 256 bytes (one input queue), so a master
-  cannot hold the vt; the reply's `arg0` says how many were taken and the
-  master sends the rest again. A request is taken whole or not at all: the vt
-  reads the bytes it takes before feeding any of them, so a request that fails
-  typed nothing and is safe to resend. A descriptor whose bytes do not fit the
-  size it was sent with, or a buffer the vt cannot read, fails with
-  `PTY_BAD_INPUT`.
+  `src/services/vt/vt_ldisc.c`. One request feeds at most `VT_PTY_INPUT_MAX`
+  (256) bytes, one input queue, so a master cannot hold the vt; the reply's
+  `arg0` says how many were taken and the master sends the rest again. A
+  request is taken whole or not at all: the vt reads the bytes it takes before
+  feeding any of them, so a request that fails typed nothing and is safe to
+  resend. A descriptor whose bytes do not fit the size it was sent with, or a
+  buffer the vt cannot read, fails with `PTY_BAD_INPUT`.
 - **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
   (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager
@@ -1100,22 +1113,15 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   The records end with the vt's console ring.
 - **Close.** `VT_PTY_CLOSE` frees the slot at once, then hangs up its reader
   and writer: each gets one last `VT_IPC_INPUT_NOTIFY`, its `VT_IPC_READ_REQ`
-  for the slot fails with `BAD_TTY_ID`, and the shell exits. A process the
-  session started keeps running; its output names a slot the table no longer
-  holds and is dropped.
+  for the slot fails with `BAD_TTY_ID`, and the shell exits. The vt unmaps the
+  ring and drops the backlog. A process the session started keeps running; its
+  output names a slot the table no longer holds and is dropped.
 
 The first master is the graphical terminal (`terminal`, `src/utils/terminal/`;
-doc 20, "Graphical terminal"), a libui application that draws the grid in the
-monospaced font (`FONT_ID_ROBOTO_MONO`) inside a compositor window and turns
-`GFX_EVENT_KEY` into the bytes a serial terminal sends. Its grid fills the
-window with whole cells: after a window resize, and once the face's measured
-advance replaces the estimate the window opened with, it re-attaches the slot
-with a grid of the cells the canvas holds. Shift+Page Up/Down and the mouse
-wheel move its view into the slot's history; typing returns it to the live
-screen. The session ends when the shell exits (`exit` is accepted on a pseudo
-slot only, doc 23) or the window is closed, and either way the terminal sends
-`VT_PTY_CLOSE`. The program in the slot is not told its geometry; the
-notification is deferred until one needs it (#425).
+doc 20, "Graphical terminal"), a libui application that runs libterm over the
+stream and draws its cells in the monospaced font inside a compositor window.
+`examples/c/pty_stream_probe` is a test master that drains a small ring
+slowly (`tests/test_pty_stream.py`).
 
 ---
 
@@ -1161,6 +1167,7 @@ notification is deferred until one needs it (#425).
 | 5e    | Per-process controlling slot; all console output through the slot-tagged console ring; vt owns COM1 (`serial_owner_write`); line merge; `VT_IPC_WRITE_REQ` and vt-1's log-mirror rules retired | Shipped  |
 | 6     | Pseudo slots: growable slot table, slot kinds, per-slot geometry, 32-bit `ctty`, `VT_PTY_*` master protocol, per-slot history, graphical terminal | Shipped  |
 | 7     | libterm.wlp (libtsm) as every slot's terminal emulator; the vt's own parser and cell code retired; ONLCR; whole-grid repaint per output batch (#834 step 1) | Shipped  |
+| 8     | Pseudo slots as byte streams into a master-owned ring with doorbells; the slot's window size and `VT_IPC_GET_WINSIZE_REQ`; the graphical terminal on libterm; the grid protocol retired (#834 step 2) | Shipped  |
 
 Keymap layouts are data files (`us-qwerty.kmap`, `de-nodeadkeys.kmap` in
 `scripts/system/keymaps/`, installed under `/boot/system/keymaps/`).  The VT holds
@@ -1168,9 +1175,10 @@ the only scancode decoder in the system; no other component carries a keymap.
 
 ### Deferred
 
-- Pseudo slots as byte streams, with the master running libterm itself
-  (#834, the steps after the first).
+- Stalling a pseudo slot's writer instead of dropping its output past the
+  backlog (#1206).
 - Drawing 256-colour, truecolour and text attributes (#1193).
-- Telling a slot's reader its geometry when it changes (#425).
+- Telling a slot's reader that its window size changed (#425); the query
+  exists.
 - A remote-shell master on pseudo slots (#436).
 - Switching the keyboard layout at run time, and a dedicated `keymapd` service.

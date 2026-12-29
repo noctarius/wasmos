@@ -328,8 +328,9 @@ int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t re
 void vt_slot_reset(vt_slot_t* slot);
 
 /* Send a key the slot's terminal encodes (wasmos_term_key): the bytes go to
- * the slot's reply hook, and, when the program turned local echo on, through
- * its screen as well, so the slot is marked `dirty`. */
+ * the slot's reply hook, and, when the program turned local echo on
+ * (WASMOS_TERM_MODE_LOCAL_ECHO), through its screen as well, and only then is
+ * the slot marked `dirty`. */
 void vt_slot_key(vt_slot_t* slot, uint32_t key, uint32_t mods);
 
 /* Draw the slot's live screen into tty.cells and its cursor into the tty's

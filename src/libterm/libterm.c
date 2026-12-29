@@ -302,5 +302,6 @@ uint32_t wasmos_term_modes(const wasmos_term_t* term) {
     }
     unsigned int flags = tsm_vte_get_flags(term->vte);
     return ((flags & TSM_VTE_FLAG_CURSOR_KEY_MODE) ? WASMOS_TERM_MODE_CURSOR_KEYS : 0u) |
-           ((flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE) ? WASMOS_TERM_MODE_KEYPAD : 0u);
+           ((flags & TSM_VTE_FLAG_KEYPAD_APPLICATION_MODE) ? WASMOS_TERM_MODE_KEYPAD : 0u) |
+           ((flags & TSM_VTE_FLAG_SEND_RECEIVE_MODE) ? 0u : WASMOS_TERM_MODE_LOCAL_ECHO);
 }

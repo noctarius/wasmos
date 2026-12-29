@@ -72,6 +72,8 @@
  * what its input should look like. */
 #define WASMOS_TERM_MODE_CURSOR_KEYS 0x01u /* DECCKM: cursor keys send ESC O x */
 #define WASMOS_TERM_MODE_KEYPAD 0x02u      /* DECKPAM: keypad application mode */
+/* SRM reset (CSI 12 l): wasmos_term_key's bytes also go through the screen. */
+#define WASMOS_TERM_MODE_LOCAL_ECHO 0x04u
 
 typedef struct wasmos_term wasmos_term_t;
 

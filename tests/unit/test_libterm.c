@@ -307,6 +307,10 @@ static void test_keys_follow_the_modes(void) {
     CHECK(wasmos_term_modes(t) == 0u, "no modes set");
     feed(t, "\x1b[?1h");
     CHECK(wasmos_term_modes(t) & WASMOS_TERM_MODE_CURSOR_KEYS, "DECCKM set");
+    feed(t, "\x1b[12l");
+    CHECK(wasmos_term_modes(t) & WASMOS_TERM_MODE_LOCAL_ECHO, "SRM reset: local echo");
+    feed(t, "\x1b[12h");
+    CHECK(!(wasmos_term_modes(t) & WASMOS_TERM_MODE_LOCAL_ECHO), "SRM set: no local echo");
     r.len = 0;
     (void)wasmos_term_key(t, WASMOS_TERM_KEY_UP, 0);
     r.bytes[r.len] = '\0';

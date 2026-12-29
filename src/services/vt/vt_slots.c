@@ -34,7 +34,8 @@ void vt_slot_sync(vt_slot_t* slot) {
 }
 
 void vt_slot_key(vt_slot_t* slot, uint32_t key, uint32_t mods) {
-    if (slot->tty.term && wasmos_term_key(slot->tty.term, key, mods) == WASMOS_OK) {
+    if (slot->tty.term && wasmos_term_key(slot->tty.term, key, mods) == WASMOS_OK &&
+        (wasmos_term_modes(slot->tty.term) & WASMOS_TERM_MODE_LOCAL_ECHO)) {
         slot->dirty = 1;
     }
 }

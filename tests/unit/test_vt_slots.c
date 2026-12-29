@@ -100,7 +100,8 @@ static void term_write(vt_slot_t* slot, const char* text) {
 }
 
 /* A key the terminal encodes reaches the screen too when the program turned
- * local echo on (SRM reset, CSI 12 l), so the slot is due a draw. */
+ * local echo on (SRM reset, CSI 12 l), so the slot is due a draw; without
+ * local echo it reaches only the program, and the slot needs none. */
 static void test_a_locally_echoed_key_marks_the_slot_for_drawing(void) {
     vt_slots_t slots;
     init_fixed(&slots);
@@ -110,7 +111,10 @@ static void test_a_locally_echoed_key_marks_the_slot_for_drawing(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    term_write(slot, "\x1b[12l\x1b[3;1H");
+    term_write(slot, "\x1b[3;1H");
+    vt_slot_key(slot, WASMOS_TERM_KEY_UP, 0u);
+    CHECK(slot->dirty == 0u, "without local echo a key leaves the screen and the slot alone");
+    term_write(slot, "\x1b[12l");
     CHECK(slot->dirty == 0u && slot->tty.cursor_row == 2u, "drawn, cursor on row 2");
     vt_slot_key(slot, WASMOS_TERM_KEY_UP, 0u);
     CHECK(slot->dirty != 0u, "the echoed key marks the slot");

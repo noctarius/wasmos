@@ -229,17 +229,21 @@ static int32_t probe_start(wasmos_sys_event_loop_t* loop, int32_t fs_endpoint, c
     p->limit = assets_done ? PROBE_MAX_ASSET_OFFSET + WASMOS_APP_MAX_ASSET_BYTES : PROBE_MAX_BYTES;
     p->user = user;
     p->fd = -1;
-    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(
-        loop, &p->req, fs_endpoint, FS_IPC_OPEN_REQ, path, O_RDONLY, NULL, 0, probe_on_done, p);
-    if (rc != WASMOS_ERR_NONE) {
-        free(p);
-        return rc;
-    }
+    /* Listed and pending before the send: a send made outside every callback
+     * may run other requests' callbacks (wasmos/libsys.h, the callback form),
+     * and those find the probe as it is once taken. */
     p->step = PROBE_OPEN;
     p->pending = 1;
     p->sent_at = wasmos_sched_ticks();
     p->next = g_probes;
     g_probes = p;
+    const int32_t rc = wasmos_sys_wasm_fs_path_send_cb(
+        loop, &p->req, fs_endpoint, FS_IPC_OPEN_REQ, path, O_RDONLY, NULL, 0, probe_on_done, p);
+    if (rc != WASMOS_ERR_NONE) {
+        probe_unlink(p);
+        free(p);
+        return rc;
+    }
     return WASMOS_ERR_NONE;
 }
 

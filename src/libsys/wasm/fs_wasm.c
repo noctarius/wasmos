@@ -82,37 +82,50 @@ static fs_link_t* g_fs_links;
 /* Callback-form requests that ended and whose callbacks have not run, in the
  * order they ended. A callback runs only once the layer's outermost entry
  * (a send, a cancel, a channel callback) has finished with its own state
- * (fs_leave), so a callback may send, cancel and end loops freely. */
+ * (fs_leave), so a callback may send, cancel and end loops freely. While the
+ * list is being run (g_fs_draining), an entry a callback makes runs none of
+ * it: what ends meanwhile joins the list and runs after that callback
+ * returns, so one callback never runs inside another's send. */
 static wasmos_sys_wasm_fs_request_t* g_fs_ended_head;
 static wasmos_sys_wasm_fs_request_t* g_fs_ended_tail;
 static uint32_t g_fs_depth;
+static uint8_t g_fs_draining;
 
 static void fs_enter(void) {
     ++g_fs_depth;
 }
 
-/* Leave a layer entry; the outermost one runs the ended callbacks, each with
- * its record idle again. */
+/* Run ended request `r`'s callback, its record idle again: the code it ended
+ * with is its future's. */
+static void fs_run_done(wasmos_sys_wasm_fs_request_t* r) {
+    int32_t status = 0;
+    uintptr_t value = 0;
+    r->next = 0;
+    r->state = WASMOS_SYS_FS_REQUEST_IDLE;
+    (void)wasmos_future_poll(&r->future, &status, &value);
+    r->done(r->user, r, status);
+}
+
+/* Leave a layer entry; the outermost one outside a callback runs the ended
+ * callbacks in turn. */
 static void fs_leave(void) {
-    if (--g_fs_depth != 0u) {
+    if (--g_fs_depth != 0u || g_fs_draining) {
         return;
     }
+    g_fs_draining = 1;
     while (g_fs_ended_head) {
         wasmos_sys_wasm_fs_request_t* r = g_fs_ended_head;
         g_fs_ended_head = r->next;
         if (!g_fs_ended_head) {
             g_fs_ended_tail = 0;
         }
-        r->next = 0;
-        r->state = WASMOS_SYS_FS_REQUEST_IDLE;
-        int32_t status = 0;
-        uintptr_t value = 0;
-        (void)wasmos_future_poll(&r->future, &status, &value);
-        r->done(r->user, r, status);
+        fs_run_done(r);
     }
+    g_fs_draining = 0;
 }
 
-/* Take `r` off the ended list: its end is its send's return. */
+/* Take `r` off the ended list: its end is its send's return, or its callback
+ * runs at its cancel. */
 static void fs_ended_remove(wasmos_sys_wasm_fs_request_t* r) {
     wasmos_sys_wasm_fs_request_t* prev = 0;
     for (wasmos_sys_wasm_fs_request_t* at = g_fs_ended_head; at; prev = at, at = at->next) {
@@ -794,7 +807,16 @@ int32_t wasmos_sys_wasm_fs_write_cb(wasmos_sys_event_loop_t* loop,
     return fs_cb_end(request);
 }
 
+/* The cancelled request's callback runs here rather than from the ended list,
+ * so it has run when the cancel returns even when the cancel is made from a
+ * callback, while the list is being run. */
 void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request) {
+    if (request && request->state == WASMOS_SYS_FS_REQUEST_ENDED) {
+        /* Ended, its callback still to run: it runs now, with its code. */
+        fs_ended_remove(request);
+        fs_run_done(request);
+        return;
+    }
     if (!request || (request->state != WASMOS_SYS_FS_REQUEST_WAITING &&
                      request->state != WASMOS_SYS_FS_REQUEST_SUBMITTED)) {
         return;
@@ -812,6 +834,10 @@ void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request) {
     } else {
         fs_wait_remove(request->link, request);
         fs_settle(request, WASMOS_ERR_CHAN_CANCELLED);
+    }
+    if (request->state == WASMOS_SYS_FS_REQUEST_ENDED) {
+        fs_ended_remove(request);
+        fs_run_done(request);
     }
     fs_leave();
 }

@@ -976,8 +976,17 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
  * and a path request, with `done` (non-NULL) run once with the request's end
  * (wasmos_sys_wasm_fs_done_fn) in place of a future the caller polls. The
  * future is settled as well, before `done` runs. Each returns 0 once the
- * request is taken, and `done` then runs from a later poll of `loop` -- never
- * inside the send -- or from the request's cancel. A request the layer cannot
+ * request is taken, and `done` then runs from a later poll of `loop` or from
+ * the request's cancel, never inside its own send. Callbacks do not nest: a
+ * send or a cancel made from a callback runs no other request's callback
+ * (the cancelled request's own excepted), and those run after that callback
+ * returns. A send or a cancel made outside every callback may run other
+ * requests' callbacks once its own work is done, before it returns: a send
+ * that replaces the loop's fs channel (another fs-manager endpoint, another
+ * receiver at the loop) ends the requests waiting on the old one, and a
+ * cancel that gives back an I/O buffer may end requests waiting for it. A
+ * client whose loop carries other callback-form requests sets its own state
+ * before such a send. A request the layer cannot
  * take returns its code and `done` does not run: WASMOS_ERR_FS_BAD_ARGS for a
  * NULL loop, record or callback, a negative endpoint, a record not idle, a
  * payload too long or a result without a dst; WASMOS_ERR_FS_PATH_TOO_LONG;
@@ -1007,8 +1016,12 @@ int32_t wasmos_sys_wasm_fs_write_cb(wasmos_sys_event_loop_t* loop,
  * future rejects, and a callback-form request's callback runs -- and is the
  * caller's again, with its dst and src: a late completion of a request that
  * held one of the loop's I/O buffers reaches only that buffer, which the
- * layer keeps until fs-manager can no longer touch it. A request that has
- * already ended, an idle record and NULL change nothing. A cancelled request
+ * layer keeps until fs-manager can no longer touch it. A callback-form
+ * request that has ended but whose callback has not run (one ended in the
+ * same batch as the callback making the cancel) has its callback run before
+ * the call returns, with the code it ended with, and is the caller's again
+ * likewise. A settled futures-form request, an idle record and NULL change
+ * nothing. A cancelled request
  * fs-manager already took may still take effect there (an OPEN's fd stays
  * open, a WRITE's data may be written). */
 void wasmos_sys_wasm_fs_request_cancel(wasmos_sys_wasm_fs_request_t* request);

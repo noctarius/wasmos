@@ -22,7 +22,10 @@
  * The callback form and the cancel: a callback-form request's callback runs
  * once, from a poll of its loop, never inside its send; a refused send runs
  * none; a cancel ends a request waiting for its channel, or one on it, once,
- * before it returns, and its late completion changes nothing. What a
+ * before it returns, and its late completion changes nothing; a cancel from
+ * one callback of a request ended in the same batch runs that request's
+ * callback before it returns; a send from a callback runs no other
+ * request's callback. What a
  * cancelled request held -- the layer's record, the channel library's op,
  * its slice, the loop's read buffer -- is given back once the late
  * completion arrives (the heap check runs in the ASan arm). */
@@ -990,6 +993,101 @@ static void test_a_cancel_of_an_ended_request_changes_nothing(void) {
     CHECK(wasmos_sys_wasm_fs_request_result(&idle, NULL) == WASMOS_AGAIN, "the idle record too");
 }
 
+/* Two callback-form requests that end in one batch: `first`'s callback runs
+ * with `second`'s still to run, and acts on `second` from inside it. */
+typedef struct {
+    wasmos_sys_event_loop_t* loop;
+    wasmos_sys_wasm_fs_request_t* second;
+    ends_t* second_ends;
+    int calls;
+    int second_calls_before; /* second's callbacks when first's began */
+    int second_calls_after;  /* second's callbacks when first's act returned */
+    wasmos_sys_wasm_fs_request_t resend;
+} batch_t;
+
+/* Both requests wait for a channel whose open the hangup fails: one batch of
+ * ends, `first` before `second`. */
+static void batch_two_waiting(wasmos_sys_event_loop_t* loop, wasmos_sys_wasm_fs_request_t* first,
+                              wasmos_sys_wasm_fs_request_t* second,
+                              wasmos_sys_wasm_fs_done_fn first_done, batch_t* b, ends_t* e) {
+    wasmos_sys_wasm_fs_request_init(first);
+    wasmos_sys_wasm_fs_request_init(second);
+    CHECK(wasmos_sys_wasm_fs_path_send_cb(
+              loop, first, ep(), FS_IPC_STAT_REQ, "/file", 0, NULL, 0, first_done, b) == 0,
+          "the first stat is taken");
+    CHECK(wasmos_sys_wasm_fs_path_send_cb(
+              loop, second, ep(), FS_IPC_STAT_REQ, "/file", 0, NULL, 0, on_done, e) == 0,
+          "the second stat is taken");
+    fsh_end();
+    spin(loop, 16);
+}
+
+static void on_first_cancels_second(void* user, wasmos_sys_wasm_fs_request_t* request,
+                                    int32_t status) {
+    batch_t* b = user;
+    (void)request;
+    (void)status;
+    b->calls++;
+    b->second_calls_before = b->second_ends->calls;
+    wasmos_sys_wasm_fs_request_cancel(b->second);
+    b->second_calls_after = b->second_ends->calls;
+}
+
+/* A cancel from one request's callback of a request that ended in the same
+ * batch, its callback not yet run, runs that callback before the cancel
+ * returns, with the code it ended with, and never again: the record is the
+ * caller's once the cancel returns, free to reuse or to free. */
+static void test_a_cancel_of_an_ended_request_runs_its_callback_first(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t first;
+    wasmos_sys_wasm_fs_request_t second;
+    ends_t e = {0};
+    fsh_reset();
+    fsh_file_set("/file", "abcd", 4);
+    loop_new(&loop);
+    batch_t b = {.loop = &loop, .second = &second, .second_ends = &e};
+    batch_two_waiting(&loop, &first, &second, on_first_cancels_second, &b, &e);
+    CHECK(b.calls == 1 && b.second_calls_before == 0,
+          "the first callback ran with the second's still to run");
+    CHECK(b.second_calls_after == 1, "the second's callback ran before the cancel returned");
+    CHECK(e.calls == 1 && e.status == WASMOS_PEER_GONE && e.idle,
+          "once, with the code it ended with, its record idle");
+    CHECK(second.state == WASMOS_SYS_FS_REQUEST_IDLE, "the record is idle");
+}
+
+static void on_first_sends(void* user, wasmos_sys_wasm_fs_request_t* request, int32_t status) {
+    batch_t* b = user;
+    (void)request;
+    (void)status;
+    b->calls++;
+    b->second_calls_before = b->second_ends->calls;
+    wasmos_sys_wasm_fs_request_init(&b->resend);
+    g_in_send = 1;
+    (void)wasmos_sys_wasm_fs_path_send_cb(
+        b->loop, &b->resend, ep(), FS_IPC_STAT_REQ, "/file", 0, NULL, 0, on_done, b->second_ends);
+    g_in_send = 0;
+    b->second_calls_after = b->second_ends->calls;
+}
+
+/* A send from one request's callback runs no other request's callback: the
+ * rest of the batch runs after that callback returns. */
+static void test_a_send_from_a_callback_runs_no_other_callback(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t first;
+    wasmos_sys_wasm_fs_request_t second;
+    ends_t e = {0};
+    fsh_reset();
+    fsh_file_set("/file", "abcd", 4);
+    loop_new(&loop);
+    batch_t b = {.loop = &loop, .second = &second, .second_ends = &e};
+    batch_two_waiting(&loop, &first, &second, on_first_sends, &b, &e);
+    CHECK(b.calls == 1 && b.second_calls_before == 0,
+          "the first callback ran with the second's still to run");
+    CHECK(b.second_calls_after == 0, "the second's callback did not run inside the send");
+    CHECK(e.calls >= 1 && e.status == WASMOS_PEER_GONE, "it ran afterwards");
+    CHECK(!e.in_send, "outside the send");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(NULL);
     int pid = fork();
@@ -1037,6 +1135,8 @@ int main(void) {
     failed += RUN(test_a_cancel_ends_a_request_on_the_channel_once);
     failed += RUN(test_a_cancel_of_a_read_holding_the_read_buffer);
     failed += RUN(test_a_cancel_of_an_ended_request_changes_nothing);
+    failed += RUN(test_a_cancel_of_an_ended_request_runs_its_callback_first);
+    failed += RUN(test_a_send_from_a_callback_runs_no_other_callback);
     printf("test_libsys_fs: %s\n", failed ? "FAILED" : "ok");
     return failed ? 1 : 0;
 }

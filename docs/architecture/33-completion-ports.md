@@ -1821,15 +1821,24 @@ no IPC queue. This is the traffic the design exists for:
 - **Callbacks and cancel.** A loop with no coroutine runtime uses the
   layer's callback form (`wasmos_sys_wasm_fs_request_send_cb`,
   `wasmos_sys_wasm_fs_path_send_cb`, `wasmos_sys_wasm_fs_write_cb`): the
-  request's callback runs once, from a poll of its loop, never inside the
-  send; a send the layer refuses returns its code and runs none. A client
+  request's callback runs once, from a poll of its loop or from its cancel,
+  never inside its own send; a send the layer refuses returns its code and
+  runs none. Callbacks do not nest: a send or cancel made from a callback
+  runs no other request's callback but the cancelled one's, and the rest run
+  after that callback returns. A send made outside every callback that
+  replaces the loop's channel (another fs-manager endpoint) ends the requests
+  waiting on the old channel before it returns, and their callbacks run
+  there, as may those of requests a cancel's returned I/O buffer ends; a
+  client sharing its loop sets its own state before sending. A client
   that gives up on a request -- the stall scans of the workbench's scans and
   appreg's install, which keep their own deadlines -- ends it with
   `wasmos_sys_wasm_fs_request_cancel`: one waiting for its channel is
   removed, one on the channel is cancelled there through the channel
   library's op the layer keeps for it (`wasmos_sys_chan_cancel`). Either
   settles `WASMOS_ERR_CHAN_CANCELLED` before the cancel returns, and the
-  record, its destination and its source are the caller's again; a late
+  record, its destination and its source are the caller's again. A
+  callback-form request that already ended but whose callback has not run
+  has it run inside the cancel, with the code it ended with; a late
   completion reaches only the loop's I/O buffer the request held, which the
   layer gives back when fs-manager can no longer touch it. The layer keeps
   no deadline of its own.

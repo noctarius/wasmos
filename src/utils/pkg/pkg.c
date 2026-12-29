@@ -106,6 +106,7 @@ static uint32_t g_cursor = 0;
 static uint32_t g_generation = 0; /* of the listing being read; 0 before the first part */
 static int g_not_ready = 0;       /* a NOT_READY answer waits for the next poll */
 static int g_progressed = 0;      /* an APPREG_IPC_PROGRESS came since the last poll */
+static int32_t g_request_id = 0;  /* the request in flight to the registry, 0 for none */
 static uint8_t* g_records;        /* LIST, OPENERS: an answer's records, LIST_CAP bytes */
 
 static void send_request(void);
@@ -190,10 +191,20 @@ static void send_request(void) {
         a0 = g_buffer;
         a2 = LIST_CAP;
     }
-    if (wasmos_sys_intent_send(
-            &g_loop, g_registry, g_endpoint, types[g_mode], a0, 0, a2, 0, on_reply, NULL, NULL) !=
-        0)
+    if (wasmos_sys_intent_send(&g_loop,
+                               g_registry,
+                               g_endpoint,
+                               types[g_mode],
+                               a0,
+                               0,
+                               a2,
+                               0,
+                               on_reply,
+                               NULL,
+                               &g_request_id) != 0) {
+        g_request_id = 0;
         fail(WASMOS_PEER_GONE);
+    }
 }
 
 /* `len` bytes of `s` into `out` (cap bytes), NUL-terminated, tabs and
@@ -281,15 +292,17 @@ static void on_changed_notify(void* user, const wasmos_ipc_message_t* msg) {
     finish(WASMOS_ERR_NONE);
 }
 
-/* APPREG_IPC_PROGRESS: the pass that answers this run's request moved on. */
+/* APPREG_IPC_PROGRESS: the pass this run's request waits for moved on. Only
+ * the bound registry's notice about that request (arg0) counts. */
 static void on_progress(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    if (msg->source == g_registry)
+    if (msg->source == g_registry && g_request_id != 0 && msg->arg0 == g_request_id)
         g_progressed = 1;
 }
 
 static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    g_request_id = 0;
     if (msg->type == APPREG_IPC_ERROR && msg->arg0 == WASMOS_ERR_APPREG_NOT_READY) {
         g_not_ready = 1; /* asked again after the next poll */
         return;

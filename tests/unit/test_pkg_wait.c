@@ -41,6 +41,8 @@ static wasmos_ipc_message_t g_inbox[INBOX_MAX];
 static int g_inbox_head, g_inbox_count;
 static int32_t g_ticks = 1000;
 
+static int32_t g_push_source = REGISTRY_EP; /* the endpoint a pushed message is from */
+
 static void push(int32_t type, int32_t request_id, int32_t a0, int32_t a1) {
     expect(g_inbox_count < INBOX_MAX, "the inbox has room");
     if (g_inbox_count >= INBOX_MAX)
@@ -51,7 +53,7 @@ static void push(int32_t type, int32_t request_id, int32_t a0, int32_t a1) {
     m->request_id = request_id;
     m->arg0 = a0;
     m->arg1 = a1;
-    m->source = REGISTRY_EP;
+    m->source = g_push_source;
     m->destination = PKG_EP;
 }
 
@@ -153,12 +155,14 @@ int32_t wasmos_xfer_buffer_write(int32_t b, const void* src, int32_t len, int32_
 
 /* ---- the service-name watch and the registry's script ------------------------- */
 
-static int g_idle_polls;     /* pkg's polls that took nothing */
-static int g_answer_after;   /* idle polls after the REFRESH until its answer */
-static int g_progress_every; /* idle polls between PROGRESS notices, 0: none */
-static int g_progress_until; /* the last idle poll a PROGRESS may follow */
-static int g_since_refresh;  /* idle polls since the REFRESH */
-static int32_t g_steps;      /* the pass's step count PROGRESS carries */
+static int g_idle_polls;           /* pkg's polls that took nothing */
+static int g_answer_after;         /* idle polls after the REFRESH until its answer */
+static int g_progress_every;       /* idle polls between PROGRESS notices, 0: none */
+static int g_progress_until;       /* the last idle poll a PROGRESS may follow */
+static int g_since_refresh;        /* idle polls since the REFRESH */
+static int32_t g_progress_source;  /* the endpoint PROGRESS comes from */
+static int32_t g_progress_id_skew; /* added to the request id PROGRESS names */
+static int32_t g_steps;            /* the pass's step count PROGRESS carries */
 
 int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
                                       wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
@@ -200,7 +204,9 @@ void wasmos_sys_svc_watch_set_expire(wasmos_sys_svc_watch_set_t* set) {
     if (g_progress_every > 0 && g_since_refresh <= g_progress_until &&
         g_since_refresh % g_progress_every == 0) {
         g_steps += 7;
-        push(APPREG_IPC_PROGRESS, 0, g_refresh_request, g_steps);
+        g_push_source = g_progress_source;
+        push(APPREG_IPC_PROGRESS, 0, g_refresh_request + g_progress_id_skew, g_steps);
+        g_push_source = REGISTRY_EP;
     }
 }
 
@@ -210,7 +216,12 @@ void wasmos_sys_svc_watch_set_expire(wasmos_sys_svc_watch_set_t* set) {
 #include "pkg.c"
 #undef main
 
-static int32_t run_refresh(int answer_after, int progress_every, int progress_until) {
+/* Run `pkg refresh` against a registry that answers `answer_after` idle polls
+ * after the REFRESH and sends PROGRESS every `progress_every` idle polls up to
+ * the `progress_until`th, from `source`, naming the REFRESH's request id plus
+ * `id_skew`. */
+static int32_t run_refresh_from(int answer_after, int progress_every, int progress_until,
+                                int32_t source, int32_t id_skew) {
     memset(g_inbox, 0, sizeof(g_inbox));
     g_inbox_head = g_inbox_count = 0;
     g_refresh_request = 0;
@@ -221,13 +232,21 @@ static int32_t run_refresh(int answer_after, int progress_every, int progress_un
     g_answer_after = answer_after;
     g_progress_every = progress_every;
     g_progress_until = progress_until;
+    g_progress_source = source;
+    g_progress_id_skew = id_skew;
     g_done = 0;
     g_status = WASMOS_TIMEOUT;
     g_registry = -1;
     g_buffer = -1;
+    g_request_id = 0;
+    g_progressed = 0;
     char arg0[] = "pkg", arg1[] = "refresh";
     char* argv[] = {arg0, arg1, NULL};
     return pkg_main(2, argv);
+}
+
+static int32_t run_refresh(int answer_after, int progress_every, int progress_until) {
+    return run_refresh_from(answer_after, progress_every, progress_until, REGISTRY_EP, 0);
 }
 
 /* Regression: #1179 -- pkg gave up on a refresh after a fixed DEADLINE_POLLS
@@ -247,6 +266,21 @@ static void test_a_refresh_without_progress_times_out(void) {
     expect(g_idle_polls == DEADLINE_POLLS, "after pkg's idle deadline");
 }
 
+/* A notice keeps pkg waiting only when the bound registry sends it about the
+ * request pkg waits on. */
+static void test_a_notice_about_another_request_is_ignored(void) {
+    const int32_t rc =
+        run_refresh_from(DEADLINE_POLLS * 5 / 2, 8, DEADLINE_POLLS * 5 / 2, REGISTRY_EP, 1);
+    expect(rc == WASMOS_TIMEOUT && g_idle_polls == DEADLINE_POLLS,
+           "a notice naming another request id renews nothing");
+}
+
+static void test_a_notice_from_another_endpoint_is_ignored(void) {
+    const int32_t rc = run_refresh_from(DEADLINE_POLLS * 5 / 2, 8, DEADLINE_POLLS * 5 / 2, 99, 0);
+    expect(rc == WASMOS_TIMEOUT && g_idle_polls == DEADLINE_POLLS,
+           "a notice from an endpoint that is not the registry renews nothing");
+}
+
 static void test_progress_that_stops_times_out_from_the_last_notice(void) {
     /* Progress every 8 idle polls up to the 200th; no answer ever comes. */
     const int32_t rc = run_refresh(DEADLINE_POLLS * 10, 8, 200);
@@ -258,6 +292,10 @@ int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a refresh making progress is waited for", test_a_refresh_making_progress_is_waited_for},
         {"a refresh without progress times out", test_a_refresh_without_progress_times_out},
+        {"a notice about another request is ignored",
+         test_a_notice_about_another_request_is_ignored},
+        {"a notice from another endpoint is ignored",
+         test_a_notice_from_another_endpoint_is_ignored},
         {"progress that stops times out from the last notice",
          test_progress_that_stops_times_out_from_the_last_notice},
     };

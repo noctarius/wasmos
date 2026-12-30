@@ -69,6 +69,14 @@
  *     other=O", I counting the answers WASMOS_ERR_FS_CLIENT_INFLIGHT.
  *     "[fsc] ipcflood tag=<tag> running" follows the first round.
  *
+ *   fsc_probe ipcrefused <path> [forge]
+ *     No channel: sends fs.vfs one plain-IPC FS_IPC_STAT_REQ of <path> and
+ *     prints "[fsc] ipcrefused forged=<0|1> status=<s>", <s> "ok" for an
+ *     FS_IPC_RESP or the FS_IPC_ERROR's code. With `forge` the request carries
+ *     the process manager's context id (the owner of the probe's process
+ *     manager endpoint) in its spare argument word, arg3: what a request says
+ *     about a context is no part of who sent it.
+ *
  *   fsc_probe mount2 <dirA> <dirB>
  *     No channel: sends fs.vfs two plain-IPC FSMGR_IPC_MOUNT_REQs back to
  *     back, a tmpfs at <dirA> and one at <dirB>, collects both answers and
@@ -1395,6 +1403,41 @@ static int ipc_flood(const char* path, uint32_t count, const char* tag, const ch
     return rc;
 }
 
+/* ipcrefused: one plain-IPC STAT of `path` from g_endpoint, as an IPC future
+ * of g_loop. With `forge`, arg3 carries the process manager's context id. */
+static int ipc_refused(const char* path, int forge) {
+    int32_t borrow = 0;
+    const int32_t bid = ipc_path_buffer(path, &borrow);
+    if (bid < 0) {
+        printf("[fsc] ipcrefused no buffer: %s\n", err_name(bid));
+        return 1;
+    }
+    const int32_t pm = wasmos_ipc_endpoint_owner(g_proc_endpoint);
+    wasmos_sys_wasm_ipc_future_t op;
+    wasmos_sys_wasm_ipc_future_init(&op, 0, 0);
+    wasmos_future_t* f = wasmos_sys_wasm_ipc_future_send(&g_loop,
+                                                         &op,
+                                                         (int32_t)g_vfs,
+                                                         g_endpoint,
+                                                         FS_IPC_STAT_REQ,
+                                                         (int32_t)strlen(path),
+                                                         0,
+                                                         bid,
+                                                         forge ? pm : borrow,
+                                                         0);
+    int32_t status = f ? loop_wait(f) : WASMOS_INVAL;
+    if (status == 0) {
+        const wasmos_ipc_message_t* r = wasmos_sys_wasm_ipc_future_reply(&op);
+        status = r->type == FS_IPC_RESP    ? 0
+                 : r->type == FS_IPC_ERROR ? r->arg0
+                                           : WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    /* Releasing the buffer revokes fs.vfs's borrow of it. */
+    (void)wasmos_xfer_buffer_release(bid);
+    printf("[fsc] ipcrefused forged=%d status=%s\n", forge ? 1 : 0, err_name(status));
+    return 0;
+}
+
 /* One of mount2's MOUNTs: its descriptor buffer and its IPC future. */
 typedef struct {
     int32_t bid;
@@ -1488,13 +1531,15 @@ static int lookup_vfs(void) {
 
 static int usage(void) {
     printf("usage: fsc_probe proto <dir> | stream | flood <file> <tag> <stopdir>\n"
-           "       | ipcflood <path> <count> <tag> <stopdir> | exit <file>\n"
+           "       | ipcflood <path> <count> <tag> <stopdir> | ipcrefused <path> [forge]\n"
+           "       | exit <file>\n"
            "       | closeread <file> | copy <src> <dst> | mount2 <dirA> <dirB>\n");
     return 2;
 }
 
 int main(int argc, char** argv) {
     int ipcflood = 0;
+    int ipcrefused = 0;
     int mount2 = 0;
     if (argc < 2) {
         return usage();
@@ -1514,6 +1559,8 @@ int main(int argc, char** argv) {
         g_stop = argv[4];
     } else if (strcmp(argv[1], "ipcflood") == 0 && argc >= 6) {
         ipcflood = 1;
+    } else if (strcmp(argv[1], "ipcrefused") == 0 && argc >= 3) {
+        ipcrefused = 1;
     } else if (strcmp(argv[1], "mount2") == 0 && argc >= 4) {
         mount2 = 1;
     } else if (strcmp(argv[1], "exit") == 0 && argc >= 3) {
@@ -1550,6 +1597,9 @@ int main(int argc, char** argv) {
     }
     if (ipcflood) {
         return ipc_flood(argv[2], (uint32_t)atoi(argv[3]), argv[4], argv[5]);
+    }
+    if (ipcrefused) {
+        return ipc_refused(argv[2], argc >= 4 && strcmp(argv[3], "forge") == 0);
     }
     if (mount2) {
         return mount_two(argv[2], argv[3]);

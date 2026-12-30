@@ -24,6 +24,12 @@ modes are described in its header. One session, the methods run by name:
   channel is not completed by their late answers;
 - f: a MOUNT sent while fs-manager places another is refused MOUNT_PENDING
   (abi/errors.yaml), final, and the first is placed;
+- g: an FS_IPC_* request sent to fs-manager as plain IPC by a process other
+  than the process manager is refused fs.NOT_AUTHORIZED (doc 33, "Plain
+  IPC");
+- h: the same request naming the process manager's context in its spare
+  argument word is refused all the same: the sender is its source endpoint's
+  owner, never what a request says;
 - z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
   client was gone when it was answered.
 """
@@ -251,6 +257,24 @@ class FsChannelTest(unittest.TestCase):
         self.assertIn(
             b"umount: /home/user/fscm1 unmounted", out, out.decode(errors="replace")
         )
+
+    def _ipc_refused(self, forge: bool) -> None:
+        args = f"{PROBE_WAP} forge" if forge else PROBE_WAP
+        out = self._run(f"{PROBE} ipcrefused {args}")
+        line = re.search(rb"\[fsc\] ipcrefused forged=(\d) status=(\S+)\r?\n", out)
+        self.assertIsNotNone(line, out.decode(errors="replace"))
+        self.assertEqual(line.group(1), b"1" if forge else b"0", line.group(0))
+        self.assertEqual(
+            line.group(2),
+            b"fs.NOT_AUTHORIZED",
+            f"a plain-IPC STAT was answered: {line.group(0).decode(errors='replace')}",
+        )
+
+    def test_g_a_plain_ipc_fs_request_is_not_authorized(self):
+        self._ipc_refused(forge=False)
+
+    def test_h_a_forged_context_in_the_arguments_is_not_authorized(self):
+        self._ipc_refused(forge=True)
 
     def test_z_user_unmounts_after_the_exited_clients(self):
         out = self._run(f"{PROBE} exit {USER_COPY}")

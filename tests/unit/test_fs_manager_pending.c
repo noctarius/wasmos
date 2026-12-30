@@ -124,6 +124,19 @@ static void test_the_17th_request_of_one_context_is_capped(void) {
     table_teardown(&table);
 }
 
+/* fs-manager's intake of a plain-IPC FS_IPC_* request (doc 33, "Plain IPC"):
+ * from any context but the process manager's it is refused
+ * WASMOS_ERR_FS_NOT_AUTHORIZED, the first one already, with nothing in flight
+ * for that context and nothing allocated; the process manager's is taken. */
+static void test_a_plain_ipc_request_of_another_context_is_not_authorized(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == WASMOS_ERR_FS_NOT_AUTHORIZED);
+    assert(fsmgr_pending_admit(&table, 1, FSMGR_COUNT_NONE) == 0);
+    assert(fsmgr_pending_count(&table) == 0u);
+    table_teardown(&table);
+}
+
 /* The process manager is never capped: its requests count as nothing, however
  * many of them are in flight. */
 static void test_the_process_managers_requests_are_never_capped(void) {
@@ -415,6 +428,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_new_record_is_in_flight_with_nothing_attached),
         WASMOS_TEST_CASE(test_the_table_grows_past_64),
         WASMOS_TEST_CASE(test_the_17th_request_of_one_context_is_capped),
+        WASMOS_TEST_CASE(test_a_plain_ipc_request_of_another_context_is_not_authorized),
         WASMOS_TEST_CASE(test_the_process_managers_requests_are_never_capped),
         WASMOS_TEST_CASE(test_stream_reads_have_their_own_cap),
         WASMOS_TEST_CASE(test_the_process_manager_draws_on_its_reserve_first),

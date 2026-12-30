@@ -29,10 +29,8 @@
 #include "fs_manager_units.h"
 #include "fs_manager_sysfs.h"
 
-/* Retries a reply gets before this service gives up on a client whose endpoint
- * stays full. Generous on purpose: the failure it guards against is permanent
- * (a stranded client hangs forever) while the condition it waits out is
- * transient (a client mid-output-loop drains within a few scheduling rounds). */
+/* Retries a reply to the process manager gets while its endpoint stays full
+ * (reply_to_client). Every other client's reply is one send. */
 #define FSMGR_REPLY_SEND_RETRIES 8192
 /* Messages taken per receive host call. A batch that comes back short means the
  * queue is empty, so a drain ends without a receive that finds nothing. */
@@ -221,27 +219,43 @@ static fs_backend_t* backend_register(uint8_t kind, int32_t endpoint) {
     return slot;
 }
 
-/* Reply to a client, treating a full client queue as backpressure rather than
- * failure: retry with a yield between tries.
+/* Reply to a client with ONE message: every request is answered with one --
+ * a listing goes into the client's buffer, not out as a message per entry --
+ * so this service never fills a client's endpoint by itself.
  *
- * Every reply this service sends is one a client is waiting for, with no
- * timeout behind it, so dropping one because the client's 32-slot endpoint is
- * momentarily full hangs that client. Every request is answered with ONE
- * message -- a listing goes into the client's buffer, not out as a message per
- * entry -- so this service never fills a client's endpoint by itself.
+ * A reply to any process but the process manager is one send (doc 33,
+ * "Deadlock freedom on the channel path"): one that finds the client's
+ * endpoint full is lost, and fs-manager's time is never spent waiting for a
+ * client to drain. Every client of fs-manager's own protocol receives the
+ * answers on an endpoint that only the answers to its own requests reach
+ * (the mount and umount utilities, lsof, the device manager, the partition
+ * manager's and appreg's fs-manager reply endpoints, kernel init), so one
+ * that drains has room. One that does not drain loses only its own
+ * answers.
+ *
+ * A reply to the process manager, recognised by the owner of the endpoint
+ * it goes to (fsmgr_link_is_process_manager), is retried while that
+ * endpoint is full, with a yield between tries, up to
+ * FSMGR_REPLY_SEND_RETRIES. The process manager never has more requests
+ * outstanding than its endpoints hold, but a queued hangup can take the slot
+ * an answer needs until its next drain (doc 33, "The Process Manager").
  *
  * TODO(#1087): a yield hands a lower priority the CPU only on the scheduler's
- * anti-starvation picks (doc 07), and a client is an application below this
- * service: one whose endpoint something else filled may not drain it before
- * the retries are spent, and the reply is then lost. A guest service has no
- * reserved reply (docs/architecture/09-process-and-ipc.md, "Reserved
- * Replies"), which is what the kernel-resident process manager answers with.
+ * anti-starvation picks (doc 07), and the retry is bounded: a reply to the
+ * process manager whose endpoint stays full past the retries is lost. A
+ * guest service has no reserved reply (docs/architecture/09-process-and-ipc.md,
+ * "Reserved Replies"), which is what the kernel-resident process manager
+ * answers its own clients with.
  *
- * Returns 0 on success, or the send's status (IPC_ERR_FULL once the retries are
- * spent, which means the client is stranded and there is nothing further this
- * service can do about it). */
+ * Returns 0 on success, or the send's status (WASMOS_FULL when the client's
+ * endpoint is full, after the retries for the process manager). */
 static int32_t reply_to_client(int32_t source, int32_t type, int32_t request_id, int32_t a0,
                                int32_t a1, int32_t a2, int32_t a3) {
+    const int32_t rc = wasmos_ipc_send(source, g_fs_endpoint, type, request_id, a0, a1, a2, a3);
+    if (rc != WASMOS_FULL ||
+        !fsmgr_link_is_process_manager(wasmos_ipc_endpoint_owner(source), g_proc_owner)) {
+        return rc;
+    }
     return wasmos_sys_ipc_send_retry(
         source, g_fs_endpoint, type, request_id, a0, a1, a2, a3, FSMGR_REPLY_SEND_RETRIES);
 }
@@ -325,16 +339,14 @@ static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t context, in
 /* `reason` is a packed WASMOS_ERR_FS_* code, or a code relayed unchanged from a
  * backend reply. */
 static void send_fs_error(int32_t source, int32_t request_id, wasmos_error_code_t reason) {
-    /* Retry with yield for the same reason as reply_to_client: dropping the
-     * error notification because the client's endpoint is transiently full hangs
-     * that client forever in select_one. */
-    (void)wasmos_sys_ipc_send_retry(
-        source, g_fs_endpoint, FS_IPC_ERROR, request_id, reason, 0, 0, 0, FSMGR_REPLY_SEND_RETRIES);
+    /* Sent as every reply is (reply_to_client): once to a client, retried
+     * only to the process manager. */
+    (void)reply_to_client(source, FS_IPC_ERROR, request_id, reason, 0, 0, 0);
 }
 
-/* How a reply sink (fs_manager_sink.h) reaches a plain-IPC client -- the
- * retrying send of reply_to_client -- and a channel client: a completion on
- * fs-manager's service. */
+/* How a reply sink (fs_manager_sink.h) reaches a plain-IPC client --
+ * reply_to_client -- and a channel client: a completion on fs-manager's
+ * service. */
 static int32_t sink_send(void* user, int32_t endpoint, int32_t type, int32_t request_id, int32_t a0,
                          int32_t a1, int32_t a2, int32_t a3) {
     (void)user;

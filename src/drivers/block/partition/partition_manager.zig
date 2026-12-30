@@ -361,6 +361,14 @@ var g_mounts_bid: i32 = -1;
 /// The grant id fs-manager holds for that buffer, which the request carries so
 /// it can find its borrow.
 var g_mounts_borrow: i32 = -1;
+/// Where fs-manager answers the mount check: an endpoint of the loop's that
+/// only that answer reaches, one check at a time. fs-manager answers a
+/// process other than the process manager with one send, lost when the
+/// endpoint is full (docs/architecture/33-completion-ports.md, "Deadlock
+/// freedom on the channel path"), and `endpoint()` carries every partition's
+/// transfers, the disks' replies and class events. Negative when it could not
+/// be had, which leaves every change refused at the mount check.
+var g_mounts_reply_ep: i32 = -1;
 /// Bytes of mount listing this can hold. fs-manager's own table is 768 bytes
 /// and it truncates rather than failing, so a reader that asked for less would
 /// silently lose the LAST mounts -- which are the ones most likely to have just
@@ -1035,14 +1043,17 @@ fn pumpChanges() void {
     }
     for (&g_changes, 0..) |*c, slot| {
         if (!c.in_use or c.stage != .mountwait) continue;
+        // TODO(#1242): the check has no deadline. An answer that never comes
+        // -- fs-manager ended or lost it -- holds this change at .mountcheck,
+        // and every change queued behind it, for the life of the process.
         c.stage = .mountcheck;
         c.request_id = nextRequestId();
         // The CLIENT owns the listing buffer and fs-manager is a transient
         // grantee, so the request carries both the buffer and the grant it
         // holds (architecture/12-dma-transfers.md).
-        if (driver.send(
+        if (g_mounts_reply_ep < 0 or driver.send(
             g_fsmgr,
-            endpoint(),
+            g_mounts_reply_ep,
             op.FSMGR_IPC_QUERY_MOUNTS_REQ,
             c.request_id,
             0,
@@ -2336,6 +2347,12 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         driver.log("[partition-manager] mounts buffer unavailable");
         return;
     };
+    const mounts_ep = imports.ipc_create_endpoint();
+    if (mounts_ep < 0 or loop().addEndpoint(mounts_ep) != 0) {
+        driver.log("[partition-manager] mount-check endpoint unavailable; changes to a partition are refused");
+    } else {
+        g_mounts_reply_ep = mounts_ep;
+    }
 
     // Bind the service NAME before anything is published.
     //

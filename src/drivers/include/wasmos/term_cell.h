@@ -38,8 +38,11 @@
  *   5. BLINK is drawn steady.
  * The glyph is chosen by code point and style (wasmos_term_cell_style): a
  * renderer keeps one face per style and draws a style it has no face for
- * with its regular face, so a font with bold or italic faces changes neither
- * this layout nor any protocol that carries it.
+ * with the face of that style without italic (bold italic as bold, italic as
+ * regular), so a font with more faces changes neither this layout nor any
+ * protocol that carries it. A code point the font has no glyph for is drawn
+ * as a visible replacement (the text console: its U+FFFD box), never as
+ * nothing.
  *
  * Wide characters. A character two columns wide fills two cells: the left one
  * holds the code point and WASMOS_TERM_ATTR_WIDE_LEFT, the right one code

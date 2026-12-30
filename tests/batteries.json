@@ -476,6 +476,7 @@
         "test_manifest_aot.py",
         "test_gen_abi_errors.py",
         "test_gen_keymaps.py",
+        "test_gen_console_font.py",
         "test_warp_aot_cache.py",
         "test_qemu_gl.py",
         "test_audio_segments.py",

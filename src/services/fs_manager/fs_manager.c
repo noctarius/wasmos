@@ -4430,8 +4430,9 @@ static const wasmos_sys_chan_service_ops_t g_chan_ops = {
  * a wait for whoever needs it to answer (docs/architecture/18-filesystem-
  * stack.md, "Deferred Replies").
  *
- * Does not return: a failure to create an endpoint, the channel client or the
- * select set, or to register the name, parks the process in
+ * Does not return: a failure to create an endpoint, to learn the process
+ * manager endpoint's owner, to create the channel client or the select set,
+ * or to register the name, parks the process in
  * wasmos_sys_ipc_recv_loop instead of exiting, so the declared int32_t result
  * is never produced. proc_endpoint comes from the spawn-info contract. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
@@ -4444,6 +4445,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     log_msg("[fs-manager] init start\n");
     if (g_proc_endpoint < 0 || g_reply_endpoint < 0 || g_fs_endpoint < 0) {
         log_msg("[fs-manager] endpoint init failed\n");
+        wasmos_sys_ipc_recv_loop();
+    }
+    /* Without the owner no request is the process manager's, so every
+     * FS_IPC_* it sends would be refused and nothing could be spawned. */
+    if (g_proc_owner < 0) {
+        log_msg("[fs-manager] process manager owner unknown\n");
         wasmos_sys_ipc_recv_loop();
     }
     if (wasmos_sys_chan_client_init(&g_cl, (uint32_t)g_reply_endpoint) != 0) {

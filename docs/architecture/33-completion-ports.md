@@ -1749,8 +1749,9 @@ no IPC queue. This is the traffic the design exists for:
 - a plain-IPC fs request that finds fs-manager's queue full is refused with
   `WASMOS_FULL`, which has no event for room, so its client can only send it
   again;
-- fs-manager retries refused replies (`reply_to_client`), and can still lose
-  one;
+- fs-manager's answer to a plain-IPC request (`reply_to_client`) is one send
+  to any process but the process manager, lost when the client's endpoint is
+  full, and a bounded retry to the process manager, which can still lose one;
 - fs-manager's request to a backend is one `wasmos_ipc_send`
   (`pending_send`), which a backend's full queue refuses for good with
   `WASMOS_ERR_FS_BACKEND_IPC`; WFS serves one request at a time, so its
@@ -2535,9 +2536,17 @@ fs-manager's answer to a plain-IPC request never waits for the client
 an answer that finds the client's endpoint full is lost, so a client that
 never drains loses its own answers and costs fs-manager a send each, however
 many requests it sends (#1233). Every client of fs-manager's own protocol
-receives the answers on an endpoint that only the answers to its own requests
-reach -- the partition manager's `QUERY_MOUNTS` and appreg's `MOUNT_WAIT` each
-on a reply endpoint of their own -- so a client that drains has room. To the
+receives the answers on an endpoint of its own -- the partition manager's
+`QUERY_MOUNTS` and appreg's `MOUNT_WAIT` each on a reply endpoint of their
+own. Such an endpoint is not private: any context may send to any message
+endpoint, and endpoint ids are small numbers (doc 09), so what reaches it is
+the answers to its owner's requests plus whatever other processes send there.
+A client that drains has room unless another process keeps its endpoint full,
+and loses the answer then. The partition manager and appreg bound that with a
+deadline of their own: the partition manager asks again a bounded number of
+times and then refuses the change (doc 36); appreg's first pass starts at its
+grace timer, and a `/user` mounted after that pass began is listed at the next
+refresh. To the
 process manager, recognised by the owner of the endpoint the answer goes to,
 the send is retried for up to 8192 yields while that endpoint is full: its
 outstanding requests never exceed its queue, but a queued hangup can take

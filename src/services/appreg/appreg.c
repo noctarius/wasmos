@@ -129,11 +129,15 @@ static int g_pass_again;
 static int32_t g_first_pass_at;
 /* The /user mount wait: its buffer while fs-manager holds it, -1 otherwise. */
 static int32_t g_mount_buffer = -1;
-/* Where fs-manager answers the mount wait: an endpoint of g_loop's that only
- * that answer reaches. fs-manager answers a process other than the process
- * manager with one send, lost when the endpoint is full (doc 33, "Deadlock
- * freedom on the channel path"), and g_endpoint takes every client's
- * requests. */
+/* Where fs-manager answers the mount wait: an endpoint of g_loop's of its
+ * own, because g_endpoint takes every client's requests and fs-manager
+ * answers a process other than the process manager with one send, lost when
+ * the endpoint is full (doc 33, "Deadlock freedom on the channel path"). It
+ * is not private -- any process may send to it (doc 09) -- so what reaches
+ * it is that answer plus whatever other processes send there. With the
+ * answer lost the first pass starts at APPREG_MOUNT_GRACE_TICKS, and a /user
+ * mounted after that pass began is listed by the next APPREG_IPC_REFRESH_REQ
+ * rather than by a pass of its own. */
 static int32_t g_mount_endpoint = -1;
 
 /* The build's app catalog. Read once, at start; a pass that starts while the

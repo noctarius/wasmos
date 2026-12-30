@@ -227,11 +227,15 @@ static fs_backend_t* backend_register(uint8_t kind, int32_t endpoint) {
  * "Deadlock freedom on the channel path"): one that finds the client's
  * endpoint full is lost, and fs-manager's time is never spent waiting for a
  * client to drain. Every client of fs-manager's own protocol receives the
- * answers on an endpoint that only the answers to its own requests reach
- * (the mount and umount utilities, lsof, the device manager, the partition
- * manager's and appreg's fs-manager reply endpoints, kernel init), so one
- * that drains has room. One that does not drain loses only its own
- * answers.
+ * answers on an endpoint of its own (the mount and umount utilities, lsof,
+ * the device manager, the partition manager's and appreg's fs-manager reply
+ * endpoints, kernel init). Such an endpoint is not private: any context may
+ * send to any message endpoint, and endpoint ids are small numbers (doc 09),
+ * so what reaches it is the answers to its owner's requests plus whatever
+ * other processes send there. A client that drains has room unless another
+ * process keeps its endpoint full, and loses the answer then; the partition
+ * manager's mount check and appreg's mount wait bound that with a deadline
+ * of their own (doc 33). One that does not drain loses only its own answers.
  *
  * A reply to the process manager, recognised by the owner of the endpoint
  * it goes to (fsmgr_link_is_process_manager), is retried while that

@@ -469,6 +469,19 @@ buffer, so two in flight would both read whichever answer landed last — and a
 disk whose table was wiped retires every partition it had, which is not a rare
 case. The queue drains as each change leaves the mount stage; nothing polls it.
 
+A mount check has a deadline, because its answer can be lost. fs-manager
+answers the partition manager with one send, refused when the reply endpoint is
+full (doc 33, "Deadlock freedom on the channel path"), and that endpoint is not
+private: any process may send to any message endpoint, and endpoint ids are
+small numbers (doc 09). A check unanswered after `MOUNTCHECK_WAIT_MS` is asked
+again under a new request id, so a late answer to the earlier ask matches no
+change and is dropped; after `MOUNTCHECK_ASKS` asks the change is refused as
+"cannot tell". fs-manager's end refuses it at once: every ask registers an
+`ipc_peer_await` on fs-manager from the reply endpoint, so the hangup is owed
+there, and fs-manager is then resolved again by name for the next change. A
+send fs-manager's queue refuses, past the driver library's bounded retry, also
+refuses the change at once.
+
 The DEVICE MANAGER goes second (`DEVMGR_UNPUBLISH_BLOCK_DEVICE`) and the CLASS
 REGISTRY last (`SVC_IPC_UNREGISTER_CLASS_REQ`). Unregistering the class before
 the inventory would leave a device that cannot be found but is still listed,

@@ -146,8 +146,8 @@ static int test_no_records_reads_nothing(void) {
     return wasmos_app_cap_next(&desc, &at, &cap) ? __LINE__ : 0;
 }
 
-/* A cursor that is not at a record boundary of the table reads nothing past
- * it. */
+/* A cursor whose record would run past the table reads nothing: one 4 bytes
+ * before its end, and one far beyond it. */
 static int test_a_cursor_past_the_table_reads_nothing(void) {
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, build(CAPS_N, CAPS_N, 0), &desc) != 0) {

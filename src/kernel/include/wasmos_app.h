@@ -485,12 +485,14 @@ typedef struct {
  * `blob` is borrowed: the descriptor's pointers dangle once the blob is freed or moved. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc);
 
-/* Reads the capability record at byte offset *cursor of desc's capability table
- * (wasmos_app_desc_t.cap_records) into *out and advances *cursor past it.  A walk
- * starts with *cursor = 0 and yields the cap_count records in package order.
+/* Reads the capability record at *cursor of desc's capability table
+ * (wasmos_app_desc_t.cap_records) into *out and advances *cursor past it.  The
+ * cursor is opaque: a walk starts with *cursor = 0 and passes back only what this
+ * function stored, and so yields the cap_count records in package order.
  * Returns 1 with *out filled -- out->name points into the blob -- or 0 past the
- * last record, for a package without capabilities, and for a cursor that is not
- * at a record of the table. */
+ * last record and for a package without capabilities.  A cursor whose record
+ * would run past the table reads nothing (0); any other cursor not produced by a
+ * walk reads whatever bytes of the table it lands on. */
 int wasmos_app_cap_next(const wasmos_app_desc_t* desc, uint32_t* cursor,
                         wasmos_app_cap_request_t* out);
 

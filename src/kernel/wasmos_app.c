@@ -806,8 +806,9 @@ int wasmos_app_cap_next(const wasmos_app_desc_t* desc, uint32_t* cursor,
     if (!desc || !cursor || !out || !desc->cap_records) {
         return 0;
     }
-    /* The parser validated the framing; the bounds are checked again so a
-     * cursor that did not come from this table reads nothing. */
+    /* The parser validated the framing of every record a walk from 0 reaches;
+     * the bounds are checked again so a cursor whose record would run past the
+     * table reads nothing rather than past cap_records_size. */
     const uint32_t at = *cursor;
     if (check_bounds(at, sizeof(wasmos_cap_request_t), desc->cap_records_size) != 0) {
         return 0;

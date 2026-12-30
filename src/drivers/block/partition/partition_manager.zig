@@ -2427,6 +2427,9 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         driver.log("[partition-manager] mounts buffer unavailable");
         return;
     };
+    // An endpoint the loop refuses is never used, so nothing is sent from one
+    // the loop does not take. It stays allocated: no host call destroys an
+    // endpoint, and it ends with this process.
     const mounts_ep = imports.ipc_create_endpoint();
     if (mounts_ep < 0 or loop().addEndpoint(mounts_ep) != 0) {
         driver.log("[partition-manager] mount-check endpoint unavailable; changes to a partition are refused");

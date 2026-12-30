@@ -1265,8 +1265,13 @@ static int32_t user_mount_wait_start(void) {
     if (g_mount_endpoint < 0)
         return g_mount_endpoint;
     const int32_t added = wasmos_sys_event_loop_add_endpoint(&g_loop, g_mount_endpoint);
-    if (added != WASMOS_ERR_NONE)
+    if (added != WASMOS_ERR_NONE) {
+        /* Forgotten, so nothing is sent from an endpoint g_loop does not
+         * take. The endpoint itself stays allocated: no host call destroys
+         * one, and it ends with this process. */
+        g_mount_endpoint = -1;
         return added;
+    }
     wasmos_fsmgr_mount_wait_desc_t desc;
     memset(&desc, 0, sizeof(desc));
     desc.version = FSMGR_MOUNT_WAIT_DESC_VERSION;

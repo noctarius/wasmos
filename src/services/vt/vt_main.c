@@ -66,6 +66,8 @@
 #include "vt_outmux.h"
 #include "vt_ldisc.h"
 #include "vt_slots.h"
+#include "vt_keymap.h"
+#include "termline.h"
 #include "vt_keymap_load.h"
 #include "vt_sysfs.h"
 #include "vt_ttydev.h"
@@ -466,14 +468,16 @@ static void vt_slot_sink(void* user, uint8_t byte) {
 }
 
 /* Writer output for a slot: a console write of a process on that slot, or the
- * VT's own echo of typed input. A pseudo slot's goes to its master's stream as
- * it is (vt_slots_pty_output); a text slot's through its merge into its
- * terminal. */
+ * VT's own echo of typed input. Every byte is reported to the slot's line
+ * discipline (vt_ldisc_output), which keeps the column its next line starts
+ * at. A pseudo slot's goes to its master's stream as it is
+ * (vt_slots_pty_output); a text slot's through its merge into its terminal. */
 static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
     vt_slot_t* slot = number == 0 ? 0 : vt_slots_get(&g_slots, number);
     if (!slot) {
         return;
     }
+    vt_ldisc_output(&slot->tty, bytes, len);
     if (slot->kind == VT_SLOT_PSEUDO) {
         vt_slots_pty_output(&g_slots, slot, bytes, len);
         return;
@@ -639,110 +643,28 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
     return 0;
 }
 
-/* Active keyboard keymap (single decoder for the whole system).  Three layers,
- * indexed by PS/2 set-1 scancode 0..57.  Built-in default is US QWERTY (AltGr
- * layer all zero); the layout vt_keymap_load reads from /boot/system/keymaps
- * replaces it (vt_parse_keymap), and on any failure this built-in stays. */
-static uint8_t g_km_plain[58] = {0,   0x1B, '1',  '2',  '3',  '4', '5', '6',  '7', '8', '9', '0',
-                                 '-', '=',  '\b', '\t', 'q',  'w', 'e', 'r',  't', 'y', 'u', 'i',
-                                 'o', 'p',  '[',  ']',  '\n', 0,   'a', 's',  'd', 'f', 'g', 'h',
-                                 'j', 'k',  'l',  ';',  '\'', '`', 0,   '\\', 'z', 'x', 'c', 'v',
-                                 'b', 'n',  'm',  ',',  '.',  '/', 0,   '*',  0,   ' '};
+/* The active keyboard layout (vt_keymap.h), the system's only decoder: the
+ * built-in US layout until the file vt_keymap_load reads from
+ * /boot/system/keymaps is applied (vt_parse_keymap); on any failure the
+ * built-in stays. */
+static vt_keymap_t g_km;
 
-static uint8_t g_km_shift[58] = {0,   0x1B, '!',  '@',  '#',  '$', '%', '^', '&', '*', '(', ')',
-                                 '_', '+',  '\b', '\t', 'Q',  'W', 'E', 'R', 'T', 'Y', 'U', 'I',
-                                 'O', 'P',  '{',  '}',  '\n', 0,   'A', 'S', 'D', 'F', 'G', 'H',
-                                 'J', 'K',  'L',  ':',  '"',  '~', 0,   '|', 'Z', 'X', 'C', 'V',
-                                 'B', 'N',  'M',  '<',  '>',  '?', 0,   '*', 0,   ' '};
-
-static uint8_t g_km_altgr[58] = {0};
-
-/* scancode -> character using the active keymap and modifier state.  AltGr wins
- * when its layer has a glyph for the key; otherwise Shift/plain.  Matches the
- * compositor's scancode_to_ascii precedence. */
-static uint8_t vt_keymap_decode(uint32_t sc) {
-    if (sc >= 58u) {
-        return 0;
-    }
-    if (g_altgr_down && g_km_altgr[sc] != 0) {
-        return g_km_altgr[sc];
-    }
-    return g_shift_down ? g_km_shift[sc] : g_km_plain[sc];
+/* The code point `sc` types with the modifiers held, 0 for none
+ * (vt_keymap_decode). */
+static uint32_t vt_keymap_char(uint32_t sc) {
+    return vt_keymap_decode(&g_km, sc, g_shift_down, g_altgr_down);
 }
 
-/* Parse one "0xNN" token starting at *p (skipping leading spaces/tabs). */
-static int vt_parse_hex(const char** p, const char* end, uint32_t* out) {
-    const char* q = *p;
-    while (q < end && (*q == ' ' || *q == '\t')) {
-        q++;
-    }
-    if (q + 2 > end || q[0] != '0' || (q[1] != 'x' && q[1] != 'X')) {
-        return -1;
-    }
-    q += 2;
-    uint32_t v = 0;
-    int digits = 0;
-    while (q < end) {
-        char c = *q;
-        int d;
-        if (c >= '0' && c <= '9') {
-            d = c - '0';
-        } else if (c >= 'a' && c <= 'f') {
-            d = c - 'a' + 10;
-        } else if (c >= 'A' && c <= 'F') {
-            d = c - 'A' + 10;
-        } else {
-            break;
-        }
-        v = v * 16u + (uint32_t)d;
-        digits++;
-        q++;
-    }
-    if (digits == 0) {
-        return -1;
-    }
-    *p = q;
-    *out = v;
-    return 0;
-}
-
-/* Parse a .kmap file (rows "<scancode> <plain> <shift> <altgr>" in hex) into the
- * active keymap.  Comment (#), blank, and non-data lines (e.g. "name ...") are
- * skipped.  Returns the number of scancode rows applied. */
+/* vt_keymap_load's apply hook: a layout file made the active layout. */
 static int vt_parse_keymap(const char* data, uint32_t len) {
-    const char* p = data;
-    const char* end = data + len;
-    int rows = 0;
-    while (p < end) {
-        while (p < end && (*p == ' ' || *p == '\t')) {
-            p++;
-        }
-        if (p < end && (*p == '#' || *p == '\n' || *p == '\r')) {
-            while (p < end && *p != '\n') {
-                p++;
-            }
-            if (p < end) {
-                p++;
-            }
-            continue;
-        }
-        const char* save = p;
-        uint32_t sc, pl, sh, ag;
-        if (vt_parse_hex(&p, end, &sc) == 0 && vt_parse_hex(&p, end, &pl) == 0 &&
-            vt_parse_hex(&p, end, &sh) == 0 && vt_parse_hex(&p, end, &ag) == 0 && sc < 58u) {
-            g_km_plain[sc] = (uint8_t)pl;
-            g_km_shift[sc] = (uint8_t)sh;
-            g_km_altgr[sc] = (uint8_t)ag;
-            rows++;
-        } else {
-            p = save;
-        }
-        while (p < end && *p != '\n') {
-            p++;
-        }
-        if (p < end) {
-            p++;
-        }
+    /* The file is parsed over the built-in layout into a layout of its own,
+     * which replaces the active one whole once it has a row: no row of an
+     * earlier layout survives, and a file without rows changes nothing. */
+    static vt_keymap_t parsed;
+    vt_keymap_init(&parsed);
+    const int rows = vt_keymap_parse(&parsed, data, len);
+    if (rows > 0) {
+        g_km = parsed;
     }
     return rows;
 }
@@ -751,7 +673,7 @@ static int vt_parse_keymap(const char* data, uint32_t len) {
  * reported. The build names the file (Kconfig "Keyboard layout",
  * src/services/vt/BUILD.py). */
 #ifndef VT_KEYMAP_PATH
-#define VT_KEYMAP_PATH "/boot/system/keymaps/us-qwerty.kmap"
+#define VT_KEYMAP_PATH "/boot/system/keymaps/us.kmap"
 #endif
 
 static vt_keymap_load_t g_keymap;
@@ -800,22 +722,32 @@ static void vt_input_handle_char(uint32_t tty_index, uint8_t ch) {
     vt_ldisc_input(&g_ldisc, vt_tty_of(tty_index), ch);
 }
 
+/* Type a character into a slot: its UTF-8 bytes, which is what a program on
+ * the slot reads. */
+static void vt_input_handle_code_point(uint32_t tty_index, uint32_t cp) {
+    uint8_t utf8[4];
+    uint32_t n = termline_utf8_encode(cp, utf8);
+    for (uint32_t i = 0; i < n; ++i) {
+        vt_input_handle_char(tty_index, utf8[i]);
+    }
+}
+
 /* Forward a decoded key event to the compositor (the vt-0 key sink), which maps
  * it to a GFX_EVENT_KEY for the focused window.  The vt is the single decoder,
  * so the message carries the decoded character plus the raw scancode and
  * modifier state.
- * arg0=ascii(keysym, 0 if none), arg1=scancode, arg2=flags
- * (bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr). */
+ * arg0=the Unicode code point the key types, decoded without regard to Ctrl
+ * (0 if none), arg1=scancode, arg2=flags (bit0=down, bit1=extended,
+ * bit2=shift, bit3=ctrl, bit4=altgr). */
 static void vt_forward_key_to_compositor(int32_t scancode, int32_t keyup, int32_t extended) {
     int32_t sink = vt_gfx_sink();
     if (sink < 0) {
         return; /* compositor has not claimed vt-0 yet */
     }
-    uint8_t ascii =
-        (!extended && scancode > 0 && scancode < 58) ? vt_keymap_decode((uint32_t)scancode) : 0;
+    uint32_t cp = (!extended && scancode > 0) ? vt_keymap_char((uint32_t)scancode) : 0u;
     int32_t flags = (keyup == 0 ? 1 : 0) | (extended ? 2 : 0) | (g_shift_down ? 4 : 0) |
                     (g_ctrl_down ? 8 : 0) | (g_altgr_down ? 16 : 0);
-    (void)wasmos_ipc_send(sink, g_vt_ep, VT_IPC_KEY_FORWARD, 0, (int32_t)ascii, scancode, flags, 0);
+    (void)wasmos_ipc_send(sink, g_vt_ep, VT_IPC_KEY_FORWARD, 0, (int32_t)cp, scancode, flags, 0);
 }
 
 /* The extended set-1 keys of the navigation and edit cluster and the keys
@@ -896,7 +828,9 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
                 vt_input_handle_char(g_active_tty, 0x0E); /* Ctrl+N semantic */
                 return;
             }
-            return;
+            if (scancode != 0x1C && scancode != 0x35) {
+                return;
+            }
         }
 
         /* Raw mode: the terminal encodes the key as its modes ask (DECCKM
@@ -923,33 +857,30 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
         }
     }
 
-    uint8_t ch = 0;
-    if (g_ctrl_down) {
-        /* Minimal cooked-mode control set for line discipline. */
-        if (scancode == 0x16) {        /* U */
-            ch = 0x15;                 /* NAK / Ctrl+U */
-        } else if (scancode == 0x2E) { /* C */
-            ch = 0x03;                 /* ETX / Ctrl+C */
-        } else if (scancode == 0x19) { /* P */
-            ch = 0x10;                 /* DLE / Ctrl+P */
-        } else if (scancode == 0x31) { /* N */
-            ch = 0x0E;                 /* SO / Ctrl+N */
+    if (scancode <= 0) {
+        return;
+    }
+    /* Ctrl+letter types its control character (Ctrl+C 0x03, Ctrl+U 0x15,
+     * Ctrl+W 0x17, ...); any other key its code point, as UTF-8. Of the
+     * extended keys only keypad Enter and keypad '/' type a character, the
+     * same in every layout. */
+    uint32_t cp = 0;
+    if (extended) {
+        cp = scancode == 0x1C ? (uint32_t)'\n' : scancode == 0x35 ? (uint32_t)'/' : 0u;
+    } else {
+        cp = g_ctrl_down ? vt_keymap_control(&g_km, (uint32_t)scancode) : 0u;
+        if (cp == 0) {
+            cp = vt_keymap_char((uint32_t)scancode);
         }
     }
-    if (ch == 0) {
-        if (scancode <= 0 || scancode >= 58) {
-            return;
-        }
-        ch = vt_keymap_decode((uint32_t)scancode);
-    }
-    if (ch == 0) {
+    if (cp == 0) {
         return;
     }
     /* tty0 is the system console mirror; CLI sessions are tty1+. */
     if (g_active_tty == 0) {
         return;
     }
-    vt_input_handle_char(g_active_tty, ch);
+    vt_input_handle_code_point(g_active_tty, cp);
 }
 
 /* Create the VT-owned console ring, map it into the VT's linear memory,
@@ -2175,6 +2106,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_start_watch(&g_watch_fb, "fb", vt_on_fb_bound);
     vt_start_watch(&g_watch_kbd, "kbd", vt_on_kbd_bound);
     vt_start_watch(&g_watch_sin, "sin", vt_on_sin_bound);
+    vt_keymap_init(&g_km);
     vt_keymap_load_init(&g_keymap, &g_loop, VT_KEYMAP_PATH, vt_parse_keymap);
     vt_start_watch(&g_watch_fs, "fs.vfs", vt_on_fs_bound);
     vt_tty_init(proc_endpoint);

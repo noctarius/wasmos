@@ -781,15 +781,50 @@ The console slot's shell is the supervised unit `cli@tty1`, submitted last by
 
 ### Keyboard Scancode Handling
 
-**Shipped (phase 3):** the VT is the single system keyboard decoder. It uses a
-3-layer keymap (`g_km_plain` / `g_km_shift` / `g_km_altgr`, each `[58]`, PS/2
-Set-1 indices 0–57) plus Ctrl/Shift/AltGr modifier tracking, produced as a
-canonical key event. The built-in default is US QWERTY. Once `fs.vfs` registers,
-`vt_keymap_read_start()` reads the layout file the build selected
-(`VT_KEYMAP_PATH`, from the Kconfig "Keyboard layout" choice; at most 4096 bytes)
-from `/boot/system/keymaps/` with `FS_IPC_READ_PATH_REQ`, and `vt_parse_keymap()`
-replaces the built-in with it; any failure keeps the built-in. CapsLock is not
-tracked; AltGr is (`g_altgr_down`).
+The VT is the single system keyboard decoder (`src/services/vt/vt_keymap.c`,
+host-tested in `tests/unit/test_vt_keymap.c`). A layout (`vt_keymap_t`) is four
+layers -- plain, Shift, AltGr, Shift+AltGr, XKB's levels 1-4 -- of 128 entries
+indexed by the PS/2 set-1 make code without the `0xE0` prefix, so the ISO key
+`0x56` and F11/F12 are in range; each entry is a Unicode code point, 0 for none.
+With AltGr held the AltGr layers decide where they have a character (Shift
+picking Shift+AltGr's) and otherwise the key types as without AltGr. The
+built-in layout is US. Once `fs.vfs` registers, `vt_keymap_load` reads the
+layout file the build selected (`VT_KEYMAP_PATH`, from the Kconfig "Keyboard
+layout" choice; at most 4096 bytes) from `/boot/system/keymaps/` with
+`FS_IPC_READ_PATH_REQ`; `vt_parse_keymap()` parses it over the built-in layout
+into a layout of its own and makes that the active one when it has a row, so
+any failure keeps the built-in. CapsLock is not tracked; AltGr is
+(`g_altgr_down`).
+
+#### Keymap files
+
+A layout file (`scripts/system/keymaps/<layout>[-<variant>].kmap`) is text: `#`
+comments, a `name` line and one row per key,
+
+    <scancode> <plain> <shift> <altgr> [<shift+altgr>]
+
+every value hex with a `0x` prefix and every character a code point (`0x20ac`
+for the euro sign). A row whose scancode is above `0x7F` or whose character is
+not a Unicode scalar value is skipped.
+
+The files are generated, not written: `scripts/gen_keymaps.py` (run with the
+repository's `.venv/bin/python`, like the `gen_abi_*` scripts) resolves each
+layout of `scripts/buildgen/keymap_layouts.py` from the XKB data of pinned
+xkeyboard-config and xorgproto releases, downloaded into `.cache/keymaps` and
+checked against their SHA-256. It builds a layout as XKB's rules do, `pc` then
+`layout(variant)`, following includes and merging keys a level at a time; maps
+each keysym to its code point through `keysymdef.h` (Return as U+000A, the line
+terminator; a keysym without a code point, such as a dead key, as 0, so a
+`nodeadkeys` variant keeps XKB's spacing characters); and turns evdev keycodes
+into set-1 scancodes (keycode less 8 for Linux keycodes 1-88, plus `KEY_RO` and
+`KEY_YEN`). The generated files carry their provenance and the data's MIT/X11
+licence notice, with `COPYING.xkeyboard-config` beside them, and are checked in,
+so a build needs no network; `gen_keymaps.py --check` regenerates and reports a
+stale file. Adding a layout is an entry in `keymap_layouts.py` (whose names give
+the file `<layout>[-<variant>].kmap` and the Kconfig symbol
+`WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>]`), a config of that name in the Kconfig
+"Keyboard layout" choice, and a run of the generator. Every layout file is
+installed whichever is chosen.
 
 #### Modifier Tracking
 
@@ -1226,9 +1261,10 @@ slowly (`tests/test_pty_stream.py`).
 | 7     | libterm.wlp (libtsm) as every slot's terminal emulator; the vt's own parser and cell code retired; ONLCR; whole-grid repaint per output batch (#834 step 1) | Shipped  |
 | 8     | Pseudo slots as byte streams into a master-owned ring with doorbells; the slot's window size and `VT_IPC_GET_WINSIZE_REQ`; the graphical terminal on libterm; the grid protocol retired (#834 step 2) | Shipped  |
 
-Keymap layouts are data files (`us-qwerty.kmap`, `de-nodeadkeys.kmap` in
-`scripts/system/keymaps/`, installed under `/boot/system/keymaps/`).  The VT holds
-the only scancode decoder in the system; no other component carries a keymap.
+Keymap layouts are data files generated from XKB (`us.kmap`,
+`de-nodeadkeys.kmap` in `scripts/system/keymaps/`, installed under
+`/boot/system/keymaps/`; "Keymap files").  The VT holds the only scancode
+decoder in the system; no other component carries a keymap.
 
 ### Deferred
 
@@ -1243,4 +1279,5 @@ the only scancode decoder in the system; no other component carries a keymap.
 - Telling a slot's reader that its window size changed (#425); the query
   exists.
 - A remote-shell master on pseudo slots (#436).
-- Switching the keyboard layout at run time, and a dedicated `keymapd` service.
+- Every XKB layout as a Kconfig option, a boot-time keymap configuration file,
+  and switching the layout at run time (#1232).

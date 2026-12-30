@@ -1706,8 +1706,7 @@ static int32_t peer_spawn(const char* self, const char* dir) {
         wasmos_xfer_buffer_write(bid, mode, (int32_t)sizeof(mode), (int32_t)at) == 0 &&
         wasmos_xfer_buffer_write(
             bid, dir, (int32_t)dir_len, (int32_t)(at += (uint32_t)sizeof(mode))) == 0 &&
-        wasmos_xfer_buffer_write(
-            bid, endpoint, endpoint_len + 1, (int32_t)(at += dir_len)) == 0) {
+        wasmos_xfer_buffer_write(bid, endpoint, endpoint_len + 1, (int32_t)(at += dir_len)) == 0) {
         rc = wasmos_xfer_buffer_borrow(
             g_proc_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     }

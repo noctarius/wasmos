@@ -55,7 +55,8 @@
  * FSMGR_COUNT_NONE counts nothing here: the process manager's records and
  * fs-manager's own; a channel client's records other than stream READs, which
  * its channel paces (doc 33, "Taking requests"); and an UNMOUNT's own record
- * (fsmgr_unmount_start), at most one per mount. FSMGR_COUNT_STREAM is a channel client's stream READ
+ * (fsmgr_unmount_start), at most one per mount.
+ * FSMGR_COUNT_STREAM is a channel client's stream READ
  * (FSMGR_CLIENT_STREAM_READS per context); FSMGR_COUNT_RESOLVE a MOUNT's or
  * UNMOUNT's resolving STAT from a process other than the process manager
  * (FSMGR_CLIENT_RESOLVES per context). */

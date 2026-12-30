@@ -42,7 +42,7 @@ ALTCP_TLS = [
     "apps/altcp_tls/altcp_tls_mbedtls.c",
     "apps/altcp_tls/altcp_tls_mbedtls_mem.c",
 ]
-SERVICE = ["net_stack.c", "socket.c", "net_stack_ifcfg.c", "port.c"]
+SERVICE = ["net_stack.c", "net_stack_fs.c", "socket.c", "net_stack_ifcfg.c", "port.c"]
 LIBSYS = [
     "heap_native.c",
     "ipc_future_native.c",

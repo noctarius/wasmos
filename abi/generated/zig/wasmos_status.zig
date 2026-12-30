@@ -283,6 +283,13 @@ pub const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty descrip
 pub const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 pub const WASMOS_ERR_VT_PTY_BAD_STREAM: i32 = -0x00080016; // the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung
 pub const WASMOS_ERR_VT_PTY_BAD_WINSIZE: i32 = -0x00080017; // the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
+pub const WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED: i32 = -0x00080018; // the sender does not hold keymap.set, which changing the keyboard layout needs
+pub const WASMOS_ERR_VT_KEYMAP_BAD_REQUEST: i32 = -0x00080019; // the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with
+pub const WASMOS_ERR_VT_KEYMAP_BAD_NAME: i32 = -0x0008001A; // the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)
+pub const WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: i32 = -0x0008001B; // no layout file of that name is installed under /boot/system/keymaps
+pub const WASMOS_ERR_VT_KEYMAP_MALFORMED: i32 = -0x0008001C; // the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept
+pub const WASMOS_ERR_VT_KEYMAP_BUSY: i32 = -0x0008001D; // the vt is reading a layout already; it reads one at a time
+pub const WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: i32 = -0x0008001E; // the keyboard configuration file's first setting is not a layout line (layout <name>)
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 pub const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
@@ -1002,6 +1009,13 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VT_TTY_HUNG_UP => "vt.TTY_HUNG_UP",
         WASMOS_ERR_VT_PTY_BAD_STREAM => "vt.PTY_BAD_STREAM",
         WASMOS_ERR_VT_PTY_BAD_WINSIZE => "vt.PTY_BAD_WINSIZE",
+        WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED => "vt.KEYMAP_NOT_AUTHORIZED",
+        WASMOS_ERR_VT_KEYMAP_BAD_REQUEST => "vt.KEYMAP_BAD_REQUEST",
+        WASMOS_ERR_VT_KEYMAP_BAD_NAME => "vt.KEYMAP_BAD_NAME",
+        WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED => "vt.KEYMAP_NOT_INSTALLED",
+        WASMOS_ERR_VT_KEYMAP_MALFORMED => "vt.KEYMAP_MALFORMED",
+        WASMOS_ERR_VT_KEYMAP_BUSY => "vt.KEYMAP_BUSY",
+        WASMOS_ERR_VT_KEYMAP_BAD_CONFIG => "vt.KEYMAP_BAD_CONFIG",
         WASMOS_ERR_CHARDEV_NO_DATA => "chardev.NO_DATA",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "chardev.UNSUPPORTED_REQUEST",
         WASMOS_ERR_CHARDEV_BAD_REPLY => "chardev.BAD_REPLY",
@@ -1635,6 +1649,13 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VT_TTY_HUNG_UP => "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output",
         WASMOS_ERR_VT_PTY_BAD_STREAM => "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung",
         WASMOS_ERR_VT_PTY_BAD_WINSIZE => "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS",
+        WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED => "the sender does not hold keymap.set, which changing the keyboard layout needs",
+        WASMOS_ERR_VT_KEYMAP_BAD_REQUEST => "the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with",
+        WASMOS_ERR_VT_KEYMAP_BAD_NAME => "the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)",
+        WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED => "no layout file of that name is installed under /boot/system/keymaps",
+        WASMOS_ERR_VT_KEYMAP_MALFORMED => "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept",
+        WASMOS_ERR_VT_KEYMAP_BUSY => "the vt is reading a layout already; it reads one at a time",
+        WASMOS_ERR_VT_KEYMAP_BAD_CONFIG => "the keyboard configuration file's first setting is not a layout line (layout <name>)",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",
         WASMOS_ERR_CHARDEV_BAD_REPLY => "a chardev reply of the wrong type, request or byte",
@@ -2745,6 +2766,13 @@ pub const VtError = error{
     VtTtyHungUp,
     VtPtyBadStream,
     VtPtyBadWinsize,
+    VtKeymapNotAuthorized,
+    VtKeymapBadRequest,
+    VtKeymapBadName,
+    VtKeymapNotInstalled,
+    VtKeymapMalformed,
+    VtKeymapBusy,
+    VtKeymapBadConfig,
 };
 /// The `VtError` a packed `vt` code names, or null for any other code.
 pub fn vtErrorFromCode(c: i32) ?VtError {
@@ -2772,6 +2800,13 @@ pub fn vtErrorFromCode(c: i32) ?VtError {
         WASMOS_ERR_VT_TTY_HUNG_UP => error.VtTtyHungUp,
         WASMOS_ERR_VT_PTY_BAD_STREAM => error.VtPtyBadStream,
         WASMOS_ERR_VT_PTY_BAD_WINSIZE => error.VtPtyBadWinsize,
+        WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED => error.VtKeymapNotAuthorized,
+        WASMOS_ERR_VT_KEYMAP_BAD_REQUEST => error.VtKeymapBadRequest,
+        WASMOS_ERR_VT_KEYMAP_BAD_NAME => error.VtKeymapBadName,
+        WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED => error.VtKeymapNotInstalled,
+        WASMOS_ERR_VT_KEYMAP_MALFORMED => error.VtKeymapMalformed,
+        WASMOS_ERR_VT_KEYMAP_BUSY => error.VtKeymapBusy,
+        WASMOS_ERR_VT_KEYMAP_BAD_CONFIG => error.VtKeymapBadConfig,
         else => null,
     };
 }
@@ -2801,6 +2836,13 @@ pub fn vtErrorCode(e: anyerror) ?i32 {
         error.VtTtyHungUp => WASMOS_ERR_VT_TTY_HUNG_UP,
         error.VtPtyBadStream => WASMOS_ERR_VT_PTY_BAD_STREAM,
         error.VtPtyBadWinsize => WASMOS_ERR_VT_PTY_BAD_WINSIZE,
+        error.VtKeymapNotAuthorized => WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED,
+        error.VtKeymapBadRequest => WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+        error.VtKeymapBadName => WASMOS_ERR_VT_KEYMAP_BAD_NAME,
+        error.VtKeymapNotInstalled => WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED,
+        error.VtKeymapMalformed => WASMOS_ERR_VT_KEYMAP_MALFORMED,
+        error.VtKeymapBusy => WASMOS_ERR_VT_KEYMAP_BUSY,
+        error.VtKeymapBadConfig => WASMOS_ERR_VT_KEYMAP_BAD_CONFIG,
         else => null,
     };
 }

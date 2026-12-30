@@ -301,6 +301,14 @@ domains:
       # VT_PTY_STREAM_REQ and VT_PTY_WINSIZE_REQ (the byte-stream pseudo slot).
       - { name: PTY_BAD_STREAM,      description: "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung" }
       - { name: PTY_BAD_WINSIZE,     description: "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS" }
+      # VT_IPC_SET_KEYMAP_REQ and the boot selection (doc 19, "Keyboard layouts").
+      - { name: KEYMAP_NOT_AUTHORIZED, description: "the sender does not hold keymap.set, which changing the keyboard layout needs" }
+      - { name: KEYMAP_BAD_REQUEST,  description: "the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with" }
+      - { name: KEYMAP_BAD_NAME,     description: "the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)" }
+      - { name: KEYMAP_NOT_INSTALLED, description: "no layout file of that name is installed under /boot/system/keymaps" }
+      - { name: KEYMAP_MALFORMED,    description: "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept" }
+      - { name: KEYMAP_BUSY,         description: "the vt is reading a layout already; it reads one at a time" }
+      - { name: KEYMAP_BAD_CONFIG,   description: "the keyboard configuration file's first setting is not a layout line (layout <name>)" }
 
   chardev:
     id: 9

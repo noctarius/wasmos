@@ -8,13 +8,21 @@
  * "de(nodeadkeys)" over "pc", its dead-key positions typing their spacing
  * characters, the US one "us" over "pc". The checks here are the keys as a
  * German or US keyboard is labelled, independent of the generator.
- * KEYMAP_DIR is scripts/system/keymaps, set by tests/unit/BUILD.py. */
+ * KEYMAP_DIR is scripts/system/keymaps, set by tests/unit/BUILD.py.
+ *
+ * Which layout: names, the boot configuration's `layout` line, the
+ * VT_IPC_SET_KEYMAP_REQ descriptor and the path a name selects; and every
+ * generated layout is one the vt reads whole (VT_KEYMAP_MAX) and applies. */
+#define _POSIX_C_SOURCE 200809L
+#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "vt_keymap.h"
+#include "vt_keymap_load.h"
+#include "wasmos_status.h"
 
 static int g_failures;
 
@@ -117,7 +125,7 @@ static char* read_layout(const char* name, uint32_t* out_len) {
     if (!f) {
         return NULL;
     }
-    static char buf[8192];
+    static char buf[VT_KEYMAP_MAX + 1u];
     size_t n = fread(buf, 1, sizeof(buf), f);
     fclose(f);
     *out_len = (uint32_t)n;
@@ -263,6 +271,152 @@ static void test_a_bad_fifth_value_skips_the_row(void) {
     CHECK(km.shift_altgr[0x10] == 0, "no Shift+AltGr character");
 }
 
+/* A layout name: 1..VT_KEYMAP_NAME_MAX of A-Z a-z 0-9 '_' '-', the first a
+ * letter or a digit -- so no name is a path, a dotfile or an option. */
+static void test_a_layout_name_is_checked(void) {
+    char longest[VT_KEYMAP_NAME_MAX + 2u];
+    memset(longest, 'a', sizeof(longest));
+    CHECK(vt_keymap_name_valid("us", 2), "us");
+    CHECK(vt_keymap_name_valid("de-nodeadkeys", 13), "de-nodeadkeys");
+    CHECK(vt_keymap_name_valid("gb-extd_2", 9), "digits and underscores");
+    CHECK(vt_keymap_name_valid("3l", 2), "a leading digit");
+    CHECK(vt_keymap_name_valid(longest, VT_KEYMAP_NAME_MAX), "VT_KEYMAP_NAME_MAX characters");
+    CHECK(!vt_keymap_name_valid(longest, VT_KEYMAP_NAME_MAX + 1u), "one more is too long");
+    CHECK(!vt_keymap_name_valid("", 0), "empty");
+    CHECK(!vt_keymap_name_valid(NULL, 2), "NULL");
+    CHECK(!vt_keymap_name_valid("-x", 2), "a leading '-'");
+    CHECK(!vt_keymap_name_valid("_x", 2), "a leading '_'");
+    CHECK(!vt_keymap_name_valid("../x", 4), "a path");
+    CHECK(!vt_keymap_name_valid("a/b", 3), "a slash");
+    CHECK(!vt_keymap_name_valid(".x", 2), "a dot");
+    CHECK(!vt_keymap_name_valid("de nodeadkeys", 13), "a blank");
+    CHECK(!vt_keymap_name_valid("us\0x", 4), "a NUL inside the length");
+    CHECK(!vt_keymap_name_valid("\xc3\xa4", 2), "a non-ASCII byte");
+}
+
+static int32_t config(const char* text, char* out) {
+    return vt_keymap_config_parse(text, (uint32_t)strlen(text), out, VT_KEYMAP_NAME_MAX + 1u);
+}
+
+/* The boot configuration: comments and blank lines, then `layout <name>`. */
+static void test_the_boot_configuration_names_a_layout(void) {
+    char name[VT_KEYMAP_NAME_MAX + 1u];
+    CHECK(config("layout de-nodeadkeys\n", name) == 13 && strcmp(name, "de-nodeadkeys") == 0,
+          "a layout line");
+    CHECK(config("# keyboard\n\n   # indented comment\n\tlayout\t fr  \r\n", name) == 2 &&
+              strcmp(name, "fr") == 0,
+          "after comments and blank lines, blanks around, CRLF");
+    CHECK(config("layout us", name) == 2 && strcmp(name, "us") == 0, "no final newline");
+    CHECK(config("layout us\nlayout fr\n", name) == 2 && strcmp(name, "us") == 0,
+          "the first layout line counts");
+    CHECK(config("", name) == 0, "an empty file names none");
+    CHECK(config("# comments only\n\n  \n", name) == 0, "comments only name none");
+    CHECK(config("layout\n", name) == WASMOS_ERR_VT_KEYMAP_BAD_CONFIG, "no name");
+    CHECK(config("layout  \n", name) == WASMOS_ERR_VT_KEYMAP_BAD_CONFIG, "a blank name");
+    CHECK(config("layoutus\n", name) == WASMOS_ERR_VT_KEYMAP_BAD_CONFIG, "no blank after it");
+    CHECK(config("layout us fr\n", name) == WASMOS_ERR_VT_KEYMAP_BAD_CONFIG, "two names");
+    CHECK(config("Layout us\n", name) == WASMOS_ERR_VT_KEYMAP_BAD_CONFIG, "the keyword's case");
+    CHECK(config("variant x\nlayout us\n", name) == WASMOS_ERR_VT_KEYMAP_BAD_CONFIG,
+          "another setting first");
+    CHECK(config("layout ../../etc/x\n", name) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a path");
+    CHECK(vt_keymap_config_parse("layout us\n", 10u, name, 2u) == WASMOS_ERR_VT_KEYMAP_BAD_NAME,
+          "a name the output does not hold");
+}
+
+static uint32_t request(uint8_t* buf, uint32_t version, uint32_t name_len, const char* name) {
+    vt_keymap_request_t req = {version, name_len};
+    memcpy(buf, &req, sizeof(req));
+    memcpy(buf + sizeof(req), name, strlen(name));
+    return (uint32_t)(sizeof(req) + strlen(name));
+}
+
+/* The VT_IPC_SET_KEYMAP_REQ descriptor: a header and exactly name_len bytes. */
+static void test_the_request_descriptor_names_a_layout(void) {
+    uint8_t buf[sizeof(vt_keymap_request_t) + 80u];
+    char name[VT_KEYMAP_NAME_MAX + 1u];
+    uint32_t n = request(buf, VT_KEYMAP_REQUEST_VERSION, 13, "de-nodeadkeys");
+    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == 13 &&
+              strcmp(name, "de-nodeadkeys") == 0,
+          "the name, NUL-terminated");
+    CHECK(vt_keymap_request_name(buf, n - 1u, name, sizeof(name)) ==
+              WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a size short of name_len");
+    CHECK(vt_keymap_request_name(buf, n + 1u, name, sizeof(name)) ==
+              WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a size past name_len");
+    CHECK(vt_keymap_request_name(buf, 4u, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a size short of the header");
+    n = request(buf, VT_KEYMAP_REQUEST_VERSION + 1u, 2, "us");
+    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "another version");
+    n = request(buf, VT_KEYMAP_REQUEST_VERSION, 0, "");
+    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_NAME,
+          "an empty name");
+    n = request(buf, VT_KEYMAP_REQUEST_VERSION, 5, "../us");
+    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_NAME,
+          "a path");
+    n = request(buf, VT_KEYMAP_REQUEST_VERSION, 0xFFFFFFFFu, "us");
+    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a name_len past the size");
+}
+
+/* A name selects VT_KEYMAP_DIR/<name>.kmap and nothing else. */
+static void test_a_name_selects_its_file(void) {
+    char path[VT_KEYMAP_PATH_MAX];
+    char longest[VT_KEYMAP_NAME_MAX + 1u];
+    memset(longest, 'a', VT_KEYMAP_NAME_MAX);
+    longest[VT_KEYMAP_NAME_MAX] = '\0';
+    CHECK(vt_keymap_path("de-nodeadkeys", path, sizeof(path)) ==
+                  (int32_t)strlen("/boot/system/keymaps/de-nodeadkeys.kmap") &&
+              strcmp(path, "/boot/system/keymaps/de-nodeadkeys.kmap") == 0,
+          "the layout's file");
+    CHECK(vt_keymap_path(longest, path, sizeof(path)) > 0, "the longest name fits");
+    CHECK(vt_keymap_path("us", path, 10u) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a short buffer");
+    CHECK(vt_keymap_path("../us", path, sizeof(path)) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a path");
+    CHECK(vt_keymap_path("", path, sizeof(path)) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "empty");
+}
+
+/* Every generated layout is read whole -- no longer than VT_KEYMAP_MAX, the
+ * most the vt reads -- has a valid name, and applies rows. */
+static void test_every_generated_layout_loads(void) {
+    DIR* dir = opendir(KEYMAP_DIR);
+    CHECK(dir != NULL, KEYMAP_DIR);
+    if (!dir) {
+        return;
+    }
+    int maps = 0;
+    struct dirent* e;
+    while ((e = readdir(dir)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (n <= 5u || strcmp(e->d_name + n - 5u, ".kmap") != 0) {
+            continue;
+        }
+        char name[256];
+        snprintf(name, sizeof(name), "%.*s", (int)(n - 5u), e->d_name);
+        CHECK(vt_keymap_name_valid(name, (uint32_t)strlen(name)), e->d_name);
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", KEYMAP_DIR, e->d_name);
+        FILE* f = fopen(path, "rb");
+        CHECK(f != NULL, path);
+        if (!f) {
+            continue;
+        }
+        static char buf[VT_KEYMAP_MAX + 2u];
+        size_t len = fread(buf, 1, sizeof(buf), f);
+        fclose(f);
+        vt_keymap_t km;
+        vt_keymap_t scratch;
+        vt_keymap_init(&km);
+        if (len > VT_KEYMAP_MAX || vt_keymap_replace(&km, &scratch, buf, (uint32_t)len) <= 0) {
+            printf("  FAIL %s: %zu bytes, not a layout the vt applies\n", e->d_name, len);
+            g_failures++;
+        }
+        maps++;
+    }
+    closedir(dir);
+    CHECK(maps > 500, "every xkeyboard-config layout is generated");
+}
+
 int main(void) {
     test_a_row_holds_code_points_above_latin1();
     test_the_iso_key_is_in_range();
@@ -274,6 +428,11 @@ int main(void) {
     test_the_us_layout_is_us_basic();
     test_a_layout_file_replaces_the_layout_whole();
     test_a_bad_fifth_value_skips_the_row();
+    test_a_layout_name_is_checked();
+    test_the_boot_configuration_names_a_layout();
+    test_the_request_descriptor_names_a_layout();
+    test_a_name_selects_its_file();
+    test_every_generated_layout_loads();
     if (g_failures) {
         printf("test_vt_keymap: %d failure(s)\n", g_failures);
         return 1;

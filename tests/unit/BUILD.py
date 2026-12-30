@@ -481,8 +481,11 @@ TESTS = [
     (RUN, 'test_vt_sysfs', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), *LIBTERM, R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c'), R('src/shared/termline.c'), R('src/shared/termline_wcwidth.c')]),
     (RUN, 'test_vt_ldisc', []),
-    (CC, 'test_vt_keymap', [*C11, "-I" + R('src/services/vt'), '-DKEYMAP_DIR="' + R('scripts/system/keymaps') + '"', R('tests/unit/test_vt_keymap.c'), R('src/services/vt/vt_keymap.c')]),
+    (CC, 'test_vt_keymap', [*C11, "-I" + R('src/services/vt'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-DKEYMAP_DIR="' + R('scripts/system/keymaps') + '"', R('tests/unit/test_vt_keymap.c'), R('src/services/vt/vt_keymap.c')]),
     (RUN, 'test_vt_keymap', []),
+    # The vt's keyboard state: modifiers and held keys across a layout switch.
+    (CC, 'test_vt_keys', [*C11, "-I" + R('src/services/vt'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_vt_keys.c'), R('src/services/vt/vt_keys.c'), R('src/services/vt/vt_keymap.c')]),
+    (RUN, 'test_vt_keys', []),
     (CC, 'test_termline', [*C11, '-iquote', R('src/shared'), R('tests/unit/test_termline.c'), R('src/shared/termline.c'), R('src/shared/termline_wcwidth.c')]),
     (RUN, 'test_termline', []),
     # libterm.wlp's API over libtsm (wasmos/libterm.h): cells, colours, the
@@ -497,7 +500,7 @@ TESTS = [
     (RUN, 'test_libterm_nomem', []),
     (CC, 'test_vt_ttydev', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_ttydev.c'), R('src/services/vt/vt_ttydev.c')]),
     (RUN, 'test_vt_ttydev', []),
-    (CC, 'test_vt_keymap_load', [*C11, "-I" + R('src/services/vt'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_vt_keymap_load.c'), R('src/services/vt/vt_keymap_load.c')]),
+    (CC, 'test_vt_keymap_load', [*C11, "-I" + R('src/services/vt'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_vt_keymap_load.c'), R('src/services/vt/vt_keymap_load.c'), R('src/services/vt/vt_keymap.c')]),
     (RUN, 'test_vt_keymap_load', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),
     (RUN, 'test_logger_stage', []),

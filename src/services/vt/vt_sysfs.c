@@ -42,6 +42,7 @@ void vt_sysfs_add_tree(vt_slots_t* slots, vt_sysfs_add_fn add, void* user) {
     }
     (void)add(user, VT_SYSFS_TOKEN_ROOT, VT_SYSFS_TOKEN_VISIBLE, SYSFS_NODE_LEAF, "visible");
     (void)add(user, VT_SYSFS_TOKEN_ROOT, VT_SYSFS_TOKEN_SERIAL, SYSFS_NODE_LEAF, "serial");
+    (void)add(user, VT_SYSFS_TOKEN_ROOT, VT_SYSFS_TOKEN_KEYMAP, SYSFS_NODE_LEAF, "keymap");
     for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
         (void)vt_sysfs_add_slot(slot, add, user);
     }
@@ -70,6 +71,8 @@ int32_t vt_sysfs_render(const vt_sysfs_view_t* view, uint64_t token, char* out, 
                      cap,
                      "%u\n",
                      (unsigned)(token == VT_SYSFS_TOKEN_VISIBLE ? view->visible : view->serial));
+    } else if (token == VT_SYSFS_TOKEN_KEYMAP) {
+        n = snprintf(out, cap, "%s\n", view->keymap ? view->keymap : "");
     } else {
         if ((uint32_t)(token >> 56) != VT_SYSFS_GROUP_SLOT) {
             return WASMOS_ERR_SYSFS_NODE_GONE;

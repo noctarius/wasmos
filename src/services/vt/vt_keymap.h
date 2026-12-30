@@ -24,11 +24,19 @@
  * row with a malformed fifth value and every line that is not a row. A
  * layout is parsed whole into a vt_keymap_t the caller owns, so a layout read
  * at any time replaces the one in use only once it is parsed;
- * vt_keymap_replace makes a file the whole layout, as the vt applies one. */
+ * vt_keymap_replace makes a file the whole layout, as the vt applies one.
+ *
+ * Which layout: a name (wasmos/keymap.h, VT_KEYMAP_NAME_MAX characters of
+ * A-Z a-z 0-9 '_' '-', the first a letter or a digit) names the file
+ * VT_KEYMAP_DIR/<name>.kmap. The boot configuration (VT_KEYMAP_CONFIG_PATH)
+ * names one with a `layout <name>` line, and VT_IPC_SET_KEYMAP_REQ with a
+ * vt_keymap_request_t; both are checked here before a path is built. */
 #ifndef WASMOS_VT_KEYMAP_H
 #define WASMOS_VT_KEYMAP_H
 
 #include <stdint.h>
+
+#include "wasmos/keymap.h"
 
 /* Scancodes a layout covers: the set-1 make codes 0x00..0x7F. */
 #define VT_KEYMAP_KEYS 128u
@@ -62,5 +70,32 @@ uint32_t vt_keymap_decode(const vt_keymap_t* km, uint32_t scancode, int shift, i
  * other key. Following the plain layer keeps Ctrl+Z on the key labelled Z in
  * every layout. */
 uint32_t vt_keymap_control(const vt_keymap_t* km, uint32_t scancode);
+
+/* Whether `len` bytes at `name` are a layout name. */
+int vt_keymap_name_valid(const char* name, uint32_t len);
+
+/* The layout a boot configuration file names, copied NUL-terminated into
+ * `out` (`cap` bytes, at least VT_KEYMAP_NAME_MAX + 1). Lines end at '\n'
+ * (a '\r' before it is ignored); a line that is empty or blank, or whose
+ * first non-blank character is '#', is a comment. The first other line must
+ * be `layout`, blanks, the name and optional trailing blanks. Returns the
+ * name's length; 0 when the file has no line but comments;
+ * WASMOS_ERR_VT_KEYMAP_BAD_CONFIG when that line is not a layout line;
+ * WASMOS_ERR_VT_KEYMAP_BAD_NAME when its name is not a layout name. */
+int32_t vt_keymap_config_parse(const char* data, uint32_t len, char* out, uint32_t cap);
+
+/* The layout a VT_IPC_SET_KEYMAP_REQ descriptor names: `size` bytes as read
+ * from the request's buffer, a vt_keymap_request_t and its name. Copies the
+ * name NUL-terminated into `out` (`cap` bytes, at least VT_KEYMAP_NAME_MAX +
+ * 1) and returns its length; WASMOS_ERR_VT_KEYMAP_BAD_REQUEST for a size
+ * smaller than the header or other than header plus name_len, or another
+ * version; WASMOS_ERR_VT_KEYMAP_BAD_NAME when the name is not a layout name. */
+int32_t vt_keymap_request_name(const void* desc, uint32_t size, char* out, uint32_t cap);
+
+/* The path of layout `name` (a valid name), VT_KEYMAP_DIR "/<name>.kmap",
+ * into `out` (`cap` bytes). Returns its length, or
+ * WASMOS_ERR_VT_KEYMAP_BAD_NAME when the name is not valid or the path does
+ * not fit. */
+int32_t vt_keymap_path(const char* name, char* out, uint32_t cap);
 
 #endif

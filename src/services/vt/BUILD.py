@@ -29,16 +29,26 @@ def build(b):
     names = [p.stem for p in b.glob("*.kmap", root=keymaps)]
     for name in names:
         on = b.cfg.get(keymap_layouts.kconfig_symbol(name), False)
-        install(b, f"system/keymaps/{name}.kmap", keymaps / f"{name}.kmap" if on else None)
+        install(
+            b, f"system/keymaps/{name}.kmap", keymaps / f"{name}.kmap" if on else None
+        )
     install(
         b,
         "system/keymaps/COPYING.xkeyboard-config",
         keymaps / "COPYING.xkeyboard-config",
     )
+    # The boot configuration (wasmos/keymap.h, VT_KEYMAP_CONFIG_PATH): shipped
+    # naming no layout, so the default below applies until `keymap set --save`
+    # writes one. It is installed as a file so the save overwrites it in place.
+    install(b, "system/keyboard", b.root / "scripts/system/keyboard")
     # The "Default keyboard layout" choice; a configuration with no layout
     # switched on has none, and the vt then decodes with its built-in US.
     default = next(
-        (n for n in names if b.cfg.get(keymap_layouts.kconfig_default_symbol(n), False)),
+        (
+            n
+            for n in names
+            if b.cfg.get(keymap_layouts.kconfig_default_symbol(n), False)
+        ),
         keymap_layouts.DEFAULT_LAYOUT,
     )
     shared = b.root / "src/shared"
@@ -61,6 +71,7 @@ def build(b):
             b.src("vt_ttydev.c"),
             b.src("vt_keymap.c"),
             b.src("vt_keymap_load.c"),
+            b.src("vt_keys.c"),
             b.src("vt_sysfs.c"),
             *(shared / s for s in SHARED),
         ],

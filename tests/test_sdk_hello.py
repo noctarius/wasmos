@@ -166,9 +166,17 @@ class SdkHelloTest(unittest.TestCase):
         validate against. wasmos-rustc overrides it to the same small size the Zig
         driver uses and checks the resulting layout, and the binding is staged as a
         sibling module so a plain `mod wasmos;` resolves. Running the module is what
-        says both worked."""
+        says both worked.
+
+        Regression: #1208 -- the driver dropped -D, so the app's own C source,
+        helper.c, which needs -DSDK_HELLO_ANSWER=42 from scripts/sdk/BUILD.py,
+        did not build. The answer it prints is the define's value, compiled
+        into the module."""
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
-        self._cmd_expect("sdkrust", [b"Hello WASMOS from Rust via the SDK!"])
+        self._cmd_expect(
+            "sdkrust",
+            [b"Hello WASMOS from Rust via the SDK!", b"sdkrust: C helper answer=42"],
+        )
 
     @requires_package("apps/sdkgo.wap")
     @requires_build_output(

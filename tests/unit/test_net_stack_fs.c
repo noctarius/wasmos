@@ -54,7 +54,8 @@ static int g_checks;
 static const char IFCFG_TEXT[] = "iface eth0 inet static\n"
                                  "    address 10.0.2.15/24\n"
                                  "    gateway 10.0.2.2\n";
-static const char CA_TEXT[] = "-----BEGIN CERTIFICATE-----\nTUlJQ1Rlc3Q=\n-----END CERTIFICATE-----\n";
+static const char CA_TEXT[] =
+    "-----BEGIN CERTIFICATE-----\nTUlJQ1Rlc3Q=\n-----END CERTIFICATE-----\n";
 
 /* ------------------------------------------------------------ fs-manager */
 
@@ -672,8 +673,8 @@ static void test_gives_up_after_max_attempts(void) {
     set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, WASMOS_ERR_FS_NOT_FOUND, 0);
     set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 0);
     net_stack_fs_kick_ifcfg(&g_fs);
-    RUN_UNTIL(g_fs.ifcfg_loaded, (int)(NET_STACK_IFCFG_MAX_ATTEMPTS + 2u) *
-                                           (int)(NET_STACK_IFCFG_RETRY_TICKS + 4u));
+    RUN_UNTIL(g_fs.ifcfg_loaded,
+              (int)(NET_STACK_IFCFG_MAX_ATTEMPTS + 2u) * (int)(NET_STACK_IFCFG_RETRY_TICKS + 4u));
     CHECK(g_held, "the interfaces loader gives up");
     CHECK(g_fs.ifcfg_attempts == NET_STACK_IFCFG_MAX_ATTEMPTS, "after the maximum attempts");
     CHECK(log_count("[net-stack] no interface config\n") == 1, "logged once");

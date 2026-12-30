@@ -1300,8 +1300,7 @@ static void net_stack_apply_ifcfg(net_interface_slot_t* interface, const net_ifc
 static void net_stack_fs_lookup_reply(void* user, const nd_ipc_message_t* reply) {
     const int found =
         reply != NULL && reply->type == SVC_IPC_LOOKUP_RESP && reply->arg0 != 0xFFFFFFFFu;
-    net_stack_fs_lookup_done(
-        &g_fs, (uint32_t)(uintptr_t)user, found, found ? reply->arg0 : 0u);
+    net_stack_fs_lookup_done(&g_fs, (uint32_t)(uintptr_t)user, found, found ? reply->arg0 : 0u);
 }
 
 static int32_t net_stack_fs_lookup_hook(void* user, const char* name, uint32_t name_len,

@@ -18,8 +18,8 @@ static void net_stack_fs_log(const net_stack_fs_t* fs, const char* msg, int len)
  * `retry_ticks`; at `max`, or at once with `give_up`, the loader gives up
  * (`loaded` set) and `give_up_msg` is logged. */
 static void net_stack_loader_retry(net_stack_fs_t* fs, uint32_t* attempts, uint32_t* next_tick,
-                                   uint8_t* loaded, uint32_t max, uint32_t retry_ticks,
-                                   int give_up, const char* give_up_msg, int give_up_len) {
+                                   uint8_t* loaded, uint32_t max, uint32_t retry_ticks, int give_up,
+                                   const char* give_up_msg, int give_up_len) {
     (*attempts)++;
     *next_tick = net_stack_fs_ticks(fs) + retry_ticks;
     if (*attempts < max && !give_up) {

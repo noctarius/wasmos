@@ -382,7 +382,12 @@ var g_mounts_reply_ep: i32 = -1;
 /// the change, and every change queued behind it, would wait for the life of
 /// the process. fs-manager answers QUERY_MOUNTS at intake from its own table,
 /// so the wait is a bound on a lost answer, not on fs-manager's work.
-const MOUNTCHECK_WAIT_MS: i32 = 2000;
+///
+/// 5 s per ask, 15 s over all of them, covers a fs-manager that is spending its
+/// turn on a reply retry to the process manager (FSMGR_REPLY_SEND_RETRIES)
+/// on a loaded emulator, so a check that is merely late does not refuse a
+/// correct change.
+const MOUNTCHECK_WAIT_MS: i32 = 5000;
 const MOUNTCHECK_ASKS: u8 = 3;
 /// The deadline of the one mount check in flight (Change.stage), armed by
 /// `askMounts` and cancelled when the check ends.
@@ -1076,6 +1081,11 @@ fn pumpChanges() void {
 /// A question that cannot be asked is not answered, so each way of failing to
 /// ask refuses the change at once -- treated as mounted, like every other way
 /// of not knowing.
+///
+/// TODO(#1087): any process that keeps the reply endpoint full makes every
+/// answer lost, so every partition change is refused, each only after the
+/// full wait of every ask. A reserved reply from fs-manager, which no full
+/// queue refuses, would remove that.
 fn askMounts(slot: usize) void {
     const c = &g_changes[slot];
     c.asks += 1;

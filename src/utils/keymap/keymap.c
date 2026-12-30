@@ -135,10 +135,69 @@ static void keymap_print_layouts(keymap_ctx_t* c, uint32_t len) {
     }
 }
 
+/* Ask the process manager for the vt's endpoint. */
+static wasmos_future_t* keymap_lookup_vt(keymap_ctx_t* c) {
+    int32_t name[4];
+    wasmos_ipc_pack_name16("vt", name);
+    wasmos_sys_wasm_ipc_future_init(&c->ipc, 0, 0);
+    return wasmos_sys_wasm_ipc_future_send(&g_loop,
+                                           &c->ipc,
+                                           wasmos_startup_proc_endpoint(),
+                                           g_reply_endpoint,
+                                           SVC_IPC_LOOKUP_REQ,
+                                           name[0],
+                                           name[1],
+                                           name[2],
+                                           name[3],
+                                           0);
+}
+
+/* Ask for the chunk of the working directory's listing at c->cursor. */
+static wasmos_future_t* keymap_readdir_send(keymap_ctx_t* c) {
+    const wasmos_fs_readdir_req_t rd = {.cursor = c->cursor, .path_len = 0};
+    return wasmos_sys_wasm_fs_request_send(&g_loop,
+                                           &c->op,
+                                           c->fs_endpoint,
+                                           FS_IPC_READDIR_REQ,
+                                           &rd,
+                                           (uint32_t)sizeof(rd),
+                                           c->chunk,
+                                           KEYMAP_CHUNK);
+}
+
+/* Write the request descriptor into a buffer of this utility's, lend it to
+ * the vt READ and send VT_IPC_SET_KEYMAP_REQ; *out is the reply's future.
+ * Returns 0, or the code the buffer refused with. */
+static int32_t keymap_switch_send(keymap_ctx_t* c, wasmos_future_t** out) {
+    const vt_keymap_request_t req = {VT_KEYMAP_REQUEST_VERSION, c->name_len};
+    const int32_t size = (int32_t)(sizeof(req) + c->name_len);
+    int32_t n;
+    c->buffer = wasmos_xfer_buffer_acquire(size);
+    if (c->buffer < 0) {
+        return c->buffer;
+    }
+    n = wasmos_xfer_buffer_write(c->buffer, &req, (int32_t)sizeof(req), 0);
+    if (n == 0) {
+        n = wasmos_xfer_buffer_write(
+            c->buffer, c->name, (int32_t)c->name_len, (int32_t)sizeof(req));
+    }
+    if (n == 0) {
+        n = wasmos_xfer_buffer_borrow(c->vt, c->buffer, WASMOS_BUFFER_GRANT_READ);
+    }
+    if (n < 0) {
+        return n;
+    }
+    wasmos_sys_wasm_ipc_future_init(&c->ipc, 0, 0);
+    *out = wasmos_sys_wasm_ipc_future_send(
+        &g_loop, &c->ipc, c->vt, g_reply_endpoint, VT_IPC_SET_KEYMAP_REQ, c->buffer, 0, size, 0, 0);
+    return 0;
+}
+
 static int32_t keymap_task(void* user, uintptr_t* out_value) {
     keymap_ctx_t* c = (keymap_ctx_t*)user;
     const wasmos_ipc_message_t* reply;
     wasmos_ipc_message_t fs_reply;
+    wasmos_future_t* future = 0;
     int32_t n;
 
     if (out_value) {
@@ -160,23 +219,7 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
                 KEYMAP_PC_CHDIR);
             goto chdir_done;
         }
-        {
-            int32_t name[4];
-            wasmos_ipc_pack_name16("vt", name);
-            wasmos_sys_wasm_ipc_future_init(&c->ipc, 0, 0);
-            KEYMAP_AWAIT(c,
-                         wasmos_sys_wasm_ipc_future_send(&g_loop,
-                                                         &c->ipc,
-                                                         wasmos_startup_proc_endpoint(),
-                                                         g_reply_endpoint,
-                                                         SVC_IPC_LOOKUP_REQ,
-                                                         name[0],
-                                                         name[1],
-                                                         name[2],
-                                                         name[3],
-                                                         0),
-                         KEYMAP_PC_LOOKED_UP);
-        }
+        KEYMAP_AWAIT(c, keymap_lookup_vt(c), KEYMAP_PC_LOOKED_UP);
         goto looked_up;
 
     case KEYMAP_PC_SHOWN:
@@ -198,19 +241,7 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
         }
         c->cursor = 0;
         for (;;) {
-            {
-                const wasmos_fs_readdir_req_t rd = {.cursor = c->cursor, .path_len = 0};
-                KEYMAP_AWAIT(c,
-                             wasmos_sys_wasm_fs_request_send(&g_loop,
-                                                             &c->op,
-                                                             c->fs_endpoint,
-                                                             FS_IPC_READDIR_REQ,
-                                                             &rd,
-                                                             (uint32_t)sizeof(rd),
-                                                             c->chunk,
-                                                             KEYMAP_CHUNK),
-                             KEYMAP_PC_LISTED);
-            }
+            KEYMAP_AWAIT(c, keymap_readdir_send(c), KEYMAP_PC_LISTED);
             /* fallthrough */
         case KEYMAP_PC_LISTED:
             n = wasmos_sys_wasm_fs_request_result(&c->op, &fs_reply);
@@ -239,40 +270,12 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
             return WASMOS_ERR_VT_KEYMAP_NO_VT;
         }
         c->vt = reply->arg0;
-        {
-            const vt_keymap_request_t req = {VT_KEYMAP_REQUEST_VERSION, c->name_len};
-            const int32_t size = (int32_t)(sizeof(req) + c->name_len);
-            c->buffer = wasmos_xfer_buffer_acquire(size);
-            if (c->buffer < 0) {
-                c->failed = "cannot hand the request over";
-                return c->buffer;
-            }
-            n = wasmos_xfer_buffer_write(c->buffer, &req, (int32_t)sizeof(req), 0);
-            if (n == 0) {
-                n = wasmos_xfer_buffer_write(
-                    c->buffer, c->name, (int32_t)c->name_len, (int32_t)sizeof(req));
-            }
-            if (n == 0) {
-                n = wasmos_xfer_buffer_borrow(c->vt, c->buffer, WASMOS_BUFFER_GRANT_READ);
-            }
-            if (n < 0) {
-                c->failed = "cannot hand the request over";
-                return n;
-            }
-            wasmos_sys_wasm_ipc_future_init(&c->ipc, 0, 0);
-            KEYMAP_AWAIT(c,
-                         wasmos_sys_wasm_ipc_future_send(&g_loop,
-                                                         &c->ipc,
-                                                         c->vt,
-                                                         g_reply_endpoint,
-                                                         VT_IPC_SET_KEYMAP_REQ,
-                                                         c->buffer,
-                                                         0,
-                                                         size,
-                                                         0,
-                                                         0),
-                         KEYMAP_PC_SWITCHED);
+        n = keymap_switch_send(c, &future);
+        if (n < 0) {
+            c->failed = "cannot hand the request over";
+            return n;
         }
+        KEYMAP_AWAIT(c, future, KEYMAP_PC_SWITCHED);
         /* fallthrough */
     case KEYMAP_PC_SWITCHED:
         reply = wasmos_sys_wasm_ipc_future_reply(&c->ipc);

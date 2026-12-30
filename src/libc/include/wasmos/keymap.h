@@ -41,8 +41,8 @@
  * protected by nothing but the write permissions of the volume it is on.
  *
  * TODO(#1239): the file is on /boot, which
- * docs/architecture/42-system-volumes-and-search-paths.md step 8 makes
- * read-only; until it moves to /wasmos/etc/keyboard (step 7) a read-only
+ * docs/architecture/42-system-volumes-and-search-paths.md step 3 makes
+ * read-only; until it moves to /wasmos/etc/keyboard (step 2) a read-only
  * /boot would make `keymap set --save` fail. */
 #define VT_KEYMAP_CONFIG_PATH "/boot/system/keyboard"
 

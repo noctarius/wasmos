@@ -2,9 +2,9 @@
 
 > **Documentation status: Design proposal.** Nothing here is implemented;
 > paragraphs that say "today" describe the shipped system. The
-> five decisions under "Decisions" are settled; directory names, mechanisms
-> and the migration order are proposals; Open Questions lists what the code
-> does not settle.
+> decisions under "Decisions" and the migration order are settled; names
+> below the top-level directories and the mechanisms are proposals; Open
+> Questions lists what the code does not settle.
 
 **Related**: [Boot and Handoff](04-boot-and-handoff.md),
 [Filesystem Stack](18-filesystem-stack.md), [Volume Manager](37-volume-manager.md),
@@ -52,12 +52,24 @@
    configuration on `/wasmos`, a child inherits it, and one libc resolver,
    used by the CLI, sysinit and the supervisor, resolves bare names through it.
 5. **`LIB_PATH`** lists the directories searched for `.wlp` libraries.
+6. **The volumes come first.** `/wasmos`, a read-only `/boot` and
+   `/examples` land before the process environment: the move rewrites the
+   `/boot/` paths in sources and configuration to absolute `/wasmos/` and
+   `/examples/` paths, the CLI's `PATH` constant included, and the
+   environment steps then replace those constants.
+7. **Both images attach over virtio-blk** on both architectures; the x86_64
+   initfs gains `virtio_blk`, which the aarch64 initfs already carries.
+8. **`/wasmos/apps/` and `/wasmos/etc/`**: bundled applications under
+   `apps/` (not `bin/`), configuration under `etc/` beside `system/`.
+9. **No rescue shell.** A boot whose `/wasmos` does not mount panics
+   (`init_no_system_mount`); the initfs carries no `cli` or `vt`.
 
 ---
 
 ### Volume Layout
 
-Names below `/wasmos` and `/examples` are proposals. The move itself keeps
+`apps/`, `system/` and `etc/` are settled (Decision 8); names below them and
+below `/examples` are proposals. The move itself keeps
 today's relative paths (`/boot/system/services/vt.wap` becomes
 `/wasmos/system/services/vt.wap`); the `etc/` regrouping is a later step.
 
@@ -144,9 +156,9 @@ it spawns `/wasmos/system/services/sysinit.wap`
 A boot whose `/wasmos` does not mount panics as `init_no_system_mount` after
 the bounded wait that guards `/boot` today (`init_no_boot_mount`, 60 s),
 naming the uuid it looked for, so a missing volume reads differently from a
-mount fs-manager refused (whose reason is logged). No rescue shell is
-proposed: `cli` needs `vt`, a keymap and the console chain, which would make
-the initfs a second system (Open Questions).
+mount fs-manager refused (whose reason is logged). There is no rescue
+shell (Decision 9): `cli` needs `vt`, a keymap and the console chain, which
+would make the initfs a second system.
 
 ### Images and Attachment
 
@@ -304,41 +316,21 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
 
 ### Migration Plan
 
-Each step lands alone and keeps both architectures booting.
+Each step lands alone and keeps both architectures booting. The volumes come
+first (Decision 6); until steps 5-8 replace them, the paths the move writes
+are absolute constants.
 
-1. **Spawn carries an environment.** Spawn-info v2, the descriptor fields,
-   the descriptor form of `SPAWN_PATH`/`_SYNC` (#151), libc `environ`/
-   `setenv`/`unsetenv` and the inheriting spawn wrappers, native libsys in
-   step. `getenv` reads the process environment, then kenv until step 3
-   (`TODO(#N)`). *Check:* a parent sets a variable, spawns a child by each
-   spawn form, and the child prints it.
-2. **Units carry an environment.** The submit descriptor gains it; sysinit submits its own. *Check:* a unit started from
-   `sysinit.rc` after `export X=1` reads `X`, also after a restart.
-3. **Default environment from configuration.** sysinit reads
-   `/boot/system/environment` (moved in step 7); the CLI seeds `g_env` from
-   its environment; the `PATH` constant goes; `APP_PATH` moves from
-   `sysinit.rc` into the file; `getenv` drops the kenv fallback; appreg and
-   workbench read `APP_PATH` with `getenv`. *Check:* `echo ${PATH}` in the CLI
-   prints the file's value, and an `esp_prepare`d file changes it.
-4. **One resolver.** `wasmos_path_resolve` in libc and native libsys, the new
-   error codes, the CLI moved onto it, sysinit and the supervisor resolving
-   bare names. *Check:* host unit tests for order, suffix, absence and the
-   first hard error; `service vt vt.wap` resolves.
-5. **`LIB_PATH`.** The process manager's search takes it from the spawn
-   environment, `dl_load` carries it, doc 41 updated. *Check:* a library found
-   only through a `LIB_PATH` directory loads; the same soname in `/user/lib`
-   does not shadow the system copy.
-6. **`/wasmos` is built and mounted, unused.** The staged tree, `wasmos.img`,
-   `system.volume=` in `kernel.cmdline`, `ATTR{system}`, fs-wfs (and x86_64
-   `virtio_blk`) in the initfs, the initfs rule, the harness attachment.
+1. **`/wasmos` is built and mounted, unused.** The staged tree, `wasmos.img`,
+   `system.volume=` in `kernel.cmdline`, `ATTR{system}`, fs-wfs and x86_64
+   `virtio_blk` in the initfs, the initfs rule, the harness attachment.
    The ESP is unchanged. *Check:* `ls /wasmos/system/services` on both
-   architectures; boot time recorded against the previous step.
-7. **The system runs from `/wasmos`.** Init waits for `/wasmos` and spawns
+   architectures; boot time recorded against the previous `main`.
+2. **The system runs from `/wasmos`.** Init waits for `/wasmos` and spawns
    sysinit from it; device-manager's second rule stage and relative paths;
    the `/boot/` constants in the sources (among them
    `SYSINIT_SCRIPT_PATH`, `DEVMGR_RULES_BOOT_ROOT`, `KEYRING_DIR`,
    `VT_CLI_PATH`, `NET_STACK_IFCFG_PATH`, `VT_KEYMAP_DIR`, the font and
-   soundfont paths); the
+   soundfont paths, the CLI's `PATH` constant, `k_pm_lib_dirs`); the
    29 `/boot/` paths of `sysinit.rc`; tests, skills and docs. The keyboard
    configuration moves here too, ahead of the rest of `etc/` (step 10),
    because `keymap set --save` writes it at run time (#1239):
@@ -346,40 +338,58 @@ Each step lands alone and keeps both architectures booting.
    `scripts/system/keyboard`. *Check:* the full suite on both architectures,
    the ESP still populated, `tests/test_keymap.py` finding the saved file on
    the system volume.
-8. **`/boot` is read-only.** Blocked by the keyboard configuration's move
-   (step 7, #1239): until then `keymap set --save` writes under `/boot`. The
+3. **`/boot` is read-only.** Blocked by the keyboard configuration's move
+   (step 2, #1239): until then `keymap set --save` writes under `/boot`. The
    ESP staging drops everything but the
    bootstrap files; FAT write tests move to `/user`; the harness attaches
    `fat:<esp>`; `volume_prepare` replaces `esp_prepare`/`isolate_esp`; a `ro`
    mount key makes fs-fat refuse writes with `WASMOS_ERR_FS_READ_ONLY` before
    reaching the device. *Check:* a write under `/boot` fails with that code;
    no run uses `fat:rw:`.
-9. **`/examples`.** `examples.img`, its rule, the `install()` destinations of
-   `examples/*` and the probes, `PATH`'s `/examples` segments. *Check:* the
-   language-runtime battery runs the hellos by bare name; neither the ESP nor
-   `wasmos.img` holds a probe.
-10. **Configuration under `etc/`.** `sysinit.rc`, the environment, rules,
-    network configuration and keys move to their `etc/` names (the keyboard
-    configuration is already there, step 7). *Check:* the
-    keyring, network and device-rule tests on both architectures.
+4. **`/examples`.** `examples.img`, its rule, the `install()` destinations of
+   `examples/*` and the probes, the `/examples` segments of the CLI's `PATH`
+   constant. *Check:* the language-runtime battery runs the hellos by bare
+   name; neither the ESP nor `wasmos.img` holds a probe.
+5. **Spawn carries an environment.** Spawn-info v2, the descriptor fields,
+   the descriptor form of `SPAWN_PATH`/`_SYNC` (#151), libc `environ`/
+   `setenv`/`unsetenv` and the inheriting spawn wrappers, native libsys in
+   step. `getenv` reads the process environment, then kenv until step 7
+   (`TODO(#N)`). *Check:* a parent sets a variable, spawns a child by each
+   spawn form, and the child prints it.
+6. **Units carry an environment.** The submit descriptor gains it; sysinit
+   submits its own. *Check:* a unit started from `sysinit.rc` after
+   `export X=1` reads `X`, also after a restart.
+7. **Default environment from configuration.** sysinit reads
+   `/wasmos/etc/environment`; the CLI seeds `g_env` from
+   its environment; the `PATH` constant goes; `APP_PATH` moves from
+   `sysinit.rc` into the file; `getenv` drops the kenv fallback; appreg and
+   workbench read `APP_PATH` with `getenv`. *Check:* `echo ${PATH}` in the CLI
+   prints the file's value, and a `volume_prepare`d file changes it.
+8. **One resolver.** `wasmos_path_resolve` in libc and native libsys, the new
+   error codes, the CLI moved onto it, sysinit and the supervisor resolving
+   bare names. *Check:* host unit tests for order, suffix, absence and the
+   first hard error; `service vt vt.wap` resolves.
+9. **`LIB_PATH`.** The process manager's search takes it from the spawn
+   environment, `dl_load` carries it, doc 41 updated. *Check:* a library found
+   only through a `LIB_PATH` directory loads; the same soname in `/user/lib`
+   does not shadow the system copy.
+10. **Configuration under `etc/`.** `sysinit.rc`, rules, network
+    configuration and keys move to their `etc/` names (the keyboard
+    configuration is there from step 2, the environment from step 7).
+    *Check:* the keyring, network and device-rule tests on both
+    architectures.
 
 ---
 
 ### Open Questions
 
-- **Directory names:** `apps/` or `bin/`; `etc/` beside `system/` or
-  configuration under `system/`; `/examples` grouped by role (`hello/`,
-  `probes/`) or by language (today's `examples/<lang>`).
-- **The bootstrap set:** fs-wfs plus the rule is the minimum; whether x86_64
-  takes `virtio_blk` into the initfs or keeps `/wasmos` on IDE unit 3 and
-  `/examples` elsewhere.
-- **Rescue shell:** none, as proposed, or `cli`, `vt` and a keymap in the
-  initfs, started by init when `/wasmos` fails.
+- **`/examples` layout:** grouped by role (`hello/`, `probes/`) or by
+  language (today's `examples/<lang>`).
 - **Per-test images:** overlays by default and private images only for
   durability and `volume_prepare` tests, or private images throughout; the
   cost of `mkfs_wfs --populate` per prepared session is unmeasured.
 - **Boot time:** one more mount before sysinit, against package reads through
-  fs-wfs instead of vvfat; measured at step 6.
+  fs-wfs instead of vvfat; measured at step 1.
 - **Volume identity:** `system.volume=` on the command line, or a GPT
   partition type, which needs a partition table the bare image lacks.
 - **`LIB_PATH` before the system directory** for debugging a system library,

@@ -809,7 +809,8 @@ static void test_lookup_never_answered_gives_up(void) {
     g_lookup_answer = 0u;
     net_stack_fs_kick_ifcfg(&g_fs);
     RUN_UNTIL(g_fs.ifcfg_loaded,
-              (int)(NET_STACK_IFCFG_MAX_ATTEMPTS + 2u) * 2 * (int)(NET_STACK_IFCFG_RETRY_TICKS + 4u));
+              (int)(NET_STACK_IFCFG_MAX_ATTEMPTS + 2u) * 2 *
+                  (int)(NET_STACK_IFCFG_RETRY_TICKS + 4u));
     CHECK(g_held, "the interfaces loader gives up");
     CHECK(g_fs.ifcfg_attempts == NET_STACK_IFCFG_MAX_ATTEMPTS, "after the maximum attempts");
     CHECK(log_count("[net-stack] no interface config (fs unavailable)\n") == 1,
@@ -831,9 +832,8 @@ static void test_next_deadline_bounds_open(void) {
     const uint32_t opened_at = g_sim.ticks - 1u; /* the turn that opened it */
     uint32_t tick = 0u;
     const uint32_t bound =
-        opened_at + (uint32_t)(((uint64_t)NET_STACK_FS_OPEN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ +
-                                999u) /
-                               1000u);
+        opened_at +
+        (uint32_t)(((uint64_t)NET_STACK_FS_OPEN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ + 999u) / 1000u);
     CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 1, "the open's deadline is named");
     CHECK((int32_t)(tick - bound) >= -1 && (int32_t)(tick - bound) <= 1,
           "NET_STACK_FS_OPEN_TIMEOUT_MS after the open");
@@ -882,8 +882,16 @@ static void test_reopen_waits_for_held_slice(void) {
     uint8_t req[64];
     const uint32_t len = path_req(req, sizeof(req), "/slice");
     memset(&g_test_op, 0, sizeof(g_test_op));
-    CHECK(wasmos_sys_chan_submit_cb(&g_fs.chan, &g_test_op, FS_IPC_READ_PATH_REQ, req, len,
-                                    2048u, 0, 0u, test_op_done, 0) == 0,
+    CHECK(wasmos_sys_chan_submit_cb(&g_fs.chan,
+                                    &g_test_op,
+                                    FS_IPC_READ_PATH_REQ,
+                                    req,
+                                    len,
+                                    2048u,
+                                    0,
+                                    0u,
+                                    test_op_done,
+                                    0) == 0,
           "the test's read is taken");
     run(3);
     CHECK(g_test_op.status == 0 && g_test_op.holds_slice && g_fs.chan.done_slices == 1u,
@@ -927,8 +935,16 @@ static void test_reopen_waits_for_admitted(void) {
     const wasmos_sys_chan_target_t target = {
         .buffer_id = y, .offset = 0u, .capacity = 4096u, .rights = WASMOS_SYS_CHAN_WRITE};
     memset(&g_test_op, 0, sizeof(g_test_op));
-    CHECK(wasmos_sys_chan_submit_to_cb(&g_fs.chan, &g_test_op, FS_IPC_READ_PATH_REQ, req, len,
-                                       &target, 0, 0u, test_op_done, 0) == 0,
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_fs.chan,
+                                       &g_test_op,
+                                       FS_IPC_READ_PATH_REQ,
+                                       req,
+                                       len,
+                                       &target,
+                                       0,
+                                       0u,
+                                       test_op_done,
+                                       0) == 0,
           "the test's ATTACHED read is taken");
     run(2);
     CHECK(g_fsm[0].nheld == 1, "fs-manager holds it");
@@ -944,7 +960,8 @@ static void test_reopen_waits_for_admitted(void) {
     fsm_t* again = fsm_start(1);
     g_lookup_answer = again->ep;
     RUN_UNTIL(g_fs.ca_loaded, 80);
-    CHECK(g_held && again->opens == 1, "after fs-manager's end the record reopens and the CA loads");
+    CHECK(g_held && again->opens == 1,
+          "after fs-manager's end the record reopens and the CA loads");
 }
 
 static int run_case(const char* name, void (*fn)(void)) {

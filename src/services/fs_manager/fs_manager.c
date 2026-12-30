@@ -108,12 +108,11 @@ static uint32_t g_next_mount_id = 0;
 
 static fs_client_table_t g_clients;
 
-/* The request fsmgr_handle_request is serving: whether it is the process
- * manager's, what its record counts against, and the channel it rides. */
-static int g_req_pm;
-static fsmgr_count_t g_req_count;
-static fsmgr_link_kind_t g_req_kind;
-/* The channel request fsmgr_chan_on_request is serving, or NULL for a
+/* The request fsmgr_handle_request is serving -- whether it is the process
+ * manager's, what its record counts against, and the channel it rides -- is
+ * g_pending.serving (fsmgr_pending_serve).
+ *
+ * The channel request fsmgr_chan_on_request is serving, or NULL for a
  * plain-IPC one, and the record it allocated for it before decoding it: a
  * channel request whose record cannot be had is deferred, never answered
  * WASMOS_NOMEM (docs/architecture/33-completion-ports.md, "Taking requests"),
@@ -450,37 +449,22 @@ static void pending_abort(fsmgr_pending_t* entry, wasmos_error_code_t code) {
  * once its reserve and the heap are both spent (fs_manager_pending.h). A
  * channel request takes the record fsmgr_chan_on_request allocated for it,
  * with its result target. Returns NULL when it answered. */
-static uint32_t fsmgr_now_ms(void);
-
 static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend,
                                            fsmgr_reply_sink_t* sink, int32_t context) {
-    int32_t rc = fsmgr_pending_admit(&g_pending, context, g_req_count);
+    int32_t rc = fsmgr_pending_admit(&g_pending, context, (fsmgr_count_t)g_pending.serving.count);
     fsmgr_pending_t* entry;
     if (rc != 0) {
         (void)sink_error(sink, (wasmos_error_code_t)rc);
         return 0;
     }
-    if (g_req_entry) {
-        entry = g_req_entry;
-        g_req_entry = 0;
-        entry->step = (uint8_t)step;
-        entry->backend = backend;
-    } else {
-        entry = fsmgr_pending_alloc(&g_pending, step, backend, g_req_pm);
-        if (!entry) {
-            (void)sink_error(sink, WASMOS_NOMEM);
-            return 0;
-        }
+    entry = fsmgr_pending_claim(&g_pending, step, backend, context, g_req_entry);
+    g_req_entry = 0;
+    if (!entry) {
+        (void)sink_error(sink, WASMOS_NOMEM);
+        return 0;
     }
     entry->sink = *sink;
     *sink = fsmgr_sink_none();
-    entry->context = context;
-    entry->count = (uint8_t)g_req_count;
-    entry->chan_kind = (uint8_t)g_req_kind;
-    if (g_req_pm) {
-        entry->pm = 1;
-        entry->deadline_ms = fsmgr_now_ms() + FSMGR_PM_REQUEST_TIMEOUT_MS;
-    }
     return entry;
 }
 
@@ -2964,7 +2948,8 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
     /* One resolving STAT per context other than the process manager's at a
      * time (FSMGR_CLIENT_RESOLVES): the next is answered
      * WASMOS_ERR_FS_MOUNT_PENDING (doc 33, "Plain IPC"). */
-    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
+    g_pending.serving.count =
+        (uint8_t)(g_pending.serving.pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE);
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     fsmgr_pending_t* entry =
         pending_for_client(FSMGR_STEP_MOUNT_RESOLVE, -1, &sink, state->context_id);
@@ -3102,8 +3087,7 @@ static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fs
  * tried first, so a mount whose backend no longer answers can still be
  * removed by its own path. */
 static void fsmgr_unmount_done(fsmgr_pending_t* entry, int32_t type);
-static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t context,
-                                fs_backend_t* victim);
+static void fsmgr_unmount_begin(fsmgr_pending_t* entry, fs_backend_t* victim);
 
 static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                int32_t path_len, int32_t buffer_id) {
@@ -3137,11 +3121,23 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
     }
     victim = fsmgr_backend_at_mount(mount);
     if (victim) {
-        fsmgr_unmount_start(source, request_id, state->context_id, victim);
+        const wasmos_error_code_t busy = fsmgr_mount_busy_reason(victim);
+        if (busy != WASMOS_ERR_NONE) {
+            send_fs_error(source, request_id, busy);
+            return;
+        }
+        /* Claimed before anything changes, so a full table refuses the
+         * unmount whole rather than dropping a mount it cannot quiesce. */
+        fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
+        entry = pending_for_client(FSMGR_STEP_UNMOUNT, victim->endpoint, &sink, state->context_id);
+        if (entry) {
+            fsmgr_unmount_begin(entry, victim);
+        }
         return;
     }
     /* One resolving STAT per context, as for MOUNT (handle_mount_req). */
-    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
+    g_pending.serving.count =
+        (uint8_t)(g_pending.serving.pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE);
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     entry = pending_for_client(FSMGR_STEP_UNMOUNT_RESOLVE, -1, &sink, state->context_id);
     if (!entry) {
@@ -3157,54 +3153,49 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
 }
 
 /* An UNMOUNT's path resolved (fsmgr_resolve_done): look the physical path up
- * in the mount table. The record ends here. */
+ * in the mount table. The resolving record ends here; the UNMOUNT continues
+ * with a record of its own (fsmgr_pending_follow), which counts against
+ * nothing: fsmgr_unmount_begin takes the mount out of the table, so each of
+ * the FS_BACKEND_CAP mounts has at most one. */
 static void fsmgr_unmount_resolved(fsmgr_pending_t* entry) {
     char mount[FSMGR_MOUNT_PATH_MAX];
-    const int32_t client = sink_ipc_endpoint(&entry->sink);
-    const int32_t request_id = entry->sink.request_id;
-    const int32_t context = entry->context;
     fs_backend_t* victim = 0;
+    fsmgr_pending_t* unmount;
+    wasmos_error_code_t busy;
 
+    if (sink_ipc_endpoint(&entry->sink) < 0) {
+        pending_end(entry);
+        return;
+    }
     if (fsmgr_mount_path_from_reported(entry->path, mount, (uint32_t)sizeof(mount))) {
         victim = fsmgr_backend_at_mount(mount);
     }
-    pending_end(entry);
-    if (client < 0) {
-        return;
-    }
     if (!victim) {
-        send_fs_error(client, request_id, WASMOS_ERR_FS_NO_BACKEND);
+        pending_abort(entry, WASMOS_ERR_FS_NO_BACKEND);
         return;
     }
-    /* The UNMOUNT record counts against nothing: fsmgr_unmount_start takes
-     * the mount out of the table, so each of the FS_BACKEND_CAP mounts has
-     * at most one. Set here because this runs from the resolving STAT's
-     * completion, not in the request's own turn. */
-    g_req_count = FSMGR_COUNT_NONE;
-    fsmgr_unmount_start(client, request_id, context, victim);
-}
-
-/* Remove the mount `victim` for `source`: refused while anything stands in it,
- * else quiesced and dropped (fsmgr_unmount_done answers). */
-static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t context,
-                                fs_backend_t* victim) {
-    wasmos_error_code_t busy;
-    fsmgr_pending_t* entry;
-    fsmgr_unit_t* unit;
-
     busy = fsmgr_mount_busy_reason(victim);
     if (busy != WASMOS_ERR_NONE) {
-        send_fs_error(source, request_id, busy);
+        pending_abort(entry, busy);
         return;
     }
+    /* Claimed before anything changes, as on the request's own turn. */
+    unmount = fsmgr_pending_follow(
+        &g_pending, entry, FSMGR_STEP_UNMOUNT, victim->endpoint, FSMGR_COUNT_NONE);
+    if (!unmount) {
+        pending_abort(entry, WASMOS_NOMEM);
+        return;
+    }
+    pending_end(entry);
+    fsmgr_unmount_begin(unmount, victim);
+}
 
-    /* Claimed before anything changes, so a full table refuses the unmount
-     * whole rather than dropping a mount it cannot quiesce. */
-    fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, context);
-    entry = pending_for_client(FSMGR_STEP_UNMOUNT, victim->endpoint, &sink, context);
-    if (!entry) {
-        return;
-    }
+/* Remove the mount `victim`, nothing standing in it, for the UNMOUNT whose
+ * record `entry` is: it is quiesced and dropped, and fsmgr_unmount_done
+ * answers. */
+static void fsmgr_unmount_begin(fsmgr_pending_t* entry, fs_backend_t* victim) {
+    fsmgr_unit_t* unit;
+
     /* The table entry goes first: no request routed after this one may reach
      * the backend being quiesced. The client is answered once the backend
      * confirms (fsmgr_unmount_done), and, for a supervised backend, once its
@@ -3842,8 +3833,8 @@ static void handle_fd_req(fs_client_state_t* state, fsmgr_reply_sink_t* sink, in
             (void)sink_error(sink, WASMOS_ERR_FS_NOT_LENT);
             return;
         }
-        g_req_kind = fsmgr_link_choose(g_req_pm, stream);
-        g_req_count = FSMGR_COUNT_NONE;
+        g_pending.serving.kind = (uint8_t)fsmgr_link_choose(g_pending.serving.pm, stream);
+        g_pending.serving.count = FSMGR_COUNT_NONE;
     } else if (type == FS_IPC_WRITE_REQ) {
         if (cw->data_buffer_id == 0u ? cw->data_len != cw->length : cw->data_len != 0u) {
             (void)sink_error(sink, WASMOS_ERR_FS_BAD_ARGS);
@@ -3941,9 +3932,14 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
      * from, never by what a request names: its requests ride the control
      * channel and are never capped; the steps of another process's MOUNT or
      * UNMOUNT ride the data channel (doc 33, "Plain IPC"). */
-    g_req_pm = fsmgr_link_is_process_manager(source_owner, g_proc_owner);
-    g_req_kind = fsmgr_link_choose(g_req_pm, 0);
-    g_req_count = FSMGR_COUNT_NONE;
+    const int from_pm = fsmgr_link_is_process_manager(source_owner, g_proc_owner);
+    const fsmgr_req_ident_t ident = {
+        (uint8_t)from_pm,
+        FSMGR_COUNT_NONE,
+        (uint8_t)fsmgr_link_choose(from_pm, 0),
+        from_pm ? fsmgr_now_ms() + FSMGR_PM_REQUEST_TIMEOUT_MS : 0u,
+    };
+    fsmgr_pending_serve(&g_pending, &ident);
     g_req_chan = 0;
     g_req_entry = 0;
 
@@ -4046,7 +4042,7 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
      * else's is answered once, WASMOS_ERR_FS_NOT_AUTHORIZED (one send, no
      * retry), before any client state, record or backend is touched (doc
      * 33, "Plain IPC"). */
-    const int32_t admit = fsmgr_pending_ipc_admit(type, g_req_pm);
+    const int32_t admit = fsmgr_pending_ipc_admit(type, from_pm);
     if (admit != 0) {
         (void)wasmos_ipc_send(source, g_fs_endpoint, FS_IPC_ERROR, request_id, admit, 0, 0, 0);
         return;
@@ -4337,18 +4333,18 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
     /* The plain-IPC request's view is restored afterwards: a record a later
      * answer creates for it (an unmount's quiesce after its resolving STAT)
      * reads these. */
-    const int saved_pm = g_req_pm;
-    const fsmgr_link_kind_t saved_kind = g_req_kind;
-    const fsmgr_count_t saved_count = g_req_count;
+    const fsmgr_req_ident_t saved = g_pending.serving;
+    const fsmgr_req_ident_t ident = {
+        0,
+        (uint8_t)(stream ? FSMGR_COUNT_STREAM : FSMGR_COUNT_NONE),
+        (uint8_t)(stream ? FSMGR_LINK_STREAM : FSMGR_LINK_DATA),
+        0u,
+    };
     g_req_chan = req;
-    g_req_pm = 0;
-    g_req_kind = stream ? FSMGR_LINK_STREAM : FSMGR_LINK_DATA;
-    g_req_count = stream ? FSMGR_COUNT_STREAM : FSMGR_COUNT_NONE;
+    fsmgr_pending_serve(&g_pending, &ident);
     fsmgr_chan_serve(state, &sink, req);
     g_req_chan = 0;
-    g_req_pm = saved_pm;
-    g_req_kind = saved_kind;
-    g_req_count = saved_count;
+    fsmgr_pending_serve(&g_pending, &saved);
     if (g_req_entry) {
         /* Answered without taking its record: the record ends like every
          * other (pending_end), so a request deferred for want of memory is

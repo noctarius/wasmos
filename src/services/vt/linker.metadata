@@ -23,7 +23,10 @@ heap_pages = 256
 # this memory too. Every text slot owns a libterm terminal, whose main and
 # alternate screens cost 24 bytes a cell (libtsm's struct cell on wasm32):
 # about 0.1 MiB at 80x25, which a slot takes as it opens, and about 0.5 MiB at
-# 160x64, which a text slot grows to with the framebuffer's geometry. A pseudo
+# 160x64, which a text slot grows to with the framebuffer's geometry. Every
+# fixed slot also holds a drawn grid for the largest geometry (160x64 cells of
+# 16 bytes, 160 KiB, wasmos/term_cell.h), and the blit grid lent the
+# framebuffer driver is one more of those (mapped as a window). A pseudo
 # slot has no terminal here: it holds its master's ring mapped and up to
 # VT_PTY_BACKLOG_MAX (256 KiB) of output while the ring is full; the pseudo
 # slots together are held to VT_PTY_SLOTS_MAX (vt_slots.h). max_memory is the

@@ -6,8 +6,8 @@
 
 #include "wasmos/libterm.h"
 
-/* One character cell of a slot's rendered grid: libterm's cell, 8 bytes,
- * layout-identical to fbtext_blit_cell_t (static assert in vt_main.c), so the
+/* One character cell of a slot's rendered grid: libterm's cell
+ * (wasmos/term_cell.h, 16 bytes), the same type as fbtext_blit_cell_t, so the
  * grid goes to the framebuffer's blit buffer as it is. */
 typedef wasmos_term_cell_t vt_cell_t;
 
@@ -105,10 +105,12 @@ typedef struct {
 /* Keep in sync with kernel ipc.h */
 #define IPC_ERR_FULL (-3)
 
-/* Retry budgets for framebuffer and IPC operations. */
+/* Retry budgets, in yields, against a full queue: a cursor move
+ * (VT_FB_SEND_RETRIES), a request the screen depends on -- a clear, a grid
+ * blit, the overlay lock, the blit attach (VT_FB_SWITCH_CTRL_RETRIES) -- and a
+ * reply to a client. */
 #define VT_FB_SEND_RETRIES 1024u
 #define VT_FB_SWITCH_CTRL_RETRIES 8192u
-#define VT_FB_SWITCH_CELL_RETRIES 4096u
 #define VT_IPC_REPLY_RETRIES 1024u
 
 /* Codes passed to wasmos_debug_mark for TTY-switch and writer-registration

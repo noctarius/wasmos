@@ -32,9 +32,12 @@
 /// which programs on the slot read with VT_IPC_GET_WINSIZE_REQ. A geometry
 /// the terminal cannot take keeps the current grid until the canvas changes.
 ///
-/// Every cell is drawn in the monospaced face (FONT_ID_ROBOTO_MONO), one glyph
+/// Every cell is drawn in a monospaced face (FONT_ID_ROBOTO_MONO), one glyph
 /// per cell, so the window's text cache holds one small run per distinct
-/// character rather than one per distinct line.
+/// character rather than one per distinct line. The face is chosen by the
+/// cell's glyph style (bold, italic; STYLE_FONTS); its colours and decorations
+/// follow wasmos/term_cell.h ("Drawing"): direct colours as they are, palette
+/// colours and the defaults from the theme in grid.zig.
 ///
 /// Shift+Page Up and Shift+Page Down page through the output that scrolled off
 /// the screen, and the mouse wheel moves through it WHEEL_LINES lines a notch.
@@ -170,9 +173,39 @@ comptime {
     if (@sizeOf(SpawnDesc) != 56 + abi.SPAWN_WATCH_DEPS_MAX * @sizeOf(SpawnDep) + 36)
         @compileError("SpawnDesc must match wasmos_spawn_watch_desc_t");
     if (@sizeOf(grid.Cell) != @sizeOf(libterm.Cell) or
+        @offsetOf(grid.Cell, "fg") != @offsetOf(libterm.Cell, "fg") or
         @offsetOf(grid.Cell, "bg") != @offsetOf(libterm.Cell, "bg") or
         @offsetOf(grid.Cell, "attr") != @offsetOf(libterm.Cell, "attr"))
         @compileError("grid.Cell must match libterm.Cell");
+}
+
+// grid.zig draws libterm's colour words, attributes and styles; it keeps its
+// own copies so its host test needs no libterm, and they must stay libterm's.
+comptime {
+    const words = [_][2]u32{
+        .{ grid.COLOR_TAG_MASK, libterm.color_tag_mask },
+        .{ grid.COLOR_DEFAULT, libterm.color_default },
+        .{ grid.COLOR_PALETTE, libterm.color_palette },
+        .{ grid.COLOR_RGB, libterm.color_rgb },
+        .{ grid.palette.len, libterm.palette_size },
+        .{ grid.ATTR_BOLD, libterm.attr_bold },
+        .{ grid.ATTR_DIM, libterm.attr_dim },
+        .{ grid.ATTR_ITALIC, libterm.attr_italic },
+        .{ grid.ATTR_UNDERLINE, libterm.attr_underline },
+        .{ grid.ATTR_BLINK, libterm.attr_blink },
+        .{ grid.ATTR_INVERSE, libterm.attr_inverse },
+        .{ grid.ATTR_STRIKE, libterm.attr_strike },
+        .{ grid.ATTR_WIDE_LEFT, libterm.attr_wide_left },
+        .{ grid.ATTR_WIDE_RIGHT, libterm.attr_wide_right },
+        .{ grid.STYLE_REGULAR, libterm.style_regular },
+        .{ grid.STYLE_BOLD, libterm.style_bold },
+        .{ grid.STYLE_ITALIC, libterm.style_italic },
+        .{ grid.STYLE_BOLD_ITALIC, libterm.style_bold_italic },
+        .{ grid.STYLE_COUNT, libterm.style_count },
+    };
+    for (words) |w| {
+        if (w[0] != w[1]) @compileError("grid.zig and libterm.zig disagree on a colour, attribute or style");
+    }
 }
 
 const BUFFER_GRANT_READ: i32 = 0x1;
@@ -196,6 +229,12 @@ const SCROLLBACK: u32 = 1000;
 const FONT_ID_ROBOTO_MONO: i32 = 2;
 const FONT_PX: i32 = 16;
 
+/// The font of each glyph style (grid.STYLE_*), at FONT_PX; null where there
+/// is none, which draws the regular face. The font service has Roboto Mono's
+/// regular face only, so a bold or italic cell shows the regular glyph; a
+/// bold or italic face is one entry here.
+const STYLE_FONTS = [grid.STYLE_COUNT]?i32{ FONT_ID_ROBOTO_MONO, null, null, null };
+
 /// The root panel's inset around the canvas (libui's default padding).
 const ROOT_PAD: i32 = 8;
 
@@ -213,7 +252,7 @@ const CANVAS_LAYOUT_H: i32 = @as(i32, grid.MAX_ROWS) * FONT_PX;
 /// Lines one wheel notch moves the view.
 const WHEEL_LINES: i32 = 3;
 
-const COLOR_BG: u32 = grid.palette[0];
+const COLOR_BG: u32 = grid.DEFAULT_BG;
 /// The block cursor; the glyph under it is drawn in the cell's background.
 const COLOR_CURSOR: u32 = 0xFFC0C0C0;
 
@@ -282,8 +321,9 @@ var g_input_queue: [INPUT_QUEUE]u8 = undefined;
 var g_input_len: usize = 0;
 var g_input_sending = false;
 
-var g_face: ?*libui.Face = null;
-/// The face's measured advance, 0 until the face has drawn a glyph.
+/// The window's face of each glyph style, opened on first use (faceFor).
+var g_faces: [grid.STYLE_COUNT]?*libui.Face = @splat(null);
+/// The regular face's measured advance, 0 until the face has drawn a glyph.
 var g_cell_w: i32 = 0;
 
 fn log(comptime fmt: []const u8, args: anytype) void {
@@ -694,20 +734,29 @@ fn regrid(fits: grid.Geometry) void {
     setWinsize(fits);
 }
 
+/// The face a glyph of `style` is drawn in: the style's own font when
+/// STYLE_FONTS names one, else the regular face.
+fn faceFor(ui: *libui.Context, style: u32) ?*libui.Face {
+    const s = if (style < grid.STYLE_COUNT and STYLE_FONTS[style] != null) style else grid.STYLE_REGULAR;
+    if (g_faces[s] == null) g_faces[s] = ui.fontFace(STYLE_FONTS[s].?, FONT_PX);
+    return g_faces[s];
+}
+
 /// Paint the terminal's view: per row, the background in runs of one colour,
-/// then one glyph per non-blank cell (bold struck twice, a pixel apart), then
-/// the cursor as a block with its cell's glyph drawn over it in the
-/// background colour.
+/// then per cell its glyph in the face of its style and its underline and
+/// strike, then the cursor as a block with its cell's glyph drawn over it in
+/// the cell's background colour. A cell's colours follow wasmos/term_cell.h
+/// ("Drawing", grid.colors).
 fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user: ?*anyopaque) callconv(.c) void {
     _ = id;
     _ = user;
     var ui = libui.Context.fromHandle(ctx);
     ui.fill(bounds.x, bounds.y, bounds.w, bounds.h, COLOR_BG, clip);
-    if (g_face == null) g_face = ui.fontFace(FONT_ID_ROBOTO_MONO, FONT_PX);
-    const face = g_face;
+    const face = faceFor(&ui, grid.STYLE_REGULAR);
     if (g_cell_w == 0) g_cell_w = ui.measureText(face, "M");
     const cw = grid.cellWidth(g_cell_w, FONT_PX);
     const ch = ui.facePx(face);
+    const deco = grid.decoration(ch, ui.faceAscent(face));
 
     // The canvas reaches past the window's bottom (CANVAS_LAYOUT_H); the
     // rows that fit end at the root panel's bottom padding.
@@ -725,18 +774,21 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
         var c: usize = 0;
         while (c < cols) {
             const n = grid.bgRun(row, c);
-            if ((row[c].bg & 0xF) != 0) {
-                ui.fill(bounds.x + @as(i32, @intCast(c)) * cw, y, @as(i32, @intCast(n)) * cw, ch, grid.color(row[c].bg), clip);
+            const paper = grid.colors(row[c]).paper;
+            if (paper != COLOR_BG) {
+                ui.fill(bounds.x + @as(i32, @intCast(c)) * cw, y, @as(i32, @intCast(n)) * cw, ch, paper, clip);
             }
             c += n;
         }
         for (row, 0..) |cell, col| {
-            if (grid.isBlank(cell.ch)) continue;
-            const text = grid.encodeUtf8(cell.ch, &glyph);
-            if (text.len == 0) continue;
             const x = bounds.x + @as(i32, @intCast(col)) * cw;
-            ui.drawText(face, x, y, text.ptr, grid.color(cell.fg), clip);
-            if ((cell.attr & grid.ATTR_BOLD) != 0) ui.drawText(face, x + 1, y, text.ptr, grid.color(cell.fg), clip);
+            const colors = grid.colors(cell);
+            if (!grid.isBlank(cell.ch)) {
+                const text = grid.encodeUtf8(cell.ch, &glyph);
+                if (text.len != 0) ui.drawText(faceFor(&ui, grid.style(cell.attr)), x, y, text.ptr, colors.ink, clip);
+            }
+            if ((cell.attr & grid.ATTR_UNDERLINE) != 0) ui.fill(x, y + deco.underline_y, cw, deco.thickness, colors.ink, clip);
+            if ((cell.attr & grid.ATTR_STRIKE) != 0) ui.fill(x, y + deco.strike_y, cw, deco.thickness, colors.ink, clip);
         }
     }
 
@@ -747,7 +799,7 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
         const cell = cells[@as(usize, cursor.row) * cols + cursor.col];
         if (!grid.isBlank(cell.ch)) {
             const text = grid.encodeUtf8(cell.ch, &glyph);
-            if (text.len != 0) ui.drawText(face, x, y, text.ptr, grid.color(cell.bg), clip);
+            if (text.len != 0) ui.drawText(faceFor(&ui, grid.style(cell.attr)), x, y, text.ptr, grid.colors(cell).paper, clip);
         }
     }
 }

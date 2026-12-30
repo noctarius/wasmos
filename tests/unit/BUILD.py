@@ -282,7 +282,7 @@ LIBC_HEAP = ['-DWASMOS_LIBC_HEAP_TEST_SEAMS=1', '-Dmalloc=heap_malloc', '-Dfree=
 # (libterm.wlp is its only shipped form).
 LIBTSM_LIB = 'unit_libtsm.a'
 LIBTERM = ['-iquote', R('src/libterm/include'), '-iquote', R('src/libc/include'),
-           *libtsm_sources.include(ROOT)]
+           '-iquote', R('src/drivers/include'), *libtsm_sources.include(ROOT)]
 # libbzip2 in libbz2.wlp's configuration (scripts/buildgen/bzip2_sources.py),
 # compiled once by build() outside -Werror.
 BZIP2_LIB = 'unit_bzip2.a'

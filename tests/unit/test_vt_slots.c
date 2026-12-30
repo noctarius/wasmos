@@ -295,12 +295,13 @@ static void test_a_slot_starts_reset(void) {
             int blank = 1;
             for (uint32_t i = 0; i < VT_SLOT_CELLS; ++i) {
                 const vt_cell_t* c = &slot->tty.cells[i];
-                if (c->ch != 0 || c->fg != 15 || c->bg != 0 || c->attr != 0) {
+                if (c->ch != 0 || c->fg != WASMOS_TERM_COLOR_DEFAULT ||
+                    c->bg != WASMOS_TERM_COLOR_DEFAULT || c->attr != 0) {
                     blank = 0;
                     break;
                 }
             }
-            CHECK(blank, "every cell blank white-on-black");
+            CHECK(blank, "every cell blank in the default colours");
         }
     }
     vt_slots_destroy(&slots);
@@ -320,10 +321,10 @@ static void test_reset_clears_state_but_keeps_grid_and_registration(void) {
         CHECK(cells[0].ch == 'x' && slot->tty.cursor_row == 9, "written");
         vt_slot_reset(slot);
         CHECK(slot->tty.cells == cells, "grid kept");
-        CHECK(cells[0].ch == 0 && cells[0].fg == 15, "grid blanked");
+        CHECK(cells[0].ch == 0 && cells[0].fg == WASMOS_TERM_COLOR_DEFAULT, "grid blanked");
         CHECK(slot->tty.cursor_row == 0, "cursor home");
         term_write(slot, "y");
-        CHECK(cells[0].ch == 'y' && cells[0].fg == WASMOS_TERM_DEFAULT_FG,
+        CHECK(cells[0].ch == 'y' && cells[0].fg == WASMOS_TERM_COLOR_DEFAULT,
               "the terminal's colours reset");
         CHECK(slot->tty.input_q_head == slot->tty.input_q_tail, "queue emptied");
         CHECK(slot->reader_ep == 11 && slot->writer_ep == 12, "registration kept");

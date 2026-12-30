@@ -1,9 +1,10 @@
 """The keyboard layout is switched at run time and kept across a reboot
 (docs/architecture/19-virtual-terminal.md, "Keyboard layouts"; #1232).
 
-The boot uses a copy of the ESP with de-nodeadkeys installed beside the
-build's layouts and the shipped /boot/system/keyboard, which names no layout,
-so the vt loads the build's default.
+The boot uses a copy of the ESP with de-nodeadkeys, us and de-T3 installed
+beside the build's layouts and the shipped /boot/system/keyboard, which names
+no layout, so the vt loads the build's default. The layout switched to is
+de-nodeadkeys, or us on a build whose default is de-nodeadkeys.
 
 - `keymap` prints the active layout, which /sys/tty/keymap names too.
 - `keymap list` names every installed layout.
@@ -13,15 +14,15 @@ so the vt loads the build's default.
   (examples/c/keymap_fixtures), sends the request and the vt refuses it with
   KEYMAP_NOT_AUTHORIZED -- the utility has no check of its own -- and the
   layout stays.
-- `keymap set de-nodeadkeys` switches the vt: /sys/tty/keymap follows, and
-  keys typed on the keyboard decode with the German layout -- QEMU's `sendkey`
-  names US positions, and `semicolon` `apostrophe` type ö ä.
+- `keymap set <target>` switches the vt: /sys/tty/keymap follows, and keys
+  typed on the keyboard decode with that layout -- QEMU's `sendkey` names US
+  positions, and `semicolon` `apostrophe` `y` type ö ä z in de-nodeadkeys,
+  `y` `z` type y z in us.
 - `keymap set de-t3` loads de-T3.kmap (FAT looks names up ignoring case) and
   the vt names it as the file does, `de-T3`, in /sys/tty/keymap and the
   utility's message.
-- `keymap set de-nodeadkeys --save` writes /boot/system/keyboard; after a
-  halt the ESP's file names the layout, and the next boot from that ESP loads
-  it.
+- `keymap set <target> --save` writes /boot/system/keyboard; after a halt the
+  ESP's file names the layout, and the next boot from that ESP loads it.
 """
 
 import os
@@ -43,12 +44,17 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 
 KEYMAPS = os.path.join(ROOT, "scripts", "system", "keymaps")
 GERMAN = "de-nodeadkeys"
+US = "us"
+# The keys `sendkey` presses (US positions) after "echo " in each layout a
+# test switches to, and what they type there: ö ä z in de-nodeadkeys (QWERTZ),
+# y z in us. Characters the shell would read as syntax are avoided.
+TYPED = {
+    GERMAN: (("semicolon", "apostrophe", "y"), "öäz"),
+    US: (("y", "z"), "yz"),
+}
 # A layout whose file name is mixed-case; FAT finds it in any case.
 MIXED = "de-T3"
 LOADED = re.compile(rb"\[vt\] keymap loaded: /boot/system/keymaps/([\w-]+)\.kmap")
-LOADED_GERMAN = re.compile(
-    rb"\[vt\] keymap loaded: /boot/system/keymaps/de-nodeadkeys\.kmap \(\d+ rows\)"
-)
 
 
 @requires_package("system/utils/keymap.wap")
@@ -61,14 +67,11 @@ class KeymapTest(unittest.TestCase):
         base = default_config()
         cls.esp = os.path.join(cls.tmpdir, "esp")
         shutil.copytree(base.esp_dir, cls.esp)
-        shutil.copyfile(
-            os.path.join(KEYMAPS, GERMAN + ".kmap"),
-            os.path.join(cls.esp, "system", "keymaps", GERMAN + ".kmap"),
-        )
-        shutil.copyfile(
-            os.path.join(KEYMAPS, MIXED + ".kmap"),
-            os.path.join(cls.esp, "system", "keymaps", MIXED + ".kmap"),
-        )
+        for layout in (GERMAN, US, MIXED):
+            shutil.copyfile(
+                os.path.join(KEYMAPS, layout + ".kmap"),
+                os.path.join(cls.esp, "system", "keymaps", layout + ".kmap"),
+            )
         shutil.copyfile(
             os.path.join(SCRIPTS, "system", "keyboard"),
             os.path.join(cls.esp, "system", "keyboard"),
@@ -78,6 +81,9 @@ class KeymapTest(unittest.TestCase):
         cls.session = cls._boot()
         found = cls.session.expect_from(0, LOADED, timeout_s=60)
         cls.default = LOADED.search(bytes(cls.session.buf)).group(1) if found else None
+        # A switch must change the layout, so a build defaulting to the German
+        # layout switches to us instead.
+        cls.target = US if cls.default == GERMAN.encode() else GERMAN
 
     @classmethod
     def _boot(cls) -> QemuSession:
@@ -115,7 +121,7 @@ class KeymapTest(unittest.TestCase):
 
     def test_0_keymap_names_the_default(self):
         self.assertIsNotNone(self.default, "the vt loaded no layout file at boot")
-        self.assertNotEqual(self.default, GERMAN.encode(), "the default is the build's")
+        self.assertNotEqual(self.default, self.target.encode())
         out = self._run("keymap")
         self.assertRegex(out, rb"\n" + re.escape(self.default) + rb"\r?\n")
         self.assertEqual(self._status(), 0)
@@ -144,7 +150,7 @@ class KeymapTest(unittest.TestCase):
         self.assertEqual(self._status(), 2)
 
     def test_2a_the_vt_refuses_a_sender_without_keymap_set(self):
-        out = self._run("keymap_noset set " + GERMAN)
+        out = self._run("keymap_noset set " + self.target)
         self.assertIn(b"the vt refused it", out)
         self.assertIn(b"vt.KEYMAP_NOT_AUTHORIZED", out)
         self.assertEqual(self._status(), 1)
@@ -157,12 +163,13 @@ class KeymapTest(unittest.TestCase):
         self.assertEqual(self._active(), MIXED.encode())
 
     def test_3_keymap_set_switches_the_typed_keys(self):
-        out = self._run("keymap set " + GERMAN)
-        self.assertRegex(out, rb"keymap: de-nodeadkeys \(\d+ keys\)")
+        target = self.target.encode()
+        out = self._run("keymap set " + self.target)
+        self.assertRegex(out, rb"keymap: " + re.escape(target) + rb" \(\d+ keys\)")
         self.assertEqual(self._status(), 0)
-        self.assertEqual(self._active(), GERMAN.encode())
+        self.assertEqual(self._active(), target)
         out = self._run("keymap")
-        self.assertRegex(out, rb"\nde-nodeadkeys\r?\n")
+        self.assertRegex(out, rb"\n" + re.escape(target) + rb"\r?\n")
 
         mon = self.session.monitor
         self.assertIsNotNone(mon, "QMP monitor not connected")
@@ -170,21 +177,23 @@ class KeymapTest(unittest.TestCase):
         mon.key_press("f2")
         self.session._pump(0.5)
         mark = self.session.mark()
-        for key in ("e", "c", "h", "o", "spc", "semicolon", "apostrophe", "ret"):
+        keys, typed = TYPED[self.target]
+        for key in ("e", "c", "h", "o", "spc", *keys, "ret"):
             mon.hmp(f"sendkey {key}")
             self.session._pump(0.1)
-        printed = re.compile(rb"\n" + re.escape("öä".encode()) + rb"\r?\n")
+        printed = re.compile(rb"\n" + re.escape(typed.encode()) + rb"\r?\n")
         self.assertTrue(
             self.session.expect_from(mark, printed, timeout_s=30),
-            f"the keys did not type ö ä\n--- tail ---\n{self.session.tail()}\n",
+            f"the keys did not type {typed}\n--- tail ---\n{self.session.tail()}\n",
         )
 
     def test_4_a_saved_layout_is_loaded_at_the_next_boot(self):
-        out = self._run("keymap set " + GERMAN + " --save")
+        target = self.target.encode()
+        out = self._run("keymap set " + self.target + " --save")
         self.assertIn(b"saved to /boot/system/keyboard", out)
         self.assertEqual(self._status(), 0)
         out = self._run("cat /boot/system/keyboard")
-        self.assertIn(b"layout de-nodeadkeys", out)
+        self.assertIn(b"layout " + target, out)
 
         session = self.session
         type(self).session = None
@@ -193,14 +202,22 @@ class KeymapTest(unittest.TestCase):
         self.assertIsNone(why, why)
         with open(os.path.join(self.esp, "system", "keyboard"), "rb") as f:
             saved = f.read()
-        self.assertRegex(saved, rb"(?m)^layout de-nodeadkeys$")
+        self.assertRegex(saved, rb"(?m)^layout " + re.escape(target) + rb"$")
 
         type(self).session = self._boot()
         self.assertTrue(
-            self.session.expect_from(0, LOADED_GERMAN, timeout_s=60),
+            self.session.expect_from(
+                0,
+                re.compile(
+                    rb"\[vt\] keymap loaded: /boot/system/keymaps/"
+                    + re.escape(target)
+                    + rb"\.kmap \(\d+ rows\)"
+                ),
+                timeout_s=60,
+            ),
             f"the saved layout was not loaded\n--- tail ---\n{self.session.tail()}\n",
         )
-        self.assertEqual(self._active(), GERMAN.encode())
+        self.assertEqual(self._active(), target)
 
 
 if __name__ == "__main__":

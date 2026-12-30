@@ -48,7 +48,10 @@ static int g_refuse_geometry;
 static int g_refuse_rc;
 
 static uint32_t* g_fb_pixels;
-static uint8_t g_grid[FBTEXT_MAX_ROWS * FBTEXT_MAX_COLS * 4];
+/* The vt's grid buffer as the driver maps it, and the size the kernel reports
+ * the vt lent (xfer_buffer_borrowed_size). */
+static fbtext_blit_cell_t g_grid[FBTEXT_MAX_ROWS * FBTEXT_MAX_COLS];
+static uint32_t g_grid_lent = (uint32_t)sizeof(g_grid);
 
 /* Console writes that were not exactly one '\n'-terminated line, and how many
  * writes there were. */
@@ -95,6 +98,11 @@ static void* mock_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, ui
     (void)buffer_id;
     (void)borrow_id;
     return g_grid;
+}
+
+static uint32_t mock_xfer_buffer_borrowed_size(uint32_t borrow_id) {
+    (void)borrow_id;
+    return g_grid_lent;
 }
 
 static int mock_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
@@ -197,6 +205,7 @@ static wasmos_driver_api_t make_api(void) {
     api.framebuffer_set_geometry = mock_framebuffer_set_geometry;
     api.xfer_buffer_acquire = mock_xfer_buffer_acquire;
     api.xfer_buffer_map_borrowed = mock_xfer_buffer_map_borrowed;
+    api.xfer_buffer_borrowed_size = mock_xfer_buffer_borrowed_size;
     api.xfer_buffer_borrow = mock_xfer_buffer_borrow;
     api.xfer_buffer_release = mock_xfer_buffer_release;
     api.ipc_create_endpoint = mock_ipc_create_endpoint;
@@ -309,12 +318,69 @@ static int test_every_log_line_is_one_console_write(void) {
     return (g_console_writes > 0 && g_console_torn == 0) ? 0 : __LINE__;
 }
 
+/* The boot grid: 1280x800 in 8x16 cells. */
+#define BOOT_COLS (BOOT_W / 8u)
+#define BOOT_ROWS (BOOT_H / 16u)
+
+/* Every cell of the vt's grid holds `ch` in the default colours. */
+static void grid_fill(uint32_t ch) {
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(g_grid) / sizeof(g_grid[0])); i++) {
+        memset(&g_grid[i], 0, sizeof(g_grid[i]));
+        g_grid[i].ch = ch;
+        g_grid[i].fg = FBTEXT_DEFAULT_FG;
+        g_grid[i].bg = FBTEXT_DEFAULT_BG;
+    }
+}
+
+/* The vt attaches its grid, lent at `lent` bytes, and blits the whole boot
+ * grid from it. */
+static void serve_blit(uint32_t lent) {
+    g_script_len = 0;
+    g_script_pos = 0;
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, 12);
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_GRID_REQ, VT_EP, 0, BOOT_COLS, BOOT_ROWS);
+    g_empty_polls = 1;
+    g_sent_len = 0;
+    g_refuse_geometry = 0;
+    g_grid_lent = lent;
+    wasmos_driver_api_t api = make_api();
+    (void)fbtext_serve(&api, &g_backend);
+    g_grid_lent = (uint32_t)sizeof(g_grid);
+}
+
+/* Pixels of the framebuffer that are not the black the server cleared it to. */
+static uint32_t inked_pixels(void) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < BOOT_W * BOOT_H; i++) {
+        n += g_fb_pixels[i] != 0u;
+    }
+    return n;
+}
+
+static int test_a_blit_inside_the_lent_grid_is_drawn(void) {
+    grid_fill('#');
+    serve_blit(BOOT_COLS * BOOT_ROWS * (uint32_t)sizeof(fbtext_blit_cell_t));
+    return inked_pixels() > 0u ? 0 : __LINE__;
+}
+
+/* Regression: #555 -- BLIT_GRID bounded the grid by the screen, not by what
+ * the vt lent: a grid buffer shorter than cols x rows cells was read past its
+ * mapping, which faults the driver (a ring-0 fault for a native service). A
+ * blit that does not fit what was lent draws nothing. */
+static int test_a_blit_past_the_lent_grid_draws_nothing(void) {
+    grid_fill('#');
+    serve_blit(BOOT_COLS * (uint32_t)sizeof(fbtext_blit_cell_t));
+    return inked_pixels() == 0u ? 0 : __LINE__;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_every_log_line_is_one_console_write),
         WASMOS_TEST_CASE(test_the_vt_is_told_the_new_grid_once),
         WASMOS_TEST_CASE(test_a_notify_the_vt_queue_refused_is_delivered_later),
         WASMOS_TEST_CASE(test_a_notify_to_a_gone_vt_is_dropped),
+        WASMOS_TEST_CASE(test_a_blit_inside_the_lent_grid_is_drawn),
+        WASMOS_TEST_CASE(test_a_blit_past_the_lent_grid_draws_nothing),
     };
     int rc = wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     free(g_fb_pixels);

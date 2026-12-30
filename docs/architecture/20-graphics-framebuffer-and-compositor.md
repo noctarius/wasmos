@@ -114,10 +114,15 @@ FBTEXT_CAP_QUERY_MODES    = 1u << 1
 ```
 
 Cells reach the server only through the grid blit: the client lends a buffer of
-16-byte cells (`fbtext_blit_cell_t`, "Cell Rendering") READ, attaches it once,
-and names the rows and columns to draw per repaint. The server reads no
-further than the size of the borrow (`xfer_buffer_borrowed_size`), so a grid
-larger than the buffer lent is refused, not read past.
+16-byte cells (`fbtext_blit_cell_t`, "Cell Rendering") READ, attaches it once
+per bind, and names the rows and columns to draw per repaint. The server reads
+no further than the size of the borrow (`xfer_buffer_borrowed_size`), so a grid
+larger than the buffer lent is refused, not read past. It holds one grid
+mapping at a time, since each counts against its `ND_BORROW_PER_OWNER_MAX`
+borrowed mappings: a new attach unmaps the grid it supersedes, an attach it
+cannot map is answered `FBTEXT_IPC_ERROR` (`gfx.INVALID`) and leaves the
+current grid attached, and the attaching endpoint's `WASMOS_IPC_HANGUP` unmaps
+its grid.
 
 #### Cell Rendering
 
@@ -153,6 +158,9 @@ colours; a direct colour is drawn as it is.
 `attr` bits: `BOLD` 0x1, `DIM` 0x2, `ITALIC` 0x4, `UNDERLINE` 0x8, `BLINK`
 0x10, `INVERSE` 0x20, `STRIKE` 0x40, `WIDE_LEFT` 0x80 (the left half of a
 two-column character, holding it), `WIDE_RIGHT` 0x100 (its right half, blank).
+A two-column character in the last column has no column for its right half and
+is a blank cell in its colours, with neither bit, so no renderer draws past the
+grid.
 
 A renderer draws a cell in this order:
 

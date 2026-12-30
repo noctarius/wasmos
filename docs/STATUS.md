@@ -3358,7 +3358,10 @@ linked feature documents for rationale and rollout plans.
   fallback, regular only so far). Dim and strike are not set yet: libtsm drops
   SGR 2 and 9 (#1218). `FBTEXT_IPC_CELL_WRITE_REQ` is retired; a slot switch
   repaints through the grid blit, and a blit that cannot be sent is owed to
-  the loop's next wake. Raw-mode keys are encoded by the terminal (DECCKM, xterm
+  the loop's next wake, which nothing schedules (#1220). The vt attaches its
+  grid once per framebuffer bind, after the geometry query, and logs a
+  refused attach; the FBTEXT server holds one grid mapping, unmapping a
+  superseded one and the grid of a vt that hung up. Raw-mode keys are encoded by the terminal (DECCKM, xterm
   modifiers); device-attribute and cursor-position queries are answered into
   the slot's input. Host suites: `tests/unit/test_libterm.c` (plain and
   ASan/UBSan), `test_libterm_nomem.c`, `test_vt_slots.c`, `test_vt_outmux.c`,

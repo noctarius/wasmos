@@ -799,3 +799,4 @@ groups:
       - { symbol: WASMOS_CAP_ACPI_OPREGION, value: 17, doc: "acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10)." }
       - { symbol: WASMOS_CAP_APPS_INSTALL, value: 18, doc: "apps.install: install packages into and remove them from /user/apps through the app registry (APPREG_IPC_INSTALL_REQ/REMOVE_REQ; the pkg utility, the console shell)." }
       - { symbol: WASMOS_CAP_SYSFS_REGISTER, value: 19, doc: "sysfs.register: register nodes in /sys with sysfs (SYSFS_REGISTER_REQ); where a holder may register is sysfs's own entitlement table (docs/architecture/40-sysfs.md, Entitlement)." }
+      - { symbol: WASMOS_CAP_KEYMAP_SET, value: 20, doc: "keymap.set: change the keyboard layout the vt decodes with (VT_IPC_SET_KEYMAP_REQ; the keymap utility, the console shell)." }

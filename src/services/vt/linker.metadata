@@ -51,7 +51,7 @@ flags = 0
 
 # The vt spawns the shell (cli) for each console slot past the first. A process
 # may start a package holding an authority capability only if it holds that
-# capability itself (or spawn.grant), so the vt holds the shell's four
+# capability itself (or spawn.grant), so the vt holds the shell's
 # (docs/architecture/10-capability-and-policy.md, "Signed Packages").
 [[capabilities]]
 name = "system.control"
@@ -67,6 +67,10 @@ flags = 0
 
 [[capabilities]]
 name = "apps.install"
+flags = 0
+
+[[capabilities]]
+name = "keymap.set"
 flags = 0
 
 [[capabilities]]

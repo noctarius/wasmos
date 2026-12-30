@@ -49,6 +49,12 @@ flags = 0
 name = "apps.install"
 flags = 0
 
+# The console user runs `keymap set`, which changes the vt's keyboard layout
+# and holds keymap.set; the shell holds it to run the utility.
+[[capabilities]]
+name = "keymap.set"
+flags = 0
+
 # The console user runs `lsof`, which lists other processes' open files and
 # holds fs.inspect; the shell holds it to run the utility, as for svc.control.
 [[capabilities]]

@@ -80,6 +80,8 @@ static uint32_t kind_to_mask(capability_kind_t kind) {
         return 1u << 18;
     case CAP_SYSFS_REGISTER:
         return 1u << 19;
+    case CAP_KEYMAP_SET:
+        return 1u << 20;
     default:
         return 0;
     }
@@ -249,6 +251,7 @@ static int capability_kind_acts_for_requester(capability_kind_t kind) {
     case CAP_FS_INSPECT:
     case CAP_APPS_INSTALL:
     case CAP_SYSFS_REGISTER:
+    case CAP_KEYMAP_SET:
         return 1;
     default:
         return 0;

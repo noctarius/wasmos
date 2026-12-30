@@ -41,12 +41,13 @@ typedef enum {
     CAP_FS_INSPECT = 16,        /* list other processes' open files (lsof, the console shell) */
     CAP_ACPI_OPREGION = 17,     /* AML SystemIO port access outside the deny-list (acpi-bus) */
     CAP_APPS_INSTALL = 18,  /* install/remove packages in /user/apps (pkg, the shell's holders) */
-    CAP_SYSFS_REGISTER = 19 /* register nodes in /sys (the services that own its subtrees) */
+    CAP_SYSFS_REGISTER = 19, /* register nodes in /sys (the services that own its subtrees) */
+    CAP_KEYMAP_SET = 20      /* change the vt's keyboard layout (keymap, the shell's holders) */
 } capability_kind_t;
 
 /* Kinds are numbered 0..CAPABILITY_KIND_COUNT-1. Their values are ABI: a guest
  * names one to ipc_endpoint_has_cap as WASMOS_CAP_* (abi/constants.yaml). */
-#define CAPABILITY_KIND_COUNT 20u
+#define CAPABILITY_KIND_COUNT 21u
 _Static_assert(CAP_IO_PORT == WASMOS_CAP_IO_PORT && CAP_IRQ_ROUTE == WASMOS_CAP_IRQ_ROUTE &&
                    CAP_MMIO_MAP == WASMOS_CAP_MMIO_MAP && CAP_DMA_BUFFER == WASMOS_CAP_DMA_BUFFER &&
                    CAP_SYSTEM_CONTROL == WASMOS_CAP_SYSTEM_CONTROL &&
@@ -63,7 +64,8 @@ _Static_assert(CAP_IO_PORT == WASMOS_CAP_IO_PORT && CAP_IRQ_ROUTE == WASMOS_CAP_
                    CAP_FS_INSPECT == WASMOS_CAP_FS_INSPECT &&
                    CAP_ACPI_OPREGION == WASMOS_CAP_ACPI_OPREGION &&
                    CAP_APPS_INSTALL == WASMOS_CAP_APPS_INSTALL &&
-                   CAP_SYSFS_REGISTER == WASMOS_CAP_SYSFS_REGISTER,
+                   CAP_SYSFS_REGISTER == WASMOS_CAP_SYSFS_REGISTER &&
+                   CAP_KEYMAP_SET == WASMOS_CAP_KEYMAP_SET,
                "capability_kind_t is the WASMOS_CAP_* ABI");
 
 /* 1 when `context_id` holds acpi.opregion and `port` is outside the deny-list:

@@ -754,3 +754,5 @@ const WASMOS_CAP_ACPI_OPREGION int32 = 17
 const WASMOS_CAP_APPS_INSTALL int32 = 18
 // sysfs.register: register nodes in /sys with sysfs (SYSFS_REGISTER_REQ); where a holder may register is sysfs's own entitlement table (docs/architecture/40-sysfs.md, Entitlement).
 const WASMOS_CAP_SYSFS_REGISTER int32 = 19
+// keymap.set: change the keyboard layout the vt decodes with (VT_IPC_SET_KEYMAP_REQ; the keymap utility, the console shell).
+const WASMOS_CAP_KEYMAP_SET int32 = 20

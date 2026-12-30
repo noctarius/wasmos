@@ -135,11 +135,10 @@ every subsystem.
 | `FSMGR_IPC_MOUNT_WAIT_RESP` | 0x4A5 | resp | arg0 = 0: a mount exists at the path that was waited for. |
 | `FSMGR_IPC_LIST_OPEN_RESP` | 0x4A6 | resp | arg0 = 0, arg1 = bytes written, arg2 = records, arg3 = cursor to continue from (0 = done). |
 
-## fbtext (0x600–0x6FF)
+## fbtext (0x601–0x6FF)
 
 | Opcode | Value | Kind | Description |
 |---|---|---|---|
-| `FBTEXT_IPC_CELL_WRITE_REQ` | 0x600 | req |  |
 | `FBTEXT_IPC_CURSOR_SET_REQ` | 0x601 | req |  |
 | `FBTEXT_IPC_SCROLL_REQ` | 0x602 | req |  |
 | `FBTEXT_IPC_CLEAR_REQ` | 0x603 | req |  |
@@ -149,8 +148,8 @@ every subsystem.
 | `FBTEXT_IPC_QUERY_CAPS_REQ` | 0x607 | req | resp: arg0=FBTEXT_CAP_* bitmask  |
 | `FBTEXT_IPC_QUERY_MODES_REQ` | 0x608 | req | req: arg0=index, resp: arg0=w arg1=h arg2=stride  |
 | `FBTEXT_IPC_SET_RESOLUTION_REQ` | 0x609 | req | req: arg0=w arg1=h  |
-| `FBTEXT_IPC_BLIT_ATTACH_REQ` | 0x60A | req | Bulk grid blit: instead of one CELL_WRITE per cell (a per-cell IPC loop that storms the driver's queue and wedges tty switching under SMP), the VT shares a cell-grid xfer-buffer and repaints the whole visible grid with a single IPC. ATTACH (once) hands the driver a borrowed grid buffer to map; BLIT_GRID (per repaint) tells it to render cols*rows fbtext_blit_cell_t entries from that buffer.  |
-| `FBTEXT_IPC_BLIT_GRID_REQ` | 0x60B | req | arg0=cols arg1=rows (from the attached buffer)  |
+| `FBTEXT_IPC_BLIT_ATTACH_REQ` | 0x60A | req | Bulk grid blit, the only way cells reach the driver: the VT owns a cell-grid transfer buffer of fbtext_blit_cell_t (wasmos/term_cell.h, 16 bytes a cell), lends it the driver READ and repaints the whole visible grid with one IPC. ATTACH (once per driver bound): arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows. The driver maps the buffer and reads no further into it than the size the kernel reports for the borrow; a buffer it cannot map is refused (WASMOS_ERR_GFX_INVALID when the request asks for an answer).  |
+| `FBTEXT_IPC_BLIT_GRID_REQ` | 0x60B | req | arg0=cols arg1=rows: render cols*rows cells of the attached buffer, row stride cols, each clamped to the driver's geometry. A grid larger than the lent buffer is refused whole (WASMOS_ERR_GFX_INVALID when the request asks for an answer).  |
 | `FBTEXT_IPC_GEOMETRY_CHANGED` | 0x60C | notify | driver -> the endpoint that attached the blit grid (the vt): a SET_RESOLUTION changed the text geometry.  arg0=cols arg1=rows, as a GEOMETRY_REQ would now answer.  Fire-and-forget (request_id 0); the driver renders BLIT_GRID at the new column count from then on, so the receiver re-lays its grids out before its next blit.  A full receiver queue does not lose it: the driver sends it again from its loop until the queue takes it.  |
 | `FBTEXT_IPC_PRESENTER_REQ` | 0x60D | req | display presenter -> driver: the sender presents the scanout and must be told what is drawn (DISPLAY_IPC_FLUSH_REQ, subsystem `display`). The driver accepts it only from the endpoint the service registry has bound to "display", which it asks before answering; the answer is therefore deferred. It then owns its own flush descriptor buffer and lends it READ to the sender; a later accepted PRESENTER_REQ (a restarted presenter) replaces the previous one. No arguments; RESP when the loan is made, ERROR (arg0 = packed WASMOS_ERR_*) when it is not -- WASMOS_ERR_DISPLAY_NOT_PRESENTER for a sender that is not "display".  |
 | `FBTEXT_IPC_RESP` | 0x680 | resp |  |

@@ -1035,7 +1035,12 @@ subsystems:
     id: 7
     range: [0x600, 0x6ff]
     opcodes:
-      - { symbol: FBTEXT_IPC_CELL_WRITE_REQ, value: 0x600, kind: req }
+      # 0x600 reserved: FBTEXT_IPC_CELL_WRITE_REQ, retired. It packed one cell's
+      # two 4-bit palette indices into one argument word (arg3 = fg<<8 | bg);
+      # a cell carries two 32-bit colour words and its attributes
+      # (wasmos/term_cell.h), so cells reach the driver only through the blit
+      # grid (BLIT_ATTACH / BLIT_GRID). The value stays reserved rather than
+      # being reused.
       - { symbol: FBTEXT_IPC_CURSOR_SET_REQ, value: 0x601, kind: req }
       - { symbol: FBTEXT_IPC_SCROLL_REQ, value: 0x602, kind: req }
       - { symbol: FBTEXT_IPC_CLEAR_REQ, value: 0x603, kind: req }
@@ -1076,17 +1081,22 @@ subsystems:
         value: 0x60a
         kind: req
         doc: |
-          Bulk grid blit: instead of one CELL_WRITE per cell (a per-cell IPC loop
-          that storms the driver's queue and wedges tty switching under SMP), the VT
-          shares a cell-grid xfer-buffer and repaints the whole visible grid with a
-          single IPC. ATTACH (once) hands the driver a borrowed grid buffer to map;
-          BLIT_GRID (per repaint) tells it to render cols*rows fbtext_blit_cell_t
-          entries from that buffer.
+          Bulk grid blit, the only way cells reach the driver: the VT owns a
+          cell-grid transfer buffer of fbtext_blit_cell_t (wasmos/term_cell.h,
+          16 bytes a cell), lends it the driver READ and repaints the whole
+          visible grid with one IPC. ATTACH (once per driver bound):
+          arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows. The driver maps the
+          buffer and reads no further into it than the size the kernel reports
+          for the borrow; a buffer it cannot map is refused
+          (WASMOS_ERR_GFX_INVALID when the request asks for an answer).
       - symbol: FBTEXT_IPC_BLIT_GRID_REQ
         value: 0x60b
         kind: req
         doc: |
-          arg0=cols arg1=rows (from the attached buffer)
+          arg0=cols arg1=rows: render cols*rows cells of the attached buffer,
+          row stride cols, each clamped to the driver's geometry. A grid larger
+          than the lent buffer is refused whole (WASMOS_ERR_GFX_INVALID when the
+          request asks for an answer).
       - symbol: FBTEXT_IPC_GEOMETRY_CHANGED
         value: 0x60c
         kind: notify

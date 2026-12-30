@@ -16,12 +16,18 @@
  * slot; a pseudo slot's master runs its own (the graphical terminal,
  * src/utils/terminal).
  *
- * Cells are the vt's 8-byte cell, layout-identical to fbtext_blit_cell_t
- * (wasmos_driver_abi.h): a code point and two indices into the 16-colour
- * palette every text renderer draws
- * (src/drivers/gpu/framebuffer/render.c, cga_palette). The terminal's ANSI
- * colours are mapped to that palette's order; a 256-colour or truecolour SGR
- * is shown as the nearest of the 16.
+ * Cells are wasmos_term_cell_t (wasmos/term_cell.h), the one cell every
+ * text renderer draws, the same as fbtext_blit_cell_t (wasmos_driver_abi.h).
+ * A colour comes out tagged: the 16 ANSI colours (SGR 30-37, 90-97 and their
+ * backgrounds, and 38;5 / 48;5 with an index below 16) as palette colours in
+ * ANSI order, SGR 39 and 49 as the default colours, and the colours of the
+ * 256-colour cube and grey ramp (38;5 / 48;5 with 16..255) and truecolour
+ * (38;2 / 48;2) as direct RGB, so a renderer knows only its 16 palette colours
+ * and its two defaults. The cube's six levels are 0, 95, 135, 175, 215 and 255
+ * (index 16 + 36r + 6g + b), the grey ramp's 24 steps 8 + 10n (index 232 + n),
+ * xterm's values. Bold, italic, underline, blink and inverse come out as
+ * attributes for the renderer to draw (wasmos/term_cell.h, "Drawing"), and a
+ * character two columns wide as a WIDE_LEFT / WIDE_RIGHT pair.
  *
  * Bindings: this header for C, libterm.zig for Zig (src/libc/zig). TODO(#1207):
  * no Rust, Go or AssemblyScript binding, so a module in those languages
@@ -35,20 +41,11 @@
 
 #include <stdint.h>
 
+#include "wasmos/term_cell.h"
+
 /* The largest geometry a terminal takes. */
 #define WASMOS_TERM_MAX_COLS 1024u
 #define WASMOS_TERM_MAX_ROWS 1024u
-
-/* wasmos_term_cell_t.attr bits. Inverse video is not a bit: a cell drawn
- * inverse comes out with its colours swapped. */
-#define WASMOS_TERM_ATTR_BOLD 0x01u
-#define WASMOS_TERM_ATTR_UNDERLINE 0x02u
-#define WASMOS_TERM_ATTR_ITALIC 0x04u
-#define WASMOS_TERM_ATTR_BLINK 0x08u
-
-/* The palette indices of the default colours (SGR 39 and 49). */
-#define WASMOS_TERM_DEFAULT_FG 15u
-#define WASMOS_TERM_DEFAULT_BG 0u
 
 /* Keys wasmos_term_key encodes: their XKB keysym values (xkbcommon's
  * xkbcommon-keysyms.h, which libtsm decodes). A printable key is sent as its
@@ -78,15 +75,6 @@
 #define WASMOS_TERM_MODE_LOCAL_ECHO 0x04u
 
 typedef struct wasmos_term wasmos_term_t;
-
-typedef struct {
-    uint32_t ch;  /* Unicode code point; 0 for an empty cell or a space, which
-                   * libtsm does not tell apart */
-    uint8_t fg;   /* palette index 0..15 */
-    uint8_t bg;   /* palette index 0..15 */
-    uint8_t attr; /* WASMOS_TERM_ATTR_* */
-    uint8_t pad;
-} wasmos_term_cell_t;
 
 typedef struct {
     uint16_t col;
@@ -139,9 +127,11 @@ uint32_t wasmos_term_scrollback(const wasmos_term_t* term);
  * rows of them with a row stride of cols: the top rows are scrollback lines,
  * oldest first, cut or blank-padded to the width, and the live screen's top
  * rows follow. `view` is capped at the lines the scrollback holds; the view
- * applied is returned. `cursor` (may be NULL) receives the cursor moved down
- * with the screen, not visible once it falls below the view. The cursor is
- * not drawn into the cells. */
+ * applied is returned. A blank cell's code point is 0, as is a space's:
+ * libtsm does not tell them apart unless the space is underlined, which comes
+ * out as ' '. `cursor` (may be NULL) receives the cursor moved down with the
+ * screen, not visible once it falls below the view. The cursor is not drawn
+ * into the cells. */
 uint32_t wasmos_term_draw(wasmos_term_t* term, uint32_t view, wasmos_term_cell_t* cells,
                           wasmos_term_cursor_t* cursor);
 
@@ -152,11 +142,5 @@ int32_t wasmos_term_key(wasmos_term_t* term, uint32_t key, uint32_t mods);
 
 /* The WASMOS_TERM_MODE_* bits the program has set. */
 uint32_t wasmos_term_modes(const wasmos_term_t* term);
-
-/* The palette index of a libtsm colour: `code` 0..15 an ANSI colour (black,
- * red, green, yellow, blue, magenta, cyan, white, then the bright ones), 16
- * the default foreground, 17 the default background, a negative code the
- * colour r, g, b, shown as the nearest of the 16. */
-uint8_t wasmos_term_palette_index(int32_t code, uint8_t r, uint8_t g, uint8_t b);
 
 #endif

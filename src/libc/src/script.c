@@ -336,6 +336,8 @@ int wasmos_script_echo_expand(const char* expr, wasmos_script_echo_resolve_var_f
                         emit = '\f';
                     } else if (next == 'v') {
                         emit = '\v';
+                    } else if (next == 'e') {
+                        emit = '\x1b';
                     }
                 }
                 if (emit != '\0' && echo_append_char(out, out_len, &out_pos, emit) != 0) {

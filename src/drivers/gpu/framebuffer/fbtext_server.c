@@ -38,9 +38,15 @@ static uint8_t g_gfx_overlay_lock = 0;
 static uint32_t g_fb_bytes_limit = 0;
 
 /* Bulk grid blit: the VT grants READ access to a cell-grid xfer-buffer, and
- * FBTEXT_IPC_BLIT_GRID_REQ repaints the whole grid from it in one shot. The
- * per-cell CELL_WRITE alternative is an IPC storm that wedges tty switches. */
+ * FBTEXT_IPC_BLIT_GRID_REQ repaints the whole grid from it in one shot. It is
+ * the only way cells reach the driver: a cell carries two colour words and
+ * its attributes, which four IPC argument words cannot hold, and one IPC per
+ * cell storms the driver's queue.
+ * g_blit_bytes is the size of the buffer behind the mapping
+ * (xfer_buffer_borrowed_size), the furthest a blit reads: the size the client
+ * claims is not trusted (#555). */
 static const fbtext_blit_cell_t* g_blit_grid = 0;
+static uint32_t g_blit_bytes = 0;
 /* The endpoint that attached the blit grid; it lays its grid out for the
  * driver's geometry and is told (FBTEXT_IPC_GEOMETRY_CHANGED) when that changes. */
 static uint32_t g_blit_client = (uint32_t)~0u;
@@ -240,10 +246,6 @@ static void damage_add(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
 
 static void damage_screen(void) {
     damage_add(0, 0, (uint32_t)g_state.cols * CELL_W, (uint32_t)g_state.rows * CELL_H);
-}
-
-static void damage_cell(uint32_t col, uint32_t row) {
-    damage_add(col * CELL_W, row * CELL_H, CELL_W, CELL_H);
 }
 
 /* Sends the accumulated damage when no flush is in flight. A send the
@@ -602,7 +604,7 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
     api->proc_notify_ready();
 
     /* The driver is a pure blit surface: everything it paints arrives as IPC
-     * from the vt (cells, blits, scroll, clear) or is the early-log replay
+     * from the vt (grid blits, scroll, clear) or is the early-log replay
      * above, so there is nothing to poll for and the idle path just blocks. */
     nd_ipc_message_t msg;
     for (;;) {
@@ -635,25 +637,6 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
         resp.arg3 = 0;
 
         switch (msg.type) {
-        case FBTEXT_IPC_CELL_WRITE_REQ: {
-            if (!g_text_plane_enabled || g_gfx_overlay_lock) {
-                break;
-            }
-            uint16_t col = (uint16_t)msg.arg0;
-            uint16_t row = (uint16_t)msg.arg1;
-            uint32_t codepoint = msg.arg2;
-            uint8_t fg = (uint8_t)((msg.arg3 >> 8) & 0xF);
-            uint8_t bg = (uint8_t)(msg.arg3 & 0xF);
-            if (col < g_state.cols && row < g_state.rows) {
-                fbtext_cell_t* cell = &g_state.cells[row * g_state.cols + col];
-                cell->ch = codepoint;
-                cell->fg = fg;
-                cell->bg = bg;
-                fbtext_render_cell(&g_state, col, row);
-                damage_cell(col, row);
-            }
-            break;
-        }
         case FBTEXT_IPC_CURSOR_SET_REQ:
             if (!g_text_plane_enabled || g_gfx_overlay_lock) {
                 break;
@@ -685,17 +668,21 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             g_gfx_overlay_lock = (msg.arg0 != 0) ? 1u : 0u;
             break;
         case FBTEXT_IPC_BLIT_ATTACH_REQ:
-            /* Map the VT's cell-grid buffer once; render from it on BLIT_GRID.
-             * TODO(#555): BLIT_GRID bounds the grid by the screen, not by the
-             * size of what the VT lent (xfer_buffer_borrowed_size). */
-            if (api->xfer_buffer_map_borrowed) {
+            /* Map the VT's cell-grid buffer once; render from it on BLIT_GRID,
+             * never past the size of what the VT lent. */
+            if (api->xfer_buffer_map_borrowed && api->xfer_buffer_borrowed_size) {
                 const void* p =
                     api->xfer_buffer_map_borrowed(ND_BUFFER_KIND_XFER, msg.arg0, msg.arg1);
-                if (p) {
+                uint32_t bytes = p ? api->xfer_buffer_borrowed_size(msg.arg1) : 0u;
+                if (bytes != 0u) {
                     g_blit_grid = (const fbtext_blit_cell_t*)p;
+                    g_blit_bytes = bytes;
                     g_blit_client = msg.source;
+                    break;
                 }
             }
+            resp.type = FBTEXT_IPC_ERROR;
+            resp.arg0 = (uint32_t)WASMOS_ERR_GFX_INVALID;
             break;
         case FBTEXT_IPC_BLIT_GRID_REQ: {
             if (!g_text_plane_enabled || g_gfx_overlay_lock || !g_blit_grid) {
@@ -711,14 +698,17 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             if (rows > g_state.rows) {
                 rows = g_state.rows;
             }
+            /* A grid larger than the buffer the VT lent is refused whole: the
+             * VT lays its grid out for this driver's geometry, so a short
+             * buffer is a broken client, not a smaller screen. */
+            if ((uint64_t)stride * rows * sizeof(fbtext_blit_cell_t) > (uint64_t)g_blit_bytes) {
+                resp.type = FBTEXT_IPC_ERROR;
+                resp.arg0 = (uint32_t)WASMOS_ERR_GFX_INVALID;
+                break;
+            }
             for (uint32_t row = 0; row < rows; ++row) {
                 for (uint32_t col = 0; col < stride; ++col) {
-                    const fbtext_blit_cell_t* s = &g_blit_grid[row * stride + col];
-                    fbtext_cell_t* d = &g_state.cells[row * g_state.cols + col];
-                    d->ch = s->ch;
-                    d->fg = s->fg;
-                    d->bg = s->bg;
-                    d->attr = s->attr;
+                    g_state.cells[row * g_state.cols + col] = g_blit_grid[row * stride + col];
                     fbtext_render_cell(&g_state, (uint16_t)col, (uint16_t)row);
                 }
             }

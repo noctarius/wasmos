@@ -26,9 +26,10 @@
  *                          non-blocking poll, not a wait).  The first caller
  *                          claims the slot's reader role.
  *   VT_IPC_SET_ATTR_REQ    arg0=fg, arg1=bg, arg2=attr (low byte of each); a
- *                          colour above 15 is ignored, and of attr only bit 0
- *                          (bold) is honoured, which draws colours 0-7 in
- *                          their bright variants.  RESP arg0=0.
+ *                          colour is a palette index 0..15 in ANSI order
+ *                          (wasmos/term_cell.h), one above 15 is ignored, and
+ *                          of attr only bit 0 (bold) is honoured, which draws
+ *                          colours 0-7 in their bright variants.  RESP arg0=0.
  *   VT_IPC_SWITCH_TTY      arg0=slot.  RESP arg0=the new switch generation,
  *                          arg1=the now-visible slot.
  *   VT_IPC_GET_ACTIVE_TTY  RESP arg0=switch generation, arg1=visible slot.
@@ -152,19 +153,25 @@ static int32_t g_klog_ring_ready = 0;
 static uint8_t g_serial_out[512];
 static uint32_t g_serial_out_len = 0;
 
-/* Bulk grid blit: a shared xfer-buffer holding the visible slot's cell grid,
- * granted READ to the framebuffer driver.  A tty switch repaints the whole
- * screen with a single FBTEXT_IPC_BLIT_GRID_REQ; one cell-write IPC per cell
- * storms the driver's queue and wedges switching under SMP.  Sized for the
- * maximum grid so it survives any geometry. */
+/* Bulk grid blit: a transfer buffer the vt owns holding the visible slot's
+ * cell grid, granted READ to the framebuffer driver.  Every repaint copies the
+ * slot's grid into it and sends one FBTEXT_IPC_BLIT_GRID_REQ: it is the only
+ * way cells reach the driver, since a cell (two colour words and its
+ * attributes, wasmos/term_cell.h) does not fit four argument words and one IPC
+ * per cell storms the driver's queue.  Sized for the maximum grid
+ * (VT_BLIT_MAX_CELLS cells of 16 bytes, 160 KiB) so it survives any geometry;
+ * it is mapped into the vt's linear memory as a window. */
 #define VT_BLIT_MAX_CELLS ((uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS)
 static fbtext_blit_cell_t* g_blit_grid = 0; /* VT-side mapped write pointer */
 static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
+/* A repaint of the visible text slot could not be sent (no grid attached, or
+ * the driver's queue stayed full); vt_render_active repaints again. */
+static uint8_t g_repaint_owed = 0;
 _Static_assert(VT_FIXED_SLOTS == VT_CONSOLE_FIXED_SLOTS,
                "the kernel's pin check counts the same fixed slots as the vt");
-_Static_assert(sizeof(fbtext_blit_cell_t) == sizeof(vt_cell_t),
-               "blit cell must match vt_cell_t so the grid copies without conversion");
+_Static_assert(VT_SLOT_CELLS <= VT_BLIT_MAX_CELLS,
+               "the blit grid holds any slot's grid, so a repaint copies it whole");
 
 /* The vt's own notification endpoint for its pseudo slots' streams, granted to
  * every master that attaches one (VT_PTY_STREAM_REQ): a master rings it once
@@ -185,17 +192,6 @@ static void vt_trace_mark(uint8_t event, uint16_t a, uint16_t b) {
     (void)a;
     (void)b;
 #endif
-}
-
-static uint32_t vt_pack_cell_colors(const vt_cell_t* cell) {
-    if (!cell) {
-        return 0u;
-    }
-    return ((uint32_t)(cell->fg & 0x0Fu) << 8) | (uint32_t)(cell->bg & 0x0Fu);
-}
-
-static uint32_t vt_cell_index(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    return (uint32_t)row * tty->cols + (uint32_t)col;
 }
 
 /* The tty of slot `number`, or NULL when no such slot exists. */
@@ -305,9 +301,12 @@ static vt_peer_t vt_peer_of(int32_t endpoint) {
     return peer;
 }
 
+/* A framebuffer request whose loss costs nothing lasting (a cursor move): a
+ * full driver queue is retried for up to VT_FB_SEND_RETRIES yields. Returns 0,
+ * the send's error, or WASMOS_NOENT when no framebuffer is bound. */
 static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {
     if (g_fb_ep < 0 || g_vt_ep < 0) {
-        return -1;
+        return WASMOS_NOENT;
     }
     uint32_t tries = 0;
     for (;;) {
@@ -329,20 +328,24 @@ static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, i
     }
 }
 
+/* A framebuffer request the screen depends on (a clear, a grid blit, the
+ * overlay lock, the blit attach): a full driver queue is retried for up to
+ * VT_FB_SWITCH_CTRL_RETRIES yields.  Returns 0, the send's error, or
+ * WASMOS_NOENT when no framebuffer is bound. */
 static int vt_fb_send_switch(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
                              int32_t arg3) {
     if (g_fb_ep < 0 || g_vt_ep < 0) {
-        return -1;
+        return WASMOS_NOENT;
     }
     uint32_t tries = 0;
-    uint32_t max_tries =
-        (type == FBTEXT_IPC_CELL_WRITE_REQ) ? VT_FB_SWITCH_CELL_RETRIES : VT_FB_SWITCH_CTRL_RETRIES;
     for (;;) {
         int32_t rc = wasmos_ipc_send(g_fb_ep, g_vt_ep, (int32_t)type, 0, arg0, arg1, arg2, arg3);
         if (rc == 0) {
             return 0;
         }
-        if (rc != IPC_ERR_FULL || ++tries >= max_tries) {
+        /* TODO(#1062): a full queue (IPC_ERR_FULL) has no event for room, so
+         * the vt yields up to VT_FB_SWITCH_CTRL_RETRIES times on one request. */
+        if (rc != IPC_ERR_FULL || ++tries >= VT_FB_SWITCH_CTRL_RETRIES) {
             return rc;
         }
         (void)wasmos_sched_yield();
@@ -390,28 +393,6 @@ static void vt_fb_set_cursor(const vt_tty_t* tty) {
     }
     (void)vt_fb_send(
         FBTEXT_IPC_CURSOR_SET_REQ, (int32_t)tty->cursor_col, (int32_t)tty->cursor_row, 0, 0);
-}
-
-static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
-        return;
-    }
-    uint32_t idx = vt_cell_index(tty, row, col);
-    const vt_cell_t* cell = &tty->cells[idx];
-    uint32_t packed = vt_pack_cell_colors(cell);
-    (void)vt_fb_send(
-        FBTEXT_IPC_CELL_WRITE_REQ, (int32_t)col, (int32_t)row, (int32_t)cell->ch, (int32_t)packed);
-}
-
-static int32_t vt_render_cell_switch(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
-        return -1;
-    }
-    uint32_t idx = vt_cell_index(tty, row, col);
-    const vt_cell_t* cell = &tty->cells[idx];
-    uint32_t packed = vt_pack_cell_colors(cell);
-    return vt_fb_send_switch(
-        FBTEXT_IPC_CELL_WRITE_REQ, (int32_t)col, (int32_t)row, (int32_t)cell->ch, (int32_t)packed);
 }
 
 static void vt_serial_flush(void) {
@@ -493,27 +474,20 @@ static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
     vt_feed_flush();
 }
 
-/* A cell that matches the framebuffer's cleared state (a blank space on the
- * default background) does not need replaying after an FBTEXT_IPC_CLEAR_REQ.
- * Skipping these collapses the per-cell replay of a mostly-empty slot (e.g. a
- * CLI with a prompt) from rows*cols cell writes to just the non-blank ones;
- * replaying a full grid into the framebuffer's depth-limited queue otherwise
- * spins vt_fb_send_switch's per-cell retry for tens of seconds. */
-static int vt_cell_is_blank(const vt_cell_t* cell) {
-    return (cell->ch == (uint32_t)' ' || cell->ch == 0u) && cell->bg == 0u;
-}
+static void vt_blit_init(void);
 
 /* Repaint tty_index onto the framebuffer, drawing its terminal first when
  * output reached it since its last draw (vt_slot_sync).  The terminal reports
- * no scroll or damage events, so a repaint is always the whole grid: with the
- * shared blit grid attached a single FBTEXT_IPC_BLIT_GRID_REQ; otherwise
- * per-cell writes that skip blank cells of a cleared framebuffer.  reliable=1
- * (the tty-switch path, which has cleared the framebuffer itself) sends
- * through vt_fb_send_switch, which retries up to VT_FB_SWITCH_CELL_RETRIES and
- * yields between rows; reliable=0 clears and sends best-effort.  Cells dropped
- * under sustained backpressure are tolerated in both paths.  Returns 0, or -1
- * for an invalid slot or an unallocated grid. */
-static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
+ * no scroll or damage events, so a repaint is always the whole grid: copied
+ * into the blit buffer and sent as one FBTEXT_IPC_BLIT_GRID_REQ
+ * (vt_fb_send_switch).  A framebuffer without the grid attached is attached
+ * first (vt_blit_init).  A repaint that cannot be sent -- the attach failed,
+ * or the driver's queue stayed full through every retry -- sets
+ * g_repaint_owed, and vt_render_active repaints again after the loop's next
+ * wake: a blit carries the whole grid, so a later one replaces the lost one
+ * and only time is lost.  A slot switch is not failed for it.  Returns 0, or
+ * -1 for an invalid slot or an unallocated grid. */
+static int32_t vt_replay_tty(uint32_t tty_index) {
     vt_slot_t* slot = vt_slots_get(&g_slots, tty_index);
     if (!slot || !slot->tty.cells) {
         return -1;
@@ -522,71 +496,40 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
         vt_slot_sync(slot);
     }
     vt_tty_t* tty = &slot->tty;
-
-    /* Fast path: copy the whole grid into the shared blit buffer and repaint it
-     * with a single IPC.  No per-cell loop, no yield, no queue storm. */
-    if (g_blit_ready && g_blit_grid) {
-        uint32_t cells = (uint32_t)tty->rows * (uint32_t)tty->cols;
-        if (cells > VT_BLIT_MAX_CELLS) {
-            cells = VT_BLIT_MAX_CELLS;
-        }
-        memcpy(g_blit_grid, tty->cells, cells * (uint32_t)sizeof(fbtext_blit_cell_t));
-        (void)vt_fb_send_switch(
-            FBTEXT_IPC_BLIT_GRID_REQ, (int32_t)tty->cols, (int32_t)tty->rows, 0, 0);
-        vt_fb_set_cursor(tty);
+    g_repaint_owed = 0;
+    if (g_fb_ep < 0) {
+        return 0; /* the next framebuffer bind repaints (vt_on_geometry) */
+    }
+    if (!g_blit_ready) {
+        vt_blit_init();
+    }
+    if (!g_blit_ready || !g_blit_grid) {
+        g_repaint_owed = 1;
         return 0;
     }
-
-    /* TODO(#1200): the per-batch repaint (reliable=0) clears the framebuffer
-     * and rewrites every non-blank cell, so without the blit grid the console
-     * flickers on every batch of output and costs a write per non-blank cell
-     * instead of one per changed cell. */
-    uint32_t dropped_cells = 0;
-    if (!reliable) {
-        (void)vt_fb_send(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0);
+    uint32_t cells = (uint32_t)tty->rows * (uint32_t)tty->cols;
+    memcpy(g_blit_grid, tty->cells, cells * (uint32_t)sizeof(fbtext_blit_cell_t));
+    if (vt_fb_send_switch(FBTEXT_IPC_BLIT_GRID_REQ, (int32_t)tty->cols, (int32_t)tty->rows, 0, 0) !=
+        0) {
+        g_repaint_owed = 1;
+        return 0;
     }
-
-    for (uint16_t row = 0; row < tty->rows; ++row) {
-        for (uint16_t col = 0; col < tty->cols; ++col) {
-            /* The framebuffer was just cleared to blanks; only paint the cells
-             * that differ from that cleared state. */
-            if (vt_cell_is_blank(&tty->cells[vt_cell_index(tty, row, col)])) {
-                continue;
-            }
-            if (reliable) {
-                if (vt_render_cell_switch(tty, row, col) != 0) {
-                    dropped_cells++;
-                }
-            } else {
-                vt_render_cell(tty, row, col);
-            }
-        }
-        if (reliable) {
-            /* Give the framebuffer service an explicit scheduling window
-             * between replay rows to reduce queue saturation bursts. */
-            (void)wasmos_sched_yield();
-        }
-    }
-
-    /* FIXME: replay currently remains best-effort under sustained framebuffer
-     * backpressure; dropped cell updates are tolerated to avoid switch abort
-     * loops and user-visible tty switch failures during stress. */
-    (void)dropped_cells;
     vt_fb_set_cursor(tty);
     return 0;
 }
 
 /* Repaint the visible text slot when output has reached it since its last
- * draw. Runs once a batch of output is in -- after a console-ring drain and
- * after every message the loop handles -- so a burst of output costs one
- * repaint, not one per byte. Never during a switch, whose replay repaints, and
- * never for vt-0, which the compositor draws. */
+ * draw, or when its last repaint could not be sent (g_repaint_owed). Runs once
+ * a batch of output is in -- after a console-ring drain and after every
+ * message the loop handles -- so a burst of output costs one repaint, not one
+ * per byte. Never during a switch, whose replay repaints, and never for vt-0,
+ * which the compositor draws. */
 static void vt_render_active(void) {
     vt_slot_t* slot = vt_slots_get(&g_slots, g_active_tty);
-    if (!slot || !slot->dirty || g_active_tty == 0u || g_switch_barrier) {
+    if (!slot || !(slot->dirty || g_repaint_owed) || g_active_tty == 0u || g_switch_barrier) {
         return;
     }
-    (void)vt_replay_tty(g_active_tty, 0);
+    (void)vt_replay_tty(g_active_tty);
 }
 
 static void vt_init_ttys(void) {
@@ -642,11 +585,9 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
     }
 
     /* Leaving vt-0 for a text slot: the gfx overlay is locked (the compositor
-     * owned the framebuffer), so unlock it BEFORE the clear/replay below.  The
-     * framebuffer driver does not service cell writes while the overlay is
-     * locked, so replaying ~rows*cols cells into a locked surface backs up its
-     * IPC queue and spins vt_fb_send_switch's per-cell retry (up to
-     * VT_FB_SWITCH_CELL_RETRIES) — an ~80 s wedge that looks like a hang. */
+     * owned the framebuffer), so unlock it BEFORE the clear/replay below: the
+     * framebuffer driver draws nothing while the overlay is locked, so a
+     * repaint sent before the unlock would be lost. */
     if (prev_active == 0 && tty_index != 0) {
         /* Tell the compositor to stop drawing before the text slot is
          * repainted. The notify is queued behind whatever the compositor is
@@ -661,7 +602,7 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
         g_switch_barrier = 0;
         return WASMOS_ERR_VT_SWITCH_CLEAR;
     }
-    if (vt_replay_tty(tty_index, 1) != 0) {
+    if (vt_replay_tty(tty_index) != 0) {
         g_switch_barrier = 0;
         return WASMOS_ERR_VT_SWITCH_REPLAY;
     }
@@ -1119,8 +1060,8 @@ static void vt_drain_klog_ring(void) {
 /* Set up the shared cell-grid blit buffer: acquire an xfer-buffer, map it into
  * the VT's linear memory (write side), grant the framebuffer driver READ
  * access, and hand it the buffer/borrow ids so it can map and render from it.
- * Best-effort: on failure g_blit_ready stays 0 and vt_replay_tty falls back to
- * per-cell writes. */
+ * On failure g_blit_ready stays 0, nothing reaches the screen, and the next
+ * repaint (vt_replay_tty) tries again. */
 static void vt_blit_release(void) {
     g_blit_ready = 0;
     g_blit_grid = 0;
@@ -1254,7 +1195,7 @@ static void vt_fb_repaint(void) {
         return;
     }
     if (vt_fb_send_switch(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0) == 0) {
-        (void)vt_replay_tty(g_active_tty, 1);
+        (void)vt_replay_tty(g_active_tty);
     }
 }
 
@@ -1746,13 +1687,11 @@ static void vt_on_pty_bell(void* user) {
     vt_slots_pty_space(&g_slots);
 }
 
-/* The SGR colour parameter of palette index `index` (0..15, the renderers'
- * CGA order) for a foreground (base 30) or background (base 40): the palette
- * and ANSI orders differ in red/blue and yellow/cyan, and indices 8..15 are
- * the bright colours, 60 above. */
+/* The SGR colour parameter of palette index `index` (0..15, the base-16
+ * palette in ANSI order, wasmos/term_cell.h) for a foreground (base 30) or
+ * background (base 40): indices 8..15 are the bright colours, 60 above. */
 static uint32_t vt_sgr_colour(uint8_t index, uint32_t base) {
-    static const uint8_t palette_to_ansi[8] = {0, 4, 2, 6, 1, 5, 3, 7};
-    return base + palette_to_ansi[index & 7u] + (index >= 8u ? 60u : 0u);
+    return base + (index & 7u) + (index >= 8u ? 60u : 0u);
 }
 
 /* VT_IPC_SET_ATTR_REQ: the colours and attributes the slot's next output is
@@ -2152,7 +2091,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
 /* Service entry point.  Allocates the per-slot cell grids, registers "vt",
  * starts watching its peers, attaches the klog ring, signals readiness, then
  * serves IPC forever from the event loop.  Never returns except on an init
- * failure (-1).
+ * failure, whose packed code (abi/errors.yaml) is the vt's exit status.
  * g_switch_generation is a monotonic counter bumped on every TTY switch; writes
  * whose request_id carries a stale generation are dropped. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {

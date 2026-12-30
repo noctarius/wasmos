@@ -888,9 +888,8 @@ enum {
     FSMGR_IPC_LIST_OPEN_RESP = 0x4A6,
 };
 
-/* fbtext (0x600..0x6FF) */
+/* fbtext (0x601..0x6FF) */
 enum {
-    FBTEXT_IPC_CELL_WRITE_REQ = 0x600,
     FBTEXT_IPC_CURSOR_SET_REQ = 0x601,
     FBTEXT_IPC_SCROLL_REQ = 0x602,
     FBTEXT_IPC_CLEAR_REQ = 0x603,
@@ -910,15 +909,21 @@ enum {
     FBTEXT_IPC_QUERY_MODES_REQ = 0x608,
     /* req: arg0=w arg1=h */
     FBTEXT_IPC_SET_RESOLUTION_REQ = 0x609,
-    /* Bulk grid blit: instead of one CELL_WRITE per cell (a per-cell IPC loop
-     * that storms the driver's queue and wedges tty switching under SMP), the VT
-     * shares a cell-grid xfer-buffer and repaints the whole visible grid with a
-     * single IPC. ATTACH (once) hands the driver a borrowed grid buffer to map;
-     * BLIT_GRID (per repaint) tells it to render cols*rows fbtext_blit_cell_t
-     * entries from that buffer.
+    /* Bulk grid blit, the only way cells reach the driver: the VT owns a
+     * cell-grid transfer buffer of fbtext_blit_cell_t (wasmos/term_cell.h,
+     * 16 bytes a cell), lends it the driver READ and repaints the whole
+     * visible grid with one IPC. ATTACH (once per driver bound):
+     * arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows. The driver maps the
+     * buffer and reads no further into it than the size the kernel reports
+     * for the borrow; a buffer it cannot map is refused
+     * (WASMOS_ERR_GFX_INVALID when the request asks for an answer).
      */
     FBTEXT_IPC_BLIT_ATTACH_REQ = 0x60A,
-    /* arg0=cols arg1=rows (from the attached buffer) */
+    /* arg0=cols arg1=rows: render cols*rows cells of the attached buffer,
+     * row stride cols, each clamped to the driver's geometry. A grid larger
+     * than the lent buffer is refused whole (WASMOS_ERR_GFX_INVALID when the
+     * request asks for an answer).
+     */
     FBTEXT_IPC_BLIT_GRID_REQ = 0x60B,
     /* driver -> the endpoint that attached the blit grid (the vt): a
      * SET_RESOLUTION changed the text geometry.  arg0=cols arg1=rows, as a
@@ -2651,7 +2656,6 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         }
     case WASMOS_OPCODE_SUBSYS_FBTEXT:
         switch (type) {
-        case 0x600: return "FBTEXT_IPC_CELL_WRITE_REQ";
         case 0x601: return "FBTEXT_IPC_CURSOR_SET_REQ";
         case 0x602: return "FBTEXT_IPC_SCROLL_REQ";
         case 0x603: return "FBTEXT_IPC_CLEAR_REQ";

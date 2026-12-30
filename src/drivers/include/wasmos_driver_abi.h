@@ -19,6 +19,7 @@
 #include "../../../abi/generated/c/wasmos_opcodes.h" /* generated opcode enums (abi/opcodes.yaml) */
 #include "../../../abi/generated/c/wasmos_constants.h" /* generated value constants (abi/constants.yaml) */
 #include "../../../abi/generated/c/wasmos_status.h" /* packed error codes (abi/errors.yaml) */
+#include "wasmos/term_cell.h"                       /* the text cell of FBTEXT_IPC_BLIT grids */
 
 /* Where a spawnable module's bytes come from: the kernel's built-in initfs
  * image, or a path served by the filesystem stack. */
@@ -369,16 +370,11 @@ static inline uint32_t vt_console_record_slot(const uint8_t* record) {
            ((uint32_t)record[3] << 24);
 }
 
-/* One cell in a shared FBTEXT_IPC_BLIT grid buffer.  Layout is identical to the
- * framebuffer driver's fbtext_cell_t and the VT's vt_cell_t (8 bytes), so both
- * sides copy grids without per-cell conversion. */
-typedef struct {
-    uint32_t ch;  /* Unicode codepoint; 0 or ' ' = blank */
-    uint8_t fg;   /* 4-bit foreground palette index */
-    uint8_t bg;   /* 4-bit background palette index */
-    uint8_t attr; /* reserved (bold/underline/blink) */
-    uint8_t _pad;
-} fbtext_blit_cell_t;
+/* One cell in a shared FBTEXT_IPC_BLIT grid buffer: the text cell every
+ * renderer draws (wasmos/term_cell.h, 16 bytes), the same type as the
+ * framebuffer driver's fbtext_cell_t and the VT's vt_cell_t, so both sides
+ * copy grids without per-cell conversion. */
+typedef wasmos_term_cell_t fbtext_blit_cell_t;
 
 /* Optional abilities a framebuffer driver reports. A driver on a fixed UEFI GOP
  * framebuffer has neither: the mode was chosen before the kernel ran and cannot

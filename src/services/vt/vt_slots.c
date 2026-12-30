@@ -12,8 +12,11 @@
 #define VT_SLOTS_CHUNK 4u
 
 /* A cell of a grid nothing has drawn: empty, in the default colours. */
-static const vt_cell_t g_blank_cell = {
-    .ch = 0u, .fg = WASMOS_TERM_DEFAULT_FG, .bg = WASMOS_TERM_DEFAULT_BG, .attr = 0u, .pad = 0u};
+static const vt_cell_t g_blank_cell = {.ch = 0u,
+                                       .fg = WASMOS_TERM_COLOR_DEFAULT,
+                                       .bg = WASMOS_TERM_COLOR_DEFAULT,
+                                       .attr = 0u,
+                                       .pad = 0u};
 
 static void vt_cells_blank(vt_cell_t* cells, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {

@@ -90,7 +90,7 @@ QEMU ramfb, bound to the fw_cfg device QEMU0002) rewrites the fw_cfg file
 
 | Opcode                          | Value | Args / Reply                                      |
 |---------------------------------|-------|---------------------------------------------------|
-| `FBTEXT_IPC_CELL_WRITE_REQ`     | 0x600 | arg0=col arg1=row arg2=codepoint arg3=(fg<<8)\|bg |
+| `FBTEXT_IPC_CELL_WRITE_REQ`     | 0x600 | retired; value reserved                           |
 | `FBTEXT_IPC_CURSOR_SET_REQ`     | 0x601 | arg0=col arg1=row                                 |
 | `FBTEXT_IPC_SCROLL_REQ`         | 0x602 | arg0=n_rows                                       |
 | `FBTEXT_IPC_CLEAR_REQ`          | 0x603 | (no args)                                         |
@@ -101,7 +101,7 @@ QEMU ramfb, bound to the fw_cfg device QEMU0002) rewrites the fw_cfg file
 | `FBTEXT_IPC_QUERY_MODES_REQ`    | 0x608 | req: arg0=index; reply: arg0=w arg1=h arg2=stride |
 | `FBTEXT_IPC_SET_RESOLUTION_REQ` | 0x609 | req: arg0=w arg1=h                                |
 | `FBTEXT_IPC_BLIT_ATTACH_REQ`    | 0x60A | arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows |
-| `FBTEXT_IPC_BLIT_GRID_REQ`      | 0x60B | arg0=cols arg1=rows (from the attached buffer)    |
+| `FBTEXT_IPC_BLIT_GRID_REQ`      | 0x60B | arg0=cols arg1=rows (from the attached buffer); `GFX.INVALID` past the buffer lent |
 | `FBTEXT_IPC_GEOMETRY_CHANGED`   | 0x60C | notify to the blit client: arg0=cols arg1=rows    |
 | `FBTEXT_IPC_PRESENTER_REQ`      | 0x60D | no args; the sender must be bound to `display`    |
 | `FBTEXT_IPC_RESP`               | 0x680 | success reply                                     |
@@ -112,6 +112,69 @@ Capability flags (`FBTEXT_CAP_*`, `wasmos_driver_abi.h`):
 FBTEXT_CAP_SET_RESOLUTION = 1u << 0
 FBTEXT_CAP_QUERY_MODES    = 1u << 1
 ```
+
+Cells reach the server only through the grid blit: the client lends a buffer of
+16-byte cells (`fbtext_blit_cell_t`, "Cell Rendering") READ, attaches it once,
+and names the rows and columns to draw per repaint. The server reads no
+further than the size of the borrow (`xfer_buffer_borrowed_size`), so a grid
+larger than the buffer lent is refused, not read past.
+
+#### Cell Rendering
+
+`wasmos/term_cell.h` (`src/drivers/include/wasmos/`, staged into the SDK) is the
+one cell every text renderer draws: libterm writes it, the vt keeps its slot
+grids in it and blits it, the FBTEXT server (`render.c`) and the graphical
+terminal (`src/utils/terminal/grid.zig`, checked against `libterm.zig` at
+compile time) draw it.
+
+```c
+typedef struct {
+    uint32_t ch;   /* code point; 0 = blank */
+    uint32_t fg;   /* colour word */
+    uint32_t bg;   /* colour word */
+    uint16_t attr; /* WASMOS_TERM_ATTR_* */
+    uint16_t pad;
+} wasmos_term_cell_t; /* 16 bytes */
+```
+
+A colour word carries its tag in bits 31..24:
+
+| Tag                         | Value        | Meaning                                    |
+|-----------------------------|--------------|--------------------------------------------|
+| `WASMOS_TERM_COLOR_DEFAULT` | `0x00000000` | the renderer's default for the field (fg or bg); a zeroed cell is a blank in the defaults |
+| `WASMOS_TERM_COLOR_PALETTE` | `0x01000000` | base-16 colour, index 0..15 in bits 3..0, ANSI order (1 red, 4 blue, 8..15 bright) |
+| `WASMOS_TERM_COLOR_RGB`     | `0x02000000` | direct colour `0xRRGGBB` in bits 23..0      |
+
+Any other tag draws as the field's default. The palette and the defaults are
+the renderer's theme: the FBTEXT server and the graphical terminal both draw
+the VGA text colours, white on black. A theme restyles exactly those 18
+colours; a direct colour is drawn as it is.
+
+`attr` bits: `BOLD` 0x1, `DIM` 0x2, `ITALIC` 0x4, `UNDERLINE` 0x8, `BLINK`
+0x10, `INVERSE` 0x20, `STRIKE` 0x40, `WIDE_LEFT` 0x80 (the left half of a
+two-column character, holding it), `WIDE_RIGHT` 0x100 (its right half, blank).
+
+A renderer draws a cell in this order:
+
+1. Resolve `fg` and `bg` against its theme; with `BOLD`, a palette foreground
+   0..7 is drawn as 8..15 (a direct or default foreground is unchanged).
+2. `INVERSE` swaps the two colours.
+3. `DIM` draws the foreground halfway (per channel) to the background.
+4. The glyph is drawn in the foreground on the background; `UNDERLINE` and
+   `STRIKE` draw a line across the whole cell in the foreground -- the
+   underline just below the baseline, the strike through the middle of the
+   lower case (the rows of `_` and `-` in the FBTEXT server's 8x16 font).
+5. `BLINK` is drawn steady.
+
+**Faces.** A glyph is chosen by its code point and its style,
+`wasmos_term_cell_style(attr)`: regular, bold, italic or bold italic, from the
+`BOLD` and `ITALIC` bits. Each renderer holds one face per style and falls
+back to the regular face for a style it has none for -- `render.c`'s
+`g_faces[]` (a face is a code-point range of 8x16 bitmaps, `fbtext_glyph`),
+the graphical terminal's `STYLE_FONTS` (a font id per style). Both have only a
+regular face, so bold shows as the bright colour and italic as upright text;
+a bold or italic face is one table entry. A code point no face holds draws as
+a space.
 
 #### Display Presenter
 
@@ -139,7 +202,7 @@ presenter's job, and the presenter announces itself rather than being assumed:
 - The compositor watches `display` and reports every composed region. The
   FBTEXT server has no service watch; the presenter tells it instead
   (`FBTEXT_IPC_PRESENTER_REQ`, sent on every bind of `fb`), and it reports each
-  cell, scroll, clear, grid blit and mode set from then on. IPC authenticates
+  scroll, clear, grid blit and mode set from then on. IPC authenticates
   an endpoint, not its authority, so the server accepts a presenter only after
   the service registry confirms that the sender is the endpoint bound to
   `display` (`SVC_IPC_LOOKUP_REQ`, answered asynchronously in its loop).
@@ -222,8 +285,8 @@ again from its loop for as long as that endpoint's queue refuses it, and
 #### GFX Overlay Lock
 
 `FBTEXT_IPC_GFX_OVERLAY_REQ` sets `g_gfx_overlay_lock` in the shared
-server (`fbtext_server.c`). While locked, `CELL_WRITE`, `CURSOR_SET`, `SCROLL`,
-`CLEAR` and `BLIT_GRID` requests change nothing. The compositor locks the overlay **once**, at startup,
+server (`fbtext_server.c`). While locked, `CURSOR_SET`, `SCROLL`, `CLEAR` and
+`BLIT_GRID` requests change nothing. The compositor locks the overlay **once**, at startup,
 when the first window presents (`active_presented_window_count() > 0`,
 `sync_console_mode_for_windows` → `try_switch_to_gfx_tty`). After that the VT
 owns the handoff: it drives `g_overlay_locked` from `VT_IPC_VIS_NOTIFY`
@@ -1624,12 +1687,13 @@ as a gfx client and a libterm host.
   a drain that finds the vt waiting for room rings the vt's endpoint (doc 19,
   "Backpressure").
 - **Paint.** The paint callback draws the terminal's view
-  (`wasmos_term_draw`): per row, the background in runs of one colour, then
-  one glyph per non-blank cell in the monospaced face (`FONT_ID_ROBOTO_MONO`
-  at 16 px; bold struck twice, a pixel apart), then a block cursor while the
-  program shows it. Colours are the 16-entry palette libterm's indices name
-  (#1193: truecolour and the other attributes). One glyph per cell keeps the
-  window's text cache at one small run per distinct character.
+  (`wasmos_term_draw`): per row, the background in runs of one drawn colour,
+  then per cell its glyph in the face of its style (`STYLE_FONTS`; regular
+  is `FONT_ID_ROBOTO_MONO` at 16 px) and its underline and strike, then a
+  block cursor while the program shows it, the glyph under it in the cell's
+  background colour. Colours and attributes are drawn as "Cell Rendering"
+  specifies (`grid.colors`). One glyph per cell keeps the window's text
+  cache at one small run per distinct character.
 - **Geometry.** The grid is the whole cells the canvas holds, at most 160 x 64.
   A paint that finds a different fit -- after a resize, or once the face's
   measured advance replaces the estimate the window opened with -- resizes the

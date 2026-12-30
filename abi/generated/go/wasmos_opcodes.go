@@ -812,8 +812,7 @@ const FSMGR_IPC_MOUNT_WAIT_RESP int32 = 0x4A5
 // arg0 = 0, arg1 = bytes written, arg2 = records, arg3 = cursor to continue from (0 = done).
 const FSMGR_IPC_LIST_OPEN_RESP int32 = 0x4A6
 
-// fbtext (0x600..0x6FF)
-const FBTEXT_IPC_CELL_WRITE_REQ int32 = 0x600
+// fbtext (0x601..0x6FF)
 const FBTEXT_IPC_CURSOR_SET_REQ int32 = 0x601
 const FBTEXT_IPC_SCROLL_REQ int32 = 0x602
 const FBTEXT_IPC_CLEAR_REQ int32 = 0x603
@@ -832,14 +831,19 @@ const FBTEXT_IPC_QUERY_CAPS_REQ int32 = 0x607
 const FBTEXT_IPC_QUERY_MODES_REQ int32 = 0x608
 // req: arg0=w arg1=h
 const FBTEXT_IPC_SET_RESOLUTION_REQ int32 = 0x609
-// Bulk grid blit: instead of one CELL_WRITE per cell (a per-cell IPC loop
-// that storms the driver's queue and wedges tty switching under SMP), the VT
-// shares a cell-grid xfer-buffer and repaints the whole visible grid with a
-// single IPC. ATTACH (once) hands the driver a borrowed grid buffer to map;
-// BLIT_GRID (per repaint) tells it to render cols*rows fbtext_blit_cell_t
-// entries from that buffer.
+// Bulk grid blit, the only way cells reach the driver: the VT owns a
+// cell-grid transfer buffer of fbtext_blit_cell_t (wasmos/term_cell.h,
+// 16 bytes a cell), lends it the driver READ and repaints the whole
+// visible grid with one IPC. ATTACH (once per driver bound):
+// arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows. The driver maps the
+// buffer and reads no further into it than the size the kernel reports
+// for the borrow; a buffer it cannot map is refused
+// (WASMOS_ERR_GFX_INVALID when the request asks for an answer).
 const FBTEXT_IPC_BLIT_ATTACH_REQ int32 = 0x60A
-// arg0=cols arg1=rows (from the attached buffer)
+// arg0=cols arg1=rows: render cols*rows cells of the attached buffer,
+// row stride cols, each clamped to the driver's geometry. A grid larger
+// than the lent buffer is refused whole (WASMOS_ERR_GFX_INVALID when the
+// request asks for an answer).
 const FBTEXT_IPC_BLIT_GRID_REQ int32 = 0x60B
 // driver -> the endpoint that attached the blit grid (the vt): a
 // SET_RESOLUTION changed the text geometry.  arg0=cols arg1=rows, as a

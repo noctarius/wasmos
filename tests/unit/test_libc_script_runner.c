@@ -654,9 +654,27 @@ static int test_the_public_api_names_its_failures(void) {
     return 0;
 }
 
+/* echo -e decodes \e to ESC, so a script can write an SGR sequence; without
+ * -e the backslash is dropped and the letter kept. */
+static int test_echo_e_decodes_escape(void) {
+    char out[32];
+    int newline = 0;
+    if (wasmos_script_echo_expand(
+            "-e \"\\e[31mx\\n\"", 0, 0, out, (int32_t)sizeof(out), &newline) != 0)
+        return __LINE__;
+    if (strcmp(out, "\x1b[31mx\n") != 0 || newline != 1)
+        return __LINE__;
+    if (wasmos_script_echo_expand("\\e[0m", 0, 0, out, (int32_t)sizeof(out), &newline) != 0)
+        return __LINE__;
+    if (strcmp(out, "e[0m") != 0)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_run_executes_in_order),
+        WASMOS_TEST_CASE(test_echo_e_decodes_escape),
         WASMOS_TEST_CASE(test_pending_wait_suspends_until_complete),
         WASMOS_TEST_CASE(test_pending_exec_exit_code_reaches_status),
         WASMOS_TEST_CASE(test_failed_pending_start_fails_the_script),

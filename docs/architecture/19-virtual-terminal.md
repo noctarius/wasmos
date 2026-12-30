@@ -201,19 +201,21 @@ terminal, a `wasmos_term_t` of libterm.wlp (`wasmos/libterm.h`, see "Escape
 Sequence Parser"), which holds the screen, the scrollback, the cursor, the
 current colours and attributes and every terminal mode. `cells` and the cursor
 fields are that terminal's screen as last drawn (`vt_slot_sync`), the form the
-framebuffer reads. `vt_cell_t` is libterm's `wasmos_term_cell_t`: 8 bytes and
-layout-identical to `fbtext_blit_cell_t` (static assert in `vt_main.c`). A
+framebuffer reads. `vt_cell_t` is libterm's `wasmos_term_cell_t`
+(`wasmos/term_cell.h`), which is also `fbtext_blit_cell_t`: 16 bytes, two
+tagged colour words and the attribute bits (doc 20, "Cell Rendering"). A
 pseudo slot has neither: its `cols`/`rows` are the window size its master
 set, and its output goes to the master as bytes.
 
 ```c
 typedef struct {
-    uint32_t ch;   /* Unicode code point; 0 for an empty cell or a space */
-    uint8_t  fg;   /* palette index 0..15                               */
-    uint8_t  bg;   /* palette index 0..15                               */
-    uint8_t  attr; /* WASMOS_TERM_ATTR_* (bold, underline, italic, blink) */
-    uint8_t  pad;
-} wasmos_term_cell_t; /* vt_cell_t */
+    uint32_t ch;   /* Unicode code point; 0 for an empty cell or a space   */
+    uint32_t fg;   /* colour word: tag in bits 31..24 (default, palette    */
+    uint32_t bg;   /*   index 0..15 in ANSI order, or direct 0xRRGGBB)     */
+    uint16_t attr; /* WASMOS_TERM_ATTR_* (bold, dim, italic, underline,    */
+                   /*   blink, inverse, strike, wide left/right half)      */
+    uint16_t pad;
+} wasmos_term_cell_t; /* vt_cell_t, fbtext_blit_cell_t */
 
 typedef struct {
     uint32_t    slot;        /* number of the slot that holds this tty */
@@ -270,9 +272,8 @@ terminal answers through `VT_PTY_INPUT` (see "Pseudo Slots", Input).
 | `VT_ROWS_DEFAULT`           | 25    | Default rows                               |
 | `VT_MAX_COLS`               | 160   | Maximum columns of a text slot after geometry clamp |
 | `VT_MAX_ROWS`               | 64    | Maximum rows of a text slot after geometry clamp |
-| `VT_FB_SEND_RETRIES`        | 1024  | IPC retry limit for normal cell writes     |
-| `VT_FB_SWITCH_CTRL_RETRIES` | 8192  | IPC retry limit for switch control ops     |
-| `VT_FB_SWITCH_CELL_RETRIES` | 4096  | IPC retry limit for switch cell replay     |
+| `VT_FB_SEND_RETRIES`        | 1024  | IPC retry limit for a cursor move          |
+| `VT_FB_SWITCH_CTRL_RETRIES` | 8192  | IPC retry limit for switch control ops and grid blits |
 | `VT_IPC_REPLY_RETRIES`      | 1024  | IPC retry limit for client replies         |
 | `VT_PTY_SLOTS_MAX`          | 8     | Pseudo slots open at once across all masters |
 | `VT_PTY_PER_OWNER_MAX`      | 4     | Pseudo slots one master holds at once      |
@@ -319,7 +320,7 @@ modes, doc 20), and the display presenter announces itself with
 
 | Opcode                          | Value | Arguments                                            |
 |---------------------------------|-------|------------------------------------------------------|
-| `FBTEXT_IPC_CELL_WRITE_REQ`     | 0x600 | arg0=col, arg1=row, arg2=codepoint, arg3=(fg<<8\|bg) |
+| `FBTEXT_IPC_CELL_WRITE_REQ`     | 0x600 | *Retired*; value reserved                            |
 | `FBTEXT_IPC_CURSOR_SET_REQ`     | 0x601 | arg0=col, arg1=row                                   |
 | `FBTEXT_IPC_SCROLL_REQ`         | 0x602 | arg0=n (rows to scroll up)                           |
 | `FBTEXT_IPC_CLEAR_REQ`          | 0x603 | (no args; clears full screen)                        |
@@ -336,18 +337,20 @@ modes, doc 20), and the display presenter announces itself with
 | `FBTEXT_IPC_RESP`               | 0x680 | Acknowledgment from framebuffer                      |
 | `FBTEXT_IPC_ERROR`              | 0x6FF | Error from framebuffer                               |
 
-**Bulk grid blit (phase 5).** `vt` shares a cell-grid xfer-buffer
-(`fbtext_blit_cell_t[]`, layout-identical to the driver's `fbtext_cell_t` and
-`vt`'s `vt_cell_t`) with the framebuffer driver: `BLIT_ATTACH` (once per
-framebuffer driver the vt binds) hands the driver the buffer lent with READ to map; `BLIT_GRID` (per repaint)
-tells the driver to render `cols*rows` cells from it in one shot. A per-cell
-`CELL_WRITE` loop on the full-screen replay path issues one IPC per cell
-(thousands per switch), which overflows the driver's IPC queue and, under SMP,
-starves the driver, so that a tty switch spends tens of seconds in
-`vt_fb_send_switch`'s retry. `CELL_WRITE` serves incremental single-cell updates
-and the fallback when the blit buffer cannot be allocated. Console-ring drains
-use the blit too: rendering is deferred for the whole drain and the visible slot
-is repainted once at its end.
+**Grid blit.** Cells reach the framebuffer driver only through the grid
+blit. `vt` owns a transfer buffer of `VT_BLIT_MAX_CELLS` (160 x 64) 16-byte
+cells, 160 KiB (`fbtext_blit_cell_t[]`, which is `vt_cell_t` and the driver's
+`fbtext_cell_t`): `BLIT_ATTACH` (once per framebuffer driver the vt binds)
+lends it to the driver with READ to map; `BLIT_GRID` (per repaint) tells the
+driver to render `cols*rows` cells from it in one shot. The driver refuses a
+grid larger than the buffer lent (`gfx.INVALID`). One IPC per repaint, rather
+than one per cell, keeps a full-screen repaint from overflowing the driver's
+queue. Console-ring drains use the blit too: rendering is deferred for the
+whole drain and the visible slot is repainted once at its end.
+
+`FBTEXT_IPC_CELL_WRITE_REQ` is **retired**: a cell's two colour words do not
+fit the IPC arguments, and every repaint is a whole grid. The opcode value
+stays reserved in `abi/opcodes.yaml`.
 
 **Geometry.** `vt` asks for the text geometry (`GEOMETRY_REQ`) when a
 framebuffer driver binds, and the driver pushes `GEOMETRY_CHANGED` to the
@@ -359,8 +362,6 @@ text slot. Each slot holds its own geometry (`vt_tty_t.cols`/`rows`); a pseudo
 slot's is the window size its master sets. The driver renders `BLIT_GRID` at its own column count, so a grid laid
 out for any other geometry would reach the screen sheared. The blit buffer is
 sized for `VT_BLIT_MAX_CELLS` and is not re-attached on a change.
-
-Cell color packing: `arg3 = (fg & 0x0F) << 8 | (bg & 0x0F)`.
 
 `FBTEXT_IPC_CONSOLE_MODE_REQ` is **retired**: the drivers drain no console ring,
 so there is no console mode to toggle. The opcode value stays reserved in
@@ -489,7 +490,7 @@ the kernel's `SERIAL_DRIVER_READ_REQ` (`wasmos_console_read`, doc 17) as empty.
   from its terminal (`wasmos_term_draw` into `tty.cells`) and repainted with
   one `FBTEXT_IPC_BLIT_GRID_REQ` (`vt_render_active`). The terminal reports no
   scroll or damage, so every repaint is the whole grid; `FBTEXT_IPC_SCROLL_REQ`
-  and per-cell writes are not used for output.
+  is not used for output.
 - **Framebuffer exclusivity (phase 5):** the framebuffer is owned by exactly one
   of {compositor (vt-0), the VT's text render of one vt-x}. The compositor takes
   it by asking `vt` to switch to vt-0 and by locking the overlay
@@ -644,28 +645,32 @@ editing and echo, as a terminal's answer reaches a program through a pty.
 
 `VT_IPC_SET_ATTR_REQ` sets the colours and attributes of the slot's next
 output by feeding the terminal the SGR that would set them (`vt_slot_set_attr`;
-palette indices 0..15 mapped back to ANSI colours, bold from attr bit 0); the
-SGR reaches neither serial nor the slot's line merge.
+palette indices 0..15 in ANSI order, bold from attr bit 0); the SGR reaches
+neither serial nor the slot's line merge.
 
 ---
 
 ### Character Rendering
 
 `wasmos_term_draw` renders a terminal's screen, or a view into its scrollback,
-into the 8-byte cells the framebuffer reads, and a pseudo slot's master draws
-its own terminal the same way (doc 20):
+into the 16-byte cells the framebuffer reads, and a pseudo slot's master draws
+its own terminal the same way (doc 20). How a renderer turns a cell into
+pixels is doc 20, "Cell Rendering".
 
 - **Characters:** one code point per cell; a combined symbol shows its base
   character. An empty cell and a space both come out as 0, which every
-  renderer draws blank.
-- **Colours:** indices into the 16-colour palette every text renderer draws
-  (`src/drivers/gpu/framebuffer/render.c`, `cga_palette`, CGA order: 1 is
-  blue, 4 red). ANSI colours 0..15 are mapped to that order; bold brightens
-  colours 0..7; the default colours are 15 on 0. A 256-colour or truecolour SGR
-  is shown as the palette entry nearest in RGB (TODO #1193: the renderers draw
-  16 colours and no attributes).
-- **Inverse video** swaps a cell's colours; bold, underline, italic and blink
-  are `attr` bits, which the renderers do not draw (#1193).
+  renderer draws blank; an underlined space stays a space, so its underline
+  shows. A two-column character fills a `WIDE_LEFT` cell holding it and a
+  blank `WIDE_RIGHT` cell in its colours.
+- **Colours:** tagged colour words. ANSI colours 0..15 (SGR 30-37, 90-97,
+  and `38;5;n` / `48;5;n` below 16) are palette colours in ANSI order, which
+  the renderer's theme draws; SGR 39/49 are the default tag, also the
+  renderer's. The 256-colour cube and grey ramp (`38;5;16`..`255`) are direct
+  RGB at xterm's levels (cube 0, 95, 135, 175, 215, 255; greys 8 + 10n), and
+  truecolour (`38;2;r;g;b`) is its RGB.
+- **Attributes** are `attr` bits that leave the colours as set: bold, italic,
+  underline, blink and inverse; the renderer applies them. Dim and strike are
+  bits libtsm does not set (TODO #1218: SGR 2 and 9 are dropped).
 - **The cursor** is reported apart from the cells (the draw hides libtsm's own
   inverted cursor cell); the vt sends it with `FBTEXT_IPC_CURSOR_SET_REQ`
   after a repaint. A
@@ -700,13 +705,14 @@ it.
    repaints the visible text slot once more (clear and replay).
 5. Send `FBTEXT_IPC_CLEAR_REQ`. On failure: clear the barrier, return
    `vt.SWITCH_CLEAR`.
-6. `vt_replay_tty(slot_index, reliable=1)`: repaint the target slot. When the
-   shared blit buffer is available (the common case) this copies the slot's grid
-   into it and sends a single `FBTEXT_IPC_BLIT_GRID_REQ` — no per-cell IPC. The
-   fallback path replays cells row by row (skipping blanks that already match the
-   cleared framebuffer), yielding between rows. Cells the driver's queue refuses
-   are tolerated. On failure (a slot without a grid): clear the barrier, return
-   `vt.SWITCH_REPLAY`.
+6. `vt_replay_tty(slot_index)`: repaint the target slot -- copy its grid into
+   the blit buffer and send one `FBTEXT_IPC_BLIT_GRID_REQ`, retried up to
+   `VT_FB_SWITCH_CTRL_RETRIES` while the driver's queue is full. A blit that
+   cannot be sent (the grid could not be attached, or the queue stayed full)
+   does not fail the switch: it leaves a repaint owed, and the visible slot is
+   repainted after the loop's next wake (`vt_render_active`); a later blit
+   carries the whole grid, so it replaces the lost one. On failure (a slot
+   without a grid): clear the barrier, return `vt.SWITCH_REPLAY`.
 7. Increment `g_switch_generation`. Set `g_active_tty = slot_index`.
 8. Emit `VT_TRACE_SWITCH`. Clear `g_switch_barrier`.
 9. Switching to vt-0 locks the gfx overlay (`FBTEXT_IPC_GFX_OVERLAY_REQ 1`) and
@@ -1218,7 +1224,11 @@ the only scancode decoder in the system; no other component carries a keymap.
 
 - Stalling a pseudo slot's writer instead of dropping its output past the
   backlog (#1206).
-- Drawing 256-colour, truecolour and text attributes (#1193).
+- Dim and strike text: libtsm drops SGR 2 and 9, though the cell bits and
+  both renderers draw them (#1218).
+- Bold and italic glyph faces: the renderers have a regular face only and
+  select a face per glyph style, falling back to it (doc 20, "Cell
+  Rendering").
 - Telling a slot's reader that its window size changed (#425); the query
   exists.
 - A remote-shell master on pseudo slots (#436).

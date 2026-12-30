@@ -50,6 +50,7 @@
  *   export VAR=<value>      set a variable exported to child processes
  *   set VAR=<value>         set a shell-local variable
  *   echo [-n] [-e|-E] [--] [text|${VAR}...]
+ *                           -e decodes \n \t \r \0 \a \b \f \v and \e (ESC)
  *   spawn <cmd> [args]      start a program detached; the shell does not wait
  *                           and $? is left unchanged
  *   halt | reboot           stop or restart the machine
@@ -572,6 +573,8 @@ static int cli_echo_env_expr(const char* expr) {
                             emit = '\f';
                         } else if (next == 'v') {
                             emit = '\v';
+                        } else if (next == 'e') {
+                            emit = '\x1b';
                         }
                     }
                     if (emit != '\0' && out_len + 1u < sizeof(out)) {

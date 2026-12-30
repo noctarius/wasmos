@@ -1,7 +1,8 @@
 //! libterm.zig, the Zig binding of libterm.wlp (wasmos/libterm.h), against
 //! the C library itself (src/libterm/libterm.c over libtsm): Cell and Cursor
-//! read what the C writes field for field -- a code point, palette indices,
-//! the bold bit, the cursor and its visibility -- a view of 1 shows the line
+//! read what the C writes field for field -- a code point, colour words
+//! tagged as the binding's constants say (default, palette, direct RGB), the
+//! attribute bits, the cursor and its visibility -- a view of 1 shows the line
 //! that scrolled off, a resize takes effect, and a cursor key comes back
 //! through the reply callback encoded as DECCKM asks.
 const std = @import("std");
@@ -38,13 +39,14 @@ test "cells and the cursor read what the library wrote" {
     var cursor: libterm.Cursor = undefined;
     try std.testing.expectEqual(@as(u32, 0), libterm.wasmos_term_draw(term, 0, &cells, &cursor));
     try std.testing.expectEqual(@as(u32, 'a'), cells[0].ch);
-    try std.testing.expectEqual(libterm.default_fg, cells[0].fg);
-    try std.testing.expectEqual(libterm.default_bg, cells[0].bg);
-    try std.testing.expectEqual(@as(u8, 0), cells[0].attr);
+    try std.testing.expectEqual(libterm.color_default, cells[0].fg);
+    try std.testing.expectEqual(libterm.color_default, cells[0].bg);
+    try std.testing.expectEqual(@as(u16, 0), cells[0].attr);
     try std.testing.expectEqual(@as(u32, 'B'), cells[1].ch);
-    try std.testing.expect((cells[1].attr & libterm.attr_bold) != 0);
-    // Bold red is bright red in the CGA-order palette (index 12).
-    try std.testing.expectEqual(@as(u8, 12), cells[1].fg);
+    try std.testing.expectEqual(libterm.attr_bold, cells[1].attr);
+    // Red is palette colour 1 in ANSI order; bold is left to the renderer.
+    try std.testing.expectEqual(libterm.color_palette | 1, cells[1].fg);
+    try std.testing.expectEqual(libterm.style_bold, libterm.style(cells[1].attr));
     try std.testing.expectEqual(@as(u32, 0xE9), cells[2].ch);
     try std.testing.expectEqual(@as(u32, 0), cells[3].ch);
     try std.testing.expectEqual(@as(u16, 3), cursor.col);
@@ -53,6 +55,19 @@ test "cells and the cursor read what the library wrote" {
     feed(term, "\x1b[?25l");
     _ = libterm.wasmos_term_draw(term, 0, &cells, &cursor);
     try std.testing.expectEqual(@as(u8, 0), cursor.visible);
+}
+
+test "256-colour and truecolour SGRs come out as direct colours, attributes as bits" {
+    const term = try open(0);
+    defer libterm.wasmos_term_close(term);
+    feed(term, "\x1b[38;5;202;48;2;1;2;3;4;7;3mx");
+    var cells: [@as(usize, COLS) * ROWS]libterm.Cell = undefined;
+    _ = libterm.wasmos_term_draw(term, 0, &cells, null);
+    // 202 = 16 + 36*5 + 6*1 + 0: (255, 95, 0) on xterm's cube.
+    try std.testing.expectEqual(libterm.color_rgb | 0xFF5F00, cells[0].fg);
+    try std.testing.expectEqual(libterm.color_rgb | 0x010203, cells[0].bg);
+    try std.testing.expectEqual(libterm.attr_underline | libterm.attr_inverse | libterm.attr_italic, cells[0].attr);
+    try std.testing.expectEqual(libterm.style_italic, libterm.style(cells[0].attr));
 }
 
 test "a view back shows the line that scrolled off" {

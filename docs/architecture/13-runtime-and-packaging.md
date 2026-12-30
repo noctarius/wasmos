@@ -65,7 +65,7 @@ typedef struct __attribute__((packed)) {
     uint32_t entry_len;
     uint32_t wasm_size;         /* raw payload size in bytes */
     uint32_t dep_count;         /* up to WASMOS_APP_MAX_DEPS (16) */
-    uint32_t cap_count;         /* up to WASMOS_APP_MAX_CAP_REQUESTS (8) */
+    uint32_t cap_count;         /* as many as the package's bytes hold */
     uint32_t mem_hint_count;    /* the packer writes 2: stack + heap */
     uint32_t compiled_count;    /* compiled records, up to WASMOS_APP_MAX_COMPILED (4) */
     char     subsystem_tag[8];  /* ASCII, NUL-padded runtime tag */
@@ -104,6 +104,23 @@ The parser walks the blob in this fixed order, same as the packer writes it:
 [the compiled_count binaries (AOT binaries, native payloads), in table order]
 [Ed25519 signature if signature_size > 0]
 ```
+
+Every count in the header is walked, in this order, so a count the parser
+ignores still moves the offset past its records. The dependency, region,
+compiled and asset tables have fixed capacities, and a count above one rejects
+the package rather than truncating it. The capability table has none: it holds
+`cap_count` records,
+bounded only by the package's bytes, and `wasmos_app_parse` keeps a view of
+the validated records (`wasmos_app_desc_t.cap_records`, read in order with
+`wasmos_app_cap_next`) rather than a copy, so it owns no storage and a
+descriptor is dropped like any other view of the blob. A `cap_count` the
+remaining bytes cannot hold, or a record that runs past them, is
+`WASMOS_ERR_PACKAGE_BAD_CAPS`. A parse failure is always a packed
+`WASMOS_ERR_PACKAGE_*` code (`BAD_HEADER`, `BAD_CAPS`, `BAD_ASSETS`,
+`BAD_SECTION`; `wasmos_app.h`), which the process manager reports to a
+spawner as `proc_spawn.BAD_PACKAGE`. The dependency table is bounded by
+`WASMOS_APP_MAX_DEPS` (16), the size of a watched spawn's reply table
+(`SPAWN_WATCH_DEPS_MAX`; #1247).
 
 #### AOT Binaries
 
@@ -529,7 +546,9 @@ name `capability_kind_from_name` knows (`io.port`, `irq.route`, `mmio.map`,
 `dma.buffer`, `system.control`, `subsystem.register`, `svc.class`,
 `console.owner`, `spawn.grant`, `svc.control`, `pci.config`, `rtc.efi`,
 `inventory.device`, `inventory.storage`, `keyring.register`, `keyring.admin`,
-`fs.inspect`, `acpi.opregion`, `apps.install`, `sysfs.register`), plus `ipc.basic`.
+`fs.inspect`, `acpi.opregion`, `apps.install`, `sysfs.register`, `keymap.set`),
+plus `ipc.basic`. A manifest declares as many `[[capabilities]]` tables as it
+needs; the packer has no bound of its own.
 
 Any other name is a pack error. The kernel refuses an unknown name as well, since a
 package may come from another packer.
@@ -789,7 +808,7 @@ In the child, before its first instruction (`pm_app_entry`):
 7. `wasmos_app_start(&instance, &desc, owner_context_id, requester_cap_mask, trust,
    init_argv, init_argc, libs, lib_count)`:
    - Calls `g_capability_granter`, installed by `wasmos_app_set_policy_hooks()`,
-     for each capability in `desc.caps`.
+     for each record of the capability table (`wasmos_app_cap_next`).
    - Resolves the subsystem again and selects the AOT binary
      (`wasmos_app_aot_select`), for the module and for each library.
    - Translates memory hints to byte sizes (`pages * 4096`, 64 KB when zero).

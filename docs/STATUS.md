@@ -304,6 +304,21 @@ linked feature documents for rationale and rollout plans.
 
 ### Host Calls and Capabilities
 
+- A package declares as many capabilities as it needs (#1240): the record
+  count follows the header's `cap_count`, bounded only by the package's bytes.
+  `wasmos_app_parse` keeps a view of the validated records
+  (`wasmos_app_desc_t.cap_records`, walked with `wasmos_app_cap_next`) instead
+  of a fixed `caps[8]` copy, `make_wasmos_app` grows its table with the
+  manifest, and the libsys reader (`wasmos_wap_cap_mask`) dropped its 32-record
+  bound. The on-disk format is unchanged (still v17). A parse failure is a
+  packed `WASMOS_ERR_PACKAGE_*` code (`BAD_HEADER`, `BAD_CAPS`, `BAD_ASSETS`,
+  `BAD_SECTION`). The vt declares `ipc.basic` again (nine records). The
+  dependency table keeps its bound of 16, the watched-spawn reply's (#1247).
+  Tests: `tests/unit/test_wasmos_app_caps.c` (twelve records parse, read back
+  in order and are all granted at start; a count the package cannot hold is
+  `BAD_CAPS`), the forty-record case of `test_wap_meta.c`, and
+  `MakeWasmosAppCapabilityCountTest` in
+  `tests/test_make_wasmos_app_capabilities.py`.
 - A module whose entry export returns ends with what it returned (#556): WARP
   hands the entry's i32 result to the process manager as the exit
   status, where it used to be 0 whatever the entry returned. A driver whose

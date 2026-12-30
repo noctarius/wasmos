@@ -373,6 +373,30 @@ static void test_a_failed_switch_keeps_the_layout(void) {
     check(vt_keymap_load_switch(&g_k, FS_B, "fr", 2) == 0, "a switch after them reads again");
 }
 
+/* The active name is the file's own spelling when it matches the name asked
+ * for ignoring case (a FAT lookup), else the name asked for. */
+static void test_the_active_name_is_the_files_spelling(void) {
+    reset();
+    vt_keymap_load_start(&g_k, FS_A);
+    fake_end(0, "layout de-t3\n");
+    check(reading(VT_KEYMAP_DIR "/de-t3.kmap"), "the configured spelling is looked up");
+    fake_end(0, "name de-T3\n" ROW);
+    check(strcmp(vt_keymap_load_active(&g_k), "de-T3") == 0, "boot: the file's spelling");
+
+    check(vt_keymap_load_switch(&g_k, FS_A, "US", 2) == 0, "a switch to US");
+    fake_end(0, "name us\n" ROW);
+    check(g_switch_status == 0 && strcmp(vt_keymap_load_active(&g_k), "us") == 0,
+          "switch: the file's spelling");
+
+    check(vt_keymap_load_switch(&g_k, FS_A, "fr", 2) == 0, "a switch to a file naming another");
+    fake_end(0, "name other\n" ROW);
+    check(strcmp(vt_keymap_load_active(&g_k), "fr") == 0, "a different name line is not taken");
+
+    check(vt_keymap_load_switch(&g_k, FS_A, "de", 2) == 0, "a switch to a file naming none");
+    fake_end(0, ROW);
+    check(strcmp(vt_keymap_load_active(&g_k), "de") == 0, "the name asked for");
+}
+
 int main(void) {
     printf("test_vt_keymap_load\n");
     test_the_configured_layout_loads();
@@ -387,6 +411,7 @@ int main(void) {
     test_a_send_refused_otherwise();
     test_a_switch_applies_and_reports();
     test_a_failed_switch_keeps_the_layout();
+    test_the_active_name_is_the_files_spelling();
     printf("test_vt_keymap_load: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -256,6 +256,50 @@ int32_t vt_keymap_request_take(int authorized, int32_t buffer, int32_t offset, i
     return vt_keymap_copy_name(name, req.name_len, out, cap);
 }
 
+int32_t vt_keymap_file_name(const char* data, uint32_t len, char* out, uint32_t cap) {
+    static const char keyword[] = "name";
+    const char* p = data;
+    const char* end = data + len;
+    while (p < end) {
+        const char* eol = p;
+        while (eol < end && *eol != '\n') {
+            eol++;
+        }
+        const char* q = p;
+        p = eol < end ? eol + 1 : eol;
+        uint32_t i = 0;
+        while (i + 1u < sizeof(keyword) && q < eol && *q == keyword[i]) {
+            ++q;
+            ++i;
+        }
+        if (i + 1u < sizeof(keyword) || q >= eol || !is_blank(*q)) {
+            continue;
+        }
+        while (q < eol && is_blank(*q)) {
+            q++;
+        }
+        const char* name = q;
+        while (q < eol && !is_blank(*q)) {
+            q++;
+        }
+        const int32_t n = vt_keymap_copy_name(name, (uint32_t)(q - name), out, cap);
+        return n > 0 ? n : 0;
+    }
+    return 0;
+}
+
+static char ascii_lower(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+int vt_keymap_name_equal_nocase(const char* a, const char* b) {
+    uint32_t i = 0;
+    while (a[i] != '\0' && ascii_lower(a[i]) == ascii_lower(b[i])) {
+        ++i;
+    }
+    return ascii_lower(a[i]) == ascii_lower(b[i]);
+}
+
 int32_t vt_keymap_path(const char* name, char* out, uint32_t cap) {
     static const char dir[] = VT_KEYMAP_DIR "/";
     static const char ext[] = ".kmap";

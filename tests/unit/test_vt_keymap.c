@@ -417,6 +417,44 @@ static void test_a_request_is_checked_in_order(void) {
     CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a path");
 }
 
+/* A layout file names itself on its `name` line, spelled as the file is; the
+ * vt compares names ignoring case, as FAT looks them up. */
+static void test_a_layout_file_names_itself(void) {
+    char name[VT_KEYMAP_NAME_MAX + 1u];
+    const char* file = "# de-T3.kmap\nname de-T3\n0x1e 0x61 0x41 0x0\n";
+    CHECK(vt_keymap_file_name(file, (uint32_t)strlen(file), name, sizeof(name)) == 5 &&
+              strcmp(name, "de-T3") == 0,
+          "the name line's value, spelled as written");
+    const char* none = "# no name\n0x1e 0x61 0x41 0x0\n";
+    CHECK(vt_keymap_file_name(none, (uint32_t)strlen(none), name, sizeof(name)) == 0,
+          "a file without a name line");
+    const char* bad = "name ../x\n";
+    CHECK(vt_keymap_file_name(bad, (uint32_t)strlen(bad), name, sizeof(name)) == 0,
+          "a name line that is no layout name");
+    const char* other = "names x\nname us\n";
+    CHECK(vt_keymap_file_name(other, (uint32_t)strlen(other), name, sizeof(name)) == 2 &&
+              strcmp(name, "us") == 0,
+          "only a line whose first word is name");
+    CHECK(vt_keymap_name_equal_nocase("de-T3", "de-t3"), "case is ignored");
+    CHECK(vt_keymap_name_equal_nocase("DE-T3", "de-T3"), "either way");
+    CHECK(!vt_keymap_name_equal_nocase("de-T3", "de-T"), "a prefix is another name");
+    CHECK(!vt_keymap_name_equal_nocase("de", "fr"), "other letters");
+
+    /* Every generated file names itself as its file is named. */
+    char path[512];
+    snprintf(path, sizeof(path), "%s/de-T3.kmap", KEYMAP_DIR);
+    FILE* f = fopen(path, "rb");
+    CHECK(f != NULL, path);
+    if (f) {
+        static char buf[VT_KEYMAP_MAX + 1u];
+        size_t n = fread(buf, 1, sizeof(buf), f);
+        fclose(f);
+        CHECK(vt_keymap_file_name(buf, (uint32_t)n, name, sizeof(name)) > 0 &&
+                  strcmp(name, "de-T3") == 0,
+              "de-T3.kmap names itself de-T3");
+    }
+}
+
 /* A name selects VT_KEYMAP_DIR/<name>.kmap and nothing else. */
 static void test_a_name_selects_its_file(void) {
     char path[VT_KEYMAP_PATH_MAX];
@@ -434,7 +472,8 @@ static void test_a_name_selects_its_file(void) {
 }
 
 /* Every generated layout is read whole -- no longer than VT_KEYMAP_MAX, the
- * most the vt reads -- has a valid name, and applies rows. */
+ * most the vt reads -- has a valid name, names itself as its file is named,
+ * and applies rows. */
 static void test_every_generated_layout_loads(void) {
     DIR* dir = opendir(KEYMAP_DIR);
     CHECK(dir != NULL, KEYMAP_DIR);
@@ -464,6 +503,13 @@ static void test_every_generated_layout_loads(void) {
         vt_keymap_t km;
         vt_keymap_t scratch;
         vt_keymap_init(&km);
+        char self_name[VT_KEYMAP_NAME_MAX + 1u];
+        if (len > VT_KEYMAP_MAX ||
+            vt_keymap_file_name(buf, (uint32_t)len, self_name, sizeof(self_name)) <= 0 ||
+            strcmp(self_name, name) != 0) {
+            printf("  FAIL %s: does not name itself %s\n", e->d_name, name);
+            g_failures++;
+        }
         if (len > VT_KEYMAP_MAX || vt_keymap_replace(&km, &scratch, buf, (uint32_t)len) <= 0) {
             printf("  FAIL %s: %zu bytes, not a layout the vt applies\n", e->d_name, len);
             g_failures++;
@@ -489,6 +535,7 @@ int main(void) {
     test_the_boot_configuration_names_a_layout();
     test_a_request_is_checked_in_order();
     test_a_name_selects_its_file();
+    test_a_layout_file_names_itself();
     test_every_generated_layout_loads();
     if (g_failures) {
         printf("test_vt_keymap: %d failure(s)\n", g_failures);

@@ -28,7 +28,12 @@
  * outcome: 0 and the rows applied, or WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED for a
  * file fs-manager does not find, WASMOS_ERR_VT_KEYMAP_MALFORMED, another code
  * the read ended with, or WASMOS_PEER_GONE when fs-manager ended first; on any
- * failure the layout in use stays. The vt is single-threaded; nothing locks. */
+ * failure the layout in use stays.
+ *
+ * The active layout's name (vt_keymap_load_active) is spelled as the file
+ * spells itself (vt_keymap_file_name) when that matches the name read
+ * ignoring case -- a FAT lookup is case-insensitive -- else as it was asked
+ * for. The vt is single-threaded; nothing locks. */
 #ifndef WASMOS_VT_KEYMAP_LOAD_H
 #define WASMOS_VT_KEYMAP_LOAD_H
 

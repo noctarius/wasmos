@@ -58,6 +58,7 @@ enum {
     KEYMAP_PC_LISTED,
     KEYMAP_PC_LOOKED_UP,
     KEYMAP_PC_SWITCHED,
+    KEYMAP_PC_SPELLED,
     KEYMAP_PC_OPENED,
     KEYMAP_PC_WRITTEN,
     KEYMAP_PC_CLOSED,
@@ -67,6 +68,7 @@ typedef struct {
     uint32_t pc;
     keymap_verb_t verb;
     const char* name;
+    char spelled[VT_KEYMAP_NAME_MAX + 1u]; /* the layout as the vt names it */
     uint32_t name_len;
     int save;
     int32_t fs_endpoint;
@@ -193,6 +195,34 @@ static int32_t keymap_switch_send(keymap_ctx_t* c, wasmos_future_t** out) {
     return 0;
 }
 
+/* Take the layout's name as the vt spells it from `n` bytes of
+ * /sys/tty/keymap in c->chunk ("<name>\n"), when it is the name asked for
+ * ignoring case; else keep the name asked for. */
+static void keymap_take_spelling(keymap_ctx_t* c, int32_t n) {
+    uint32_t len = 0;
+    memcpy(c->spelled, c->name, c->name_len);
+    c->spelled[c->name_len] = '\0';
+    if (n <= 0) {
+        return;
+    }
+    while (len < (uint32_t)n && len <= VT_KEYMAP_NAME_MAX && c->chunk[len] != '\n') {
+        ++len;
+    }
+    if (len != c->name_len) {
+        return;
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        char a = c->chunk[i];
+        char b = c->name[i];
+        a = a >= 'A' && a <= 'Z' ? (char)(a - 'A' + 'a') : a;
+        b = b >= 'A' && b <= 'Z' ? (char)(b - 'A' + 'a') : b;
+        if (a != b) {
+            return;
+        }
+    }
+    memcpy(c->spelled, c->chunk, len);
+}
+
 static int32_t keymap_task(void* user, uintptr_t* out_value) {
     keymap_ctx_t* c = (keymap_ctx_t*)user;
     const wasmos_ipc_message_t* reply;
@@ -290,6 +320,15 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
             return reply->arg0 < 0 ? reply->arg0 : WASMOS_ERR_VT_KEYMAP_NO_REPLY;
         }
         c->rows = reply->arg0;
+        /* The vt names the layout as its file is spelled (a FAT lookup ignores
+         * case), so the message and the saved configuration take its name. */
+        KEYMAP_AWAIT(
+            c,
+            keymap_path_send(c, FS_IPC_READ_PATH_REQ, VT_KEYMAP_SYSFS_PATH, c->chunk, KEYMAP_CHUNK),
+            KEYMAP_PC_SPELLED);
+        /* fallthrough */
+    case KEYMAP_PC_SPELLED:
+        keymap_take_spelling(c, wasmos_sys_wasm_fs_request_result(&c->op, 0));
         if (!c->save) {
             return 0;
         }
@@ -298,7 +337,7 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
                      "# " VT_KEYMAP_CONFIG_PATH
                      " - the keyboard layout the vt loads at boot (keymap set --save).\n"
                      "layout %s\n",
-                     c->name);
+                     c->spelled);
         c->config_len = n > 0 && (uint32_t)n < sizeof(c->config) ? (uint32_t)n : 0u;
         KEYMAP_AWAIT(c,
                      wasmos_sys_wasm_fs_open_async(&g_loop,
@@ -471,7 +510,7 @@ int main(void) {
         break;
     default:
         (void)printf("keymap: %s (%d keys)%s\n",
-                     name,
+                     g_ctx.spelled,
                      (int)g_ctx.rows,
                      g_ctx.save ? ", saved to " VT_KEYMAP_CONFIG_PATH : "");
         break;

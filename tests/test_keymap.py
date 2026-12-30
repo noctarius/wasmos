@@ -12,6 +12,9 @@ so the vt loads the build's default.
 - `keymap set de-nodeadkeys` switches the vt: /sys/tty/keymap follows, and
   keys typed on the keyboard decode with the German layout -- QEMU's `sendkey`
   names US positions, and `semicolon` `apostrophe` type ö ä.
+- `keymap set de-t3` loads de-T3.kmap (FAT looks names up ignoring case) and
+  the vt names it as the file does, `de-T3`, in /sys/tty/keymap and the
+  utility's message.
 - `keymap set de-nodeadkeys --save` writes /boot/system/keyboard; after a
   halt the ESP's file names the layout, and the next boot from that ESP loads
   it.
@@ -36,6 +39,8 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 
 KEYMAPS = os.path.join(ROOT, "scripts", "system", "keymaps")
 GERMAN = "de-nodeadkeys"
+# A layout whose file name is mixed-case; FAT finds it in any case.
+MIXED = "de-T3"
 LOADED = re.compile(rb"\[vt\] keymap loaded: /boot/system/keymaps/([\w-]+)\.kmap")
 LOADED_GERMAN = re.compile(
     rb"\[vt\] keymap loaded: /boot/system/keymaps/de-nodeadkeys\.kmap \(\d+ rows\)"
@@ -55,6 +60,10 @@ class KeymapTest(unittest.TestCase):
         shutil.copyfile(
             os.path.join(KEYMAPS, GERMAN + ".kmap"),
             os.path.join(cls.esp, "system", "keymaps", GERMAN + ".kmap"),
+        )
+        shutil.copyfile(
+            os.path.join(KEYMAPS, MIXED + ".kmap"),
+            os.path.join(cls.esp, "system", "keymaps", MIXED + ".kmap"),
         )
         shutil.copyfile(
             os.path.join(SCRIPTS, "system", "keyboard"),
@@ -129,6 +138,12 @@ class KeymapTest(unittest.TestCase):
         self.assertEqual(self._status(), 2)
         self._run("keymap set us --keep")
         self.assertEqual(self._status(), 2)
+
+    def test_2b_a_name_in_another_case_is_spelled_as_its_file(self):
+        out = self._run("keymap set " + MIXED.lower())
+        self.assertRegex(out, rb"keymap: de-T3 \(\d+ keys\)")
+        self.assertEqual(self._status(), 0)
+        self.assertEqual(self._active(), MIXED.encode())
 
     def test_3_keymap_set_switches_the_typed_keys(self):
         out = self._run("keymap set " + GERMAN)

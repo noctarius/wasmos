@@ -208,7 +208,16 @@ static void vt_keymap_load_map_done(void* user, wasmos_sys_wasm_fs_request_t* re
                total > VT_KEYMAP_MAX ? "longer than the vt reads" : "no row applies");
         return;
     }
-    copy_name(k->active, k->reading);
+    /* The active name is the installed file's own spelling: FAT finds
+     * "de-T3.kmap" for "de-t3", and a case-sensitive volume would not, so
+     * /sys/tty/keymap and a saved configuration name it as the file does. */
+    char spelled[VT_KEYMAP_NAME_MAX + 1u];
+    if (vt_keymap_file_name(k->buf, total, spelled, (uint32_t)sizeof(spelled)) > 0 &&
+        vt_keymap_name_equal_nocase(spelled, k->reading)) {
+        copy_name(k->active, spelled);
+    } else {
+        copy_name(k->active, k->reading);
+    }
     printf("[vt] keymap loaded: %s (%d rows)\n", k->path, rows);
     if (k->switching) {
         vt_keymap_load_switch_end(k, 0, rows);

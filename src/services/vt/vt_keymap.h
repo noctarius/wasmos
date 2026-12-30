@@ -107,6 +107,17 @@ typedef int32_t (*vt_keymap_read_fn)(void* user, int32_t buffer, void* dst, uint
 int32_t vt_keymap_request_take(int authorized, int32_t buffer, int32_t offset, int32_t size,
                                vt_keymap_read_fn read, void* user, char* out, uint32_t cap);
 
+/* The layout name a layout file gives itself: the value of its first line
+ * `name <name>` (scripts/gen_keymaps.py writes the file's own name there,
+ * spelled as the file is), copied NUL-terminated into `out` (`cap` bytes, at
+ * least VT_KEYMAP_NAME_MAX + 1). Returns its length, or 0 when the file has
+ * no such line or its value is not a layout name. */
+int32_t vt_keymap_file_name(const char* data, uint32_t len, char* out, uint32_t cap);
+
+/* Whether two NUL-terminated names are equal ignoring ASCII case, as FAT
+ * looks names up. */
+int vt_keymap_name_equal_nocase(const char* a, const char* b);
+
 /* The path of layout `name` (a valid name), VT_KEYMAP_DIR "/<name>.kmap",
  * into `out` (`cap` bytes). Returns its length, or
  * WASMOS_ERR_VT_KEYMAP_BAD_NAME when the name is not valid or the path does

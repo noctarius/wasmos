@@ -69,6 +69,10 @@ typedef struct {
     int32_t writer_ep;
     /* Non-zero once the vt has asked for a shell on this slot. */
     uint8_t cli_spawned;
+    /* Pseudo slots only: the pid of the process that opened the slot
+     * (VT_PTY_OPEN_REQ), which owns it for its life; 0 when the kernel could
+     * not name it, and for every other slot. Shown as /sys/tty/<n>/owner. */
+    uint32_t pty_owner_pid;
     /* Pseudo slots only (VT_PTY_STREAM_REQ): the output stream; the borrow
      * behind its mapped ring, or -1 before one is attached; the master's
      * notification endpoint the vt rings after writing into the ring, or -1. */

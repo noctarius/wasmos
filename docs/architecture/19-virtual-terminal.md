@@ -163,7 +163,7 @@ Source: `src/services/vt/linker.metadata`
 | `[link] max_memory`      | 33554432 (32 MiB)   |
 | `[deps] wants`           | `fb`, `kbd`, `sin`, `fs.vfs` |
 | `[deps] provides`        | `vt`                |
-| Capabilities             | `ipc.basic`; `console.owner` (the console ring, COM1); `sysfs.register` (`/dev/tty`); `system.control`, `svc.control`, `keyring.admin`, `apps.install`, `fs.inspect` (held only to start the shell, which holds them, doc 10 "Signed Packages") |
+| Capabilities             | `ipc.basic`; `console.owner` (the console ring, COM1); `sysfs.register` (`/dev/tty`, `/sys/tty`); `system.control`, `svc.control`, `keyring.admin`, `apps.install`, `fs.inspect` (held only to start the shell, which holds them, doc 10 "Signed Packages") |
 
 The vt is a position-independent main module (doc 41): its link set is
 `vt.wap`, `libc.wlp` and `libterm.wlp`, all in the vt's one linear memory, each
@@ -890,6 +890,16 @@ far. When a pseudo slot closes, its descriptors read
 end of file and refuse writes (`vt.TTY_HUNG_UP`). vt serves the stream on an
 endpoint of its own through the libsys sysfs owner helper; that endpoint joins
 the select set of the vt's loop, which drains it after every poll.
+
+**`/sys/tty`.** Through the same owner endpoint vt describes its slot table
+([sysfs](40-sysfs.md), "vt's `tty/`"; `src/services/vt/vt_sysfs.c`): the
+visible and serial-bound slots, and per slot its kind, text geometry (none
+on the GUI slot), line
+discipline mode, its reader's pid and, for a pseudo slot, its master's pid,
+which vt records at `VT_PTY_OPEN_REQ` (`vt_slot_t.pty_owner_pid`). Every value
+is rendered from the table when it is read. A pseudo slot's directory comes
+with the slot's open and goes with its close, the `closed` hook of
+`vt_slots_close_pseudo`.
 
 ---
 

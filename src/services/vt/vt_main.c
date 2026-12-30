@@ -66,6 +66,7 @@
 #include "vt_ldisc.h"
 #include "vt_slots.h"
 #include "vt_keymap_load.h"
+#include "vt_sysfs.h"
 #include "vt_ttydev.h"
 #include "wasmos/libterm.h"
 
@@ -106,13 +107,13 @@ static wasmos_sys_svc_watch_t g_watch_fb;
 static wasmos_sys_svc_watch_t g_watch_kbd;
 static wasmos_sys_svc_watch_t g_watch_sin;
 static wasmos_sys_svc_watch_t g_watch_fs;
-/* /dev/tty (docs/architecture/40-sysfs.md, "`tty`"): vt owns the sysfs STREAM
- * devices/char/tty through the libsys owner helper, on an endpoint of its own
- * (the helper's loop serves nothing but the owner). g_vt_ep's select set also
+/* sysfs (docs/architecture/40-sysfs.md, "`tty`" and "`tty/`"): vt owns the
+ * STREAM devices/char/tty (/dev/tty) and the slot table's subtree tty/
+ * (vt_sysfs.h) through the libsys owner helper, on an endpoint of its own (the
+ * helper's loop serves nothing but the owner). g_vt_ep's select set also
  * watches g_sysfs_ep, so the main loop's park wakes for it and the owner loop
  * is drained after every poll. */
 #define VT_SYSFS_LOOP_REQ_BASE 0x7D000000
-#define VT_TTY_TOKEN 1u
 static int32_t g_sysfs_ep = -1;
 static wasmos_sys_event_loop_t g_sysfs_loop;
 static wasmos_sys_sysfs_owner_t g_sysfs_owner;
@@ -223,6 +224,44 @@ static void vt_notify_reader(uint32_t tty_index) {
     }
 }
 
+/* The pid of the process that owns `endpoint`, or 0 when it is not a live
+ * endpoint: ipc_endpoint_next from the id below it names that endpoint if it
+ * lives (abi/hostcalls.yaml). */
+static uint32_t vt_pid_of_endpoint(void* user, int32_t endpoint) {
+    wasmos_ipc_endpoint_info_t info;
+    (void)user;
+    if (endpoint <= 0 || wasmos_ipc_endpoint_next(endpoint - 1, 0, &info) != 0 ||
+        info.id != (uint32_t)endpoint) {
+        return 0u;
+    }
+    return info.owner_pid;
+}
+
+/* sysfs's add, as vt_sysfs.c queues its nodes. */
+static int32_t vt_sysfs_queue(void* user, uint64_t parent_token, uint64_t token, uint8_t kind,
+                              const char* name) {
+    return wasmos_sys_sysfs_owner_add(
+        (wasmos_sys_sysfs_owner_t*)user, parent_token, token, kind, name, 0);
+}
+
+/* A pseudo slot opened: register its directory. While no sysfs is known the
+ * helper drops it, and the next replay registers it from the table. */
+static void vt_sysfs_publish_slot(const vt_slot_t* slot) {
+    if (g_sysfs_ep >= 0) {
+        (void)vt_sysfs_add_slot(slot, vt_sysfs_queue, &g_sysfs_owner);
+        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
+    }
+}
+
+/* A pseudo slot closed: remove its directory and everything in it. */
+static void vt_sysfs_retire_slot(uint32_t number) {
+    if (g_sysfs_ep >= 0) {
+        (void)wasmos_sys_sysfs_owner_unregister(&g_sysfs_owner,
+                                                vt_sysfs_slot_token(number, VT_SYSFS_SLOT_DIR));
+        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
+    }
+}
+
 /* Hang up a shell whose pseudo slot was closed (vt_slots_close_pseudo): one
  * last VT_IPC_INPUT_NOTIFY makes it read, and the read of a slot that no
  * longer exists fails with WASMOS_ERR_VT_BAD_TTY_ID, on which it exits. Slot
@@ -239,6 +278,7 @@ static void vt_pty_forget(uint32_t number, void* user) {
     (void)wasmos_console_pty_owner_set((int32_t)number, 0);
     /* A /dev/tty descriptor on the slot reads end of file from now on. */
     vt_ttydev_hangup_slot(&g_ttydevs, number);
+    vt_sysfs_retire_slot(number);
 }
 
 /* What every close of a pseudo slot does beyond freeing it. */
@@ -1416,32 +1456,32 @@ static void vt_on_ready_ack(void* user, const wasmos_ipc_message_t* msg) {
     (void)msg;
 }
 
-/* ------------------------------------------------------------- /dev/tty */
+/* ------------------------------------------------- /dev/tty and /sys/tty */
 
-/* devices/char/tty is the vt's one node, and a STREAM: nothing renders. */
+/* The leaves of tty/, rendered from the slot table as they are read
+ * (vt_sysfs.h); devices/char/tty is a STREAM and renders nothing. */
 static int32_t vt_tty_on_render(void* user, uint64_t token, char* out, uint32_t cap) {
+    vt_sysfs_view_t view = {&g_slots, g_active_tty, g_serial_tty, vt_pid_of_endpoint, 0};
     (void)user;
-    (void)token;
-    (void)out;
-    (void)cap;
-    return WASMOS_ERR_SYSFS_NODE_GONE;
+    return vt_sysfs_render(&view, token, out, cap);
 }
 
-/* A sysfs appeared (or asked for the tree again): register the node. A
- * descriptor a sysfs other than this one opened went with that sysfs. */
+/* A sysfs appeared (or asked for the tree again): register /dev/tty and the
+ * slot table as it stands. A descriptor a sysfs other than this one opened
+ * went with that sysfs. */
 static void vt_tty_on_replay(void* user, wasmos_sys_sysfs_owner_t* owner) {
     (void)user;
     (void)vt_ttydev_forget_others(&g_ttydevs, owner->sysfs_endpoint);
     if (wasmos_sys_sysfs_owner_add(
-            owner, 0, VT_TTY_TOKEN, SYSFS_NODE_STREAM, "devices/char/tty", 0) != 0) {
+            owner, 0, VT_SYSFS_TOKEN_DEV_TTY, SYSFS_NODE_STREAM, "devices/char/tty", 0) != 0) {
         printf("[vt] cannot queue /sys/devices/char/tty\n");
     }
+    vt_sysfs_add_tree(&g_slots, vt_sysfs_queue, owner);
 }
 
 static void vt_tty_on_refused(void* user, int32_t status, int32_t index) {
     (void)user;
-    (void)index;
-    printf("[vt] sysfs refused /sys/devices/char/tty: %d\n", (int)status);
+    printf("[vt] sysfs did not apply a request: %d at entry %d\n", (int)status, (int)index);
 }
 
 /* Answer a request; returns whether the answer was sent. */
@@ -1543,7 +1583,7 @@ static void vt_tty_write(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req)
 
 static void vt_tty_on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
     (void)user;
-    if (req->token != VT_TTY_TOKEN) {
+    if (req->token != VT_SYSFS_TOKEN_DEV_TTY) {
         (void)vt_tty_answer(req, WASMOS_ERR_SYSFS_NODE_GONE, 0);
         return;
     }
@@ -1585,12 +1625,12 @@ static void vt_tty_on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
     vt_tty_hold_read(dev, req);
 }
 
-/* Start serving /dev/tty. A failure leaves /sys/devices/char/tty absent and
- * the terminal itself unaffected. */
+/* Start serving /dev/tty and /sys/tty. A failure leaves /sys/devices/char/tty
+ * and /sys/tty absent and the terminal itself unaffected. */
 static void vt_tty_init(int32_t proc_endpoint) {
     g_sysfs_ep = wasmos_ipc_create_endpoint();
     if (g_sysfs_ep < 0) {
-        printf("[vt] /dev/tty endpoint create failed; /dev/tty stays absent\n");
+        printf("[vt] sysfs endpoint create failed; /dev/tty and /sys/tty stay absent\n");
         return;
     }
     /* Parked on through g_loop's select set, so the owner loop's own is not
@@ -1612,7 +1652,7 @@ static void vt_tty_init(int32_t proc_endpoint) {
                                     0) != 0 ||
         wasmos_sys_sysfs_owner_serve_streams(&g_sysfs_owner, vt_tty_on_stream) != 0 ||
         g_loop.select_id <= 0 || wasmos_ipc_select_add(g_loop.select_id, g_sysfs_ep) != 0) {
-        printf("[vt] sysfs owner init failed; /dev/tty stays absent\n");
+        printf("[vt] sysfs owner init failed; /dev/tty and /sys/tty stay absent\n");
         g_sysfs_ep = -1;
     }
 }
@@ -1957,6 +1997,10 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
             break;
         }
+        /* Registered before any path below can close it again, so every
+         * close is matched by the unregister vt_pty_forget queues. */
+        slot->pty_owner_pid = vt_pid_of_endpoint(0, msg.source);
+        vt_sysfs_publish_slot(slot);
         /* The kernel learns the owner before the master does, so the master's
          * first spawn pinned to the slot is accepted (pty_registry.h). A slot
          * the kernel cannot record could never get a shell. */

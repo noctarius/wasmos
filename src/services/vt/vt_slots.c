@@ -107,6 +107,7 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     slot->reader_ep = -1;
     slot->writer_ep = -1;
     slot->cli_spawned = 0;
+    slot->pty_owner_pid = 0;
     vt_stream_init(&slot->stream);
     slot->pty_ring_borrow = -1;
     slot->pty_doorbell = -1;

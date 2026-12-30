@@ -474,6 +474,8 @@ TESTS = [
     (RUN, 'test_vt_outmux', []),
     (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_stream.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
     (RUN, 'test_vt_slots', []),
+    (CC, 'test_vt_sysfs', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_sysfs.c'), R('src/services/vt/vt_sysfs.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_stream.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
+    (RUN, 'test_vt_sysfs', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), *LIBTERM, R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
     # libterm.wlp's API over libtsm (wasmos/libterm.h): cells, colours, the
@@ -1165,7 +1167,7 @@ def build(b):
     host.archive(ZSTD_LIB, zstd_objs)
     built.append(ZSTD_LIB)
 
-    # libtsm for test_libterm and test_vt_slots (LIBTSM_LIB).
+    # libtsm for test_libterm, test_vt_slots and test_vt_sysfs (LIBTSM_LIB).
     libtsm_objs = host.compile(
         libtsm_sources.sources(ROOT),
         flags=[*libtsm_sources.include(ROOT), *libtsm_sources.defines(), "-w"],

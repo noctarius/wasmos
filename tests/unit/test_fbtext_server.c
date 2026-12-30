@@ -453,7 +453,7 @@ static int test_the_vt_hanging_up_releases_its_grid(void) {
     g_script_len = 0;
     g_script_pos = 0;
     grid_fill('#');
-    memset(g_fb_pixels, 0, BOOT_W * BOOT_H * sizeof(uint32_t));
+    memset(g_fb_pixels, 0, (size_t)BOOT_W * BOOT_H * sizeof(uint32_t));
     g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_GRID_REQ, VT_EP, 0, BOOT_COLS, BOOT_ROWS);
     g_empty_polls = 1;
     g_sent_len = 0;

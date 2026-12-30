@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
@@ -146,13 +147,31 @@ static void manifest_release(linker_manifest_t* m) {
 }
 
 /* Appends a zeroed capability entry to m->caps, growing the table by doubling.
- * Returns its index, or -1 when memory runs out. */
+ * Returns its index, or -1, after saying why, when the table would outgrow what
+ * a header's u32 cap_count, an int index or a size_t byte count can express,
+ * or when memory runs out. */
 static int manifest_add_cap(linker_manifest_t* m) {
+    if (m->cap_count >= (uint32_t)INT_MAX) {
+        fprintf(stderr, "more than %d [[capabilities]] entries\n", INT_MAX);
+        return -1;
+    }
     if (m->cap_count == m->cap_capacity) {
-        uint32_t capacity = m->cap_capacity != 0u ? m->cap_capacity * 2u : 8u;
+        uint32_t capacity = 8u;
+        if (m->cap_capacity != 0u) {
+            if (m->cap_capacity > UINT32_MAX / 2u) {
+                fprintf(stderr, "[[capabilities]] table too large\n");
+                return -1;
+            }
+            capacity = m->cap_capacity * 2u;
+        }
+        if ((size_t)capacity > SIZE_MAX / sizeof(manifest_cap_t)) {
+            fprintf(stderr, "[[capabilities]] table too large\n");
+            return -1;
+        }
         manifest_cap_t* grown =
             (manifest_cap_t*)realloc(m->caps, (size_t)capacity * sizeof(*grown));
         if (!grown) {
+            fprintf(stderr, "out of memory for the [[capabilities]] table\n");
             return -1;
         }
         m->caps = grown;

@@ -63,6 +63,13 @@ manifest_get() {
     ' "$3"
 }
 
+# One argument as a single-quoted shell word: `eval "set -- $words"` turns a
+# list of such words back into the arguments they were, spaces and quotes
+# inside each one included.
+shell_word() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 emit_wasm=0
 output=
 source=
@@ -84,7 +91,7 @@ for arg in "$@"; do
     # -o joined to its argument, as clang and rustc both accept it.
     -o?*) output=${arg#-o} ;;
     # -D<name>[=<value>]: a define for the extra .c sources, as clang takes it.
-    -D?*) cdefs="$cdefs $arg" ;;
+    -D?*) cdefs="$cdefs $(shell_word "$arg")" ;;
     *.rs)
         if [ "$output" = PENDING ]; then
             output=$arg
@@ -216,7 +223,9 @@ done
 # Extra .rs files are staged beside the app; extra .c files are compiled to objects
 # with the SDK's own clang, with the -D defines given to this driver, and handed to
 # the linker through -C link-arg, which is the only way to get an object onto
-# rustc's link line.
+# rustc's link line. The defines are the positional parameters from here on, one
+# argument each.
+eval "set -- $cdefs"
 extra_objs=
 for f in $extra; do
     case $f in
@@ -227,7 +236,7 @@ for f in $extra; do
             --target="$WASMOS_SDK_TARGET_LLVM" \
             --sysroot="$sdkroot/sysroot" \
             -Oz -matomics -nostdlib -ffreestanding -fno-builtin \
-            -D__wasmos__=1 $cdefs \
+            -D__wasmos__=1 "$@" \
             -include "$sdkroot/sysroot/include/wasmos_cast.h" \
             -c "$f" -o "$obj"
         extra_objs="$extra_objs -C link-arg=$obj"

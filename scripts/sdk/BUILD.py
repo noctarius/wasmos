@@ -242,18 +242,27 @@ def build(b):
 
     # SDK smoke apps: each wrapper driven end to end from source to .wap with
     # the default manifest, the way an out-of-tree developer uses it. The Rust
-    # app also hands the driver a C source of its own and the defines it needs.
+    # and Zig apps also hand their driver a C source of their own and the
+    # defines it needs, one of them a string with spaces.
     rust_helper = root / "examples/rust/sdk_hello/helper.c"
+    zig_helper = root / "examples/zig/sdk_hello/helper.c"
+    greeting = '-DSDK_HELLO_GREETING="from the C helper"'
     hellos = [
         ("c", "wasmos-clang", "examples/c/sdk_hello/hello.c", "sdkhello", []),
-        ("zig", "wasmos-zig", "examples/zig/sdk_hello/hello.zig", "sdkzig", []),
+        (
+            "zig",
+            "wasmos-zig",
+            "examples/zig/sdk_hello/hello.zig",
+            "sdkzig",
+            [zig_helper, greeting],
+        ),
         ("as", "wasmos-asc", "examples/assemblyscript/sdk_hello/hello.ts", "sdkas", []),
         (
             "rust",
             "wasmos-rustc",
             "examples/rust/sdk_hello/hello.rs",
             "sdkrust",
-            [rust_helper, "-DSDK_HELLO_ANSWER=42", "-DSDK_HELLO_C_HELPER"],
+            [rust_helper, "-DSDK_HELLO_ANSWER=42", "-DSDK_HELLO_C_HELPER", greeting],
         ),
         ("go", "wasmos-tinygo", "examples/go/sdk_hello/hello.go", "sdkgo", []),
     ]
@@ -261,8 +270,15 @@ def build(b):
     b.index(root / "examples/c/sdk_hello/hello.c", [wasm32.cc, *wasm32.cflags])
     b.index(
         rust_helper,
-        [wasm32.cc, *wasm32.cflags, "-DSDK_HELLO_ANSWER=42", "-DSDK_HELLO_C_HELPER"],
+        [
+            wasm32.cc,
+            *wasm32.cflags,
+            "-DSDK_HELLO_ANSWER=42",
+            "-DSDK_HELLO_C_HELPER",
+            greeting,
+        ],
     )
+    b.index(zig_helper, [wasm32.cc, *wasm32.cflags, greeting])
     # Switched by WASMOS_EXAMPLE_SDK_HELLO (examples/Kconfig).
     with b.component("WASMOS_EXAMPLE_SDK_HELLO") as c:
         for lang, driver, source, name, extra in hellos:

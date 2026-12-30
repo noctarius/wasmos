@@ -358,7 +358,8 @@ semantics pull in only what the app references.
 Extra `.rs` files on the command line are staged beside the app. Extra `.c`
 files are compiled with the SDK's clang and linked into the module; a
 `-D<name>[=<value>]` given to the driver is a define for them, as it is for
-`wasmos-zig`'s C sources.
+`wasmos-zig`'s C sources. Each reaches the C compiler as one argument, so a
+value may contain spaces (`'-DGREETING="hello world"'`).
 
 A Rust module exports more than a C one — `__heap_base`, `__data_end` and the
 app's own `main` alongside `wasmos_main` — because rustc adds those to the link

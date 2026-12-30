@@ -28,9 +28,9 @@ modes are described in its header. One session, the methods run by name:
 - g: an FS_IPC_* request sent to fs-manager as plain IPC by a process other
   than the process manager is refused fs.NOT_AUTHORIZED (doc 33, "Plain
   IPC");
-- h: the same request naming the process manager's context in its spare
-  argument word is refused all the same: the sender is its source endpoint's
-  owner, never what a request says;
+- h: a send naming the process manager's endpoint as its source, the one
+  thing fs-manager tells the process manager by, is refused by the kernel
+  and never reaches fs-manager;
 - i: of UNMOUNTs one process sends at once, one that arrives while its earlier
   one still resolves its path is refused fs.MOUNT_PENDING: one resolving
   lookup per process (doc 33, "Plain IPC");
@@ -264,7 +264,7 @@ class FsChannelTest(unittest.TestCase):
             b"umount: /home/user/fscm1 unmounted", out, out.decode(errors="replace")
         )
 
-    def _ipc_refused(self, forge: bool) -> None:
+    def _ipc_refused(self, forge: bool, expected: bytes) -> None:
         args = f"{PROBE_WAP} forge" if forge else PROBE_WAP
         out = self._run(f"{PROBE} ipcrefused {args}")
         line = re.search(rb"\[fsc\] ipcrefused forged=(\d) status=(\S+)\r?\n", out)
@@ -272,8 +272,8 @@ class FsChannelTest(unittest.TestCase):
         self.assertEqual(line.group(1), b"1" if forge else b"0", line.group(0))
         self.assertEqual(
             line.group(2),
-            b"fs.NOT_AUTHORIZED",
-            f"a plain-IPC STAT was answered: {line.group(0).decode(errors='replace')}",
+            expected,
+            f"a plain-IPC STAT was let through: {line.group(0).decode(errors='replace')}",
         )
 
     def test_i_one_resolving_lookup_per_process(self):
@@ -295,10 +295,10 @@ class FsChannelTest(unittest.TestCase):
         self.assertEqual(int(line.group(4)), 0, summary)
 
     def test_g_a_plain_ipc_fs_request_is_not_authorized(self):
-        self._ipc_refused(forge=False)
+        self._ipc_refused(forge=False, expected=b"fs.NOT_AUTHORIZED")
 
-    def test_h_a_forged_context_in_the_arguments_is_not_authorized(self):
-        self._ipc_refused(forge=True)
+    def test_h_a_request_sent_as_the_process_manager_is_refused(self):
+        self._ipc_refused(forge=True, expected=b"DENIED")
 
     def test_z_user_unmounts_after_the_exited_clients(self):
         out = self._run(f"{PROBE} exit {USER_COPY}")

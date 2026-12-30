@@ -67,7 +67,8 @@
  *     collects every answer, and repeats until libc's stat() of <stopdir>
  *     succeeds: "[fsc] ipcflood tag=<tag> done rounds=R refused=N other=O",
  *     N counting the answers WASMOS_ERR_FS_NOT_AUTHORIZED, O every other
- *     answer and every send that failed. fs-manager serves FS_IPC_* as plain
+ *     answer, every send that failed and every answer still missing after
+ *     FSC_DEADLINE_MS without one. fs-manager serves FS_IPC_* as plain
  *     IPC to the process manager alone, so the flood is pressure on its
  *     service endpoint, never work at a backend. "[fsc] ipcflood tag=<tag>
  *     running" follows the first round.
@@ -75,10 +76,11 @@
  *   fsc_probe ipcrefused <path> [forge]
  *     No channel: sends fs.vfs one plain-IPC FS_IPC_STAT_REQ of <path> and
  *     prints "[fsc] ipcrefused forged=<0|1> status=<s>", <s> "ok" for an
- *     FS_IPC_RESP or the FS_IPC_ERROR's code. With `forge` the request carries
- *     the process manager's context id (the owner of the probe's process
- *     manager endpoint) in its spare argument word, arg3: what a request says
- *     about a context is no part of who sent it.
+ *     FS_IPC_RESP or the FS_IPC_ERROR's code. With `forge` the send names the
+ *     process manager's endpoint as its source, the one thing fs-manager
+ *     tells the process manager by (its owner); <s> is then the send's own
+ *     result, "DENIED" when the kernel refuses a source endpoint the sender
+ *     does not own, "ok" when a forged request reached fs-manager.
  *
  *   fsc_probe resolveflood <path> <count> <rounds>
  *     No channel: sends fs.vfs <count> plain-IPC FSMGR_IPC_UNMOUNT_REQs of
@@ -1339,6 +1341,8 @@ static void flood_on_message(void* user, const wasmos_ipc_message_t* m) {
     }
 }
 
+static uint32_t ipc_answers_wait(const uint32_t* got, uint32_t want);
+
 static int ipc_flood_run(const char* path, uint32_t count, const char* tag, const char* stop,
                          int32_t bid, int32_t borrow) {
     uint32_t rounds = 0;
@@ -1361,9 +1365,7 @@ static int ipc_flood_run(const char* path, uint32_t count, const char* tag, cons
                 g_flood_other++;
             }
         }
-        while (g_flood_got < g_flood_sent && !g_flood_gone) {
-            (void)wasmos_sys_event_loop_poll(&g_loop, 1);
-        }
+        g_flood_other += ipc_answers_wait(&g_flood_got, g_flood_sent);
         if (g_flood_gone) {
             printf("[fsc] ipcflood tag=%s fs.vfs ended\n", tag);
             return 1;
@@ -1477,7 +1479,8 @@ static int resolve_flood(const char* path, uint32_t count, uint32_t rounds) {
 }
 
 /* ipcrefused: one plain-IPC STAT of `path` from g_endpoint, as an IPC future
- * of g_loop. With `forge`, arg3 carries the process manager's context id. */
+ * of g_loop; with `forge`, one sent naming the process manager's endpoint as
+ * its source. */
 static int ipc_refused(const char* path, int forge) {
     int32_t borrow = 0;
     const int32_t bid = ipc_path_buffer(path, &borrow);
@@ -1485,7 +1488,22 @@ static int ipc_refused(const char* path, int forge) {
         printf("[fsc] ipcrefused no buffer: %s\n", err_name(bid));
         return 1;
     }
-    const int32_t pm = wasmos_ipc_endpoint_owner(g_proc_endpoint);
+    if (forge) {
+        const int32_t rc = wasmos_ipc_send((int32_t)g_vfs,
+                                           g_proc_endpoint,
+                                           FS_IPC_STAT_REQ,
+                                           FSC_IPC_REQUEST_BASE,
+                                           (int32_t)strlen(path),
+                                           0,
+                                           bid,
+                                           borrow);
+        (void)wasmos_xfer_buffer_release(bid);
+        /* The send's refusal is a transport code (WASMOS_DENIED), which
+         * wasmos_error_code_name does not name. */
+        printf("[fsc] ipcrefused forged=1 status=%s\n",
+               rc == 0 ? "ok" : wasmos_status_str((wasmos_status_t)rc));
+        return 0;
+    }
     wasmos_sys_wasm_ipc_future_t op;
     wasmos_sys_wasm_ipc_future_init(&op, 0, 0);
     wasmos_future_t* f = wasmos_sys_wasm_ipc_future_send(&g_loop,
@@ -1496,7 +1514,7 @@ static int ipc_refused(const char* path, int forge) {
                                                          (int32_t)strlen(path),
                                                          0,
                                                          bid,
-                                                         forge ? pm : borrow,
+                                                         borrow,
                                                          0);
     int32_t status = f ? loop_wait(f) : WASMOS_INVAL;
     if (status == 0) {
@@ -1507,7 +1525,7 @@ static int ipc_refused(const char* path, int forge) {
     }
     /* Releasing the buffer revokes fs.vfs's borrow of it. */
     (void)wasmos_xfer_buffer_release(bid);
-    printf("[fsc] ipcrefused forged=%d status=%s\n", forge ? 1 : 0, err_name(status));
+    printf("[fsc] ipcrefused forged=0 status=%s\n", err_name(status));
     return 0;
 }
 

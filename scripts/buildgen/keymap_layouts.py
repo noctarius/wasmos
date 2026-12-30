@@ -1,20 +1,23 @@
 """The keyboard layouts the system ships and the XKB data they come from.
 
 scripts/gen_keymaps.py generates scripts/system/keymaps/<name>.kmap for every
-entry of LAYOUTS from the pinned upstream releases below, and
-src/services/vt/BUILD.py maps the Kconfig "Keyboard layout" choice onto the
-same list, so the layouts the vt can be configured for cannot drift from the
-files the generator writes.
+layout and variant xkeyboard-config's evdev rules list (rules/base.xml, which
+the release installs as evdev.xml), and scripts/system/keymaps/Kconfig, the
+"Keyboard layouts" menu: one switch per layout file and the "Default keyboard
+layout" choice. src/services/vt/BUILD.py installs the files whose switch is on
+and names the chosen default to the vt, so the layouts the vt can be configured
+for cannot drift from the files the generator writes.
 
 A layout is an XKB layout and optional variant (xkeyboard-config symbols/<layout>,
 section "<variant>" or the file's default section). Its file name is
-"<layout>[-<variant>]" and its Kconfig symbol WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>]
-(upper case, '-' as '_'). Adding a layout is an entry here, a config in the
-Kconfig choice, and a run of the generator (doc 19, "Keymap files").
+"<layout>[-<variant>]", its switch WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>] and its
+option in the default choice WASMOS_KEYMAP_DEFAULT_<LAYOUT>[_<VARIANT>] (upper
+case, '-' as '_'). A name holds only A-Z a-z 0-9 '_' '-' (the vt refuses any
+other, src/services/vt/vt_keymap.h).
 
 Bumping a pin: point the version at the new release and replace its SHA-256
 with that of the new archive, then regenerate and review the diff of the
-.kmap files.
+.kmap files and of the Kconfig.
 """
 
 XKEYBOARD_CONFIG_VERSION = "2.48"
@@ -41,13 +44,7 @@ DOWNLOADS = {
     ),
 }
 
-# (layout, variant or None, the Kconfig prompt).
-LAYOUTS = [
-    ("us", None, "US (QWERTY)"),
-    ("de", "nodeadkeys", "German (QWERTZ, no dead keys)"),
-]
-
-# The layout a build without a choice (or with an unknown one) uses.
+# The layout switched on by default, and the default choice's default.
 DEFAULT_LAYOUT = "us"
 
 
@@ -56,6 +53,11 @@ def layout_name(layout, variant):
     return f"{layout}-{variant}" if variant else layout
 
 
-def kconfig_symbol(layout, variant):
-    """The layout's Kconfig symbol in the "Keyboard layout" choice."""
-    return "WASMOS_KEYMAP_" + layout_name(layout, variant).upper().replace("-", "_")
+def kconfig_symbol(name):
+    """The switch that installs the layout file `name` (without .kmap)."""
+    return "WASMOS_KEYMAP_" + name.upper().replace("-", "_")
+
+
+def kconfig_default_symbol(name):
+    """The layout's option in the "Default keyboard layout" choice."""
+    return "WASMOS_KEYMAP_DEFAULT_" + name.upper().replace("-", "_")

@@ -664,11 +664,12 @@ static int vt_parse_keymap(const char* data, uint32_t len) {
 }
 
 /* The active layout's file, read through vt_keymap_load once fs.vfs is
- * reported. The build names the file (Kconfig "Keyboard layout",
+ * reported. The build names the layout (Kconfig "Default keyboard layout",
  * src/services/vt/BUILD.py). */
-#ifndef VT_KEYMAP_PATH
-#define VT_KEYMAP_PATH "/boot/system/keymaps/us.kmap"
+#ifndef VT_KEYMAP_DEFAULT
+#define VT_KEYMAP_DEFAULT "us"
 #endif
+#define VT_KEYMAP_PATH "/boot/system/keymaps/" VT_KEYMAP_DEFAULT ".kmap"
 
 static vt_keymap_load_t g_keymap;
 

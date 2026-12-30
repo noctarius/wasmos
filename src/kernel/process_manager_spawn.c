@@ -670,15 +670,11 @@ void pm_log_capability_refusal(const uint8_t* name, uint32_t name_len, const uin
  * answered with a pid. Logs the first refusal. */
 static int pm_spawn_caps_grantable(const wasmos_app_desc_t* desc, uint32_t trust,
                                    uint32_t requester_cap_mask) {
-    uint32_t at = 0;
-    wasmos_app_cap_request_t cap;
-    while (wasmos_app_cap_next(desc, &at, &cap)) {
-        const int check =
-            capability_manifest_name_check(cap.name, cap.name_len, trust, requester_cap_mask);
-        if (check != CAPABILITY_GRANT_OK) {
-            pm_log_capability_refusal(cap.name, cap.name_len, desc->name, desc->name_len, check);
-            return 0;
-        }
+    wasmos_app_cap_request_t refused;
+    const int check = wasmos_app_caps_grant_check(desc, trust, requester_cap_mask, &refused);
+    if (check != CAPABILITY_GRANT_OK) {
+        pm_log_capability_refusal(refused.name, refused.name_len, desc->name, desc->name_len, check);
+        return 0;
     }
     return 1;
 }
@@ -693,15 +689,11 @@ static int pm_spawn_caps_within_limit(const wasmos_app_desc_t* desc,
     if ((req->flags & SPAWN_WATCH_FLAG_CAP_LIMIT) == 0u) {
         return 1;
     }
-    uint32_t at = 0;
-    wasmos_app_cap_request_t cap;
-    while (wasmos_app_cap_next(desc, &at, &cap)) {
-        const int check =
-            capability_manifest_name_limit_check(cap.name, cap.name_len, req->cap_limit);
-        if (check != CAPABILITY_GRANT_OK) {
-            pm_log_capability_refusal(cap.name, cap.name_len, desc->name, desc->name_len, check);
-            return 0;
-        }
+    wasmos_app_cap_request_t refused;
+    const int check = wasmos_app_caps_limit_check(desc, req->cap_limit, &refused);
+    if (check != CAPABILITY_GRANT_OK) {
+        pm_log_capability_refusal(refused.name, refused.name_len, desc->name, desc->name_len, check);
+        return 0;
     }
     return 1;
 }
@@ -2988,13 +2980,7 @@ static void pm_module_meta_fill(const wasmos_app_desc_t* desc, wasmos_module_met
         out->regions[i].first = desc->regions[i].first;
         out->regions[i].last = desc->regions[i].last;
     }
-    uint32_t at = 0;
-    wasmos_app_cap_request_t cap;
-    while (wasmos_app_cap_next(desc, &at, &cap)) {
-        if (str_eq_bytes(cap.name, cap.name_len, "dma.buffer")) {
-            out->dma_budget_pages = cap.flags;
-        }
-    }
+    out->dma_budget_pages = wasmos_app_dma_budget_pages(desc);
 }
 
 int pm_handle_module_meta_desc(uint32_t pm_context_id, const ipc_message_t* msg) {

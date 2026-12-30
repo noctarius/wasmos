@@ -2,8 +2,9 @@
  * Scans the boot_info_t module list to find .wap blobs and resolve app
  * metadata (name, WASM section offset) without copying the binary payload. */
 #include "wasmos_app_meta.h"
-#include "string.h"
+#include "capability.h"
 #include "wasmos_driver_abi.h"
+#include <string.h>
 
 static const boot_module_t* app_meta_module_at(const boot_info_t* boot_info, uint32_t index) {
     const uint8_t* mods = 0;
@@ -45,6 +46,50 @@ uint32_t wasmos_app_driver_cap_flags(const wasmos_app_desc_t* desc) {
         }
     }
     return cap_flags;
+}
+
+uint32_t wasmos_app_dma_budget_pages(const wasmos_app_desc_t* desc) {
+    uint32_t pages = 0;
+    if (!desc) {
+        return 0;
+    }
+    uint32_t at = 0;
+    wasmos_app_cap_request_t cap;
+    while (wasmos_app_cap_next(desc, &at, &cap)) {
+        if (str_eq_bytes(cap.name, cap.name_len, "dma.buffer")) {
+            pages = cap.flags;
+        }
+    }
+    return pages;
+}
+
+int wasmos_app_caps_grant_check(const wasmos_app_desc_t* desc, uint32_t trust,
+                                uint32_t requester_cap_mask, wasmos_app_cap_request_t* refused) {
+    uint32_t at = 0;
+    wasmos_app_cap_request_t cap;
+    while (wasmos_app_cap_next(desc, &at, &cap)) {
+        const int check =
+            capability_manifest_name_check(cap.name, cap.name_len, trust, requester_cap_mask);
+        if (check != CAPABILITY_GRANT_OK) {
+            *refused = cap;
+            return check;
+        }
+    }
+    return CAPABILITY_GRANT_OK;
+}
+
+int wasmos_app_caps_limit_check(const wasmos_app_desc_t* desc, uint32_t cap_limit,
+                                wasmos_app_cap_request_t* refused) {
+    uint32_t at = 0;
+    wasmos_app_cap_request_t cap;
+    while (wasmos_app_cap_next(desc, &at, &cap)) {
+        const int check = capability_manifest_name_limit_check(cap.name, cap.name_len, cap_limit);
+        if (check != CAPABILITY_GRANT_OK) {
+            *refused = cap;
+            return check;
+        }
+    }
+    return CAPABILITY_GRANT_OK;
 }
 
 /* Parses the boot module at `module_index` as a WASMOS-APP package.

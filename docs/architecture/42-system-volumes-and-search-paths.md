@@ -320,12 +320,12 @@ Each step lands alone and keeps both architectures booting. The volumes come
 first (Decision 6); until steps 5-8 replace them, the paths the move writes
 are absolute constants.
 
-1. **`/wasmos` is built and mounted, unused.** The staged tree, `wasmos.img`,
+1. **`/wasmos` is built and mounted, unused.** (#1254) The staged tree, `wasmos.img`,
    `system.volume=` in `kernel.cmdline`, `ATTR{system}`, fs-wfs and x86_64
    `virtio_blk` in the initfs, the initfs rule, the harness attachment.
    The ESP is unchanged. *Check:* `ls /wasmos/system/services` on both
    architectures; boot time recorded against the previous `main`.
-2. **The system runs from `/wasmos`.** Init waits for `/wasmos` and spawns
+2. **The system runs from `/wasmos`.** (#1255) Init waits for `/wasmos` and spawns
    sysinit from it; device-manager's second rule stage and relative paths;
    the `/boot/` constants in the sources (among them
    `SYSINIT_SCRIPT_PATH`, `DEVMGR_RULES_BOOT_ROOT`, `KEYRING_DIR`,
@@ -338,7 +338,7 @@ are absolute constants.
    `scripts/system/keyboard`. *Check:* the full suite on both architectures,
    the ESP still populated, `tests/test_keymap.py` finding the saved file on
    the system volume.
-3. **`/boot` is read-only.** Blocked by the keyboard configuration's move
+3. **`/boot` is read-only.** (#1256) Blocked by the keyboard configuration's move
    (step 2, #1239): until then `keymap set --save` writes under `/boot`. The
    ESP staging drops everything but the
    bootstrap files; FAT write tests move to `/user`; the harness attaches
@@ -346,34 +346,34 @@ are absolute constants.
    mount key makes fs-fat refuse writes with `WASMOS_ERR_FS_READ_ONLY` before
    reaching the device. *Check:* a write under `/boot` fails with that code;
    no run uses `fat:rw:`.
-4. **`/examples`.** `examples.img`, its rule, the `install()` destinations of
+4. **`/examples`.** (#1257) `examples.img`, its rule, the `install()` destinations of
    `examples/*` and the probes, the `/examples` segments of the CLI's `PATH`
    constant. *Check:* the language-runtime battery runs the hellos by bare
    name; neither the ESP nor `wasmos.img` holds a probe.
-5. **Spawn carries an environment.** Spawn-info v2, the descriptor fields,
+5. **Spawn carries an environment.** (#1258) Spawn-info v2, the descriptor fields,
    the descriptor form of `SPAWN_PATH`/`_SYNC` (#151), libc `environ`/
    `setenv`/`unsetenv` and the inheriting spawn wrappers, native libsys in
    step. `getenv` reads the process environment, then kenv until step 7
    (`TODO(#N)`). *Check:* a parent sets a variable, spawns a child by each
    spawn form, and the child prints it.
-6. **Units carry an environment.** The submit descriptor gains it; sysinit
+6. **Units carry an environment.** (#1259) The submit descriptor gains it; sysinit
    submits its own. *Check:* a unit started from `sysinit.rc` after
    `export X=1` reads `X`, also after a restart.
-7. **Default environment from configuration.** sysinit reads
+7. **Default environment from configuration.** (#1260) sysinit reads
    `/wasmos/etc/environment`; the CLI seeds `g_env` from
    its environment; the `PATH` constant goes; `APP_PATH` moves from
    `sysinit.rc` into the file; `getenv` drops the kenv fallback; appreg and
    workbench read `APP_PATH` with `getenv`. *Check:* `echo ${PATH}` in the CLI
    prints the file's value, and a `volume_prepare`d file changes it.
-8. **One resolver.** `wasmos_path_resolve` in libc and native libsys, the new
+8. **One resolver.** (#1261) `wasmos_path_resolve` in libc and native libsys, the new
    error codes, the CLI moved onto it, sysinit and the supervisor resolving
    bare names. *Check:* host unit tests for order, suffix, absence and the
    first hard error; `service vt vt.wap` resolves.
-9. **`LIB_PATH`.** The process manager's search takes it from the spawn
+9. **`LIB_PATH`.** (#1262) The process manager's search takes it from the spawn
    environment, `dl_load` carries it, doc 41 updated. *Check:* a library found
    only through a `LIB_PATH` directory loads; the same soname in `/user/lib`
    does not shadow the system copy.
-10. **Configuration under `etc/`.** `sysinit.rc`, rules, network
+10. **Configuration under `etc/`.** (#1263) `sysinit.rc`, rules, network
     configuration and keys move to their `etc/` names (the keyboard
     configuration is there from step 2, the environment from step 7).
     *Check:* the keyring, network and device-rule tests on both

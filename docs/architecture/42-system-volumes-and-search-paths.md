@@ -128,10 +128,16 @@ mount needs three more things, which the initfs carries (implemented, step 1):
 - **The mount rule.** The `/wasmos` rule is in the initfs rules. Loading the
   ESP's boot rules (`DEVMGR_RULES_BOOT_ROOT`, `device_manager_types.h`) once
   `/boot` is mounted REPLACES each rule kind the initfs set holds
-  (`dm_rules_load_block_fs`, `device_manager_rules.c`), so a system volume that registers after `/boot`
-  mounts would find no rule. Until step 2 moves rule loading behind
-  `/wasmos`, the boot rules carry a copy of the rule; the copy stands down
-  when the mount point is already active (`is_mount_already_active`).
+  (`dm_rules_load_block_fs`, `device_manager_rules.c`), so a system volume
+  that registers after `/boot` mounts would find no rule. Until step 2 moves
+  rule loading behind `/wasmos`, the boot rules carry a copy of the rule, and
+  the reload covers each state the initfs rule can be in. A volume already
+  mounted makes the copy stand down (`is_mount_already_active`). A rule
+  queued, or armed with its mount request not yet sent, is disarmed by the
+  reload, and the new table's queue walk arms the copy for the same volume.
+  A mount request in flight keeps the spawn pending until fs-manager
+  answers: a mount makes the copy stand down, and a refusal re-arms the
+  copy (`rule_spawn_complete`, `device_manager.c`).
 - **On x86_64, `virtio_blk`** (see "Images and Attachment"), whose PCI rules
   move from the boot rules into the initfs rules, as on aarch64: loading the
   boot rules replaces the bootstrap PCI rules, and a copy there would bind

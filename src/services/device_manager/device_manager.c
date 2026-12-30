@@ -112,12 +112,6 @@ static uint8_t g_dm_watch_spawn_req[DM_WATCH_SPAWN_MAX];
 static wasmos_sys_svc_watch_set_t g_dm_sv_watches;
 static wasmos_sys_svc_watch_t g_dm_sv_watch;
 
-#define RULE_SPAWN_KIND_NONE 0u
-#define RULE_SPAWN_KIND_ALWAYS 1u
-#define RULE_SPAWN_KIND_BLOCK_FS 2u
-#define RULE_SPAWN_KIND_PCI_MATCH 3u
-#define RULE_SPAWN_KIND_ACPI_MATCH 4u
-
 static void console_write(const char* s) {
     if (!s) {
         return;
@@ -2298,6 +2292,9 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t p
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
+    /* SYSTEM is this service's verdict, not the publisher's claim
+     * (abi/constants.yaml): only mark_volume_if_system sets it. */
+    desc.flags &= ~(uint32_t)VOLUME_DESCRIPTOR_FLAG_SYSTEM;
     record = dm_publish(DEVMGR_RECORD_KIND_VOLUME, desc.canonical_id, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(desc.canonical_id, status);
@@ -3415,6 +3412,21 @@ static void rule_spawn_complete(int32_t ok) {
             g_dm.active_rule_spawn_index >= 0 &&
             g_dm.active_rule_spawn_index < (int32_t)g_dm.always_spawn_rule_count) {
             g_dm.always_spawn_rules[g_dm.active_rule_spawn_index].queued = 0;
+        }
+        /* A block rule whose table was replaced while its request was in
+         * flight has no row to retry (dm_rules_load_block_fs): its tracking is
+         * cleared and the queue re-driven, which arms the new table's rule
+         * for the device if one matches. */
+        if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+            g_dm.active_rule_spawn_index < 0) {
+            g_dm.rule_spawn_pending = 0;
+            g_dm.rule_spawn_retries = 0;
+            g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
+            g_dm.active_rule_spawn_generation = 0;
+            g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
+            g_dm.active_rule_fstype[0] = '\0';
+            queue_block_fs_rule_spawns();
+            return;
         }
         g_dm.rule_spawn_retries++;
         if (g_dm.rule_spawn_retries > 8) {

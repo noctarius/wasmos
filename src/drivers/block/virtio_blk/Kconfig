@@ -2,6 +2,6 @@ config WASMOS_DRV_VIRTIO_BLK
     bool "virtio block devices (virtio_blk)"
     default y
     help
-      Disks attached as virtio-blk, beside x86_64's ATA boot disk: the
-      /vwfs test volume and the games disk. aarch64 boots from virtio-blk,
-      which makes it required there.
+      Disks attached as virtio-blk: the /wasmos system disk on both
+      architectures, the /vwfs test volume and the games disk, and on
+      aarch64 the boot disk. The system disk makes it required on both.

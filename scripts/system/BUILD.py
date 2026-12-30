@@ -753,9 +753,11 @@ def esp(b, initfs_img):
     ]
     stage = root / "scripts/stage_esp.py"
 
-    def stage_tree(name, files):
+    def stage_tree(name, files, prune=False):
         """Stage `files` (and every tree, optional file, directory and removal
-        above) into <name>/ through <name>-plan.json; returns <name>.stamp."""
+        above) into <name>/ through <name>-plan.json; returns <name>.stamp.
+        With `prune`, entries the plan does not stage are deleted
+        (stage_esp.py --prune)."""
         plan = b.write_file(
             f"{name}-plan.json",
             json.dumps(
@@ -784,6 +786,7 @@ def esp(b, initfs_img):
                 name,
                 "--stamp",
                 f"{name}.stamp",
+                *(["--prune"] if prune else []),
             ],
             inputs=[plan],
             implicit=[stage, *(s for _, s in files), *tree_inputs],
@@ -794,12 +797,13 @@ def esp(b, initfs_img):
     # The system volume's tree (doc 42, "Images and Attachment"): what the ESP
     # holds under the same relative paths, without the boot loader and the
     # BOOTSTRAP_FILES. Nothing reads it from /wasmos yet; the ESP keeps its copy.
+    # Pruned: wasmos.img is all of the tree, and only the plan writes it.
     system_files = [
         (d, s)
         for d, s in files
         if d not in BOOTSTRAP_FILES and not d.startswith("EFI/")
     ]
-    return stage_tree("esp", files), stage_tree("wasmos", system_files)
+    return stage_tree("esp", files), stage_tree("wasmos", system_files, prune=True)
 
 
 def wasmos_image(b, wasmos_stamp):

@@ -374,6 +374,15 @@ typedef struct {
     char restart[12];
 } acpi_match_rule_t;
 
+/* The rule kind of the armed spawn (device_manager_state_t
+ * active_rule_spawn_kind): active_rule_spawn_index indexes that kind's rule
+ * array. */
+#define RULE_SPAWN_KIND_NONE 0u
+#define RULE_SPAWN_KIND_ALWAYS 1u
+#define RULE_SPAWN_KIND_BLOCK_FS 2u
+#define RULE_SPAWN_KIND_PCI_MATCH 3u
+#define RULE_SPAWN_KIND_ACPI_MATCH 4u
+
 /* Full service state for the device-manager; single static instance. */
 typedef struct {
     hw_phase_t phase;

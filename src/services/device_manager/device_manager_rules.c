@@ -770,6 +770,23 @@ void dm_rules_load_block_fs(device_manager_state_t* state, const char* text) {
     if (!state || !text) {
         return;
     }
+    /* The armed spawn's index names a row of the table being replaced. An
+     * armed block rule whose request is not yet sent is disarmed, so the new
+     * table's queue walk re-arms whichever of its rules the device matches; left
+     * armed with no row, it would be sent with no mount and retried to its
+     * give-up. One whose mount request, submission or watched spawn is in flight
+     * stays pending until that answer, which then retires no row
+     * (device_manager.c rule_spawn_complete). */
+    if (state->rule_spawn_pending && state->active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+        !state->mount_req_pending && !state->submit_req_pending && !state->watch_spawn_pending) {
+        state->rule_spawn_pending = 0;
+        state->rule_spawn_retries = 0;
+        state->rule_spawn_path[0] = '\0';
+        state->active_rule_fstype[0] = '\0';
+        state->active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
+        state->active_rule_spawn_generation = 0;
+        state->active_rule_spawn_caps = (spawn_caps_t){0};
+    }
     state->active_rule_spawn_index = -1;
     for (uint32_t i = 0; i < BLOCK_FS_RULE_CAP; ++i) {
         state->block_fs_rules[i].active = 0;

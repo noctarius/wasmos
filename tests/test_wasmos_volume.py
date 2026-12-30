@@ -15,6 +15,7 @@ through fs-wfs, under the paths the ESP uses.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -37,6 +38,8 @@ SYSTEM_UNIT = int(SYSTEM_VIRTIO_BLK_ADDR.split(".")[0], 16) << 3
 # Packages every configuration stages under system/services: the vt and sysinit
 # are what init and the console cannot boot without.
 SERVICES = (b"vt.wap", b"sysinit.wap")
+# A console log line: a bracketed tag, then the message.
+LOG_LINE = re.compile(rb"^\[[A-Za-z0-9_.@/-]+\] ")
 
 
 class WasmosVolumeTest(unittest.TestCase):
@@ -95,16 +98,25 @@ class WasmosVolumeTest(unittest.TestCase):
                 f"{name!r} missing from /wasmos/system/services\n{listing!r}",
             )
 
+    def _output(self, cmd: str) -> list[bytes]:
+        """The lines `cmd` printed: the transcript between its echoed line and
+        the prompt line that follows, CRLF folded to LF, without the
+        `[tag] ...` log lines services and the runtime write to the same
+        console (`[warp-driver] start: cat`)."""
+        lines = self._run(cmd).replace(b"\r\n", b"\n").split(b"\n")[1:-1]
+        return [line for line in lines if not LOG_LINE.match(line)]
+
     def test_configuration_reads_back_from_the_volume(self):
         """A configuration file holds on /wasmos what it holds on /boot: the
         net interfaces file the build generates, read through both mounts."""
-        boot = self._run("cat /boot/system/net/interfaces")
-        system = self._run("cat /wasmos/system/net/interfaces")
-        self.assertIn(
-            b"Generated from Kconfig", boot, f"/boot copy unreadable\n{boot!r}"
+        boot = self._output("cat /boot/system/net/interfaces")
+        system = self._output("cat /wasmos/system/net/interfaces")
+        self.assertTrue(
+            any(b"Generated from Kconfig" in line for line in boot),
+            f"/boot copy unreadable\n{boot!r}",
         )
-        self.assertIn(
-            b"Generated from Kconfig", system, f"/wasmos copy unreadable\n{system!r}"
+        self.assertEqual(
+            boot, system, "/wasmos/system/net/interfaces differs from the /boot copy"
         )
 
 

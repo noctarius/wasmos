@@ -296,7 +296,8 @@ pub const VOLUME_DESCRIPTOR_ID_MAX: i32 = 64;
 /// SYSTEM marks the volume whose uuid the kernel command line names as
 /// `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-paths.md):
 /// the system volume mounted at /wasmos. Like BOOT, the device manager sets it
-/// from a fact of this boot rather than from anything on the volume.
+/// from a fact of this boot rather than from anything on the volume, and it
+/// discards a SYSTEM bit a publisher sets.
 ///
 /// CLAIMED records that a filesystem service holds the volume. It RECORDS a
 /// claim and does not enforce one: the volume manager is not in the I/O path,

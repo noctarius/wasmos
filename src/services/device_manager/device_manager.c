@@ -309,7 +309,12 @@ static int is_mount_already_active(const char* mount) {
         return 0;
     }
     /* TODO(#1032): a synchronous exchange with fs-manager (dm_ipc_call); the
-     * device manager serves only its query and sysfs endpoints until it ends. */
+     * device manager serves only its query and sysfs endpoints until it ends.
+     * TODO(#1251): the wait has no deadline. fs-manager answers with one send,
+     * lost when a stranger keeps g_dm.reply_endpoint full; max_empty_polls
+     * counts only wakes with nothing to take, so a lost answer leaves the
+     * call blocked, and every wrong-id message a stranger sends resets the
+     * count. The device manager then stays in this wait for good. */
     if (dm_ipc_call(g_dm.fs_endpoint,
                     g_dm.reply_endpoint,
                     FSMGR_IPC_QUERY_MOUNTS_REQ,

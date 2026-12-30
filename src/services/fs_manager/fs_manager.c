@@ -29,10 +29,8 @@
 #include "fs_manager_units.h"
 #include "fs_manager_sysfs.h"
 
-/* Retries a reply gets before this service gives up on a client whose endpoint
- * stays full. Generous on purpose: the failure it guards against is permanent
- * (a stranded client hangs forever) while the condition it waits out is
- * transient (a client mid-output-loop drains within a few scheduling rounds). */
+/* Retries a reply to the process manager gets while its endpoint stays full
+ * (reply_to_client). Every other client's reply is one send. */
 #define FSMGR_REPLY_SEND_RETRIES 8192
 /* Messages taken per receive host call. A batch that comes back short means the
  * queue is empty, so a drain ends without a receive that finds nothing. */
@@ -108,12 +106,11 @@ static uint32_t g_next_mount_id = 0;
 
 static fs_client_table_t g_clients;
 
-/* The request fsmgr_handle_request is serving: whether it is the process
- * manager's, what its record counts against, and the channel it rides. */
-static int g_req_pm;
-static fsmgr_count_t g_req_count;
-static fsmgr_link_kind_t g_req_kind;
-/* The channel request fsmgr_chan_on_request is serving, or NULL for a
+/* The request fsmgr_handle_request is serving -- whether it is the process
+ * manager's, what its record counts against, and the channel it rides -- is
+ * g_pending.serving (fsmgr_pending_serve).
+ *
+ * The channel request fsmgr_chan_on_request is serving, or NULL for a
  * plain-IPC one, and the record it allocated for it before decoding it: a
  * channel request whose record cannot be had is deferred, never answered
  * WASMOS_NOMEM (docs/architecture/33-completion-ports.md, "Taking requests"),
@@ -222,27 +219,47 @@ static fs_backend_t* backend_register(uint8_t kind, int32_t endpoint) {
     return slot;
 }
 
-/* Reply to a client, treating a full client queue as backpressure rather than
- * failure: retry with a yield between tries.
+/* Reply to a client with ONE message: every request is answered with one --
+ * a listing goes into the client's buffer, not out as a message per entry --
+ * so this service never fills a client's endpoint by itself.
  *
- * Every reply this service sends is one a client is waiting for, with no
- * timeout behind it, so dropping one because the client's 32-slot endpoint is
- * momentarily full hangs that client. Every request is answered with ONE
- * message -- a listing goes into the client's buffer, not out as a message per
- * entry -- so this service never fills a client's endpoint by itself.
+ * A reply to any process but the process manager is one send (doc 33,
+ * "Deadlock freedom on the channel path"): one that finds the client's
+ * endpoint full is lost, and fs-manager's time is never spent waiting for a
+ * client to drain. Every client of fs-manager's own protocol receives the
+ * answers on an endpoint of its own (the mount and umount utilities, lsof,
+ * the device manager, the partition manager's and appreg's fs-manager reply
+ * endpoints, kernel init). Such an endpoint is not private: any context may
+ * send to any message endpoint, and endpoint ids are small numbers (doc 09),
+ * so what reaches it is the answers to its owner's requests plus whatever
+ * other processes send there. A client that drains has room unless another
+ * process keeps its endpoint full, and loses the answer then; the partition
+ * manager's mount check and appreg's mount wait bound that with a deadline
+ * of their own (doc 33). One that does not drain loses only its own answers.
+ *
+ * A reply to the process manager, recognised by the owner of the endpoint
+ * it goes to (fsmgr_link_is_process_manager), is retried while that
+ * endpoint is full, with a yield between tries, up to
+ * FSMGR_REPLY_SEND_RETRIES. The process manager never has more requests
+ * outstanding than its endpoints hold, but a queued hangup can take the slot
+ * an answer needs until its next drain (doc 33, "The Process Manager").
  *
  * TODO(#1087): a yield hands a lower priority the CPU only on the scheduler's
- * anti-starvation picks (doc 07), and a client is an application below this
- * service: one whose endpoint something else filled may not drain it before
- * the retries are spent, and the reply is then lost. A guest service has no
- * reserved reply (docs/architecture/09-process-and-ipc.md, "Reserved
- * Replies"), which is what the kernel-resident process manager answers with.
+ * anti-starvation picks (doc 07), and the retry is bounded: a reply to the
+ * process manager whose endpoint stays full past the retries is lost. A
+ * guest service has no reserved reply (docs/architecture/09-process-and-ipc.md,
+ * "Reserved Replies"), which is what the kernel-resident process manager
+ * answers its own clients with.
  *
- * Returns 0 on success, or the send's status (IPC_ERR_FULL once the retries are
- * spent, which means the client is stranded and there is nothing further this
- * service can do about it). */
+ * Returns 0 on success, or the send's status (WASMOS_FULL when the client's
+ * endpoint is full, after the retries for the process manager). */
 static int32_t reply_to_client(int32_t source, int32_t type, int32_t request_id, int32_t a0,
                                int32_t a1, int32_t a2, int32_t a3) {
+    const int32_t rc = wasmos_ipc_send(source, g_fs_endpoint, type, request_id, a0, a1, a2, a3);
+    if (rc != WASMOS_FULL ||
+        !fsmgr_link_is_process_manager(wasmos_ipc_endpoint_owner(source), g_proc_owner)) {
+        return rc;
+    }
     return wasmos_sys_ipc_send_retry(
         source, g_fs_endpoint, type, request_id, a0, a1, a2, a3, FSMGR_REPLY_SEND_RETRIES);
 }
@@ -260,9 +277,11 @@ static int client_lent(int32_t context, int32_t buffer_id, int32_t rights) {
 
 /* FSMGR_IPC_QUERY_MOUNTS_REQ: the mount table, written at offset 0 of
  * `buffer_id`, which the requesting context `context` lent WRITE. Returns
- * WASMOS_ERR_NONE, or the packed reason the listing could not be sent. */
-static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t context, int32_t req_id,
-                                             int32_t buffer_id) {
+ * WASMOS_ERR_NONE with the listing's length in *out_len, or the packed reason
+ * it could not be written. Sends nothing: the caller answers once, with the
+ * listing or the reason. */
+static wasmos_error_code_t fsmgr_write_mounts(int32_t context, int32_t buffer_id,
+                                              int32_t* out_len) {
     /* Sized for every mount a default boot carries plus the runtime ones, each
      * now also naming its device. The loop stops appending when the next line
      * would not fit, so a buffer that is too small silently drops the mounts at
@@ -317,25 +336,21 @@ static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t context, in
     if (wasmos_sys_buffer_write(buffer_id, mounts, (int32_t)pos, 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
     }
-    if (reply_to_client(source, FSMGR_IPC_QUERY_MOUNTS_RESP, req_id, (int32_t)pos, 0, 0, 0) != 0) {
-        return WASMOS_ERR_FS_REPLY_SEND;
-    }
+    *out_len = (int32_t)pos;
     return WASMOS_ERR_NONE;
 }
 
 /* `reason` is a packed WASMOS_ERR_FS_* code, or a code relayed unchanged from a
  * backend reply. */
 static void send_fs_error(int32_t source, int32_t request_id, wasmos_error_code_t reason) {
-    /* Retry with yield for the same reason as reply_to_client: dropping the
-     * error notification because the client's endpoint is transiently full hangs
-     * that client forever in select_one. */
-    (void)wasmos_sys_ipc_send_retry(
-        source, g_fs_endpoint, FS_IPC_ERROR, request_id, reason, 0, 0, 0, FSMGR_REPLY_SEND_RETRIES);
+    /* Sent as every reply is (reply_to_client): once to a client, retried
+     * only to the process manager. */
+    (void)reply_to_client(source, FS_IPC_ERROR, request_id, reason, 0, 0, 0);
 }
 
-/* How a reply sink (fs_manager_sink.h) reaches a plain-IPC client -- the
- * retrying send of reply_to_client -- and a channel client: a completion on
- * fs-manager's service. */
+/* How a reply sink (fs_manager_sink.h) reaches a plain-IPC client --
+ * reply_to_client -- and a channel client: a completion on fs-manager's
+ * service. */
 static int32_t sink_send(void* user, int32_t endpoint, int32_t type, int32_t request_id, int32_t a0,
                          int32_t a1, int32_t a2, int32_t a3) {
     (void)user;
@@ -450,37 +465,22 @@ static void pending_abort(fsmgr_pending_t* entry, wasmos_error_code_t code) {
  * once its reserve and the heap are both spent (fs_manager_pending.h). A
  * channel request takes the record fsmgr_chan_on_request allocated for it,
  * with its result target. Returns NULL when it answered. */
-static uint32_t fsmgr_now_ms(void);
-
 static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend,
                                            fsmgr_reply_sink_t* sink, int32_t context) {
-    int32_t rc = fsmgr_pending_admit(&g_pending, context, g_req_count);
+    int32_t rc = fsmgr_pending_admit(&g_pending, context, (fsmgr_count_t)g_pending.serving.count);
     fsmgr_pending_t* entry;
     if (rc != 0) {
         (void)sink_error(sink, (wasmos_error_code_t)rc);
         return 0;
     }
-    if (g_req_entry) {
-        entry = g_req_entry;
-        g_req_entry = 0;
-        entry->step = (uint8_t)step;
-        entry->backend = backend;
-    } else {
-        entry = fsmgr_pending_alloc(&g_pending, step, backend, g_req_pm);
-        if (!entry) {
-            (void)sink_error(sink, WASMOS_NOMEM);
-            return 0;
-        }
+    entry = fsmgr_pending_claim(&g_pending, step, backend, context, g_req_entry);
+    g_req_entry = 0;
+    if (!entry) {
+        (void)sink_error(sink, WASMOS_NOMEM);
+        return 0;
     }
     entry->sink = *sink;
     *sink = fsmgr_sink_none();
-    entry->context = context;
-    entry->count = (uint8_t)g_req_count;
-    entry->chan_kind = (uint8_t)g_req_kind;
-    if (g_req_pm) {
-        entry->pm = 1;
-        entry->deadline_ms = fsmgr_now_ms() + FSMGR_PM_REQUEST_TIMEOUT_MS;
-    }
     return entry;
 }
 
@@ -2964,7 +2964,8 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
     /* One resolving STAT per context other than the process manager's at a
      * time (FSMGR_CLIENT_RESOLVES): the next is answered
      * WASMOS_ERR_FS_MOUNT_PENDING (doc 33, "Plain IPC"). */
-    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
+    g_pending.serving.count =
+        (uint8_t)(g_pending.serving.pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE);
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     fsmgr_pending_t* entry =
         pending_for_client(FSMGR_STEP_MOUNT_RESOLVE, -1, &sink, state->context_id);
@@ -3102,8 +3103,7 @@ static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fs
  * tried first, so a mount whose backend no longer answers can still be
  * removed by its own path. */
 static void fsmgr_unmount_done(fsmgr_pending_t* entry, int32_t type);
-static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t context,
-                                fs_backend_t* victim);
+static void fsmgr_unmount_begin(fsmgr_pending_t* entry, fs_backend_t* victim);
 
 static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                int32_t path_len, int32_t buffer_id) {
@@ -3137,11 +3137,23 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
     }
     victim = fsmgr_backend_at_mount(mount);
     if (victim) {
-        fsmgr_unmount_start(source, request_id, state->context_id, victim);
+        const wasmos_error_code_t busy = fsmgr_mount_busy_reason(victim);
+        if (busy != WASMOS_ERR_NONE) {
+            send_fs_error(source, request_id, busy);
+            return;
+        }
+        /* Claimed before anything changes, so a full table refuses the
+         * unmount whole rather than dropping a mount it cannot quiesce. */
+        fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
+        entry = pending_for_client(FSMGR_STEP_UNMOUNT, victim->endpoint, &sink, state->context_id);
+        if (entry) {
+            fsmgr_unmount_begin(entry, victim);
+        }
         return;
     }
     /* One resolving STAT per context, as for MOUNT (handle_mount_req). */
-    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
+    g_pending.serving.count =
+        (uint8_t)(g_pending.serving.pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE);
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     entry = pending_for_client(FSMGR_STEP_UNMOUNT_RESOLVE, -1, &sink, state->context_id);
     if (!entry) {
@@ -3157,54 +3169,49 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
 }
 
 /* An UNMOUNT's path resolved (fsmgr_resolve_done): look the physical path up
- * in the mount table. The record ends here. */
+ * in the mount table. The resolving record ends here; the UNMOUNT continues
+ * with a record of its own (fsmgr_pending_follow), which counts against
+ * nothing: fsmgr_unmount_begin takes the mount out of the table, so each of
+ * the FS_BACKEND_CAP mounts has at most one. */
 static void fsmgr_unmount_resolved(fsmgr_pending_t* entry) {
     char mount[FSMGR_MOUNT_PATH_MAX];
-    const int32_t client = sink_ipc_endpoint(&entry->sink);
-    const int32_t request_id = entry->sink.request_id;
-    const int32_t context = entry->context;
     fs_backend_t* victim = 0;
+    fsmgr_pending_t* unmount;
+    wasmos_error_code_t busy;
 
+    if (sink_ipc_endpoint(&entry->sink) < 0) {
+        pending_end(entry);
+        return;
+    }
     if (fsmgr_mount_path_from_reported(entry->path, mount, (uint32_t)sizeof(mount))) {
         victim = fsmgr_backend_at_mount(mount);
     }
-    pending_end(entry);
-    if (client < 0) {
-        return;
-    }
     if (!victim) {
-        send_fs_error(client, request_id, WASMOS_ERR_FS_NO_BACKEND);
+        pending_abort(entry, WASMOS_ERR_FS_NO_BACKEND);
         return;
     }
-    /* The UNMOUNT record counts against nothing: fsmgr_unmount_start takes
-     * the mount out of the table, so each of the FS_BACKEND_CAP mounts has
-     * at most one. Set here because this runs from the resolving STAT's
-     * completion, not in the request's own turn. */
-    g_req_count = FSMGR_COUNT_NONE;
-    fsmgr_unmount_start(client, request_id, context, victim);
-}
-
-/* Remove the mount `victim` for `source`: refused while anything stands in it,
- * else quiesced and dropped (fsmgr_unmount_done answers). */
-static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t context,
-                                fs_backend_t* victim) {
-    wasmos_error_code_t busy;
-    fsmgr_pending_t* entry;
-    fsmgr_unit_t* unit;
-
     busy = fsmgr_mount_busy_reason(victim);
     if (busy != WASMOS_ERR_NONE) {
-        send_fs_error(source, request_id, busy);
+        pending_abort(entry, busy);
         return;
     }
+    /* Claimed before anything changes, as on the request's own turn. */
+    unmount = fsmgr_pending_follow(
+        &g_pending, entry, FSMGR_STEP_UNMOUNT, victim->endpoint, FSMGR_COUNT_NONE);
+    if (!unmount) {
+        pending_abort(entry, WASMOS_NOMEM);
+        return;
+    }
+    pending_end(entry);
+    fsmgr_unmount_begin(unmount, victim);
+}
 
-    /* Claimed before anything changes, so a full table refuses the unmount
-     * whole rather than dropping a mount it cannot quiesce. */
-    fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, context);
-    entry = pending_for_client(FSMGR_STEP_UNMOUNT, victim->endpoint, &sink, context);
-    if (!entry) {
-        return;
-    }
+/* Remove the mount `victim`, nothing standing in it, for the UNMOUNT whose
+ * record `entry` is: it is quiesced and dropped, and fsmgr_unmount_done
+ * answers. */
+static void fsmgr_unmount_begin(fsmgr_pending_t* entry, fs_backend_t* victim) {
+    fsmgr_unit_t* unit;
+
     /* The table entry goes first: no request routed after this one may reach
      * the backend being quiesced. The client is answered once the backend
      * confirms (fsmgr_unmount_done), and, for a supervised backend, once its
@@ -3842,8 +3849,8 @@ static void handle_fd_req(fs_client_state_t* state, fsmgr_reply_sink_t* sink, in
             (void)sink_error(sink, WASMOS_ERR_FS_NOT_LENT);
             return;
         }
-        g_req_kind = fsmgr_link_choose(g_req_pm, stream);
-        g_req_count = FSMGR_COUNT_NONE;
+        g_pending.serving.kind = (uint8_t)fsmgr_link_choose(g_pending.serving.pm, stream);
+        g_pending.serving.count = FSMGR_COUNT_NONE;
     } else if (type == FS_IPC_WRITE_REQ) {
         if (cw->data_buffer_id == 0u ? cw->data_len != cw->length : cw->data_len != 0u) {
             (void)sink_error(sink, WASMOS_ERR_FS_BAD_ARGS);
@@ -3941,9 +3948,14 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
      * from, never by what a request names: its requests ride the control
      * channel and are never capped; the steps of another process's MOUNT or
      * UNMOUNT ride the data channel (doc 33, "Plain IPC"). */
-    g_req_pm = fsmgr_link_is_process_manager(source_owner, g_proc_owner);
-    g_req_kind = fsmgr_link_choose(g_req_pm, 0);
-    g_req_count = FSMGR_COUNT_NONE;
+    const int from_pm = fsmgr_link_is_process_manager(source_owner, g_proc_owner);
+    const fsmgr_req_ident_t ident = {
+        (uint8_t)from_pm,
+        FSMGR_COUNT_NONE,
+        (uint8_t)fsmgr_link_choose(from_pm, 0),
+        from_pm ? fsmgr_now_ms() + FSMGR_PM_REQUEST_TIMEOUT_MS : 0u,
+    };
+    fsmgr_pending_serve(&g_pending, &ident);
     g_req_chan = 0;
     g_req_entry = 0;
 
@@ -4033,10 +4045,16 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
     if (type == FSMGR_IPC_QUERY_MOUNTS_REQ) {
         /* Client owns the listing buffer (arg2) and lent fs-manager WRITE;
          * fs-manager writes it and replies. fs-manager is the grant's
-         * BORROWER, so it does not unborrow — the client releases (cascade). */
-        wasmos_error_code_t mounts_err = fsmgr_emit_mounts(source, source_owner, request_id, arg2f);
+         * BORROWER, so it does not unborrow — the client releases (cascade).
+         * One answer either way: a listing reply that is lost is not followed
+         * by an error reply to the same endpoint. */
+        int32_t mounts_len = 0;
+        const wasmos_error_code_t mounts_err = fsmgr_write_mounts(source_owner, arg2f, &mounts_len);
         if (mounts_err != WASMOS_ERR_NONE) {
             send_fs_error(source, request_id, mounts_err);
+        } else {
+            (void)reply_to_client(
+                source, FSMGR_IPC_QUERY_MOUNTS_RESP, request_id, mounts_len, 0, 0, 0);
         }
         return;
     }
@@ -4046,7 +4064,7 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
      * else's is answered once, WASMOS_ERR_FS_NOT_AUTHORIZED (one send, no
      * retry), before any client state, record or backend is touched (doc
      * 33, "Plain IPC"). */
-    const int32_t admit = fsmgr_pending_ipc_admit(type, g_req_pm);
+    const int32_t admit = fsmgr_pending_ipc_admit(type, from_pm);
     if (admit != 0) {
         (void)wasmos_ipc_send(source, g_fs_endpoint, FS_IPC_ERROR, request_id, admit, 0, 0, 0);
         return;
@@ -4334,21 +4352,20 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
     g_req_entry->result_max = req->result_max;
     g_req_entry->client_buffer = (int32_t)req->result_buffer_id;
     g_req_entry->client_grant = (int32_t)req->result_borrow_id;
-    /* The plain-IPC request's view is restored afterwards: a record a later
-     * answer creates for it (an unmount's quiesce after its resolving STAT)
-     * reads these. */
-    const int saved_pm = g_req_pm;
-    const fsmgr_link_kind_t saved_kind = g_req_kind;
-    const fsmgr_count_t saved_count = g_req_count;
+    /* The identity in place before is restored afterwards, so the channel
+     * request's identity names no other request's records. */
+    const fsmgr_req_ident_t saved = g_pending.serving;
+    const fsmgr_req_ident_t ident = {
+        0,
+        (uint8_t)(stream ? FSMGR_COUNT_STREAM : FSMGR_COUNT_NONE),
+        (uint8_t)(stream ? FSMGR_LINK_STREAM : FSMGR_LINK_DATA),
+        0u,
+    };
     g_req_chan = req;
-    g_req_pm = 0;
-    g_req_kind = stream ? FSMGR_LINK_STREAM : FSMGR_LINK_DATA;
-    g_req_count = stream ? FSMGR_COUNT_STREAM : FSMGR_COUNT_NONE;
+    fsmgr_pending_serve(&g_pending, &ident);
     fsmgr_chan_serve(state, &sink, req);
     g_req_chan = 0;
-    g_req_pm = saved_pm;
-    g_req_kind = saved_kind;
-    g_req_count = saved_count;
+    fsmgr_pending_serve(&g_pending, &saved);
     if (g_req_entry) {
         /* Answered without taking its record: the record ends like every
          * other (pending_end), so a request deferred for want of memory is

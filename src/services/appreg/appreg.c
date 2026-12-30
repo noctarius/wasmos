@@ -129,6 +129,16 @@ static int g_pass_again;
 static int32_t g_first_pass_at;
 /* The /user mount wait: its buffer while fs-manager holds it, -1 otherwise. */
 static int32_t g_mount_buffer = -1;
+/* Where fs-manager answers the mount wait: an endpoint of g_loop's of its
+ * own, because g_endpoint takes every client's requests and fs-manager
+ * answers a process other than the process manager with one send, lost when
+ * the endpoint is full (doc 33, "Deadlock freedom on the channel path"). It
+ * is not private -- any process may send to it (doc 09) -- so what reaches
+ * it is that answer plus whatever other processes send there. With the
+ * answer lost the first pass starts at APPREG_MOUNT_GRACE_TICKS, and a /user
+ * mounted after that pass began is listed by the next APPREG_IPC_REFRESH_REQ
+ * rather than by a pass of its own. */
+static int32_t g_mount_endpoint = -1;
 
 /* The build's app catalog. Read once, at start; a pass that starts while the
  * read is in flight waits for it (g_pass_waits_catalog). */
@@ -1245,11 +1255,23 @@ static void on_user_mounted(void* user, const wasmos_ipc_message_t* msg) {
 }
 
 /* Ask fs-manager to answer once /user is mounted (FSMGR_IPC_MOUNT_WAIT_REQ),
- * in a buffer this service owns and lends it READ until the answer. */
+ * in a buffer this service owns and lends it READ until the answer, on
+ * g_mount_endpoint. */
 static int32_t user_mount_wait_start(void) {
     const int32_t fs = wasmos_fs_endpoint();
     if (fs < 0)
         return WASMOS_PEER_GONE;
+    g_mount_endpoint = wasmos_ipc_create_endpoint();
+    if (g_mount_endpoint < 0)
+        return g_mount_endpoint;
+    const int32_t added = wasmos_sys_event_loop_add_endpoint(&g_loop, g_mount_endpoint);
+    if (added != WASMOS_ERR_NONE) {
+        /* Forgotten, so nothing is sent from an endpoint g_loop does not
+         * take. The endpoint itself stays allocated: no host call destroys
+         * one, and it ends with this process. */
+        g_mount_endpoint = -1;
+        return added;
+    }
     wasmos_fsmgr_mount_wait_desc_t desc;
     memset(&desc, 0, sizeof(desc));
     desc.version = FSMGR_MOUNT_WAIT_DESC_VERSION;
@@ -1258,10 +1280,15 @@ static int32_t user_mount_wait_start(void) {
     g_mount_buffer = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
     if (g_mount_buffer < 0)
         return WASMOS_NOMEM;
+    /* TODO(#1251): the mount wait has no deadline of its own. An answer lost
+     * to a stranger keeping g_mount_endpoint full leaves this intent pending,
+     * holding one of g_loop's intent slots, and g_mount_buffer lent to
+     * fs-manager for the life of the process; a /user mounted after the first
+     * pass began is listed only by the next APPREG_IPC_REFRESH_REQ. */
     if (wasmos_xfer_buffer_borrow(fs, g_mount_buffer, WASMOS_BUFFER_GRANT_READ) < 0 ||
         wasmos_sys_intent_send(&g_loop,
                                fs,
-                               g_endpoint,
+                               g_mount_endpoint,
                                FSMGR_IPC_MOUNT_WAIT_REQ,
                                g_mount_buffer,
                                0,

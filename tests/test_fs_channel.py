@@ -36,6 +36,11 @@ modes are described in its header. One session, the methods run by name:
 - i: of UNMOUNTs one process sends at once, one that arrives while its earlier
   one still resolves its path is refused fs.MOUNT_PENDING: one resolving
   lookup per process (doc 33, "Plain IPC");
+- j: a process that never drains its endpoint and keeps sending fs-manager
+  FSMGR_IPC_* requests it refuses at intake costs fs-manager one send per
+  answer: a spawn by path from /boot (the process manager's module reads)
+  and another client's STATs are served about as fast as without it
+  (Regression: #1233);
 - z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
   client was gone when it was answered.
 """
@@ -62,6 +67,8 @@ SYSFS_PROBE = "/boot/examples/sysfs_probe.wap"
 SYSFS_UNIT = "sysfs-probe"
 USER_COPY = "/user/fscb.wap"
 STOP = "/home/user/fscstop"
+STALL_STOP = "/home/user/fscstall"
+STAT_RUNS = 40
 PROTO_STEPS = [
     "open",
     "winline",
@@ -303,6 +310,76 @@ class FsChannelTest(unittest.TestCase):
 
     def test_h_a_request_sent_as_the_process_manager_is_refused(self):
         self._ipc_refused(forge=True, expected=b"DENIED")
+
+    def _stat_latency(self) -> tuple:
+        """Spawn the probe by path and time STAT_RUNS STATs of /boot/examples:
+        (the command's wall-clock seconds, the probe's total_ms)."""
+        began = time.monotonic()
+        out = self._run(
+            f"{PROBE} statlatency /boot/examples {STAT_RUNS}", timeout_s=120
+        )
+        wall = time.monotonic() - began
+        line = re.search(
+            rb"\[fsc\] statlatency count=(\d+) failed=(\d+) total_ms=(\d+) "
+            rb"max_ms=(\d+)\r?\n",
+            out,
+        )
+        self.assertIsNotNone(
+            line,
+            "the spawn by path or its STATs were not served:\n"
+            + out.decode(errors="replace"),
+        )
+        self.assertEqual(int(line.group(2)), 0, line.group(0).decode(errors="replace"))
+        return wall, int(line.group(3))
+
+    def test_j_a_client_that_never_drains_stalls_nobody(self):
+        # Regression: #1233 -- fs-manager answered a plain-IPC FSMGR_IPC_*
+        # request with a send it retried up to 8192 times, yielding between
+        # tries, while the client's endpoint stayed full. A process that never
+        # drained its endpoint and kept sending requests refused at intake (no
+        # record, so no cap) held fs-manager for that long per answer, and
+        # every other client and the process manager's spawns waited behind
+        # it. A process other than the process manager is answered with one
+        # send: an answer that finds its endpoint full is lost, never
+        # fs-manager's time.
+        base_wall, base_ms = self._stat_latency()
+        log = self.session.syslog_tail(1 << 20)
+        before = len(re.findall(r"\[fsc\] replystall tag=s running", log))
+        before_done = len(re.findall(r"\[fsc\] replystall tag=s done", log))
+        out = self._run(
+            f"svc submit fscs {PROBE_WAP} restart=never -- replystall s {STALL_STOP}"
+        )
+        self.assertIn(b"svc: fscs accepted", out)
+        # The probe removes STALL_STOP once it has stopped, so a rerun in the
+        # same session starts without it.
+        try:
+            self._syslog_wait(
+                r"\[fsc\] replystall tag=s running", before + 1, timeout_s=180
+            )
+            stall_wall, stall_ms = self._stat_latency()
+            log = self.session.syslog_tail(1 << 20)
+            self.assertEqual(
+                len(re.findall(r"\[fsc\] replystall tag=s done", log)),
+                before_done,
+                "stopped early",
+            )
+        finally:
+            try:
+                self._run(f"mkdir {STALL_STOP}", timeout_s=120)
+                self._syslog_wait(
+                    r"\[fsc\] replystall tag=s done", before_done + 1, timeout_s=120
+                )
+            finally:
+                self._run("svc retract fscs")
+        summary = (
+            f"baseline: {base_wall:.2f} s wall, {base_ms} ms of STATs; "
+            f"stalled: {stall_wall:.2f} s wall, {stall_ms} ms of STATs"
+        )
+        print(f"[test] replystall {summary}")
+        # The spawn by path and the STATs ride fs-manager's turns; 8192 yields
+        # an answer, eight answers a turn, put whole seconds between them.
+        self.assertLess(stall_ms, 4 * base_ms + 2000, summary)
+        self.assertLess(stall_wall, 4 * base_wall + 5, summary)
 
     def test_z_user_unmounts_after_the_exited_clients(self):
         out = self._run(f"{PROBE} exit {USER_COPY}")

@@ -1239,7 +1239,10 @@ static void pm_fs_gates_peer(void) {
  * g_pm.fs_ctrl_gate has a free place, never queued: from the gate's FIFO or an
  * owed list it could arrive after the child's own first request
  * (docs/architecture/33-completion-ports.md, "The Process Manager"). Without
- * it the child starts at the root. */
+ * it the child starts at the root.
+ * TODO(#1243): any process that keeps fs-manager's endpoint full makes this
+ * send fail FULL, so a child spawned meanwhile silently starts at the root
+ * instead of its parent's directory. */
 static int pm_inherit_child_cwd(uint32_t pm_context_id, uint32_t parent_context_id,
                                 uint32_t child_pid) {
     process_t* child = 0;

@@ -82,6 +82,49 @@ fsmgr_pending_t* fsmgr_pending_alloc(fsmgr_pending_table_t* table, fsmgr_step_t 
     return entry;
 }
 
+void fsmgr_pending_serve(fsmgr_pending_table_t* table, const fsmgr_req_ident_t* ident) {
+    table->serving = *ident;
+}
+
+/* Give `entry` the identity `ident` and the client context `context`. */
+static void pending_stamp(fsmgr_pending_t* entry, const fsmgr_req_ident_t* ident, int32_t context) {
+    entry->context = context;
+    entry->count = ident->count;
+    entry->chan_kind = ident->kind;
+    entry->pm = ident->pm;
+    entry->deadline_ms = ident->pm ? ident->deadline_ms : 0u;
+}
+
+fsmgr_pending_t* fsmgr_pending_claim(fsmgr_pending_table_t* table, fsmgr_step_t step,
+                                     int32_t backend, int32_t context, fsmgr_pending_t* held) {
+    fsmgr_pending_t* entry = held;
+    if (entry) {
+        entry->step = (uint8_t)step;
+        entry->backend = backend;
+    } else {
+        entry = fsmgr_pending_alloc(table, step, backend, table->serving.pm);
+        if (!entry) {
+            return 0;
+        }
+    }
+    pending_stamp(entry, &table->serving, context);
+    return entry;
+}
+
+fsmgr_pending_t* fsmgr_pending_follow(fsmgr_pending_table_t* table, fsmgr_pending_t* from,
+                                      fsmgr_step_t step, int32_t backend, fsmgr_count_t count) {
+    const fsmgr_req_ident_t ident = {from->pm, (uint8_t)count, from->chan_kind, from->deadline_ms};
+    fsmgr_pending_t* entry;
+    entry = fsmgr_pending_alloc(table, step, backend, ident.pm);
+    if (!entry) {
+        return 0;
+    }
+    pending_stamp(entry, &ident, from->context);
+    entry->sink = from->sink;
+    from->sink = fsmgr_sink_none();
+    return entry;
+}
+
 fsmgr_pending_t* fsmgr_pending_next_idle_for_backend(fsmgr_pending_table_t* table,
                                                      int32_t backend) {
     for (fsmgr_pending_t* e = table->live; e; e = e->next) {

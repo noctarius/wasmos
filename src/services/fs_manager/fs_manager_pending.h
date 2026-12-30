@@ -55,7 +55,7 @@
  * FSMGR_COUNT_NONE counts nothing here: the process manager's records and
  * fs-manager's own; a channel client's records other than stream READs, which
  * its channel paces (doc 33, "Taking requests"); and an UNMOUNT's own record
- * (fsmgr_unmount_start), at most one per mount.
+ * (fsmgr_unmount_begin), at most one per mount.
  * FSMGR_COUNT_STREAM is a channel client's stream READ
  * (FSMGR_CLIENT_STREAM_READS per context); FSMGR_COUNT_RESOLVE a MOUNT's or
  * UNMOUNT's resolving STAT from a process other than the process manager
@@ -200,11 +200,28 @@ typedef struct fsmgr_pending {
     int32_t fstype;
 } fsmgr_pending_t;
 
+/* Who a request is, for the records it takes: whether it is the process
+ * manager's (`pm`), what its records count against at intake (`count`,
+ * fsmgr_count_t), the backend channel its steps ride (`kind`,
+ * fsmgr_link_kind_t), and, for the process manager's, the fsmgr_now_ms() at
+ * which its records are answered WASMOS_TIMEOUT (`deadline_ms`, counted from
+ * the turn fs-manager takes the request). */
+typedef struct {
+    uint8_t pm;
+    uint8_t count;
+    uint8_t kind;
+    uint32_t deadline_ms;
+} fsmgr_req_ident_t;
+
 typedef struct {
     fsmgr_pending_t* live;    /* records in flight */
     fsmgr_pending_t* reserve; /* free reserved records */
     uint32_t reserve_free;
     uint32_t count;
+    /* The request fs-manager is serving in this turn (fsmgr_pending_serve):
+     * the identity fsmgr_pending_claim gives a record. A completion runs
+     * outside its request's turn and claims through fsmgr_pending_follow. */
+    fsmgr_req_ident_t serving;
 } fsmgr_pending_table_t;
 
 /* Memory for one record, or NULL when the heap is exhausted; and its return.
@@ -241,6 +258,32 @@ int32_t fsmgr_pending_admit(const fsmgr_pending_table_t* table, int32_t context,
  * comes from the heap. Returns NULL when no memory is left. */
 fsmgr_pending_t* fsmgr_pending_alloc(fsmgr_pending_table_t* table, fsmgr_step_t step,
                                      int32_t backend, int pm);
+
+/* Name the request fs-manager takes next, at intake: the records
+ * fsmgr_pending_claim gives it carry `ident`. */
+void fsmgr_pending_serve(fsmgr_pending_table_t* table, const fsmgr_req_ident_t* ident);
+
+/* Claim a record for `step` at `backend` for the request being served
+ * (fsmgr_pending_serve), keyed by `context`: its PM flag, deadline, count
+ * and channel kind are the request's, and the process manager's takes a
+ * reserved record first. `held` is a record already allocated for the
+ * request (a channel request's, fsmgr_chan_on_request) and is the one
+ * returned; NULL allocates. Returns NULL when no memory is left. Admission
+ * (fsmgr_pending_admit) is the caller's. */
+fsmgr_pending_t* fsmgr_pending_claim(fsmgr_pending_table_t* table, fsmgr_step_t step,
+                                     int32_t backend, int32_t context, fsmgr_pending_t* held);
+
+/* Claim the record a request continues with at `backend` for `step` once
+ * its record `from` completed (an UNMOUNT's quiesce after its resolving
+ * STAT), counting as `count`. The request is `from`'s, never the one being
+ * served: this runs from `from`'s completion, outside that request's turn.
+ * So the record takes `from`'s PM flag, deadline (counted from the turn the
+ * request was taken), channel kind and context, draws on the process
+ * manager's reserve only for the process manager's request, and takes
+ * `from`'s sink over (`from` holds none afterwards). The caller ends `from`.
+ * Returns NULL when no memory is left, with `from` unchanged. */
+fsmgr_pending_t* fsmgr_pending_follow(fsmgr_pending_table_t* table, fsmgr_pending_t* from,
+                                      fsmgr_step_t step, int32_t backend, fsmgr_count_t count);
 
 /* The first record at `backend` with no submission outstanding (between
  * steps), or NULL. A caller failing every such record of a backend that ended

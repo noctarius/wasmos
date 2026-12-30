@@ -112,6 +112,43 @@
  *     arrived counted from the probe's send, at the scheduler tick's
  *     resolution (-1 for a missing one), and removes the links.
  *
+ *   fsc_probe replystall <tag> <stopdir>
+ *     No channel: never takes a message off its endpoint and keeps sending
+ *     fs.vfs plain-IPC FSMGR_IPC_QUERY_MOUNTS_REQs naming no buffer, each
+ *     answered at intake with FS_IPC_ERROR WASMOS_ERR_FS_BAD_ARGS and no
+ *     record. Its 32-slot endpoint is full after the first 32 answers, so
+ *     every later answer finds it full; a send fs.vfs's full queue refuses is
+ *     tried again after a yield. "[fsc] replystall tag=<tag> running" once
+ *     FSC_STALL_RUNNING requests were taken; libc's stat() of <stopdir> every
+ *     FSC_STALL_STAT_EVERY requests ends it; it then removes <stopdir> and
+ *     prints "[fsc] replystall tag=<tag> done sent=N". fs-manager answers a
+ *     process other than the process manager with one send (#1233), so the
+ *     full endpoint costs it nothing.
+ *
+ *   fsc_probe epflood <service> <tag> <stopdir>
+ *     No channel: looks <service> up by name and keeps every OTHER message
+ *     endpoint its process owns full, the way any stranger can, since a send
+ *     needs no permission and endpoint ids are small numbers
+ *     (docs/architecture/09-process-and-ipc.md). The endpoints are found by
+ *     asking ipc_endpoint_owner of every id below FSC_EPFLOOD_SCAN. Each is
+ *     filled with FSC_EPFLOOD_MSG, a type no service defines, and one refused
+ *     for a reason other than a full queue is dropped; those that take a
+ *     message again during FSC_EPFLOOD_SETTLE_MS of sends, the ones their
+ *     owner drains, are the targets (all of them when none does): "[fsc]
+ *     epflood tag=<tag> targets=N" (N = 0 ends the mode). The targets then
+ *     get FSC_EPFLOOD_MSG as fast as the kernel takes it, with no yield;
+ *     "[fsc] epflood tag=<tag> running" once a send to every target was
+ *     refused full. libc's stat() of <stopdir> every FSC_EPFLOOD_STAT_EVERY
+ *     passes over the targets ends it, and so does a pass on which every
+ *     target refused for a reason other than a full queue (its owner ended:
+ *     "[fsc] epflood tag=<tag> targets gone"); it then removes <stopdir> and
+ *     prints "[fsc] epflood tag=<tag> done sent=S full=F".
+ *
+ *   fsc_probe statlatency <path> <count>
+ *     No channel of its own: <count> libc stat()s of <path>, one after
+ *     another, timed at the scheduler tick's resolution: "[fsc] statlatency
+ *     count=N failed=F total_ms=T max_ms=M".
+ *
  *   fsc_probe mountpeer <dir> <endpoint>
  *     mount2's peer: sends FSC_PEER_READY to <endpoint>, waits for
  *     FSC_PEER_GO from it, sends a plain-IPC FSMGR_IPC_MOUNT_REQ of
@@ -172,6 +209,23 @@
  * for that answer. */
 #define FSC_HELD_FSTYPE "fat source=fsc-no-such-disk"
 #define FSC_MOUNT_HOLD_MS 30000u
+/* replystall: requests fs.vfs's queue took before it reports running: with
+ * at most IPC_QUEUE_DEPTH (32) of them still queued there, at least 64 were
+ * answered, 32 of them into a full endpoint. And how often it checks its stop
+ * directory. */
+#define FSC_STALL_RUNNING 96u
+#define FSC_STALL_STAT_EVERY 128u
+/* epflood: the endpoint ids searched for the service's endpoints, the most it
+ * floods, the message type it floods them with, and how often, in passes over
+ * the targets, it checks its stop directory. */
+#define FSC_EPFLOOD_SCAN 4096
+#define FSC_EPFLOOD_TARGETS 8u
+#define FSC_EPFLOOD_MSG 0x46532000
+/* epflood: sends that fill any target (IPC_QUEUE_DEPTH, 32, with room to
+ * spare), and how long the sends that find which targets are drained run. */
+#define FSC_EPFLOOD_FILL 64u
+#define FSC_EPFLOOD_SETTLE_MS 200
+#define FSC_EPFLOOD_STAT_EVERY 8192u
 #define FSC_TICK_MS 100
 #define FSC_DEADLINE_MS 10000
 #define FSC_INLINE 256u
@@ -1793,16 +1847,175 @@ static int mount_peer(const char* dir, int32_t parent) {
 }
 
 /* Look fs.vfs up by name, as an IPC future of g_loop. */
-static int lookup_vfs(void) {
+/* replystall: see the header. The answers are never received. */
+static int reply_stall(const char* tag, const char* stop) {
+    uint32_t sent = 0;
+    for (;;) {
+        if (wasmos_ipc_send((int32_t)g_vfs,
+                            g_endpoint,
+                            FSMGR_IPC_QUERY_MOUNTS_REQ,
+                            FSC_IPC_REQUEST_BASE + (int32_t)(sent & 0xFFFFu),
+                            0,
+                            0,
+                            0,
+                            0) != 0) {
+            (void)wasmos_sched_yield();
+            continue;
+        }
+        sent++;
+        if (sent == FSC_STALL_RUNNING) {
+            printf("[fsc] replystall tag=%s running\n", tag);
+        }
+        struct stat st;
+        if (sent % FSC_STALL_STAT_EVERY == 0u && stat(stop, &st) == 0) {
+            break;
+        }
+    }
+    (void)rmdir(stop);
+    printf("[fsc] replystall tag=%s done sent=%u\n", tag, (unsigned)sent);
+    return 0;
+}
+
+/* epflood: see the header. */
+static int ep_flood(int32_t service, const char* tag, const char* stop) {
+    int32_t targets[FSC_EPFLOOD_TARGETS];
+    uint32_t count = 0;
+    const int32_t owner = wasmos_ipc_endpoint_owner(service);
+    for (int32_t ep = 0; owner >= 0 && ep < FSC_EPFLOOD_SCAN && count < FSC_EPFLOOD_TARGETS; ++ep) {
+        if (ep != service && wasmos_ipc_endpoint_owner(ep) == owner) {
+            targets[count++] = ep;
+        }
+    }
+    uint32_t sent = 0;
+    uint32_t full = 0;
+    uint32_t kept = 0;
+    /* Each target is filled until a send is refused. One refused for any
+     * reason but a full queue (a notification endpoint) never fills, so it is
+     * dropped. */
+    for (uint32_t i = 0; i < count; ++i) {
+        int32_t rc = 0;
+        for (uint32_t n = 0; rc == 0 && n <= FSC_EPFLOOD_FILL; ++n) {
+            rc = wasmos_ipc_send(targets[i], g_endpoint, FSC_EPFLOOD_MSG, 0, 0, 0, 0, 0);
+        }
+        if (rc == WASMOS_FULL) {
+            targets[kept++] = targets[i];
+        }
+    }
+    count = kept;
+    /* An endpoint its owner never takes from stays full by itself, and
+     * sending to it only spaces out the sends that keep a drained one full.
+     * Those that take a message during FSC_EPFLOOD_SETTLE_MS of sends to all
+     * of them -- room another flood leaves included -- are the ones flooded,
+     * or all of them when none does. */
+    uint32_t took[FSC_EPFLOOD_TARGETS] = {0};
+    const int32_t settle_end =
+        wasmos_sched_ticks() + FSC_EPFLOOD_SETTLE_MS * WASMOS_SCHED_TICK_HZ / 1000;
+    while (wasmos_sched_ticks() - settle_end < 0) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (wasmos_ipc_send(targets[i], g_endpoint, FSC_EPFLOOD_MSG, 0, 0, 0, 0, 0) == 0) {
+                took[i]++;
+            }
+        }
+    }
+    kept = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (took[i] != 0u) {
+            targets[kept++] = targets[i];
+        }
+    }
+    if (kept != 0u) {
+        count = kept;
+    }
+    printf("[fsc] epflood tag=%s targets=%u\n", tag, (unsigned)count);
+    if (count == 0u) {
+        return 1;
+    }
+    uint32_t refused_mask = 0;
+    int running = 0;
+    int gone = 0;
+    /* The stop directory is checked by pass, not by send counts: a target
+     * whose owner ended refuses with something other than FULL, which counts
+     * neither. A pass on which no target took a message or refused it full
+     * means every owner is gone, and ends the flood. */
+    for (uint32_t pass = 1;; ++pass) {
+        uint32_t answered = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const int32_t rc =
+                wasmos_ipc_send(targets[i], g_endpoint, FSC_EPFLOOD_MSG, 0, 0, 0, 0, 0);
+            if (rc == 0) {
+                sent++;
+                answered++;
+            } else if (rc == WASMOS_FULL) {
+                full++;
+                answered++;
+                refused_mask |= 1u << i;
+            }
+        }
+        if (answered == 0u) {
+            gone = 1;
+            break;
+        }
+        if (!running && refused_mask == (1u << count) - 1u) {
+            running = 1;
+            printf("[fsc] epflood tag=%s running\n", tag);
+        }
+        struct stat st;
+        if (pass % FSC_EPFLOOD_STAT_EVERY == 0u && stat(stop, &st) == 0) {
+            break;
+        }
+    }
+    if (gone) {
+        printf("[fsc] epflood tag=%s targets gone\n", tag);
+    }
+    (void)rmdir(stop);
+    printf("[fsc] epflood tag=%s done sent=%u full=%u\n", tag, (unsigned)sent, (unsigned)full);
+    return 0;
+}
+
+/* statlatency: see the header. */
+static int stat_latency(const char* path, uint32_t count) {
+    uint32_t failed = 0;
+    int32_t max_ticks = 0;
+    const int32_t start = wasmos_sched_ticks();
+    for (uint32_t i = 0; i < count; ++i) {
+        struct stat st;
+        const int32_t before = wasmos_sched_ticks();
+        if (stat(path, &st) != 0) {
+            failed++;
+        }
+        const int32_t took = wasmos_sched_ticks() - before;
+        if (took > max_ticks) {
+            max_ticks = took;
+        }
+    }
+    const int32_t total = wasmos_sched_ticks() - start;
+    printf("[fsc] statlatency count=%u failed=%u total_ms=%d max_ms=%d\n",
+           (unsigned)count,
+           (unsigned)failed,
+           (int)total * (1000 / WASMOS_SCHED_TICK_HZ),
+           (int)max_ticks * (1000 / WASMOS_SCHED_TICK_HZ));
+    return failed ? 1 : 0;
+}
+
+/* The endpoint of the service registered as `service`, or -1. */
+static int32_t lookup_service(const char* service) {
     int32_t name[4];
     wasmos_ipc_message_t m;
-    wasmos_ipc_pack_name16("fs.vfs", name);
+    wasmos_ipc_pack_name16(service, name);
     if (ipc_request(g_proc_endpoint, SVC_IPC_LOOKUP_REQ, name[0], name[1], name[2], name[3], &m) !=
             0 ||
         m.type != SVC_IPC_LOOKUP_RESP || m.arg0 < 0) {
+        return -1;
+    }
+    return m.arg0;
+}
+
+static int lookup_vfs(void) {
+    const int32_t vfs = lookup_service("fs.vfs");
+    if (vfs < 0) {
         return 0;
     }
-    g_vfs = (uint32_t)m.arg0;
+    g_vfs = (uint32_t)vfs;
     return 1;
 }
 
@@ -1812,7 +2025,9 @@ static int usage(void) {
            "       | exit <file>\n"
            "       | closeread <file> | copy <src> <dst> | mount2 <self> <dirA> <dirB>\n"
            "       | mountpeer <dir> <endpoint>\n"
-           "       | resolveflood <path> <count> <rounds>\n");
+           "       | resolveflood <path> <count> <rounds>\n"
+           "       | replystall <tag> <stopdir> | statlatency <path> <count>\n"
+           "       | epflood <service> <tag> <stopdir>\n");
     return 2;
 }
 
@@ -1822,11 +2037,16 @@ int main(int argc, char** argv) {
     int mount2 = 0;
     int mountpeer = 0;
     int resolveflood = 0;
+    int replystall = 0;
+    int epflood = 0;
     if (argc < 2) {
         return usage();
     }
     if (strcmp(argv[1], "copy") == 0) {
         return argc < 4 ? usage() : copy_file(argv[2], argv[3]);
+    }
+    if (strcmp(argv[1], "statlatency") == 0) {
+        return argc < 4 ? usage() : stat_latency(argv[2], (uint32_t)atoi(argv[3]));
     }
     if (strcmp(argv[1], "proto") == 0 && argc >= 3) {
         g_mode = FSC_PROTO;
@@ -1848,6 +2068,10 @@ int main(int argc, char** argv) {
         mountpeer = 1;
     } else if (strcmp(argv[1], "resolveflood") == 0 && argc >= 5) {
         resolveflood = 1;
+    } else if (strcmp(argv[1], "replystall") == 0 && argc >= 4) {
+        replystall = 1;
+    } else if (strcmp(argv[1], "epflood") == 0 && argc >= 5) {
+        epflood = 1;
     } else if (strcmp(argv[1], "exit") == 0 && argc >= 3) {
         g_mode = FSC_EXIT;
         g_dir = argv[2];
@@ -1873,7 +2097,7 @@ int main(int argc, char** argv) {
      * "Lifecycle"). WARP latches the implicit READY only on a process's first
      * blocking receive; a wait in wasmos_ipc_select_wait* never latches it, so a
      * flood announces READY itself once its endpoint is live. */
-    if (g_mode == FSC_FLOOD || ipcflood) {
+    if (g_mode == FSC_FLOOD || ipcflood || replystall || epflood) {
         int32_t rc = wasmos_sys_notify_ready_nowait(g_proc_endpoint);
         if (rc != 0) {
             printf("[fsc] notify ready failed: %d\n", (int)rc);
@@ -1891,6 +2115,17 @@ int main(int argc, char** argv) {
     }
     if (mountpeer) {
         return mount_peer(argv[2], (int32_t)atoi(argv[3]));
+    }
+    if (replystall) {
+        return reply_stall(argv[2], argv[3]);
+    }
+    if (epflood) {
+        const int32_t service = lookup_service(argv[2]);
+        if (service < 0) {
+            printf("[fsc] epflood tag=%s no %s\n", argv[3], argv[2]);
+            return 1;
+        }
+        return ep_flood(service, argv[3], argv[4]);
     }
     if (resolveflood) {
         return resolve_flood(argv[2], (uint32_t)atoi(argv[3]), (uint32_t)atoi(argv[4]));

@@ -44,8 +44,10 @@
 A message endpoint holds `IPC_QUEUE_DEPTH` (32) messages, and a send to a full
 one is refused with `WASMOS_FULL`. A refused request has no event for room, so
 the sender yields and retries (#1062). A refused reply is lost unless the server
-keeps it and tries again: fs-manager retries a bounded number of times with
-yields between tries, and the process manager sends once (#137).
+keeps it and tries again: fs-manager sends a reply once, and retries a bounded
+number of times with yields between tries only to the process manager (#1233,
+§"Deadlock freedom on the channel path"); the process manager reserves its
+replies (#137).
 
 A **completion channel** takes a client's request traffic to one service off the
 service's IPC queue entirely:
@@ -1747,8 +1749,9 @@ no IPC queue. This is the traffic the design exists for:
 - a plain-IPC fs request that finds fs-manager's queue full is refused with
   `WASMOS_FULL`, which has no event for room, so its client can only send it
   again;
-- fs-manager retries refused replies (`reply_to_client`), and can still lose
-  one;
+- fs-manager's answer to a plain-IPC request (`reply_to_client`) is one send
+  to any process but the process manager, lost when the client's endpoint is
+  full, and a bounded retry to the process manager, which can still lose one;
 - fs-manager's request to a backend is one `wasmos_ipc_send`
   (`pending_send`), which a backend's full queue refuses for good with
   `WASMOS_ERR_FS_BACKEND_IPC`; WFS serves one request at a time, so its
@@ -2528,13 +2531,31 @@ need no further request from the waiting party. A full fs-manager service
 endpoint delays an owed request on its pending list until fs-manager's next
 receive, and refuses only plain-IPC sends from processes.
 
-Three waits outside that path predate this design and stay:
-- fs-manager's answer to a plain-IPC `FSMGR_IPC_*` client retries for up to
-  8192 yields when the client's queue is full (`reply_to_client`, #1087); a
-  client that does not drain stalls fs-manager for that long. Channel
-  clients, the process manager (whose outstanding requests never exceed its
-  queue) and a refused `FS_IPC_*` sender (answered by one send) never cause
-  it;
+fs-manager's answer to a plain-IPC request never waits for the client
+(`reply_to_client`). It is one send to every process but the process manager:
+an answer that finds the client's endpoint full is lost, so a client that
+never drains loses its own answers and costs fs-manager a send each, however
+many requests it sends (#1233). Every client of fs-manager's own protocol
+receives the answers on an endpoint of its own -- the partition manager's
+`QUERY_MOUNTS` and appreg's `MOUNT_WAIT` each on a reply endpoint of their
+own. Such an endpoint is not private: any context may send to any message
+endpoint, and endpoint ids are small numbers (doc 09), so what reaches it is
+the answers to its owner's requests plus whatever other processes send there.
+A client that drains has room unless another process keeps its endpoint full,
+and loses the answer then. The partition manager and appreg bound that with a
+deadline of their own: the partition manager asks again a bounded number of
+times and then refuses the change (doc 36); appreg's first pass starts at its
+grace timer, and a `/user` mounted after that pass began is listed at the next
+refresh, while the wait's intent and lent buffer stay held (#1251). The other
+admin clients -- the device manager's mount query, the mount and umount
+utilities -- wait with no deadline (#1251). To the
+process manager, recognised by the owner of the endpoint the answer goes to,
+the send is retried for up to 8192 yields while that endpoint is full: its
+outstanding requests never exceed its queue, but a queued hangup can take
+the slot an answer needs until its next drain (§"The Process Manager"). A
+guest service reserving its replies, which would replace the retry, is #1087.
+
+Two waits outside that path predate this design and stay:
 - a disk driver that restarts reads its `.wap` through fs-manager; if the
   backend it serves holds its requests for that driver
   (`WASMOS_BLOCK_HOLD_MS`), the read waits until the hold ends with

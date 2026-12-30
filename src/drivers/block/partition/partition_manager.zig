@@ -257,6 +257,9 @@ const Change = struct {
     /// two in flight would both read whichever answer landed last. A wiped disk
     /// retires every partition it had, so that is not a rare case.
     stage: enum { mountwait, mountcheck, unpublish, unregister } = .mountwait,
+    /// How often the mount check has been put to fs-manager, at most
+    /// MOUNTCHECK_ASKS (see `askMounts`).
+    asks: u8 = 0,
     /// The rescan waiting on this, as an index into `g_rescans`, or null when
     /// the change was not scheduled by one.
     rescan: ?usize = null,
@@ -361,6 +364,34 @@ var g_mounts_bid: i32 = -1;
 /// The grant id fs-manager holds for that buffer, which the request carries so
 /// it can find its borrow.
 var g_mounts_borrow: i32 = -1;
+/// Where fs-manager answers the mount check: an endpoint of the loop's of its
+/// own, because `endpoint()` carries every partition's transfers, the disks'
+/// replies and class events, and fs-manager answers a process other than the
+/// process manager with one send, lost when the endpoint is full
+/// (docs/architecture/33-completion-ports.md, "Deadlock freedom on the channel
+/// path"). It is not private: any process may send to any message endpoint
+/// and endpoint ids are small numbers (architecture/09-process-and-ipc.md), so
+/// what reaches it is the answers to the mount checks plus whatever other
+/// processes send there, and one that keeps it full loses the answer. The
+/// check's deadline (`askMounts`) is what bounds that. Negative when it could
+/// not be had, which leaves every change refused at the mount check.
+var g_mounts_reply_ep: i32 = -1;
+/// How long a mount check waits for fs-manager's answer before it is asked
+/// again, and how many times it is asked before the change is refused. An
+/// answer lost to a full reply endpoint never arrives, so without the deadline
+/// the change, and every change queued behind it, would wait for the life of
+/// the process. fs-manager answers QUERY_MOUNTS at intake from its own table,
+/// so the wait is a bound on a lost answer, not on fs-manager's work.
+///
+/// 5 s per ask, 15 s over all of them, covers a fs-manager that is spending its
+/// turn on a reply retry to the process manager (FSMGR_REPLY_SEND_RETRIES)
+/// on a loaded emulator, so a check that is merely late does not refuse a
+/// correct change.
+const MOUNTCHECK_WAIT_MS: i32 = 5000;
+const MOUNTCHECK_ASKS: u8 = 3;
+/// The deadline of the one mount check in flight (Change.stage), armed by
+/// `askMounts` and cancelled when the check ends.
+var g_mountcheck_timer: co.Timer = .{};
 /// Bytes of mount listing this can hold. fs-manager's own table is 768 bytes
 /// and it truncates rather than failing, so a reader that asked for less would
 /// silently lose the LAST mounts -- which are the ones most likely to have just
@@ -1036,26 +1067,92 @@ fn pumpChanges() void {
     for (&g_changes, 0..) |*c, slot| {
         if (!c.in_use or c.stage != .mountwait) continue;
         c.stage = .mountcheck;
-        c.request_id = nextRequestId();
-        // The CLIENT owns the listing buffer and fs-manager is a transient
-        // grantee, so the request carries both the buffer and the grant it
-        // holds (architecture/12-dma-transfers.md).
-        if (driver.send(
-            g_fsmgr,
-            endpoint(),
-            op.FSMGR_IPC_QUERY_MOUNTS_REQ,
-            c.request_id,
-            0,
-            0,
-            g_mounts_bid,
-            g_mounts_borrow,
-        ) != 0) {
-            // The question could not be asked, so it is not answered. Treated
-            // as mounted, like every other way of not knowing.
-            finishChange(slot, true);
-        }
+        askMounts(slot);
         return;
     }
+}
+
+/// Put the mount check of the change in `slot`, which is at .mountcheck, to
+/// fs-manager, and arm its deadline.
+///
+/// Every ask carries a new request id, so an answer to an earlier ask that
+/// arrives late matches no change and is dropped (`handleMountsReply`): the
+/// listing it describes may already have been overwritten by the next one.
+/// A question that cannot be asked is not answered, so each way of failing to
+/// ask refuses the change at once -- treated as mounted, like every other way
+/// of not knowing.
+///
+/// TODO(#1087): any process that keeps the reply endpoint full makes every
+/// answer lost, so every partition change is refused, each only after the
+/// full wait of every ask. A reserved reply from fs-manager, which no full
+/// queue refuses, would remove that.
+fn askMounts(slot: usize) void {
+    const c = &g_changes[slot];
+    c.asks += 1;
+    c.request_id = nextRequestId();
+    if (g_mounts_reply_ep < 0) {
+        refuseChange(slot, "there is no endpoint to hear the mount check on");
+        return;
+    }
+    // fs-manager's end is owed to the endpoint its answer comes to
+    // (architecture/09-process-and-ipc.md, "Peer Hangup"), so a check that can
+    // no longer be answered ends at the hangup rather than at the deadline.
+    // Registering the pair again on the next ask changes nothing.
+    if (driver.peerAwait(g_mounts_reply_ep, g_fsmgr) == status.WASMOS_NOENT) {
+        fsmgrGone();
+        return;
+    }
+    if (loop().addTimer(&g_mountcheck_timer, MOUNTCHECK_WAIT_MS, &onMountcheckTimeout, null) != 0) {
+        refuseChange(slot, "the mount check could not be given a deadline");
+        return;
+    }
+    // The CLIENT owns the listing buffer and fs-manager is a transient
+    // grantee, so the request carries both the buffer and the grant it holds
+    // (architecture/12-dma-transfers.md).
+    if (driver.send(
+        g_fsmgr,
+        g_mounts_reply_ep,
+        op.FSMGR_IPC_QUERY_MOUNTS_REQ,
+        c.request_id,
+        0,
+        0,
+        g_mounts_bid,
+        g_mounts_borrow,
+    ) != 0) {
+        refuseChange(slot, "the mount check could not be sent");
+    }
+}
+
+/// The mount check in flight passed its deadline unanswered: ask again, or
+/// refuse the change once it has been asked MOUNTCHECK_ASKS times.
+fn onMountcheckTimeout(user: ?*anyopaque) callconv(.c) void {
+    _ = user;
+    const slot = checkingChange() orelse return;
+    if (g_changes[slot].asks >= MOUNTCHECK_ASKS) {
+        refuseChange(slot, "fs-manager never answered the mount check");
+        return;
+    }
+    askMounts(slot);
+}
+
+/// The change whose mount check is in flight; there is at most one.
+fn checkingChange() ?usize {
+    for (&g_changes, 0..) |*c, i| {
+        if (c.in_use and c.stage == .mountcheck) return i;
+    }
+    return null;
+}
+
+/// fs-manager has ended. Nothing will answer a mount check it was asked, and
+/// its grant of the listing buffer ended with it, so both are forgotten before
+/// the check is refused: the next change resolves its successor by name and
+/// lends that one the buffer (`handleServiceLookup`), rather than sending to an
+/// endpoint id the next process may own.
+fn fsmgrGone() void {
+    g_fsmgr = -1;
+    if (g_mounts_borrow >= 0) driver.bufferUnborrow(g_mounts_borrow);
+    g_mounts_borrow = -1;
+    if (checkingChange()) |slot| refuseChange(slot, "fs-manager ended");
 }
 
 /// Ask the process manager where a service is, without blocking.
@@ -1114,6 +1211,10 @@ fn handleServiceLookup(msg: *const co.IpcMessage) void {
         // Advisory: a re-probe that cannot be asked for is a stale volume
         // record, not an unsafe change, so nothing is failed over it.
         if (found) g_volmgr = msg.arg0;
+        // One lookup at a time: a change queued while this one was in flight
+        // found `requestService(.fsmgr)` refused, and nothing else would ask
+        // for fs-manager on its behalf.
+        if (g_fsmgr < 0 and anyQueuedChange()) pumpChanges();
         return;
     }
     if (!found) {
@@ -1132,6 +1233,14 @@ fn handleServiceLookup(msg: *const co.IpcMessage) void {
     g_mounts_borrow = borrow;
     g_fsmgr = msg.arg0;
     pumpChanges();
+}
+
+/// Whether a change is waiting for its mount check (.mountwait).
+fn anyQueuedChange() bool {
+    for (&g_changes) |*c| {
+        if (c.in_use and c.stage == .mountwait) return true;
+    }
+    return false;
 }
 
 /// Refuse every change that has not started, which is what a rescan reports
@@ -1187,6 +1296,7 @@ fn handleMountsReply(msg: *const co.IpcMessage, listed: bool) void {
     // from the peer the question was put to, or a forged one could walk a
     // partition straight past the only check that protects a live mount.
     if (msg.source != g_fsmgr) return;
+    loop().cancelTimer(&g_mountcheck_timer);
     const part = &g_parts[c.part];
 
     if (!listed) {
@@ -1347,6 +1457,7 @@ fn finishChange(slot: usize, refused: bool) void {
     const c = &g_changes[slot];
     const rescan = c.rescan;
     const was_checking = c.stage == .mountcheck;
+    if (was_checking) loop().cancelTimer(&g_mountcheck_timer);
     c.class.release();
     c.* = .{};
     // A change that ended while holding the mount stage leaves it free, and the
@@ -1778,8 +1889,10 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
 
 /// WASMOS_IPC_HANGUP: arg0 names the endpoint whose owner ended. Owed for every
 /// disk driver this process has sent to, and for the one `diskLive` last
-/// awaited, so it usually lands before the registry's REMOVE does.
+/// awaited, so it usually lands before the registry's REMOVE does; and for
+/// fs-manager, through the await every mount check registers (`askMounts`).
 fn handleHangup(msg: *const co.IpcMessage) void {
+    if (g_fsmgr >= 0 and msg.arg0 == g_fsmgr) fsmgrGone();
     for (g_disks[0..g_disk_count], 0..) |*d, i| {
         if (d.in_use and d.endpoint >= 0 and d.endpoint == msg.arg0) diskGone(i);
     }
@@ -2336,6 +2449,15 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         driver.log("[partition-manager] mounts buffer unavailable");
         return;
     };
+    // An endpoint the loop refuses is never used, so nothing is sent from one
+    // the loop does not take. It stays allocated: no host call destroys an
+    // endpoint, and it ends with this process.
+    const mounts_ep = imports.ipc_create_endpoint();
+    if (mounts_ep < 0 or loop().addEndpoint(mounts_ep) != 0) {
+        driver.log("[partition-manager] mount-check endpoint unavailable; changes to a partition are refused");
+    } else {
+        g_mounts_reply_ep = mounts_ep;
+    }
 
     // Bind the service NAME before anything is published.
     //

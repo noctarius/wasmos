@@ -219,14 +219,15 @@ Reads the framebuffer the bootloader recorded with the `framebuffer_info`
 system call, validates its geometry, and maps it by acquiring the
 `BUFFER_KIND_FRAMEBUFFER` transfer-buffer object (`xfer_buffer_acquire`), which
 returns a user mapping of the whole framebuffer; it then registers as the
-framebuffer controller (`console_register_fb`). Serves the fbtext IPC protocol for cell writes,
-whole-grid blits, cursor, scrolling, clearing, and mode queries.
+framebuffer controller (`console_register_fb`). Serves the fbtext IPC protocol for whole-grid
+blits of 16-byte cells (doc 20, "Cell Rendering"), cursor, scrolling, clearing,
+and mode queries.
 
 Framebuffer text IPC opcodes:
 
 | Opcode                          | Value   | Meaning                           |
 |---------------------------------|---------|-----------------------------------|
-| `FBTEXT_IPC_CELL_WRITE_REQ`     | `0x600` | Write character cell              |
+| `FBTEXT_IPC_CELL_WRITE_REQ`     | `0x600` | Retired; value reserved           |
 | `FBTEXT_IPC_CURSOR_SET_REQ`     | `0x601` | Set cursor position               |
 | `FBTEXT_IPC_SCROLL_REQ`         | `0x602` | Scroll region                     |
 | `FBTEXT_IPC_CLEAR_REQ`          | `0x603` | Clear screen                      |

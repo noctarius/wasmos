@@ -3349,10 +3349,16 @@ linked feature documents for rationale and rollout plans.
   `max_memory` 32 MiB; at most `VT_PTY_SLOTS_MAX` pseudo slots, 4 per
   master). Output is fed with ONLCR; the ldisc echoes erases as `\b \b`
   (pending-wrap case #1199); the visible slot is drawn and blitted whole once
-  per output batch (`FBTEXT_IPC_SCROLL_REQ` unused; the non-blit fallback
-  clears per batch, #1200). Colours map to the CGA palette by ANSI order (SGR
-  31 is red), 256-colour and truecolour as the nearest of 16; attributes are
-  not drawn (#1193). Raw-mode keys are encoded by the terminal (DECCKM, xterm
+  per output batch (`FBTEXT_IPC_SCROLL_REQ` unused). Cells are 16 bytes
+  (`wasmos/term_cell.h`; doc 20, "Cell Rendering", #1193): tagged colour words
+  -- default, base-16 palette in ANSI order, direct RGB -- with 256-colour
+  indices 16..255 resolved to xterm's RGB in libterm, and attribute bits that
+  both renderers draw (bold as the bright palette colour, dim, underline,
+  strike, inverse; blink steady; faces per glyph style with a regular
+  fallback, regular only so far). Dim and strike are not set yet: libtsm drops
+  SGR 2 and 9 (#1218). `FBTEXT_IPC_CELL_WRITE_REQ` is retired; a slot switch
+  repaints through the grid blit, and a blit that cannot be sent is owed to
+  the loop's next wake. Raw-mode keys are encoded by the terminal (DECCKM, xterm
   modifiers); device-attribute and cursor-position queries are answered into
   the slot's input. Host suites: `tests/unit/test_libterm.c` (plain and
   ASan/UBSan), `test_libterm_nomem.c`, `test_vt_slots.c`, `test_vt_outmux.c`,
@@ -4074,7 +4080,8 @@ linked feature documents for rationale and rollout plans.
   `libc.wlp` and `libterm.wlp` (`libterm.zig`), fed from the slot's byte
   stream (a 64 KiB ring and a loop doorbell), with `cli.wap` spawned pinned
   to the slot. Cursor and editing keys are encoded by libterm (DECCKM, xterm
-  modifiers); bold is struck twice. `wasmos-zig` links such a module with
+  modifiers); cells are drawn as the framebuffer console draws them (doc 20,
+  "Cell Rendering"). `wasmos-zig` links such a module with
   `--import-symbols` after checking its C objects reach no undefined data.
   Shipped with it:
   - **Session:** the PM refuses a pin to a slot the spawner does not own

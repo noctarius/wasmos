@@ -323,41 +323,98 @@ static void test_the_boot_configuration_names_a_layout(void) {
           "a name the output does not hold");
 }
 
-static uint32_t request(uint8_t* buf, uint32_t version, uint32_t name_len, const char* name) {
-    vt_keymap_request_t req = {version, name_len};
-    memcpy(buf, &req, sizeof(req));
-    memcpy(buf + sizeof(req), name, strlen(name));
-    return (uint32_t)(sizeof(req) + strlen(name));
+/* A fake transfer buffer for vt_keymap_request_take: `lent` says whether the
+ * requester lent it READ; `reads` counts the reads made of it. */
+typedef struct {
+    uint8_t bytes[sizeof(vt_keymap_request_t) + 96u];
+    uint32_t len;
+    int lent;
+    int reads;
+} fake_buffer_t;
+
+#define FAKE_BUFFER 42
+
+static int32_t fake_read(void* user, int32_t buffer, void* dst, uint32_t len, uint32_t offset) {
+    fake_buffer_t* b = user;
+    b->reads++;
+    if (buffer != FAKE_BUFFER || !b->lent) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    if (offset > b->len || len > b->len - offset) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    memcpy(dst, b->bytes + offset, len);
+    return 0;
 }
 
-/* The VT_IPC_SET_KEYMAP_REQ descriptor: a header and exactly name_len bytes. */
-static void test_the_request_descriptor_names_a_layout(void) {
-    uint8_t buf[sizeof(vt_keymap_request_t) + 80u];
+/* Lay a descriptor out at `offset` of `b`; returns its size. */
+static int32_t lay_out(fake_buffer_t* b, uint32_t offset, uint32_t version, uint32_t name_len,
+                       const char* name) {
+    vt_keymap_request_t req = {version, name_len};
+    memset(b, 0, sizeof(*b));
+    memcpy(b->bytes + offset, &req, sizeof(req));
+    memcpy(b->bytes + offset + sizeof(req), name, strlen(name));
+    b->len = (uint32_t)(offset + sizeof(req) + strlen(name));
+    b->lent = 1;
+    return (int32_t)(sizeof(req) + strlen(name));
+}
+
+static int32_t take(fake_buffer_t* b, int authorized, int32_t offset, int32_t size, char* out) {
+    return vt_keymap_request_take(
+        authorized, FAKE_BUFFER, offset, size, fake_read, b, out, VT_KEYMAP_NAME_MAX + 1u);
+}
+
+/* VT_IPC_SET_KEYMAP_REQ: the sender's capability first, then the buffer and
+ * the descriptor's framing (BAD_REQUEST), and only then the name (BAD_NAME). */
+static void test_a_request_is_checked_in_order(void) {
+    static fake_buffer_t b;
     char name[VT_KEYMAP_NAME_MAX + 1u];
-    uint32_t n = request(buf, VT_KEYMAP_REQUEST_VERSION, 13, "de-nodeadkeys");
-    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == 13 &&
-              strcmp(name, "de-nodeadkeys") == 0,
+    char longest[VT_KEYMAP_NAME_MAX + 2u];
+    memset(longest, 'a', sizeof(longest));
+    longest[VT_KEYMAP_NAME_MAX + 1u] = '\0';
+
+    int32_t n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, 13, "de-nodeadkeys");
+    CHECK(take(&b, 1, 0, n, name) == 13 && strcmp(name, "de-nodeadkeys") == 0,
           "the name, NUL-terminated");
-    CHECK(vt_keymap_request_name(buf, n - 1u, name, sizeof(name)) ==
-              WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
-          "a size short of name_len");
-    CHECK(vt_keymap_request_name(buf, n + 1u, name, sizeof(name)) ==
-              WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
-          "a size past name_len");
-    CHECK(vt_keymap_request_name(buf, 4u, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+    n = lay_out(&b, 16, VT_KEYMAP_REQUEST_VERSION, 2, "us");
+    CHECK(take(&b, 1, 16, n, name) == 2 && strcmp(name, "us") == 0, "at an offset");
+
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, 2, "us");
+    b.reads = 0;
+    CHECK(take(&b, 0, 0, n, name) == WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED,
+          "a sender without keymap.set");
+    CHECK(b.reads == 0, "and its buffer is not read");
+    b.lent = 0;
+    CHECK(take(&b, 0, 0, n, name) == WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED,
+          "the capability before the buffer");
+    CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST, "a buffer not lent READ");
+    CHECK(take(&b, 1, 0, 200, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a buffer not lent, with a size past any name: BAD_REQUEST, not BAD_NAME");
+
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, 2, "us");
+    CHECK(take(&b, 1, -1, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST, "a negative offset");
+    CHECK(take(&b, 1, 0, 4, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
           "a size short of the header");
-    n = request(buf, VT_KEYMAP_REQUEST_VERSION + 1u, 2, "us");
-    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
-          "another version");
-    n = request(buf, VT_KEYMAP_REQUEST_VERSION, 0, "");
-    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_NAME,
-          "an empty name");
-    n = request(buf, VT_KEYMAP_REQUEST_VERSION, 5, "../us");
-    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_NAME,
-          "a path");
-    n = request(buf, VT_KEYMAP_REQUEST_VERSION, 0xFFFFFFFFu, "us");
-    CHECK(vt_keymap_request_name(buf, n, name, sizeof(name)) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
-          "a name_len past the size");
+    CHECK(take(&b, 1, 0x7FFFFFF0, 0x20, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "an offset and size past INT32_MAX");
+    CHECK(take(&b, 1, 0, n - 1, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a size short of name_len");
+    CHECK(take(&b, 1, 0, n + 1, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST, "a size past name_len");
+    CHECK(take(&b, 1, 0, 200, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST,
+          "a size past any name whose name_len disagrees");
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION + 1u, 2, "us");
+    CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST, "another version");
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, 0xFFFFFFFFu, "us");
+    CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_REQUEST, "a name_len past the size");
+
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, 0, "");
+    CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "an empty name");
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, VT_KEYMAP_NAME_MAX + 1u, longest);
+    b.reads = 0;
+    CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a name too long");
+    CHECK(b.reads == 1, "whose bytes are not read");
+    n = lay_out(&b, 0, VT_KEYMAP_REQUEST_VERSION, 5, "../us");
+    CHECK(take(&b, 1, 0, n, name) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a path");
 }
 
 /* A name selects VT_KEYMAP_DIR/<name>.kmap and nothing else. */
@@ -430,7 +487,7 @@ int main(void) {
     test_a_bad_fifth_value_skips_the_row();
     test_a_layout_name_is_checked();
     test_the_boot_configuration_names_a_layout();
-    test_the_request_descriptor_names_a_layout();
+    test_a_request_is_checked_in_order();
     test_a_name_selects_its_file();
     test_every_generated_layout_loads();
     if (g_failures) {

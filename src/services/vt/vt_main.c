@@ -694,29 +694,34 @@ static void vt_keymap_switched(void* user, int32_t status, int rows) {
  * needs keymap.set, and the descriptor must be in a buffer the sender lent the
  * vt READ (xfer_buffer_lent_by, doc 12). Returns 0 when the read is under way
  * and vt_keymap_switched answers, else the code to answer now. */
+/* vt_keymap_request_take's read hook: the request's buffer, only when its
+ * sender (`user`, the source endpoint) lent it READ. */
+static int32_t vt_keymap_request_read(void* user, int32_t buffer, void* dst, uint32_t len,
+                                      uint32_t offset) {
+    const int32_t source = (int32_t)(intptr_t)user;
+    const uint32_t context = vt_context_of(source);
+    if (context == 0u) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
+    }
+    const int32_t rc =
+        wasmos_xfer_buffer_lent_by(buffer, (int32_t)context, WASMOS_BUFFER_GRANT_READ);
+    if (rc != 0) {
+        return rc;
+    }
+    return wasmos_xfer_buffer_read(buffer, dst, (int32_t)len, (int32_t)offset);
+}
+
 static int32_t vt_keymap_set(const wasmos_ipc_message_t* msg) {
-    if (wasmos_ipc_endpoint_has_cap(msg->source, WASMOS_CAP_KEYMAP_SET) != 1) {
-        return WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED;
-    }
-    const int32_t buffer = msg->arg0;
-    const int32_t offset = msg->arg1;
-    const int32_t size = msg->arg2;
-    uint8_t desc[sizeof(vt_keymap_request_t) + VT_KEYMAP_NAME_MAX];
-    if (offset < 0 || size < (int32_t)sizeof(vt_keymap_request_t) ||
-        (int64_t)offset + (int64_t)size > INT32_MAX) {
-        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
-    }
-    if ((uint32_t)size > sizeof(desc)) {
-        return WASMOS_ERR_VT_KEYMAP_BAD_NAME;
-    }
-    const uint32_t context = vt_context_of(msg->source);
-    if (context == 0u ||
-        wasmos_xfer_buffer_lent_by(buffer, (int32_t)context, WASMOS_BUFFER_GRANT_READ) != 0 ||
-        wasmos_xfer_buffer_read(buffer, desc, size, offset) != 0) {
-        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
-    }
     char name[VT_KEYMAP_NAME_MAX + 1u];
-    const int32_t len = vt_keymap_request_name(desc, (uint32_t)size, name, (uint32_t)sizeof(name));
+    const int32_t len =
+        vt_keymap_request_take(wasmos_ipc_endpoint_has_cap(msg->source, WASMOS_CAP_KEYMAP_SET) == 1,
+                               msg->arg0,
+                               msg->arg1,
+                               msg->arg2,
+                               vt_keymap_request_read,
+                               (void*)(intptr_t)msg->source,
+                               name,
+                               (uint32_t)sizeof(name));
     if (len < 0) {
         return len;
     }

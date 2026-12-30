@@ -233,13 +233,27 @@ int32_t vt_keymap_config_parse(const char* data, uint32_t len, char* out, uint32
     return 0;
 }
 
-int32_t vt_keymap_request_name(const void* desc, uint32_t size, char* out, uint32_t cap) {
-    const vt_keymap_request_t* req = desc;
-    if (!desc || size < sizeof(*req) || req->version != VT_KEYMAP_REQUEST_VERSION ||
-        req->name_len != size - (uint32_t)sizeof(*req)) {
+int32_t vt_keymap_request_take(int authorized, int32_t buffer, int32_t offset, int32_t size,
+                               vt_keymap_read_fn read, void* user, char* out, uint32_t cap) {
+    vt_keymap_request_t req;
+    char name[VT_KEYMAP_NAME_MAX];
+    if (!authorized) {
+        return WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED;
+    }
+    if (!read || offset < 0 || size < (int32_t)sizeof(req) ||
+        (int64_t)offset + (int64_t)size > INT32_MAX ||
+        read(user, buffer, &req, (uint32_t)sizeof(req), (uint32_t)offset) != 0 ||
+        req.version != VT_KEYMAP_REQUEST_VERSION ||
+        req.name_len != (uint32_t)size - (uint32_t)sizeof(req)) {
         return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
     }
-    return vt_keymap_copy_name((const char*)(req + 1), req->name_len, out, cap);
+    if (req.name_len == 0u || req.name_len > VT_KEYMAP_NAME_MAX) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_NAME;
+    }
+    if (read(user, buffer, name, req.name_len, (uint32_t)offset + (uint32_t)sizeof(req)) != 0) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
+    }
+    return vt_keymap_copy_name(name, req.name_len, out, cap);
 }
 
 int32_t vt_keymap_path(const char* name, char* out, uint32_t cap) {

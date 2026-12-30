@@ -84,13 +84,28 @@ int vt_keymap_name_valid(const char* name, uint32_t len);
  * WASMOS_ERR_VT_KEYMAP_BAD_NAME when its name is not a layout name. */
 int32_t vt_keymap_config_parse(const char* data, uint32_t len, char* out, uint32_t cap);
 
-/* The layout a VT_IPC_SET_KEYMAP_REQ descriptor names: `size` bytes as read
- * from the request's buffer, a vt_keymap_request_t and its name. Copies the
- * name NUL-terminated into `out` (`cap` bytes, at least VT_KEYMAP_NAME_MAX +
- * 1) and returns its length; WASMOS_ERR_VT_KEYMAP_BAD_REQUEST for a size
- * smaller than the header or other than header plus name_len, or another
- * version; WASMOS_ERR_VT_KEYMAP_BAD_NAME when the name is not a layout name. */
-int32_t vt_keymap_request_name(const void* desc, uint32_t size, char* out, uint32_t cap);
+/* Read `len` bytes at `offset` of transfer buffer `buffer` into `dst`, only
+ * when the requester lent it READ (xfer_buffer_lent_by, doc 12): 0, or the
+ * code that refused it. */
+typedef int32_t (*vt_keymap_read_fn)(void* user, int32_t buffer, void* dst, uint32_t len,
+                                     uint32_t offset);
+
+/* The layout a VT_IPC_SET_KEYMAP_REQ names (wasmos/keymap.h): the request's
+ * buffer, offset and size (arg0..arg2), `authorized` whether its sender holds
+ * keymap.set, and `read` (with `user`) its buffer. Copies the name
+ * NUL-terminated into `out` (`cap` bytes, at least VT_KEYMAP_NAME_MAX + 1) and
+ * returns its length. Checked in this order, the first failure the answer:
+ *   WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED  the sender lacks keymap.set;
+ *   WASMOS_ERR_VT_KEYMAP_BAD_REQUEST     a negative offset, a size smaller than
+ *                                        the header or past INT32_MAX, a
+ *                                        buffer the sender did not lend READ,
+ *                                        another version, or a name_len other
+ *                                        than size less the header;
+ *   WASMOS_ERR_VT_KEYMAP_BAD_NAME        a name that is not a layout name,
+ *                                        its length included.
+ * Nothing past the header is read before the header is checked. */
+int32_t vt_keymap_request_take(int authorized, int32_t buffer, int32_t offset, int32_t size,
+                               vt_keymap_read_fn read, void* user, char* out, uint32_t cap);
 
 /* The path of layout `name` (a valid name), VT_KEYMAP_DIR "/<name>.kmap",
  * into `out` (`cap` bytes). Returns its length, or

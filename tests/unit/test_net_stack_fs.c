@@ -23,11 +23,16 @@
 #include "net_stack_fs.h"
 #include "wasmos_driver_abi.h"
 
-/* The host's fork and _exit, for run_case: src/libc/include precedes the
- * host's headers (libsys_native.c needs its <string.h>), and its <unistd.h>
- * has neither. */
+/* The host's fork, _exit and alarm, for run_case: src/libc/include precedes
+ * the host's headers (libsys_native.c needs its <string.h>), and its
+ * <unistd.h> has none of them. */
 pid_t fork(void);
 void _exit(int status) __attribute__((noreturn));
+unsigned alarm(unsigned seconds);
+
+/* A case that has not ended after this long has hung (a list the library
+ * walks forever, say): SIGALRM ends its process, and the case fails. */
+#define CASE_TIMEOUT_S 60u
 
 /* Client and service cores live as long as their process and have no
  * teardown, and the CA bundle handed to apply_ca is kept to the case's end. */
@@ -238,6 +243,9 @@ static int g_lookups;
 static uint32_t g_lookup_loader;
 static char g_lookup_name[16];
 static int g_lookup_due;
+/* Each lookup's name and tick, in order. */
+static char g_lookup_names[256][8];
+static uint32_t g_lookup_ticks[256];
 /* The endpoint the next lookup answers with; 0 answers "not found". */
 static uint32_t g_lookup_answer;
 
@@ -256,6 +264,10 @@ static int32_t hook_lookup(void* user, const char* name, uint32_t name_len, uint
     memset(g_lookup_name, 0, sizeof(g_lookup_name));
     memcpy(g_lookup_name, name, name_len < sizeof(g_lookup_name) ? name_len : 15u);
     g_lookup_due = 1;
+    if (g_lookups <= 256) {
+        memcpy(g_lookup_names[g_lookups - 1], g_lookup_name, sizeof(g_lookup_names[0]) - 1u);
+        g_lookup_ticks[g_lookups - 1] = g_sim.ticks;
+    }
     return 0;
 }
 
@@ -714,10 +726,232 @@ static void test_reopen_only_closed_and_idle(void) {
     CHECK(again->opens == 1, "one open");
 }
 
+/* A request of the loaders' own, made on the loaders' channel through the
+ * library's API: the states the reopen guard waits out arise only from
+ * requests no loader owns. */
+static wasmos_sys_chan_op_t g_test_op;
+
+static void test_op_done(void* user, wasmos_sys_chan_op_t* op) {
+    (void)user;
+    (void)op;
+}
+
+static uint32_t path_req(uint8_t* out, uint32_t cap, const char* path) {
+    const uint32_t n = (uint32_t)strlen(path);
+    const wasmos_fs_path_req_t head = {.path_len = n};
+    if (sizeof(head) + n > cap) {
+        return 0u;
+    }
+    memcpy(out, &head, sizeof(head));
+    memcpy(out + sizeof(head), path, n);
+    return (uint32_t)sizeof(head) + n;
+}
+
+/* fs-manager's name unanswered: the first miss asks again for the legacy
+ * name "fs" after the asking loader's retry interval, at no attempt's cost;
+ * the second miss costs the asker an attempt, and the next lookup starts over
+ * at "fs.vfs". */
+static void test_lookup_miss_falls_back_then_charges(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    g_lookup_answer = 0u;
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_lookups == 1, 10);
+    CHECK(g_held && strcmp(g_lookup_names[0], "fs.vfs") == 0, "the first lookup asks fs.vfs");
+    CHECK(g_lookup_loader == NET_STACK_LOADER_IFCFG, "for the interfaces loader");
+    turn();
+    CHECK(g_fs.ifcfg_attempts == 0u && g_fs.ca_attempts == 0u, "the first miss charges no one");
+    RUN_UNTIL(g_lookups == 2, 60);
+    CHECK(g_held && strcmp(g_lookup_names[1], "fs") == 0, "the second lookup asks fs");
+    CHECK(g_lookup_ticks[1] - g_lookup_ticks[0] >= NET_STACK_IFCFG_RETRY_TICKS,
+          "after the interfaces loader's retry interval");
+    turn();
+    CHECK(g_fs.ifcfg_attempts == 1u && g_fs.ca_attempts == 0u, "the second miss charges the asker");
+    RUN_UNTIL(g_lookups == 3, 60);
+    CHECK(g_held && strcmp(g_lookup_names[2], "fs.vfs") == 0, "the next lookup starts at fs.vfs");
+    CHECK(g_lookup_ticks[2] - g_lookup_ticks[1] >= NET_STACK_IFCFG_RETRY_TICKS,
+          "again after the retry interval");
+}
+
+/* Once the interfaces loader is done, a lookup the CA loader makes for an
+ * endpoint lost since costs the CA loader its attempts, and the interfaces
+ * loader none. */
+static void test_ca_lookup_miss_charges_ca(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 1);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fsm[0].nheld == 1 && g_fs.ifcfg_loaded, 50);
+    CHECK(g_held, "the CA read is held");
+    fsm_kill(&g_fsm[0]);
+    g_lookup_answer = 0u;
+    run(2);
+    CHECK(g_fs.ca_attempts == 1u && g_fs.endpoint == 0, "fs-manager ended; the CA read failed");
+    const int base = g_lookups;
+    RUN_UNTIL(g_lookups == base + 1, 60);
+    CHECK(g_held && g_lookup_loader == NET_STACK_LOADER_CA, "the CA loader looks fs-manager up");
+    CHECK(strcmp(g_lookup_names[base], "fs.vfs") == 0, "as fs.vfs");
+    turn();
+    CHECK(g_fs.ca_attempts == 1u && g_fs.ifcfg_attempts == 0u, "the first miss charges no one");
+    RUN_UNTIL(g_lookups == base + 2, 60);
+    CHECK(g_held && strcmp(g_lookup_names[base + 1], "fs") == 0, "then as fs");
+    CHECK(g_lookup_ticks[base + 1] - g_lookup_ticks[base] >= NET_STACK_CA_RETRY_TICKS,
+          "after the CA loader's retry interval");
+    turn();
+    CHECK(g_fs.ca_attempts == 2u, "the second miss charges the CA loader");
+    CHECK(g_fs.ifcfg_attempts == 0u, "and not the interfaces loader");
+}
+
+/* fs-manager never found: the interfaces loader gives up at its maximum and
+ * says why. */
+static void test_lookup_never_answered_gives_up(void) {
+    setup(0);
+    g_lookup_answer = 0u;
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fs.ifcfg_loaded,
+              (int)(NET_STACK_IFCFG_MAX_ATTEMPTS + 2u) * 2 * (int)(NET_STACK_IFCFG_RETRY_TICKS + 4u));
+    CHECK(g_held, "the interfaces loader gives up");
+    CHECK(g_fs.ifcfg_attempts == NET_STACK_IFCFG_MAX_ATTEMPTS, "after the maximum attempts");
+    CHECK(log_count("[net-stack] no interface config (fs unavailable)\n") == 1,
+          "it logs that fs-manager is unavailable, once");
+    CHECK(g_fsm[0].opens == 0 && g_ifcfg_applied == 0, "no open, nothing applied");
+}
+
+/* The open's deadline bounds the owner's idle wait while the open is in
+ * flight: net_stack_fs_next_deadline names it, NET_STACK_FS_OPEN_TIMEOUT_MS
+ * after the open, and nothing once the open is answered (the reads carry no
+ * deadline) or without a client core. */
+static void test_next_deadline_bounds_open(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    g_fsm[0].live = 0; /* fs-manager takes no turn: the open stays in flight */
+    RUN_UNTIL(g_fs.chan_opening, 10);
+    CHECK(g_held, "the open is in flight");
+    const uint32_t opened_at = g_sim.ticks - 1u; /* the turn that opened it */
+    uint32_t tick = 0u;
+    const uint32_t bound =
+        opened_at + (uint32_t)(((uint64_t)NET_STACK_FS_OPEN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ +
+                                999u) /
+                               1000u);
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 1, "the open's deadline is named");
+    CHECK((int32_t)(tick - bound) >= -1 && (int32_t)(tick - bound) <= 1,
+          "NET_STACK_FS_OPEN_TIMEOUT_MS after the open");
+    g_fsm[0].live = 1;
+    RUN_UNTIL(g_fs.ifcfg_loaded, 20);
+    CHECK(g_held, "the open is answered and the file loads");
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "no deadline once the open is answered");
+
+    setup(1);
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "none without a client core");
+}
+
+/* A read that ends WASMOS_ERR_CHAN_CLOSED or WASMOS_PEER_GONE with no
+ * hangup (here a completion carrying the code, as fs-manager forwarding a
+ * backend's end reports it) drops the endpoint, and the next attempt looks
+ * fs-manager up again. */
+static void test_closed_end_without_hangup_drops_endpoint(void) {
+    static const int32_t codes[2] = {WASMOS_ERR_CHAN_CLOSED, WASMOS_PEER_GONE};
+    for (int i = 0; i < 2; ++i) {
+        setup(0);
+        set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, codes[i], 0);
+        net_stack_fs_kick_ifcfg(&g_fs);
+        RUN_UNTIL(g_fs.ifcfg_attempts == 1u, 50);
+        CHECK(g_held, "the read ends with the code");
+        CHECK(g_fs.endpoint == 0, "the endpoint is dropped");
+        CHECK(sim_ep(&g_sim, g_hangup_ep)->n == 0, "no hangup came");
+        const int lookups = g_lookups;
+        RUN_UNTIL(g_lookups == lookups + 1, 60);
+        CHECK(g_held, "the next attempt looks fs-manager up");
+    }
+}
+
+/* A CLOSED record whose result buffer still has a slice held (a request of
+ * the test's own on the loaders' channel, completed and not released) is not
+ * reopened; once the slice is given back it is. */
+static void test_reopen_waits_for_held_slice(void) {
+    static char slice_text[1025];
+    memset(slice_text, 's', sizeof(slice_text) - 1u);
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 1);
+    set_file("/slice", slice_text, 0, 0);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fsm[0].nheld == 1 && g_fs.ifcfg_loaded, 50);
+    CHECK(g_held, "the CA read is held");
+    uint8_t req[64];
+    const uint32_t len = path_req(req, sizeof(req), "/slice");
+    memset(&g_test_op, 0, sizeof(g_test_op));
+    CHECK(wasmos_sys_chan_submit_cb(&g_fs.chan, &g_test_op, FS_IPC_READ_PATH_REQ, req, len,
+                                    2048u, 0, 0u, test_op_done, 0) == 0,
+          "the test's read is taken");
+    run(3);
+    CHECK(g_test_op.status == 0 && g_test_op.holds_slice && g_fs.chan.done_slices == 1u,
+          "its result is a slice, held");
+    fsm_kill(&g_fsm[0]);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 0);
+    fsm_t* again = fsm_start(1);
+    g_lookup_answer = again->ep;
+    run(2);
+    CHECK(g_fs.chan.state == WASMOS_SYS_CHAN_CLOSED && g_fs.chan.done_slices == 1u,
+          "the channel is closed with the slice held");
+    run(NET_STACK_CA_RETRY_TICKS + 20);
+    CHECK(g_fs.endpoint == (int32_t)again->ep, "the CA loader looked fs-manager up");
+    CHECK(again->opens == 0 && g_fs.chan.state == WASMOS_SYS_CHAN_CLOSED,
+          "no open while the slice is held");
+    CHECK(g_fs.ca_attempts == 1u, "waiting costs no attempt");
+    wasmos_sys_chan_release_result(&g_fs.chan, &g_test_op);
+    RUN_UNTIL(g_fs.ca_loaded, 50);
+    CHECK(g_held && again->opens == 1, "the slice given back, the record reopens and the CA loads");
+}
+
+/* A CLOSED record with a request still admitted (a close the test made
+ * expired while fs-manager held a request of the test's own with an
+ * ATTACHED target, which keeps it until fs-manager's end) is not reopened;
+ * after fs-manager's end it is. net-stack itself never closes its channel,
+ * so only a request no loader owns leaves this state. */
+static void test_reopen_waits_for_admitted(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, WASMOS_ERR_FS_NOT_FOUND, 0);
+    set_file("/hold", "held", 0, 1);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fs.ca_attempts == 1u && g_fs.ifcfg_loaded, 50);
+    CHECK(g_held, "the CA read failed once; the interfaces file loaded");
+    uint32_t y = 0u;
+    CHECK(g_base_acquire(ND_BUFFER_KIND_XFER, 8192u, &y) != 0, "the test's buffer");
+    CHECK(wasmos_sys_chan_attach_buffer(&g_fs.chan, y, 8192u, WASMOS_SYS_CHAN_WRITE) == 0,
+          "attached");
+    uint8_t req[64];
+    const uint32_t len = path_req(req, sizeof(req), "/hold");
+    const wasmos_sys_chan_target_t target = {
+        .buffer_id = y, .offset = 0u, .capacity = 4096u, .rights = WASMOS_SYS_CHAN_WRITE};
+    memset(&g_test_op, 0, sizeof(g_test_op));
+    CHECK(wasmos_sys_chan_submit_to_cb(&g_fs.chan, &g_test_op, FS_IPC_READ_PATH_REQ, req, len,
+                                       &target, 0, 0u, test_op_done, 0) == 0,
+          "the test's ATTACHED read is taken");
+    run(2);
+    CHECK(g_fsm[0].nheld == 1, "fs-manager holds it");
+    g_fsm[0].live = 0; /* fs-manager takes no turn: the close is never acknowledged */
+    CHECK(wasmos_sys_chan_close_cb(&g_fs.chan, 100, 0, 0) == 0, "the test closes the channel");
+    run(NET_STACK_CA_RETRY_TICKS + 20);
+    CHECK(g_fs.chan.state == WASMOS_SYS_CHAN_CLOSED && g_fs.chan.admitted != 0,
+          "the close expired with the request admitted");
+    CHECK(!g_fs.chan_opening && g_fsm[0].opens == 1, "no open while it is admitted");
+    CHECK(g_fs.ca_attempts == 1u, "waiting costs no attempt");
+    fsm_kill(&g_fsm[0]);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 0);
+    fsm_t* again = fsm_start(1);
+    g_lookup_answer = again->ep;
+    RUN_UNTIL(g_fs.ca_loaded, 80);
+    CHECK(g_held && again->opens == 1, "after fs-manager's end the record reopens and the CA loads");
+}
+
 static int run_case(const char* name, void (*fn)(void)) {
     fflush(NULL);
     pid_t pid = fork();
     if (pid == 0) {
+        (void)alarm(CASE_TIMEOUT_S);
         fn();
         printf("  %s: %d checks, %d failures\n", name, g_checks, g_failures);
         fflush(NULL);
@@ -746,6 +980,15 @@ int main(void) {
     failed += run_case("refused_open_charges_waiters_only", test_refused_open_charges_waiters_only);
     failed += run_case("gives_up_after_max_attempts", test_gives_up_after_max_attempts);
     failed += run_case("reopen_only_closed_and_idle", test_reopen_only_closed_and_idle);
+    failed +=
+        run_case("lookup_miss_falls_back_then_charges", test_lookup_miss_falls_back_then_charges);
+    failed += run_case("ca_lookup_miss_charges_ca", test_ca_lookup_miss_charges_ca);
+    failed += run_case("lookup_never_answered_gives_up", test_lookup_never_answered_gives_up);
+    failed += run_case("next_deadline_bounds_open", test_next_deadline_bounds_open);
+    failed += run_case("closed_end_without_hangup_drops_endpoint",
+                       test_closed_end_without_hangup_drops_endpoint);
+    failed += run_case("reopen_waits_for_held_slice", test_reopen_waits_for_held_slice);
+    failed += run_case("reopen_waits_for_admitted", test_reopen_waits_for_admitted);
     printf("  %d cases failed\n", failed);
     return failed ? 1 : 0;
 }

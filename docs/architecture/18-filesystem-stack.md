@@ -1039,10 +1039,10 @@ through `driver.zig`'s `mayServe`, the Zig ones):
    ([Completion Ports](33-completion-ports.md)), where `result_max` bounds it;
    as plain IPC it is refused like every `FS_IPC_*` request from a process
    other than the process manager, which never sends it.
-   TODO(#152): READ_PATH is retired, with `fs_manager`'s
-   `FSMGR_STEP_READ_PATH_*` steps; its callers read whole files with
-   STAT/OPEN/READ/CLOSE, so a file longer than the read is no longer
-   truncated without an error.
+   TODO(#152): READ_PATH still truncates a file longer than one transfer
+   buffer (or the request's `result_max`) without an error; its callers move
+   to STAT/OPEN/READ/CLOSE, and it is retired with `fs_manager`'s
+   `FSMGR_STEP_READ_PATH_*` steps.
 
 5. **`fs_manager` is the sole client-facing endpoint.** Services never talk
    directly to `fs_fat` or `fs_init`. All FS traffic goes through

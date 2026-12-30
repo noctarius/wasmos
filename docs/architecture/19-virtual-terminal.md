@@ -826,7 +826,10 @@ saved one.
 `vt_keymap_request_t` (`wasmos/keymap.h`) -- `{version, name_len}` and the
 name -- in a transfer buffer the CLIENT owns and lends the vt READ (arg0 =
 buffer, arg1 = offset, arg2 = size; doc 12). The sender needs `keymap.set`
-(doc 10). The vt refuses at once a sender without it
+(doc 10). That capability gates only the live switch: the boot configuration
+is a file, protected by nothing but the write permissions of `/boot`, so
+whoever may write there chooses the next boot's layout (#1239 moves it to the
+system volume). The vt refuses at once a sender without it
 (`vt.KEYMAP_NOT_AUTHORIZED`), a buffer not lent READ by the sender or a
 malformed descriptor (`vt.KEYMAP_BAD_REQUEST`), an invalid name
 (`vt.KEYMAP_BAD_NAME`), a switch while a layout read is in flight

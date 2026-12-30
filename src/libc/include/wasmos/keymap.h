@@ -35,8 +35,15 @@
  *
  * A file that is missing, names no layout, cannot be parsed or names one that
  * is not installed leaves the build's default layout (Kconfig "Default
- * keyboard layout"). docs/architecture/42-system-volumes-and-search-paths.md
- * moves it to /wasmos/etc/keyboard with the rest of the configuration. */
+ * keyboard layout").
+ *
+ * keymap.set gates only the live switch (VT_IPC_SET_KEYMAP_REQ); this file is
+ * protected by nothing but the write permissions of the volume it is on.
+ *
+ * TODO(#1239): the file is on /boot, which
+ * docs/architecture/42-system-volumes-and-search-paths.md step 8 makes
+ * read-only; until it moves to /wasmos/etc/keyboard (step 7) a read-only
+ * /boot would make `keymap set --save` fail. */
 #define VT_KEYMAP_CONFIG_PATH "/boot/system/keyboard"
 
 /* The active layout's name, one line, rendered by the vt

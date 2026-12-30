@@ -141,7 +141,9 @@ graphical session types with: the vt checks `ipc_endpoint_has_cap` on the
 sender of each `VT_IPC_SET_KEYMAP_REQ` when it arrives and answers one without
 it `vt.KEYMAP_NOT_AUTHORIZED` ([Virtual Terminal](19-virtual-terminal.md),
 "Switching the layout"). The `keymap` utility declares it; showing and listing
-layouts need nothing.
+layouts need nothing. It gates only the live switch: the boot configuration
+`keymap set --save` writes (`VT_KEYMAP_CONFIG_PATH`) is protected by nothing
+but the write permissions of the volume it is on, `/boot` today (#1239).
 
 `CAP_ACPI_OPREGION` gates the port I/O of AML SystemIO operation regions:
 firmware AML reads and writes whatever ports its `OperationRegion`s declare,

@@ -673,7 +673,8 @@ static int pm_spawn_caps_grantable(const wasmos_app_desc_t* desc, uint32_t trust
     wasmos_app_cap_request_t refused;
     const int check = wasmos_app_caps_grant_check(desc, trust, requester_cap_mask, &refused);
     if (check != CAPABILITY_GRANT_OK) {
-        pm_log_capability_refusal(refused.name, refused.name_len, desc->name, desc->name_len, check);
+        pm_log_capability_refusal(
+            refused.name, refused.name_len, desc->name, desc->name_len, check);
         return 0;
     }
     return 1;
@@ -692,7 +693,8 @@ static int pm_spawn_caps_within_limit(const wasmos_app_desc_t* desc,
     wasmos_app_cap_request_t refused;
     const int check = wasmos_app_caps_limit_check(desc, req->cap_limit, &refused);
     if (check != CAPABILITY_GRANT_OK) {
-        pm_log_capability_refusal(refused.name, refused.name_len, desc->name, desc->name_len, check);
+        pm_log_capability_refusal(
+            refused.name, refused.name_len, desc->name, desc->name_len, check);
         return 0;
     }
     return 1;

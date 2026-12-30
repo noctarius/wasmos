@@ -57,7 +57,7 @@ int capability_manifest_name_limit_check(const uint8_t* name, uint32_t name_len,
         return CAPABILITY_GRANT_UNKNOWN;
     }
     return (limit & (1u << (uint32_t)kind)) != 0u ? CAPABILITY_GRANT_OK
-                                                   : CAPABILITY_GRANT_OVER_LIMIT;
+                                                  : CAPABILITY_GRANT_OVER_LIMIT;
 }
 
 /* wasmos_app_meta.c matches names with this; the kernel's definition lives in

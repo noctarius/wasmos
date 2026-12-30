@@ -1774,8 +1774,7 @@ static int mount_two(const char* self, const char* a, const char* b) {
     printf("[fsc] mount2 first=%s second=%s\n", err_name(mine.status), peer);
     printf("[fsc] mount2 ms first=%d second=%d\n",
            (int)(mine_tick - sent_tick) * (1000 / WASMOS_SCHED_TICK_HZ),
-           g_peer_done ? (int)(g_peer_done_tick - sent_tick) * (1000 / WASMOS_SCHED_TICK_HZ)
-                       : -1);
+           g_peer_done ? (int)(g_peer_done_tick - sent_tick) * (1000 / WASMOS_SCHED_TICK_HZ) : -1);
     return 0;
 }
 

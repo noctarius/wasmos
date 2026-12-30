@@ -97,6 +97,14 @@ static int parse_hex(const char** p, const char* end, uint32_t* out) {
     return 0;
 }
 
+/* Whether the next token after spaces and tabs begins with "0x". */
+static int starts_hex(const char* p, const char* end) {
+    while (p < end && (*p == ' ' || *p == '\t')) {
+        p++;
+    }
+    return p + 2 <= end && p[0] == '0' && (p[1] == 'x' || p[1] == 'X');
+}
+
 int vt_keymap_parse(vt_keymap_t* km, const char* data, uint32_t len) {
     const char* p = data;
     const char* end = data + len;
@@ -109,12 +117,14 @@ int vt_keymap_parse(vt_keymap_t* km, const char* data, uint32_t len) {
         uint32_t sa = 0;
         if (parse_hex(&p, end, &sc) == 0 && parse_hex(&p, end, &pl) == 0 &&
             parse_hex(&p, end, &sh) == 0 && parse_hex(&p, end, &ag) == 0) {
-            /* The fifth value is optional; a token that is not one is the
-             * row's end. */
-            if (parse_hex(&p, end, &sa) != 0) {
-                sa = 0;
+            /* The fifth value is optional: the row may end, or a comment
+             * follow, after four. A token that begins like one ("0x") and is
+             * not one -- no digits, or too large -- skips the row. */
+            int bad = 0;
+            if (starts_hex(p, end) && parse_hex(&p, end, &sa) != 0) {
+                bad = 1;
             }
-            if (sc < VT_KEYMAP_KEYS && is_scalar(pl) && is_scalar(sh) && is_scalar(ag) &&
+            if (!bad && sc < VT_KEYMAP_KEYS && is_scalar(pl) && is_scalar(sh) && is_scalar(ag) &&
                 is_scalar(sa)) {
                 km->plain[sc] = pl;
                 km->shift[sc] = sh;

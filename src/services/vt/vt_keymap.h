@@ -20,10 +20,11 @@
  * every value hex with a 0x prefix, the characters code points (0x20ac for
  * the euro sign); a row without the fifth value has no Shift+AltGr
  * character. A row whose scancode is out of range or whose character is not
- * a Unicode scalar value (above U+10FFFF, or a surrogate) is skipped, as is
- * every line that is not a row. A layout is parsed whole into a vt_keymap_t the caller owns, so a
- * layout read at any time replaces the one in use only once it is parsed; vt_keymap_replace makes a
- * file the whole layout, as the vt applies one. */
+ * a Unicode scalar value (above U+10FFFF, or a surrogate) is skipped, as is a
+ * row with a malformed fifth value and every line that is not a row. A
+ * layout is parsed whole into a vt_keymap_t the caller owns, so a layout read
+ * at any time replaces the one in use only once it is parsed;
+ * vt_keymap_replace makes a file the whole layout, as the vt applies one. */
 #ifndef WASMOS_VT_KEYMAP_H
 #define WASMOS_VT_KEYMAP_H
 

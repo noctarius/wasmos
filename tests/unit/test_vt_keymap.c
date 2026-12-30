@@ -249,6 +249,20 @@ static void test_a_layout_file_replaces_the_layout_whole(void) {
     CHECK(vt_keymap_decode(&km, 0x1E, 0, 0) == 'q', "a file without rows leaves the layout");
 }
 
+/* A fifth value that is a malformed or overflowing token skips the row, like
+ * any other value that is not a scalar value; a missing fifth value is no
+ * Shift+AltGr character. */
+static void test_a_bad_fifth_value_skips_the_row(void) {
+    vt_keymap_t km;
+    vt_keymap_init(&km);
+    CHECK(parse(&km, "0x10 0x61 0x41 0x40 0x1000000000\n") == 0, "an overflowing value");
+    CHECK(vt_keymap_decode(&km, 0x10, 0, 0) == 'q', "the row was not applied");
+    CHECK(parse(&km, "0x10 0x61 0x41 0x40 0xzz\n") == 0, "a token without digits");
+    CHECK(vt_keymap_decode(&km, 0x10, 0, 0) == 'q', "the row was not applied");
+    CHECK(parse(&km, "0x10 0x61 0x41 0x40   # four values\n") == 1, "four values and a comment");
+    CHECK(km.shift_altgr[0x10] == 0, "no Shift+AltGr character");
+}
+
 int main(void) {
     test_a_row_holds_code_points_above_latin1();
     test_the_iso_key_is_in_range();
@@ -259,6 +273,7 @@ int main(void) {
     test_the_german_layout_is_de_nodeadkeys();
     test_the_us_layout_is_us_basic();
     test_a_layout_file_replaces_the_layout_whole();
+    test_a_bad_fifth_value_skips_the_row();
     if (g_failures) {
         printf("test_vt_keymap: %d failure(s)\n", g_failures);
         return 1;

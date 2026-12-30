@@ -514,7 +514,7 @@ pub const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the data 
 pub const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 pub const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
 pub const WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: i32 = -0x001F0004; // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
-pub const WASMOS_ERR_PACKAGE_BAD_HEADER: i32 = -0x00200001; // the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header
+pub const WASMOS_ERR_PACKAGE_BAD_HEADER: i32 = -0x00200001; // the bytes are not a package header of the version this reader knows, or the header describes no package the format allows: wrong magic, version or header size, fewer bytes than a header, a dependency, region, compiled-record or asset count above its table's capacity, asset count and size that disagree on being zero, a library that requests capabilities, regions or an entry, a NATIVE package that is neither driver nor service, an invalid subsystem tag, or a name or entry export running past the package
 pub const WASMOS_ERR_PACKAGE_BAD_ASSETS: i32 = -0x00200002; // the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly
 pub const WASMOS_ERR_PACKAGE_NO_ASSET: i32 = -0x00200003; // the package carries no asset by that name (or no asset at that index)
 pub const WASMOS_ERR_PACKAGE_CBOR_MALFORMED: i32 = -0x00200004; // the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item
@@ -526,7 +526,8 @@ pub const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has no e
 pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
 pub const WASMOS_ERR_PACKAGE_SHORT: i32 = -0x0020000C; // the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again
-pub const WASMOS_ERR_PACKAGE_BAD_CAPS: i32 = -0x0020000D; // a dependency or capability record runs past the header's bounds, or a capability record names no capability
+pub const WASMOS_ERR_PACKAGE_BAD_CAPS: i32 = -0x0020000D; // a dependency or capability record does not parse: a record runs past the package (a cap_count the package's bytes cannot hold included), a dependency record has an unknown strength or kind or a name that is empty or over its kind's limit, or a capability record names no capability
+pub const WASMOS_ERR_PACKAGE_BAD_SECTION: i32 = -0x0020000E; // a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow
 pub const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00210001; // the user closed the dialog without choosing
 pub const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
 pub const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
@@ -1256,6 +1257,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "package.MANIFEST_NOT_CBOR",
         WASMOS_ERR_PACKAGE_SHORT => "package.SHORT",
         WASMOS_ERR_PACKAGE_BAD_CAPS => "package.BAD_CAPS",
+        WASMOS_ERR_PACKAGE_BAD_SECTION => "package.BAD_SECTION",
         WASMOS_ERR_FILECHOOSER_CANCELLED => "filechooser.CANCELLED",
         WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "filechooser.BAD_REQUEST",
         WASMOS_ERR_FILECHOOSER_NO_ROOM => "filechooser.NO_ROOM",
@@ -1886,7 +1888,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_AUDIO_CODEC_BAD_STREAM => "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant",
         WASMOS_ERR_AUDIO_CODEC_NO_MEMORY => "the decoder could not allocate its state",
         WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED => "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)",
-        WASMOS_ERR_PACKAGE_BAD_HEADER => "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header",
+        WASMOS_ERR_PACKAGE_BAD_HEADER => "the bytes are not a package header of the version this reader knows, or the header describes no package the format allows: wrong magic, version or header size, fewer bytes than a header, a dependency, region, compiled-record or asset count above its table's capacity, asset count and size that disagree on being zero, a library that requests capabilities, regions or an entry, a NATIVE package that is neither driver nor service, an invalid subsystem tag, or a name or entry export running past the package",
         WASMOS_ERR_PACKAGE_BAD_ASSETS => "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly",
         WASMOS_ERR_PACKAGE_NO_ASSET => "the package carries no asset by that name (or no asset at that index)",
         WASMOS_ERR_PACKAGE_CBOR_MALFORMED => "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item",
@@ -1898,7 +1900,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)",
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
         WASMOS_ERR_PACKAGE_SHORT => "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again",
-        WASMOS_ERR_PACKAGE_BAD_CAPS => "a dependency or capability record runs past the header's bounds, or a capability record names no capability",
+        WASMOS_ERR_PACKAGE_BAD_CAPS => "a dependency or capability record does not parse: a record runs past the package (a cap_count the package's bytes cannot hold included), a dependency record has an unknown strength or kind or a name that is empty or over its kind's limit, or a capability record names no capability",
+        WASMOS_ERR_PACKAGE_BAD_SECTION => "a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow",
         WASMOS_ERR_FILECHOOSER_CANCELLED => "the user closed the dialog without choosing",
         WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it",
         WASMOS_ERR_FILECHOOSER_NO_ROOM => "the chosen paths do not fit the request's result region",
@@ -3911,6 +3914,7 @@ pub const PackageError = error{
     PackageManifestNotCbor,
     PackageShort,
     PackageBadCaps,
+    PackageBadSection,
 };
 /// The `PackageError` a packed `package` code names, or null for any other code.
 pub fn packageErrorFromCode(c: i32) ?PackageError {
@@ -3928,6 +3932,7 @@ pub fn packageErrorFromCode(c: i32) ?PackageError {
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => error.PackageManifestNotCbor,
         WASMOS_ERR_PACKAGE_SHORT => error.PackageShort,
         WASMOS_ERR_PACKAGE_BAD_CAPS => error.PackageBadCaps,
+        WASMOS_ERR_PACKAGE_BAD_SECTION => error.PackageBadSection,
         else => null,
     };
 }
@@ -3947,6 +3952,7 @@ pub fn packageErrorCode(e: anyerror) ?i32 {
         error.PackageManifestNotCbor => WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR,
         error.PackageShort => WASMOS_ERR_PACKAGE_SHORT,
         error.PackageBadCaps => WASMOS_ERR_PACKAGE_BAD_CAPS,
+        error.PackageBadSection => WASMOS_ERR_PACKAGE_BAD_SECTION,
         else => null,
     };
 }

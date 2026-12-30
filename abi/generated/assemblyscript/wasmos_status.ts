@@ -514,7 +514,7 @@ export const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the da
 export const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 export const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
 export const WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: i32 = -0x001F0004; // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
-export const WASMOS_ERR_PACKAGE_BAD_HEADER: i32 = -0x00200001; // the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header
+export const WASMOS_ERR_PACKAGE_BAD_HEADER: i32 = -0x00200001; // the bytes are not a package header of the version this reader knows, or the header describes no package the format allows: wrong magic, version or header size, fewer bytes than a header, a dependency, region, compiled-record or asset count above its table's capacity, asset count and size that disagree on being zero, a library that requests capabilities, regions or an entry, a NATIVE package that is neither driver nor service, an invalid subsystem tag, or a name or entry export running past the package
 export const WASMOS_ERR_PACKAGE_BAD_ASSETS: i32 = -0x00200002; // the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly
 export const WASMOS_ERR_PACKAGE_NO_ASSET: i32 = -0x00200003; // the package carries no asset by that name (or no asset at that index)
 export const WASMOS_ERR_PACKAGE_CBOR_MALFORMED: i32 = -0x00200004; // the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item
@@ -526,7 +526,8 @@ export const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has n
 export const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 export const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
 export const WASMOS_ERR_PACKAGE_SHORT: i32 = -0x0020000C; // the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again
-export const WASMOS_ERR_PACKAGE_BAD_CAPS: i32 = -0x0020000D; // a dependency or capability record runs past the header's bounds, or a capability record names no capability
+export const WASMOS_ERR_PACKAGE_BAD_CAPS: i32 = -0x0020000D; // a dependency or capability record does not parse: a record runs past the package (a cap_count the package's bytes cannot hold included), a dependency record has an unknown strength or kind or a name that is empty or over its kind's limit, or a capability record names no capability
+export const WASMOS_ERR_PACKAGE_BAD_SECTION: i32 = -0x0020000E; // a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow
 export const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00210001; // the user closed the dialog without choosing
 export const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
 export const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
@@ -1238,7 +1239,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "the decoder could not allocate its state";
     case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: return "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)";
-    case WASMOS_ERR_PACKAGE_BAD_HEADER: return "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header";
+    case WASMOS_ERR_PACKAGE_BAD_HEADER: return "the bytes are not a package header of the version this reader knows, or the header describes no package the format allows: wrong magic, version or header size, fewer bytes than a header, a dependency, region, compiled-record or asset count above its table's capacity, asset count and size that disagree on being zero, a library that requests capabilities, regions or an entry, a NATIVE package that is neither driver nor service, an invalid subsystem tag, or a name or entry export running past the package";
     case WASMOS_ERR_PACKAGE_BAD_ASSETS: return "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly";
     case WASMOS_ERR_PACKAGE_NO_ASSET: return "the package carries no asset by that name (or no asset at that index)";
     case WASMOS_ERR_PACKAGE_CBOR_MALFORMED: return "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item";
@@ -1250,7 +1251,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)";
     case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "the app.manifest asset's format is not CBOR";
     case WASMOS_ERR_PACKAGE_SHORT: return "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again";
-    case WASMOS_ERR_PACKAGE_BAD_CAPS: return "a dependency or capability record runs past the header's bounds, or a capability record names no capability";
+    case WASMOS_ERR_PACKAGE_BAD_CAPS: return "a dependency or capability record does not parse: a record runs past the package (a cap_count the package's bytes cannot hold included), a dependency record has an unknown strength or kind or a name that is empty or over its kind's limit, or a capability record names no capability";
+    case WASMOS_ERR_PACKAGE_BAD_SECTION: return "a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow";
     case WASMOS_ERR_FILECHOOSER_CANCELLED: return "the user closed the dialog without choosing";
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";

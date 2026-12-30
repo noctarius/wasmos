@@ -518,6 +518,7 @@ code package.MANIFEST_TOO_LARGE = 10
 code package.MANIFEST_NOT_CBOR = 11
 code package.SHORT = 12
 code package.BAD_CAPS = 13
+code package.BAD_SECTION = 14
 code filechooser.CANCELLED = 1
 code filechooser.BAD_REQUEST = 2
 code filechooser.NO_ROOM = 3

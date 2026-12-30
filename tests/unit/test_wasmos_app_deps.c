@@ -100,8 +100,10 @@ static int test_records_parse_and_later_sections_follow(void) {
         }
     }
     /* Everything after the table is found at the right offset. */
-    if (desc.cap_count != 1 || desc.caps[0].name_len != 9 ||
-        memcmp(desc.caps[0].name, "ipc.basic", 9) != 0) {
+    uint32_t at = 0;
+    wasmos_app_cap_request_t cap;
+    if (desc.cap_count != 1 || !wasmos_app_cap_next(&desc, &at, &cap) || cap.name_len != 9 ||
+        memcmp(cap.name, "ipc.basic", 9) != 0 || wasmos_app_cap_next(&desc, &at, &cap)) {
         return __LINE__;
     }
     if (desc.stack_pages_hint != 3 || desc.heap_pages_hint != 5) {

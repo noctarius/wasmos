@@ -47,8 +47,9 @@ typedef struct {
     uint32_t name_len;
 } wasmos_app_dep_t;
 
-/* One entry of the capability table: a capability name the package requests and the
- * flags it requests it with.  `name` is a non-NUL-terminated alias into the blob. */
+/* One record of the capability table, as wasmos_app_cap_next reads it: a capability
+ * name the package requests and the flags it requests it with.  `name` is a
+ * non-NUL-terminated alias into the blob. */
 typedef struct {
     const uint8_t* name;
     uint32_t name_len;
@@ -66,7 +67,9 @@ typedef struct {
 
 /* Parsed view of a .wap package.  Every pointer field aliases into the `blob` the
  * descriptor was parsed from and is valid only while that blob is live; the fixed-size
- * tables are copies.  Names are length-counted and not NUL-terminated. */
+ * tables are copies.  Names are length-counted and not NUL-terminated.  A descriptor
+ * owns no storage: it is released by dropping it, and a struct copy is another view
+ * of the same blob. */
 typedef struct {
     const uint8_t* blob;
     uint32_t blob_size;
@@ -118,8 +121,15 @@ typedef struct {
     wasmos_app_region_t regions[WASMOS_APP_MAX_REGIONS];
     uint32_t dep_count;
     wasmos_app_dep_t deps[WASMOS_APP_MAX_DEPS];
+    /* The capability table: cap_count records (wasmos_cap_request_t, then the
+     * name's bytes) filling exactly cap_records_size bytes at cap_records, in the
+     * blob.  Its length follows the header's cap_count, bounded only by the
+     * package, and the parser has validated every record's framing;
+     * wasmos_app_cap_next reads the records in order.  NULL and 0 for a package
+     * that requests none. */
     uint32_t cap_count;
-    wasmos_app_cap_request_t caps[WASMOS_APP_MAX_CAP_REQUESTS];
+    const uint8_t* cap_records;
+    uint32_t cap_records_size;
     /* The asset table (v14): asset_count records in asset_size bytes at
      * `assets`, every record's framing validated -- in bounds, a non-zero format,
      * a well-formed unique name.  The kernel never interprets an asset's bytes;
@@ -452,18 +462,39 @@ typedef struct {
  * bounds-checking each step with overflow-
  * safe 32-bit arithmetic.  Every header count is walked even when this build ignores the
  * section, because skipping one desynchronises the running offset and misreads
- * everything after it.  Returns 0 on success and -1 for: a NULL argument, a blob shorter
- * than the v1 header, a bad magic, an unsupported version, a header_size that disagrees
- * with the version, a count above its table capacity, a dependency record with an
- * unknown strength or kind or a name that is empty or over its kind's limit, a
- * NATIVE package that is neither driver nor service, an invalid subsystem tag, an
- * inverted I/O window, a BAR index >= 6, an AOT entry with a zero machine or size
- * or a machine already listed, an asset table whose count or size is over its bound,
- * whose count and size disagree on being zero, whose asset_offset is not where the
- * memory hints end, or whose records do not fill it exactly or carry a zero format or
- * a malformed or repeated name, or any section that runs past blob_size.
+ * everything after it.  Returns 0 on success, or a packed code:
+ *   WASMOS_ERR_PACKAGE_BAD_HEADER   a NULL argument, a blob shorter than the oldest
+ *       header, a bad magic, an unsupported version, a header_size that disagrees with
+ *       the version, a count above its table capacity (dependencies, regions, compiled
+ *       records, assets), an asset count and size that disagree on being zero, a
+ *       library that requests capabilities, regions or an entry, a
+ *       NATIVE package that is neither driver nor service, an invalid subsystem tag, or
+ *       a name or entry that runs past blob_size;
+ *   WASMOS_ERR_PACKAGE_BAD_CAPS     a dependency record with an unknown strength or
+ *       kind or a name that is empty or over its kind's limit, or a dependency or
+ *       capability record that runs past blob_size -- a cap_count the package's bytes
+ *       cannot hold included;
+ *   WASMOS_ERR_PACKAGE_BAD_ASSETS   an asset table whose asset_offset is not where the
+ *       memory hints end, or whose records run past the package, do not fill it
+ *       exactly, or carry a zero format or a malformed or repeated name;
+ *   WASMOS_ERR_PACKAGE_BAD_SECTION  an inverted I/O window, a BAR index >= 6, a
+ *       compiled record with a zero machine, size or ABI, a kind its package may not
+ *       carry or a (kind, machine) already listed, a signature record that is not the
+ *       package's last bytes or does not parse, or any of these sections or the payload
+ *       running past blob_size.
  * `blob` is borrowed: the descriptor's pointers dangle once the blob is freed or moved. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc);
+
+/* Reads the capability record at *cursor of desc's capability table
+ * (wasmos_app_desc_t.cap_records) into *out and advances *cursor past it.  The
+ * cursor is opaque: a walk starts with *cursor = 0 and passes back only what this
+ * function stored, and so yields the cap_count records in package order.
+ * Returns 1 with *out filled -- out->name points into the blob -- or 0 past the
+ * last record and for a package without capabilities.  A cursor whose record
+ * would run past the table reads nothing (0); any other cursor not produced by a
+ * walk reads whatever bytes of the table it lands on. */
+int wasmos_app_cap_next(const wasmos_app_desc_t* desc, uint32_t* cursor,
+                        wasmos_app_cap_request_t* out);
 
 /* One asset of a parsed package, as wasmos_app_asset_find reports it: its
  * WASMOS_APP_ASSET_FORMAT_* format and its size bytes at `data`, which point

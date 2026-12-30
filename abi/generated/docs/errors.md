@@ -622,7 +622,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 
 | Code | Value | Description |
 |---|---|---|
-| `WASMOS_ERR_PACKAGE_BAD_HEADER` | -0x00200001 | the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header |
+| `WASMOS_ERR_PACKAGE_BAD_HEADER` | -0x00200001 | the bytes are not a package header of the version this reader knows, or the header describes no package the format allows: wrong magic, version or header size, fewer bytes than a header, a dependency, region, compiled-record or asset count above its table's capacity, asset count and size that disagree on being zero, a library that requests capabilities, regions or an entry, a NATIVE package that is neither driver nor service, an invalid subsystem tag, or a name or entry export running past the package |
 | `WASMOS_ERR_PACKAGE_BAD_ASSETS` | -0x00200002 | the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly |
 | `WASMOS_ERR_PACKAGE_NO_ASSET` | -0x00200003 | the package carries no asset by that name (or no asset at that index) |
 | `WASMOS_ERR_PACKAGE_CBOR_MALFORMED` | -0x00200004 | the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item |
@@ -634,7 +634,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE` | -0x0020000A | the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) |
 | `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x0020000B | the app.manifest asset's format is not CBOR |
 | `WASMOS_ERR_PACKAGE_SHORT` | -0x0020000C | the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again |
-| `WASMOS_ERR_PACKAGE_BAD_CAPS` | -0x0020000D | a dependency or capability record runs past the header's bounds, or a capability record names no capability |
+| `WASMOS_ERR_PACKAGE_BAD_CAPS` | -0x0020000D | a dependency or capability record does not parse: a record runs past the package (a cap_count the package's bytes cannot hold included), a dependency record has an unknown strength or kind or a name that is empty or over its kind's limit, or a capability record names no capability |
+| `WASMOS_ERR_PACKAGE_BAD_SECTION` | -0x0020000E | a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow |
 
 ### `filechooser` (domain 33) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
 

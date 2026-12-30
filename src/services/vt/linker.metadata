@@ -39,9 +39,9 @@ max_memory = 33554432
 wants = ["fb", "kbd", "sin", "fs.vfs"]
 provides = ["vt"]
 
-[[capabilities]]
-name = "ipc.basic"
-flags = 0
+# A package carries at most WASMOS_APP_MAX_CAP_REQUESTS (8) capability records
+# (wasmos_wap_format.h), and the vt needs eight kinds; ipc.basic, which every
+# process has and which grants nothing (doc 10, "Signed Packages"), is left out.
 
 # Registers the console ring (klog_register_ring): every tty's output and the
 # kernel log arrive there, and the vt owns COM1 (serial_owner_write).

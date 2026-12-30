@@ -3352,7 +3352,7 @@ linked feature documents for rationale and rollout plans.
   (`ui_key_char`/`ui_key_scancode`), and the graphical terminal sends the
   character as UTF-8. Ctrl+letter follows the layout's plain layer (Ctrl+W
   reaches programs; Ctrl+Z stays on Z in QWERTZ). The layout files
-  (`us.kmap`, `de-nodeadkeys.kmap`) are generated from xkeyboard-config 2.49
+  (`us.kmap`, `de-nodeadkeys.kmap`) are generated from xkeyboard-config 2.48
   and xorgproto 2026.1 by `scripts/gen_keymaps.py` and checked in; every XKB
   layout as an option, a boot-time keymap file and runtime switching are
   #1232. Line editing -- the vt's canonical line discipline and the shell's

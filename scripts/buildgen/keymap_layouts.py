@@ -17,21 +17,25 @@ with that of the new archive, then regenerate and review the diff of the
 .kmap files.
 """
 
-XKEYBOARD_CONFIG_VERSION = "2.49"
+XKEYBOARD_CONFIG_VERSION = "2.48"
 XORGPROTO_VERSION = "2026.1"
 
-_XKBCFG = "https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config/-/archive"
+# Release tarballs as X.Org publishes them, with the SHA-256 its release
+# announcement gives (xorg-announce). Never a forge's generated archive of a
+# tag: those are produced on demand and their bytes are not stable.
+# xkeyboard-config 2.49 was tagged without a release tarball, so 2.48 is the
+# newest release that has one.
+_XORG = "https://www.x.org/releases/individual"
 
 # Cache file name -> (URL, SHA-256, the archive's top directory).
 DOWNLOADS = {
     "xkeyboard-config": (
-        f"{_XKBCFG}/xkeyboard-config-{XKEYBOARD_CONFIG_VERSION}/"
-        f"xkeyboard-config-xkeyboard-config-{XKEYBOARD_CONFIG_VERSION}.tar.gz",
-        "dea89e6bd28e227a69a73bc950f8104ffc4257bbb86709b176973d7acc4a263d",
-        f"xkeyboard-config-xkeyboard-config-{XKEYBOARD_CONFIG_VERSION}",
+        f"{_XORG}/data/xkeyboard-config/xkeyboard-config-{XKEYBOARD_CONFIG_VERSION}.tar.xz",
+        "b77041324f0109f77161ee43743fe04baa485866af8460d31e476ad3f7648fd5",
+        f"xkeyboard-config-{XKEYBOARD_CONFIG_VERSION}",
     ),
     "xorgproto": (
-        f"https://www.x.org/releases/individual/proto/xorgproto-{XORGPROTO_VERSION}.tar.xz",
+        f"{_XORG}/proto/xorgproto-{XORGPROTO_VERSION}.tar.xz",
         "f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290",
         f"xorgproto-{XORGPROTO_VERSION}",
     ),

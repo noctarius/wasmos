@@ -290,6 +290,9 @@ pub const WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: i32 = -0x0008001B; // no layout fi
 pub const WASMOS_ERR_VT_KEYMAP_MALFORMED: i32 = -0x0008001C; // the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept
 pub const WASMOS_ERR_VT_KEYMAP_BUSY: i32 = -0x0008001D; // the vt is reading a layout already; it reads one at a time
 pub const WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: i32 = -0x0008001E; // the keyboard configuration file's first setting is not a layout line (layout <name>)
+pub const WASMOS_ERR_VT_KEYMAP_NO_VT: i32 = -0x0008001F; // no vt service is registered: the keymap utility found nothing to ask
+pub const WASMOS_ERR_VT_KEYMAP_NO_REPLY: i32 = -0x00080020; // no answer of the vt's kind arrived for the keymap request
+pub const WASMOS_ERR_VT_KEYMAP_CLIENT_START: i32 = -0x00080021; // the keymap utility could not start the task that makes its request
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 pub const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
@@ -1016,6 +1019,9 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VT_KEYMAP_MALFORMED => "vt.KEYMAP_MALFORMED",
         WASMOS_ERR_VT_KEYMAP_BUSY => "vt.KEYMAP_BUSY",
         WASMOS_ERR_VT_KEYMAP_BAD_CONFIG => "vt.KEYMAP_BAD_CONFIG",
+        WASMOS_ERR_VT_KEYMAP_NO_VT => "vt.KEYMAP_NO_VT",
+        WASMOS_ERR_VT_KEYMAP_NO_REPLY => "vt.KEYMAP_NO_REPLY",
+        WASMOS_ERR_VT_KEYMAP_CLIENT_START => "vt.KEYMAP_CLIENT_START",
         WASMOS_ERR_CHARDEV_NO_DATA => "chardev.NO_DATA",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "chardev.UNSUPPORTED_REQUEST",
         WASMOS_ERR_CHARDEV_BAD_REPLY => "chardev.BAD_REPLY",
@@ -1656,6 +1662,9 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VT_KEYMAP_MALFORMED => "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept",
         WASMOS_ERR_VT_KEYMAP_BUSY => "the vt is reading a layout already; it reads one at a time",
         WASMOS_ERR_VT_KEYMAP_BAD_CONFIG => "the keyboard configuration file's first setting is not a layout line (layout <name>)",
+        WASMOS_ERR_VT_KEYMAP_NO_VT => "no vt service is registered: the keymap utility found nothing to ask",
+        WASMOS_ERR_VT_KEYMAP_NO_REPLY => "no answer of the vt's kind arrived for the keymap request",
+        WASMOS_ERR_VT_KEYMAP_CLIENT_START => "the keymap utility could not start the task that makes its request",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",
         WASMOS_ERR_CHARDEV_BAD_REPLY => "a chardev reply of the wrong type, request or byte",
@@ -2773,6 +2782,9 @@ pub const VtError = error{
     VtKeymapMalformed,
     VtKeymapBusy,
     VtKeymapBadConfig,
+    VtKeymapNoVt,
+    VtKeymapNoReply,
+    VtKeymapClientStart,
 };
 /// The `VtError` a packed `vt` code names, or null for any other code.
 pub fn vtErrorFromCode(c: i32) ?VtError {
@@ -2807,6 +2819,9 @@ pub fn vtErrorFromCode(c: i32) ?VtError {
         WASMOS_ERR_VT_KEYMAP_MALFORMED => error.VtKeymapMalformed,
         WASMOS_ERR_VT_KEYMAP_BUSY => error.VtKeymapBusy,
         WASMOS_ERR_VT_KEYMAP_BAD_CONFIG => error.VtKeymapBadConfig,
+        WASMOS_ERR_VT_KEYMAP_NO_VT => error.VtKeymapNoVt,
+        WASMOS_ERR_VT_KEYMAP_NO_REPLY => error.VtKeymapNoReply,
+        WASMOS_ERR_VT_KEYMAP_CLIENT_START => error.VtKeymapClientStart,
         else => null,
     };
 }
@@ -2843,6 +2858,9 @@ pub fn vtErrorCode(e: anyerror) ?i32 {
         error.VtKeymapMalformed => WASMOS_ERR_VT_KEYMAP_MALFORMED,
         error.VtKeymapBusy => WASMOS_ERR_VT_KEYMAP_BUSY,
         error.VtKeymapBadConfig => WASMOS_ERR_VT_KEYMAP_BAD_CONFIG,
+        error.VtKeymapNoVt => WASMOS_ERR_VT_KEYMAP_NO_VT,
+        error.VtKeymapNoReply => WASMOS_ERR_VT_KEYMAP_NO_REPLY,
+        error.VtKeymapClientStart => WASMOS_ERR_VT_KEYMAP_CLIENT_START,
         else => null,
     };
 }

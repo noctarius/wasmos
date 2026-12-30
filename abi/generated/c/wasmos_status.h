@@ -311,6 +311,9 @@ enum {
     WASMOS_ERR_VT_KEYMAP_MALFORMED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 28), /* the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept */
     WASMOS_ERR_VT_KEYMAP_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 29), /* the vt is reading a layout already; it reads one at a time */
     WASMOS_ERR_VT_KEYMAP_BAD_CONFIG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 30), /* the keyboard configuration file's first setting is not a layout line (layout <name>) */
+    WASMOS_ERR_VT_KEYMAP_NO_VT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 31), /* no vt service is registered: the keymap utility found nothing to ask */
+    WASMOS_ERR_VT_KEYMAP_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 32), /* no answer of the vt's kind arrived for the keymap request */
+    WASMOS_ERR_VT_KEYMAP_CLIENT_START = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 33), /* the keymap utility could not start the task that makes its request */
     WASMOS_ERR_CHARDEV_NO_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 1), /* no byte is buffered yet (retryable) */
     WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 2), /* unknown or unsupported request type */
     WASMOS_ERR_CHARDEV_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 3), /* a chardev reply of the wrong type, request or byte */
@@ -1048,6 +1051,9 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_KEYMAP_MALFORMED: return "vt.KEYMAP_MALFORMED";
     case WASMOS_ERR_VT_KEYMAP_BUSY: return "vt.KEYMAP_BUSY";
     case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: return "vt.KEYMAP_BAD_CONFIG";
+    case WASMOS_ERR_VT_KEYMAP_NO_VT: return "vt.KEYMAP_NO_VT";
+    case WASMOS_ERR_VT_KEYMAP_NO_REPLY: return "vt.KEYMAP_NO_REPLY";
+    case WASMOS_ERR_VT_KEYMAP_CLIENT_START: return "vt.KEYMAP_CLIENT_START";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "chardev.NO_DATA";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "chardev.UNSUPPORTED_REQUEST";
     case WASMOS_ERR_CHARDEV_BAD_REPLY: return "chardev.BAD_REPLY";
@@ -1689,6 +1695,9 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_KEYMAP_MALFORMED: return "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept";
     case WASMOS_ERR_VT_KEYMAP_BUSY: return "the vt is reading a layout already; it reads one at a time";
     case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: return "the keyboard configuration file's first setting is not a layout line (layout <name>)";
+    case WASMOS_ERR_VT_KEYMAP_NO_VT: return "no vt service is registered: the keymap utility found nothing to ask";
+    case WASMOS_ERR_VT_KEYMAP_NO_REPLY: return "no answer of the vt's kind arrived for the keymap request";
+    case WASMOS_ERR_VT_KEYMAP_CLIENT_START: return "the keymap utility could not start the task that makes its request";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_CHARDEV_BAD_REPLY: return "a chardev reply of the wrong type, request or byte";

@@ -309,6 +309,9 @@ domains:
       - { name: KEYMAP_MALFORMED,    description: "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept" }
       - { name: KEYMAP_BUSY,         description: "the vt is reading a layout already; it reads one at a time" }
       - { name: KEYMAP_BAD_CONFIG,   description: "the keyboard configuration file's first setting is not a layout line (layout <name>)" }
+      - { name: KEYMAP_NO_VT,        description: "no vt service is registered: the keymap utility found nothing to ask" }
+      - { name: KEYMAP_NO_REPLY,     description: "no answer of the vt's kind arrived for the keymap request" }
+      - { name: KEYMAP_CLIENT_START, description: "the keymap utility could not start the task that makes its request" }
 
   chardev:
     id: 9

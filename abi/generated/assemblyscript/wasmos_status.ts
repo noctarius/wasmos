@@ -290,6 +290,9 @@ export const WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: i32 = -0x0008001B; // no layout
 export const WASMOS_ERR_VT_KEYMAP_MALFORMED: i32 = -0x0008001C; // the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept
 export const WASMOS_ERR_VT_KEYMAP_BUSY: i32 = -0x0008001D; // the vt is reading a layout already; it reads one at a time
 export const WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: i32 = -0x0008001E; // the keyboard configuration file's first setting is not a layout line (layout <name>)
+export const WASMOS_ERR_VT_KEYMAP_NO_VT: i32 = -0x0008001F; // no vt service is registered: the keymap utility found nothing to ask
+export const WASMOS_ERR_VT_KEYMAP_NO_REPLY: i32 = -0x00080020; // no answer of the vt's kind arrived for the keymap request
+export const WASMOS_ERR_VT_KEYMAP_CLIENT_START: i32 = -0x00080021; // the keymap utility could not start the task that makes its request
 export const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 export const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 export const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
@@ -1011,6 +1014,9 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VT_KEYMAP_MALFORMED: return "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept";
     case WASMOS_ERR_VT_KEYMAP_BUSY: return "the vt is reading a layout already; it reads one at a time";
     case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: return "the keyboard configuration file's first setting is not a layout line (layout <name>)";
+    case WASMOS_ERR_VT_KEYMAP_NO_VT: return "no vt service is registered: the keymap utility found nothing to ask";
+    case WASMOS_ERR_VT_KEYMAP_NO_REPLY: return "no answer of the vt's kind arrived for the keymap request";
+    case WASMOS_ERR_VT_KEYMAP_CLIENT_START: return "the keymap utility could not start the task that makes its request";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_CHARDEV_BAD_REPLY: return "a chardev reply of the wrong type, request or byte";

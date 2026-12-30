@@ -277,6 +277,9 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_KEYMAP_MALFORMED` | -0x0008001C | the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept |
 | `WASMOS_ERR_VT_KEYMAP_BUSY` | -0x0008001D | the vt is reading a layout already; it reads one at a time |
 | `WASMOS_ERR_VT_KEYMAP_BAD_CONFIG` | -0x0008001E | the keyboard configuration file's first setting is not a layout line (layout <name>) |
+| `WASMOS_ERR_VT_KEYMAP_NO_VT` | -0x0008001F | no vt service is registered: the keymap utility found nothing to ask |
+| `WASMOS_ERR_VT_KEYMAP_NO_REPLY` | -0x00080020 | no answer of the vt's kind arrived for the keymap request |
+| `WASMOS_ERR_VT_KEYMAP_CLIENT_START` | -0x00080021 | the keymap utility could not start the task that makes its request |
 
 ### `chardev` (domain 9) — character-device sample driver failures
 

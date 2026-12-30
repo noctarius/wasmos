@@ -1,0 +1,3 @@
+config WASMOS_UTIL_KEYMAP
+    bool "keymap (show, list and switch the keyboard layout)"
+    default y

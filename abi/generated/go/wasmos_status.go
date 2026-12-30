@@ -301,6 +301,9 @@ const (
 	WASMOS_ERR_VT_KEYMAP_MALFORMED int32 = -0x0008001C // the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept
 	WASMOS_ERR_VT_KEYMAP_BUSY int32 = -0x0008001D // the vt is reading a layout already; it reads one at a time
 	WASMOS_ERR_VT_KEYMAP_BAD_CONFIG int32 = -0x0008001E // the keyboard configuration file's first setting is not a layout line (layout <name>)
+	WASMOS_ERR_VT_KEYMAP_NO_VT int32 = -0x0008001F // no vt service is registered: the keymap utility found nothing to ask
+	WASMOS_ERR_VT_KEYMAP_NO_REPLY int32 = -0x00080020 // no answer of the vt's kind arrived for the keymap request
+	WASMOS_ERR_VT_KEYMAP_CLIENT_START int32 = -0x00080021 // the keymap utility could not start the task that makes its request
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
 	WASMOS_ERR_CHARDEV_BAD_REPLY int32 = -0x00090003 // a chardev reply of the wrong type, request or byte
@@ -1312,6 +1315,12 @@ func WasmosStrerror(c int32) string {
 		return "the vt is reading a layout already; it reads one at a time"
 	case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG:
 		return "the keyboard configuration file's first setting is not a layout line (layout <name>)"
+	case WASMOS_ERR_VT_KEYMAP_NO_VT:
+		return "no vt service is registered: the keymap utility found nothing to ask"
+	case WASMOS_ERR_VT_KEYMAP_NO_REPLY:
+		return "no answer of the vt's kind arrived for the keymap request"
+	case WASMOS_ERR_VT_KEYMAP_CLIENT_START:
+		return "the keymap utility could not start the task that makes its request"
 	case WASMOS_ERR_CHARDEV_NO_DATA:
 		return "no byte is buffered yet (retryable)"
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:

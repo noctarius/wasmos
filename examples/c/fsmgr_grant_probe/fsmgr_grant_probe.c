@@ -295,8 +295,16 @@ static void chan_on_open(void* user, int32_t status) {
         status = wasmos_sys_chan_attach_buffer(
             &g_chan, (uint32_t)a->bid, PROBE_BUFFER_BYTES, WASMOS_SYS_CHAN_WRITE);
         if (status == 0) {
-            status = wasmos_sys_chan_submit_to_cb(
-                &g_chan, 0, FS_IPC_READ_REQ, &req, sizeof(req), &t, PROBE_REPLY_MS, 0, chan_on_done, 0);
+            status = wasmos_sys_chan_submit_to_cb(&g_chan,
+                                                  0,
+                                                  FS_IPC_READ_REQ,
+                                                  &req,
+                                                  sizeof(req),
+                                                  &t,
+                                                  PROBE_REPLY_MS,
+                                                  0,
+                                                  chan_on_done,
+                                                  0);
         }
     }
     if (status != 0) {

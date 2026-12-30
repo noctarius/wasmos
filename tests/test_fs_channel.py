@@ -281,9 +281,7 @@ class FsChannelTest(unittest.TestCase):
         # time: of UNMOUNTs sent at once, one that arrives while the probe's
         # earlier one resolves is refused MOUNT_PENDING, and every other finds
         # no mount at the path.
-        out = self._run(
-            f"{PROBE} resolveflood /boot/examples 16 32", timeout_s=120
-        )
+        out = self._run(f"{PROBE} resolveflood /boot/examples 16 32", timeout_s=120)
         line = re.search(
             rb"\[fsc\] resolveflood rounds=(\d+) pending=(\d+) nobackend=(\d+) "
             rb"other=(\d+)\r?\n",

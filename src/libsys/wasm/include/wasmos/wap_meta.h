@@ -49,9 +49,9 @@ int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_inf
  * reader does not know, WASMOS_ERR_PACKAGE_BAD_CAPS for a record running past
  * the header's bounds or a name that is no capability (wasmos_cap_names.h).
  * `needed` may be NULL. */
-/* Bounds the capability walk keeps to: more capability records, or a longer
- * package name, entry or capability name, is not a package the packer makes. */
-#define WASMOS_APP_MAX_CAP_RECORDS 32u
+/* Bound the capability walk keeps to: a longer package name, entry or
+ * capability name is not a package the packer makes. The number of capability
+ * records is the header's cap_count, bounded only by the package's bytes. */
 #define WASMOS_APP_MAX_HEAD_NAME 255u
 /* How far past a cut-short record a SHORT answer asks to read. */
 #define WASMOS_APP_CAPS_READ_SLACK 512u

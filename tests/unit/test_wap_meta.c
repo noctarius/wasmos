@@ -472,6 +472,61 @@ static int test_the_declared_capabilities_read_as_a_mask(void) {
     return 0;
 }
 
+/* A package with `count` capability records cycling through five kinds, the
+ * header claiming `cap_count` of them. Returns where the records end. */
+static uint32_t build_many_caps_pkg(uint32_t cap_count, uint32_t count) {
+    static const char* const kinds[5] = {
+        "io.port", "mmio.map", "irq.route", "dma.buffer", "svc.control"};
+    wasmos_app_header_t hdr;
+    memset(g_pkg, 0, sizeof(g_pkg));
+    memset(&hdr, 0, sizeof(hdr));
+    memcpy(hdr.magic, WASMOS_APP_MAGIC, WASMOS_APP_MAGIC_LEN);
+    hdr.version = WASMOS_APP_VERSION;
+    hdr.header_size = (uint16_t)sizeof(hdr);
+    hdr.name_len = 1;
+    hdr.cap_count = cap_count;
+    uint32_t off = hdr.header_size;
+    g_pkg[off++] = 'p';
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* name = kinds[i % 5u];
+        wasmos_cap_request_t cap = {(uint32_t)strlen(name), 0};
+        memcpy(&g_pkg[off], &cap, sizeof(cap));
+        off += (uint32_t)sizeof(cap);
+        memcpy(&g_pkg[off], name, cap.name_len);
+        off += cap.name_len;
+    }
+    memcpy(g_pkg, &hdr, hdr.header_size);
+    return off;
+}
+
+/* The record count follows the header: forty records, more than any fixed
+ * table the reader once kept, all read into the mask; a count past the
+ * records present asks for more bytes (the workbench reads on until the file
+ * ends), even one no package could hold. */
+static int test_the_record_count_follows_the_header(void) {
+    const uint32_t all = (1u << WASMOS_CAP_IO_PORT) | (1u << WASMOS_CAP_MMIO_MAP) |
+                         (1u << WASMOS_CAP_IRQ_ROUTE) | (1u << WASMOS_CAP_DMA_BUFFER) |
+                         (1u << WASMOS_CAP_SVC_CONTROL);
+    uint32_t end = build_many_caps_pkg(40u, 40u);
+    uint32_t mask = 0;
+    uint32_t needed = 0;
+    if (end > sizeof(g_pkg) || wasmos_wap_cap_mask(g_pkg, end, &mask, &needed) != WASMOS_ERR_NONE ||
+        mask != all) {
+        return __LINE__;
+    }
+    end = build_many_caps_pkg(41u, 40u);
+    if (wasmos_wap_cap_mask(g_pkg, end, &mask, &needed) != WASMOS_ERR_PACKAGE_SHORT ||
+        needed <= end) {
+        return __LINE__;
+    }
+    end = build_many_caps_pkg(0xFFFFFFFFu, 40u);
+    if (wasmos_wap_cap_mask(g_pkg, end, &mask, &needed) != WASMOS_ERR_PACKAGE_SHORT ||
+        needed <= end) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* A version 15 package's header ends 4 bytes before a version 16 one's
  * (wasmos_app_header_size): its records start at its own header_size, and a
  * read of just that header is a whole header. */
@@ -675,6 +730,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_the_packers_manifest_reads_back),
         WASMOS_TEST_CASE(test_the_header_locates_the_assets),
         WASMOS_TEST_CASE(test_the_declared_capabilities_read_as_a_mask),
+        WASMOS_TEST_CASE(test_the_record_count_follows_the_header),
         WASMOS_TEST_CASE(test_a_version_15_package_reads_from_its_own_header_length),
         WASMOS_TEST_CASE(test_assets_are_found_by_name_and_index),
         WASMOS_TEST_CASE(test_broken_asset_framing_is_refused),

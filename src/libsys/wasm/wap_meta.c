@@ -68,13 +68,16 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
         return rc;
     }
     (void)wap_copy_header(head, len, &hdr);
-    if (hdr.dep_count > WASMOS_APP_MAX_DEPS || hdr.cap_count > WASMOS_APP_MAX_CAP_RECORDS ||
-        hdr.name_len > WASMOS_APP_MAX_HEAD_NAME || hdr.entry_len > WASMOS_APP_MAX_HEAD_NAME) {
+    if (hdr.dep_count > WASMOS_APP_MAX_DEPS || hdr.name_len > WASMOS_APP_MAX_HEAD_NAME ||
+        hdr.entry_len > WASMOS_APP_MAX_HEAD_NAME) {
         return WASMOS_ERR_PACKAGE_BAD_CAPS;
     }
     /* Walk to the records' end, asking for more bytes whenever the next fixed
-     * part or name is not there yet. Every count and length is bounded above,
-     * so the offset cannot wrap. */
+     * part or name is not there yet. The name, entry and dependency records
+     * are bounded above, so the offset cannot wrap before the capability
+     * records; those are as many as cap_count says, so their walk compares
+     * against the bytes left (len - at, with at <= len) instead of adding to
+     * the offset. */
     uint32_t at = hdr.header_size + hdr.name_len + hdr.entry_len;
     uint32_t mask = 0u;
     for (uint32_t i = 0; i < hdr.dep_count; ++i) {
@@ -87,7 +90,7 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
     }
     for (uint32_t i = 0; i < hdr.cap_count; ++i) {
         wasmos_cap_request_t cap;
-        if (len < at + sizeof(cap)) {
+        if (at > len || len - at < sizeof(cap)) {
             goto short_read;
         }
         memcpy(&cap, head + at, sizeof(cap));
@@ -95,7 +98,7 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
             return WASMOS_ERR_PACKAGE_BAD_CAPS;
         }
         at += sizeof(cap);
-        if (len < at + cap.name_len) {
+        if (len - at < cap.name_len) {
             at += cap.name_len;
             goto short_read;
         }
@@ -116,7 +119,8 @@ int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mas
 short_read:
     /* Past the record cut short, and room for the ones after it. */
     if (needed) {
-        *needed = at + WASMOS_APP_CAPS_READ_SLACK;
+        *needed = at <= UINT32_MAX - WASMOS_APP_CAPS_READ_SLACK ? at + WASMOS_APP_CAPS_READ_SLACK
+                                                                : UINT32_MAX;
     }
     return WASMOS_ERR_PACKAGE_SHORT;
 }

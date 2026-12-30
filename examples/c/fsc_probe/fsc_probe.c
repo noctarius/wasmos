@@ -112,6 +112,23 @@
  *     arrived counted from the probe's send, at the scheduler tick's
  *     resolution (-1 for a missing one), and removes the links.
  *
+ *   fsc_probe replystall <tag> <stopdir>
+ *     No channel: never takes a message off its endpoint and keeps sending
+ *     fs.vfs plain-IPC FSMGR_IPC_QUERY_MOUNTS_REQs naming no buffer, each
+ *     answered at intake with FS_IPC_ERROR WASMOS_ERR_FS_BAD_ARGS and no
+ *     record. Its 32-slot endpoint is full after the first 32 answers, so
+ *     every later answer finds it full; a send fs.vfs's full queue refuses is
+ *     tried again after a yield. "[fsc] replystall tag=<tag> running" once
+ *     FSC_STALL_RUNNING requests were taken; libc's stat() of <stopdir> every
+ *     FSC_STALL_STAT_EVERY requests ends it: "[fsc] replystall tag=<tag> done
+ *     sent=N". fs-manager answers a process other than the process manager
+ *     with one send (#1233), so the full endpoint costs it nothing.
+ *
+ *   fsc_probe statlatency <path> <count>
+ *     No channel of its own: <count> libc stat()s of <path>, one after
+ *     another, timed at the scheduler tick's resolution: "[fsc] statlatency
+ *     count=N failed=F total_ms=T max_ms=M".
+ *
  *   fsc_probe mountpeer <dir> <endpoint>
  *     mount2's peer: sends FSC_PEER_READY to <endpoint>, waits for
  *     FSC_PEER_GO from it, sends a plain-IPC FSMGR_IPC_MOUNT_REQ of
@@ -172,6 +189,12 @@
  * for that answer. */
 #define FSC_HELD_FSTYPE "fat source=fsc-no-such-disk"
 #define FSC_MOUNT_HOLD_MS 30000u
+/* replystall: requests fs.vfs's queue took before it reports running: with
+ * at most IPC_QUEUE_DEPTH (32) of them still queued there, at least 64 were
+ * answered, 32 of them into a full endpoint. And how often it checks its stop
+ * directory. */
+#define FSC_STALL_RUNNING 96u
+#define FSC_STALL_STAT_EVERY 128u
 #define FSC_TICK_MS 100
 #define FSC_DEADLINE_MS 10000
 #define FSC_INLINE 256u
@@ -1793,6 +1816,59 @@ static int mount_peer(const char* dir, int32_t parent) {
 }
 
 /* Look fs.vfs up by name, as an IPC future of g_loop. */
+/* replystall: see the header. The answers are never received. */
+static int reply_stall(const char* tag, const char* stop) {
+    uint32_t sent = 0;
+    for (;;) {
+        if (wasmos_ipc_send((int32_t)g_vfs,
+                            g_endpoint,
+                            FSMGR_IPC_QUERY_MOUNTS_REQ,
+                            FSC_IPC_REQUEST_BASE + (int32_t)(sent & 0xFFFFu),
+                            0,
+                            0,
+                            0,
+                            0) != 0) {
+            (void)wasmos_sched_yield();
+            continue;
+        }
+        sent++;
+        if (sent == FSC_STALL_RUNNING) {
+            printf("[fsc] replystall tag=%s running\n", tag);
+        }
+        struct stat st;
+        if (sent % FSC_STALL_STAT_EVERY == 0u && stat(stop, &st) == 0) {
+            break;
+        }
+    }
+    printf("[fsc] replystall tag=%s done sent=%u\n", tag, (unsigned)sent);
+    return 0;
+}
+
+/* statlatency: see the header. */
+static int stat_latency(const char* path, uint32_t count) {
+    uint32_t failed = 0;
+    int32_t max_ticks = 0;
+    const int32_t start = wasmos_sched_ticks();
+    for (uint32_t i = 0; i < count; ++i) {
+        struct stat st;
+        const int32_t before = wasmos_sched_ticks();
+        if (stat(path, &st) != 0) {
+            failed++;
+        }
+        const int32_t took = wasmos_sched_ticks() - before;
+        if (took > max_ticks) {
+            max_ticks = took;
+        }
+    }
+    const int32_t total = wasmos_sched_ticks() - start;
+    printf("[fsc] statlatency count=%u failed=%u total_ms=%d max_ms=%d\n",
+           (unsigned)count,
+           (unsigned)failed,
+           (int)total * (1000 / WASMOS_SCHED_TICK_HZ),
+           (int)max_ticks * (1000 / WASMOS_SCHED_TICK_HZ));
+    return failed ? 1 : 0;
+}
+
 static int lookup_vfs(void) {
     int32_t name[4];
     wasmos_ipc_message_t m;
@@ -1812,7 +1888,8 @@ static int usage(void) {
            "       | exit <file>\n"
            "       | closeread <file> | copy <src> <dst> | mount2 <self> <dirA> <dirB>\n"
            "       | mountpeer <dir> <endpoint>\n"
-           "       | resolveflood <path> <count> <rounds>\n");
+           "       | resolveflood <path> <count> <rounds>\n"
+           "       | replystall <tag> <stopdir> | statlatency <path> <count>\n");
     return 2;
 }
 
@@ -1822,11 +1899,15 @@ int main(int argc, char** argv) {
     int mount2 = 0;
     int mountpeer = 0;
     int resolveflood = 0;
+    int replystall = 0;
     if (argc < 2) {
         return usage();
     }
     if (strcmp(argv[1], "copy") == 0) {
         return argc < 4 ? usage() : copy_file(argv[2], argv[3]);
+    }
+    if (strcmp(argv[1], "statlatency") == 0) {
+        return argc < 4 ? usage() : stat_latency(argv[2], (uint32_t)atoi(argv[3]));
     }
     if (strcmp(argv[1], "proto") == 0 && argc >= 3) {
         g_mode = FSC_PROTO;
@@ -1848,6 +1929,8 @@ int main(int argc, char** argv) {
         mountpeer = 1;
     } else if (strcmp(argv[1], "resolveflood") == 0 && argc >= 5) {
         resolveflood = 1;
+    } else if (strcmp(argv[1], "replystall") == 0 && argc >= 4) {
+        replystall = 1;
     } else if (strcmp(argv[1], "exit") == 0 && argc >= 3) {
         g_mode = FSC_EXIT;
         g_dir = argv[2];
@@ -1873,7 +1956,7 @@ int main(int argc, char** argv) {
      * "Lifecycle"). WARP latches the implicit READY only on a process's first
      * blocking receive; a wait in wasmos_ipc_select_wait* never latches it, so a
      * flood announces READY itself once its endpoint is live. */
-    if (g_mode == FSC_FLOOD || ipcflood) {
+    if (g_mode == FSC_FLOOD || ipcflood || replystall) {
         int32_t rc = wasmos_sys_notify_ready_nowait(g_proc_endpoint);
         if (rc != 0) {
             printf("[fsc] notify ready failed: %d\n", (int)rc);
@@ -1891,6 +1974,9 @@ int main(int argc, char** argv) {
     }
     if (mountpeer) {
         return mount_peer(argv[2], (int32_t)atoi(argv[3]));
+    }
+    if (replystall) {
+        return reply_stall(argv[2], argv[3]);
     }
     if (resolveflood) {
         return resolve_flood(argv[2], (uint32_t)atoi(argv[3]), (uint32_t)atoi(argv[4]));

@@ -1201,6 +1201,10 @@ fn handleServiceLookup(msg: *const co.IpcMessage) void {
         // Advisory: a re-probe that cannot be asked for is a stale volume
         // record, not an unsafe change, so nothing is failed over it.
         if (found) g_volmgr = msg.arg0;
+        // One lookup at a time: a change queued while this one was in flight
+        // found `requestService(.fsmgr)` refused, and nothing else would ask
+        // for fs-manager on its behalf.
+        if (g_fsmgr < 0 and anyQueuedChange()) pumpChanges();
         return;
     }
     if (!found) {
@@ -1219,6 +1223,14 @@ fn handleServiceLookup(msg: *const co.IpcMessage) void {
     g_mounts_borrow = borrow;
     g_fsmgr = msg.arg0;
     pumpChanges();
+}
+
+/// Whether a change is waiting for its mount check (.mountwait).
+fn anyQueuedChange() bool {
+    for (&g_changes) |*c| {
+        if (c.in_use and c.stage == .mountwait) return true;
+    }
+    return false;
 }
 
 /// Refuse every change that has not started, which is what a rescan reports

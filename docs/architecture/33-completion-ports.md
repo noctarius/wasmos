@@ -1713,7 +1713,7 @@ Codes added or changed outside the `chan` domain:
 | `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT` (new) | the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like `EMFILE` |
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` (deprecated) | returned by nothing; the slot stays (#1062). It was fs-manager's cap on the plain-IPC fs requests of one sender other than the process manager, retired with those requests |
 | `WASMOS_ERR_FS_NOT_AUTHORIZED` (widened) | also: an `FS_IPC_*` request sent to fs-manager as plain IPC by any process but the process manager (§"Plain IPC"); final |
-| `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req`, `fs_manager.c:2369`; `fsmgr_mount_place` after the resolving STAT, `:2468`), or a MOUNT or UNMOUNT because the same sender's earlier one is still resolving its path (`FSMGR_CLIENT_RESOLVES`, §"Plain IPC"). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, its TODO at `device_manager.c:4000`; `mount` reports it) |
+| `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req` on arrival; `fsmgr_mount_place` after the resolving STAT), or a MOUNT or UNMOUNT because the same sender's earlier one is still resolving its path (`fsmgr_pending_admit`, `FSMGR_CLIENT_RESOLVES`, §"Plain IPC"). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, the TODO above its `poll_mount_request_async`; `mount` reports it) |
 | `WASMOS_ERR_FS_STREAM_LIMIT` (new) | the client already holds `FSMGR_CLIENT_STREAM_READS` waiting stream READs at fs-manager; final |
 | `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range the same client's earlier request still holds (a client bypassing its channel library), a target whose direction the held reborrow of the same client buffer lacks (fs-manager's mapping of `WASMOS_ERR_CHAN_RIGHTS_BUSY`, #1177). Final; nothing retries it |
 | `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the request did not reach the backend or fs-manager (a submission the backend link or the client's channel could not make), or the backend ended or left its class before it completed the request |
@@ -1976,13 +1976,13 @@ another mount is placed with a final `WASMOS_ERR_FS_MOUNT_PENDING`) completes
 | Channel | Carries | Paced by fs-manager |
 |---|---|---|
 | **control** | the process manager's `FS_IPC_*` requests (its path jobs' STAT, OPEN, READ and CLOSE, its orphan CLOSEs), and fs-manager's own: mount-point MKDIRs, BACKEND_INFO, the UNMOUNT quiesce, and at most 16 induced CLOSEs (below) | no |
-| **data** | channel clients' requests, and the resolving STATs of the plain-IPC MOUNT and UNMOUNT requests (§"Plain IPC") | channel clients' yes (§"Taking requests"); the resolving STATs no |
+| **data** | channel clients' requests, and the resolving STATs of the plain-IPC MOUNT and UNMOUNT requests (§"Plain IPC") | channel clients' yes (§"Taking requests"); the resolving STATs per context at intake, one at a time for each process but the process manager (`FSMGR_CLIENT_RESOLVES`, §"Plain IPC") |
 | **stream** (sysfs only) | every fd READ on a sysfs descriptor, from any client | per-context cap at intake (§"Taking requests") |
 
 - **The process manager is recognised by its context.** A request comes
   from the process manager when its source endpoint's owner
   (`wasmos_ipc_endpoint_owner(source)`) is the owner of `g_proc_endpoint`, the
-  test `handle_clone_cwd_req` already makes (`fs_manager.c:1458-1460`). It
+  test `handle_clone_cwd_req` already makes (`fsmgr_link_is_process_manager`). It
   cannot be forged: a send naming a source endpoint the sender does not own
   is refused (`ipc.c:853-871`). The process manager's endpoints belong to its
   process context (`process_manager.cpp:340`), not to the kernel's, so
@@ -2479,7 +2479,10 @@ never holds it.
   `WASMOS_ERR_FS_MOUNT_PENDING` until that lookup ends. The bound is per
   context, never system-wide, so no process's lookups refuse another's (the
   device manager's boot mounts, each sent after the previous one is
-  answered).
+  answered). Only the process manager's records carry a deadline, so a
+  resolving STAT that waits on a backend that hangs without ending waits
+  without one, and its context is answered `WASMOS_ERR_FS_MOUNT_PENDING` for
+  every MOUNT and UNMOUNT until that backend ends and fails the STAT.
 - **The process manager always gets a record.** fs-manager reserves 64
   pending records for it (`IPC_QUEUE_DEPTH` places on each of its two reply
   endpoints, §"The Process Manager"), so its request is never answered
@@ -2716,7 +2719,8 @@ final error:
 | FAT `fat_dir.c:1297-1298,1318-1319`, tmpfs `fs_tmpfs.zig:719,732` | rename of an open file | real (POSIX `EBUSY`) | final `WASMOS_ERR_FS_BUSY` |
 | fs-manager `pending_submit` (`fs_manager.c`), the backend link's submit refusing `WASMOS_ERR_CHAN_RIGHTS_BUSY` | a client target needs a direction (READ or WRITE) the held reborrow of the same client buffer lacks: a request of the other direction in that buffer is outstanding | refusal by least privilege: the reborrow is never widened | final `WASMOS_ERR_FS_BUSY`; `TODO(#1177)` (the kernel cannot hold both directions of one lent buffer without over-granting) |
 | fs-manager `pending_submit`, the submit refusing `WASMOS_ERR_CHAN_NOT_ATTACHED` | a client that bypasses its channel library names a target overlapping a range its earlier request still holds | real | final `WASMOS_ERR_FS_BUSY` (§"Reply sinks", "Overlapping targets") |
-| fs-manager `fs_manager.c:2369` (`handle_mount_req`), `:2468` (`fsmgr_mount_place`, after the resolving STAT) | a MOUNT while another mount is being placed | refusal of this MOUNT | `WASMOS_ERR_FS_MOUNT_PENDING`, final for the request (nobody retries it); the device manager's TODO at `device_manager.c:4000` names it |
+| fs-manager `handle_mount_req` (on arrival), `fsmgr_mount_place` (after the resolving STAT) | a MOUNT while another mount is being placed | refusal of this MOUNT | `WASMOS_ERR_FS_MOUNT_PENDING`, final for the request (nobody retries it); the TODO above the device manager's `poll_mount_request_async` names it |
+| fs-manager `fsmgr_pending_admit` (`FSMGR_COUNT_RESOLVE`), from `handle_mount_req` and `handle_unmount_req` | a MOUNT or UNMOUNT while the same sender's earlier one still resolves its path | per-context bound (`FSMGR_CLIENT_RESOLVES`, §"Plain IPC") | `WASMOS_ERR_FS_MOUNT_PENDING`, final for the request; a later request may succeed |
 | fs-manager `fs_manager.c:2167` (`fsmgr_unit_claim`, `FSMGR_UNIT_CAP` full) | the mount-unit table is full | capacity of a fixed table | `WASMOS_NOMEM`, with a `TODO(#N)` to make the table growable |
 
 - **No retry of `FS_BUSY` anywhere.** `FS_BUSY` means "the object is in use"

@@ -21,9 +21,9 @@
  * the euro sign); a row without the fifth value has no Shift+AltGr
  * character. A row whose scancode is out of range or whose character is not
  * a Unicode scalar value (above U+10FFFF, or a surrogate) is skipped, as is
- * every line that is not a row. A layout is parsed whole into a vt_keymap_t
- * the caller owns, so a layout read at any time replaces the one in use only
- * once it is parsed. */
+ * every line that is not a row. A layout is parsed whole into a vt_keymap_t the caller owns, so a
+ * layout read at any time replaces the one in use only once it is parsed; vt_keymap_replace makes a
+ * file the whole layout, as the vt applies one. */
 #ifndef WASMOS_VT_KEYMAP_H
 #define WASMOS_VT_KEYMAP_H
 
@@ -45,6 +45,12 @@ void vt_keymap_init(vt_keymap_t* km);
 /* Apply the rows of a layout file to `km`. Returns the number of rows
  * applied; a file without one leaves `km` as it was. */
 int vt_keymap_parse(vt_keymap_t* km, const char* data, uint32_t len);
+
+/* Replace `km` with the layout a file describes: the file is parsed into
+ * `scratch`, emptied first, so a key without a row types nothing in any
+ * layer, and `scratch` is copied over `km` once it has a row. Returns the
+ * number of rows; 0 leaves `km` as it was. */
+int vt_keymap_replace(vt_keymap_t* km, vt_keymap_t* scratch, const char* data, uint32_t len);
 
 /* The code point `scancode` types with the modifiers held, 0 for none. */
 uint32_t vt_keymap_decode(const vt_keymap_t* km, uint32_t scancode, int shift, int altgr);

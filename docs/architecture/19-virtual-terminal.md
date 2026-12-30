@@ -791,9 +791,10 @@ picking Shift+AltGr's) and otherwise the key types as without AltGr. The
 built-in layout is US. Once `fs.vfs` registers, `vt_keymap_load` reads the
 layout file the build selected (`VT_KEYMAP_PATH`, from the Kconfig "Keyboard
 layout" choice; at most 4096 bytes) from `/boot/system/keymaps/` with
-`FS_IPC_READ_PATH_REQ`; `vt_parse_keymap()` parses it over the built-in layout
-into a layout of its own and makes that the active one when it has a row, so
-any failure keeps the built-in. CapsLock is not tracked; AltGr is
+`FS_IPC_READ_PATH_REQ`; `vt_keymap_replace()` parses it into an empty layout
+of its own and makes that the active one when it has a row, so a key the file
+has no row for types nothing (the generator leaves out keys that type nothing
+in any level), and any failure keeps the built-in. CapsLock is not tracked; AltGr is
 (`g_altgr_down`).
 
 #### Keymap files

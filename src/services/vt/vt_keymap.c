@@ -132,3 +132,17 @@ int vt_keymap_parse(vt_keymap_t* km, const char* data, uint32_t len) {
     }
     return rows;
 }
+
+int vt_keymap_replace(vt_keymap_t* km, vt_keymap_t* scratch, const char* data, uint32_t len) {
+    for (uint32_t i = 0; i < VT_KEYMAP_KEYS; ++i) {
+        scratch->plain[i] = 0;
+        scratch->shift[i] = 0;
+        scratch->altgr[i] = 0;
+        scratch->shift_altgr[i] = 0;
+    }
+    int rows = vt_keymap_parse(scratch, data, len);
+    if (rows > 0) {
+        *km = *scratch;
+    }
+    return rows;
+}

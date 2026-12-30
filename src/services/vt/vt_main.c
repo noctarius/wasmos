@@ -655,18 +655,12 @@ static uint32_t vt_keymap_char(uint32_t sc) {
     return vt_keymap_decode(&g_km, sc, g_shift_down, g_altgr_down);
 }
 
-/* vt_keymap_load's apply hook: a layout file made the active layout. */
+/* vt_keymap_load's apply hook: a layout file replaces the active layout
+ * whole (vt_keymap_replace) once it has a row -- a key the file has no row
+ * for types nothing -- and a file without rows changes nothing. */
 static int vt_parse_keymap(const char* data, uint32_t len) {
-    /* The file is parsed over the built-in layout into a layout of its own,
-     * which replaces the active one whole once it has a row: no row of an
-     * earlier layout survives, and a file without rows changes nothing. */
     static vt_keymap_t parsed;
-    vt_keymap_init(&parsed);
-    const int rows = vt_keymap_parse(&parsed, data, len);
-    if (rows > 0) {
-        g_km = parsed;
-    }
-    return rows;
+    return vt_keymap_replace(&g_km, &parsed, data, len);
 }
 
 /* The active layout's file, read through vt_keymap_load once fs.vfs is

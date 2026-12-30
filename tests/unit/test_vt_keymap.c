@@ -141,8 +141,9 @@ static void check_layout(const char* name, const layout_key_t* keys, size_t coun
         return;
     }
     vt_keymap_t km;
+    vt_keymap_t scratch;
     vt_keymap_init(&km);
-    CHECK(vt_keymap_parse(&km, text, len) > 0, "the file has rows");
+    CHECK(vt_keymap_replace(&km, &scratch, text, len) > 0, "the file has rows");
     for (size_t i = 0; i < count; ++i) {
         const layout_key_t* k = &keys[i];
         uint32_t pl = vt_keymap_decode(&km, k->scancode, 0, 0);
@@ -230,6 +231,24 @@ static void test_the_us_layout_is_us_basic(void) {
     check_layout("us", us, sizeof(us) / sizeof(us[0]));
 }
 
+/* A layout file replaces the layout in use whole: a key the file has no row
+ * for -- an empty key, a dead key the generator maps to nothing -- types
+ * nothing, not the built-in US character; a file without rows changes
+ * nothing. */
+static void test_a_layout_file_replaces_the_layout_whole(void) {
+    vt_keymap_t km;
+    vt_keymap_t scratch;
+    vt_keymap_init(&km);
+    const char* file = "name tiny\n0x1e 0x71 0x51 0x40\n";
+    CHECK(vt_keymap_replace(&km, &scratch, file, (uint32_t)strlen(file)) == 1, "one row");
+    CHECK(vt_keymap_decode(&km, 0x1E, 0, 0) == 'q', "the listed key types the file's character");
+    CHECK(vt_keymap_decode(&km, 0x10, 0, 0) == 0, "an unlisted key types nothing, not US q");
+    CHECK(vt_keymap_decode(&km, 0x0D, 1, 0) == 0, "an unlisted key types nothing with Shift");
+    const char* empty = "# nothing\nname empty\n";
+    CHECK(vt_keymap_replace(&km, &scratch, empty, (uint32_t)strlen(empty)) == 0, "no row");
+    CHECK(vt_keymap_decode(&km, 0x1E, 0, 0) == 'q', "a file without rows leaves the layout");
+}
+
 int main(void) {
     test_a_row_holds_code_points_above_latin1();
     test_the_iso_key_is_in_range();
@@ -239,6 +258,7 @@ int main(void) {
     test_ctrl_types_the_control_character_of_the_letter();
     test_the_german_layout_is_de_nodeadkeys();
     test_the_us_layout_is_us_basic();
+    test_a_layout_file_replaces_the_layout_whole();
     if (g_failures) {
         printf("test_vt_keymap: %d failure(s)\n", g_failures);
         return 1;

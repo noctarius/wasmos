@@ -290,14 +290,17 @@ domains:
       - { name: PTY_NO_SLOT,         description: "no pseudo slot could be allocated: the slot table or the vt's memory is exhausted" }
       - { name: PTY_NOT_OWNER,       description: "the sender is not the master that opened this pseudo slot" }
       - { name: PTY_NOT_PSEUDO,      description: "the slot exists but is not a pseudo slot" }
-      - { name: PTY_BAD_GRID,        description: "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry" }
-      - { name: PTY_NOT_ATTACHED,    description: "the pseudo slot has no grid buffer attached" }
+      - { name: PTY_BAD_GRID,        description: "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)" }
+      - { name: PTY_NOT_ATTACHED,    description: "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)" }
       - { name: PTY_BAD_INPUT,       description: "the input descriptor cannot be read or does not fit the size it was sent with" }
       - { name: PTY_NOT_CTTY,        description: "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer" }
       - { name: PTY_NOT_LENT,        description: "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs" }
       # /dev/tty (docs/architecture/40-sysfs.md, "`tty`").
       - { name: TTY_NO_MEMORY,       description: "no /dev/tty descriptor could be recorded: the vt's memory is exhausted" }
       - { name: TTY_HUNG_UP,         description: "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output" }
+      # VT_PTY_STREAM_REQ and VT_PTY_WINSIZE_REQ (the byte-stream pseudo slot).
+      - { name: PTY_BAD_STREAM,      description: "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung" }
+      - { name: PTY_BAD_WINSIZE,     description: "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS" }
 
   chardev:
     id: 9

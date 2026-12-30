@@ -2,7 +2,7 @@
 //! palette matches the framebuffer console's, a codepoint is drawn as its
 //! UTF-8 encoding (nothing for one without an encoding), the cell width is the
 //! measured advance once there is one, background fills merge cells of one
-//! colour, and a canvas is fitted with whole cells within the vt's limits.
+//! colour, and a canvas is fitted with whole cells within the grid's limits.
 const std = @import("std");
 const grid = @import("grid");
 
@@ -63,15 +63,15 @@ test "a canvas smaller than one cell still gets one" {
     try std.testing.expectEqual(@as(u16, 1), g.rows);
 }
 
-test "a canvas past the vt's limits is clamped to them" {
+test "a canvas past the grid's limits is clamped to them" {
     const g = grid.fit(4000, 4000, 9, 16);
     try std.testing.expectEqual(grid.MAX_COLS, g.cols);
     try std.testing.expectEqual(grid.MAX_ROWS, g.rows);
 }
 
-test "a grid buffer is the header followed by the cells" {
+test "a geometry counts its cells and compares by size" {
     const g = grid.Geometry{ .cols = 80, .rows = 24 };
-    try std.testing.expectEqual(@as(i32, 28 + 80 * 24 * 8), g.bufferSize());
+    try std.testing.expectEqual(@as(usize, 80 * 24), g.cells());
     try std.testing.expect(g.eql(.{ .cols = 80, .rows = 24 }));
     try std.testing.expect(!g.eql(.{ .cols = 81, .rows = 24 }));
 }

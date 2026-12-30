@@ -5,12 +5,10 @@
 #include <stdint.h>
 
 #include "wasmos/libterm.h"
-#include "wasmos/vt_pty.h"
 
 /* One character cell of a slot's rendered grid: libterm's cell, 8 bytes,
- * layout-identical to fbtext_blit_cell_t and vt_pty_cell_t (static asserts in
- * vt_main.c), so the grid goes to the framebuffer's blit buffer and a pseudo
- * slot's master as it is. */
+ * layout-identical to fbtext_blit_cell_t (static assert in vt_main.c), so the
+ * grid goes to the framebuffer's blit buffer as it is. */
 typedef wasmos_term_cell_t vt_cell_t;
 
 /* Full state for one virtual TTY.
@@ -26,7 +24,8 @@ typedef struct {
     uint32_t slot;
     /* The tty's text geometry; the grid's row stride is `cols`.  A slot the vt
      * renders on the framebuffer follows the framebuffer's geometry; a pseudo
-     * slot has the geometry its master gives it (vt_slots.h). */
+     * slot's is the window size its master sets (VT_PTY_WINSIZE_REQ), and it
+     * has no grid. */
     uint16_t cols;
     uint16_t rows;
     uint16_t cursor_row;
@@ -45,9 +44,12 @@ typedef struct {
     uint8_t input_line[128];    /* current canonical line being edited */
     uint8_t input_history[8][128];
     uint8_t input_history_len[8];
-    /* The slot's terminal: NULL for the GUI slot, which shows no text. */
+    /* The slot's terminal: NULL for the GUI slot, which shows no text, and for
+     * a pseudo slot, whose master runs it. */
     wasmos_term_t* term;
-    vt_cell_t* cells; /* the drawn grid, VT_SLOT_CELLS entries, rows x cols used */
+    /* The drawn grid, VT_SLOT_CELLS entries, rows x cols used; NULL for a
+     * pseudo slot. */
+    vt_cell_t* cells;
 } vt_tty_t;
 
 /* The tty slot model.
@@ -93,17 +95,12 @@ typedef struct {
  * is no framebuffer or its geometry query fails. */
 #define VT_COLS_DEFAULT 80u
 #define VT_ROWS_DEFAULT 25u
-/* Hard ceiling on a queried geometry.  Every slot's drawn grid is allocated at
- * this size (VT_MAX_COLS * VT_MAX_ROWS * sizeof(vt_cell_t) per slot), so raising
- * them raises the memory every slot costs; its terminal holds the screen it
- * has (wasmos/libterm.h). A pseudo slot's master sizes its
- * grid by the same limit, published as VT_PTY_MAX_COLS / VT_PTY_MAX_ROWS. */
-#define VT_MAX_COLS VT_PTY_MAX_COLS
-#define VT_MAX_ROWS VT_PTY_MAX_ROWS
-/* Lines a pseudo slot's terminal keeps after they scroll off its screen, for
- * its master's view offset (VT_PTY_FETCH_REQ); a fixed slot's keeps none. Each
- * costs its width in libterm's screen cells. */
-#define VT_PTY_HISTORY_LINES 500u
+/* Hard ceiling on a queried geometry.  Every rendered slot's drawn grid is
+ * allocated at this size (VT_MAX_COLS * VT_MAX_ROWS * sizeof(vt_cell_t) per
+ * slot), so raising them raises the memory every slot costs; its terminal
+ * holds the screen it has (wasmos/libterm.h). */
+#define VT_MAX_COLS 160u
+#define VT_MAX_ROWS 64u
 
 /* Keep in sync with kernel ipc.h */
 #define IPC_ERR_FULL (-3)

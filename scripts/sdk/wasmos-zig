@@ -128,9 +128,15 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # (where the region starts), __global_base (where it ends) and __heap_base (the
 # heap libc.wlp's allocator manages), and its table, which is the link set's.
 # Functions it does not define are left as env imports, bound to the libraries
-# when the link set is loaded (Zig's linker imports an undefined function and
-# refuses undefined data, which a fixed-layout module cannot address); an -l<name> archive whose lib<name>.wlp the
-# manifest names is not linked, as the library provides it.
+# when the link set is loaded; data it does not define is refused, since a
+# fixed-layout module cannot address a library's data. Zig declares its own
+# extern functions as imports; for those the module's C sources call, the link
+# imports every undefined function (--import-symbols). wasm-ld, which Zig
+# links with, then resolves undefined data to address 0 instead of refusing
+# it, so the C objects are linked once alone first with only their functions
+# imported, which refuses data none of them defines (below). An -l<name>
+# archive whose lib<name>.wlp the manifest names is not linked, as the library
+# provides it.
 region=$(manifest_get link library_region "$manifest")
 # The manifest's [libraries] needed list (a one-line array, which
 # wasmos-pack --set-needed requires), one soname per word, and libc.wlp
@@ -140,7 +146,7 @@ needed=$(python3 "$sdkroot/libexec/wasmos/sdk_needed.py" "$manifest" "$sdkroot/s
 fixed_main=
 va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
 if [ -n "$region" ] && [ "$region" != 0 ]; then
-    fixed_main="--global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region)) --export=__stack_pointer
+    fixed_main="--import-symbols --global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region)) --export=__stack_pointer
         --export=__global_base --export=__heap_base --export-table"
     va_limit=$((WASMOS_SDK_ZIG_VA_LIMIT + region))
     kept=
@@ -235,8 +241,9 @@ fi
 # reference and then collides with the C file's definition. With archives,
 # the C files are compiled to objects first and passed ahead of them: the
 # archives supply only what the module's own sources leave undefined, as on
-# wasmos-clang's link line.
-if [ -n "$libs" ] && [ -n "$extra_c" ]; then
+# wasmos-clang's link line. A fixed-layout main module's C files are compiled
+# to objects first too, for the data check below.
+if { [ -n "$libs" ] || [ -n "$fixed_main" ]; } && [ -n "$extra_c" ]; then
     objs=
     n=0
     for f in $extra_c; do
@@ -255,6 +262,20 @@ if [ -n "$libs" ] && [ -n "$extra_c" ]; then
     done
     extra_c=$objs
     cflags=
+    # A fixed-layout main module's C objects, linked alone with their
+    # undefined functions imported: what is left undefined is data, which the
+    # module's link would resolve to address 0. Data the module's Zig code
+    # exports to its C sources is refused as well.
+    if [ -n "$fixed_main" ]; then
+        # shellcheck disable=SC2086
+        if ! "$WASMOS_SDK_ZIG" wasm-ld --no-entry --import-undefined --no-gc-sections \
+            -o "$stage/c-data-check.wasm" $objs; then
+            echo "wasmos-zig: the C sources reach data no C source of the module defines;" \
+                 "a fixed-layout main module reaches a library's data only through its" \
+                 "functions" >&2
+            exit 1
+        fi
+    fi
 fi
 
 initmem_flag=

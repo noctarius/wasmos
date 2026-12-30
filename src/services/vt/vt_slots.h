@@ -30,10 +30,11 @@
  *           slot itself. Never visible on the framebuffer, never bound to
  *           serial, and its shell is started by its master, not by the vt.
  *
- * Every slot but the GUI slot has a terminal (wasmos/libterm.h, libterm.wlp)
- * that its output is fed into; its `tty.cells` and cursor fields are what the
- * terminal last drew (vt_slot_sync). A pseudo slot's terminal keeps
- * VT_PTY_HISTORY_LINES lines of scrollback for its master's view.
+ * Every TEXT slot has a terminal (wasmos/libterm.h, libterm.wlp) that its
+ * output is fed into; its `tty.cells` and cursor fields are what the terminal
+ * last drew (vt_slot_sync). The GUI slot has a grid but no terminal. A
+ * PSEUDO slot has neither: its output goes, as bytes, into the stream its
+ * master consumes (vt_stream.h), and its master runs the terminal.
  *
  * The table holds no lock; the vt is single-threaded.
  */
@@ -45,6 +46,7 @@
 #include "idtable.h"
 #include "vt_ldisc.h"
 #include "vt_outmux.h"
+#include "vt_stream.h"
 #include "vt_types.h"
 #include "wasmos/vt_pty.h"
 
@@ -67,20 +69,43 @@ typedef struct {
     int32_t writer_ep;
     /* Non-zero once the vt has asked for a shell on this slot. */
     uint8_t cli_spawned;
-    /* Pseudo slots only (VT_PTY_ATTACH_REQ): the master's grid buffer, or -1
-     * before one is attached; the endpoint that attached it, which receives
-     * VT_PTY_DIRTY; the offset of the first cell in it. */
-    int32_t pty_grid_buffer;
-    int32_t pty_master_ep;
-    uint32_t pty_header_size;
-    /* The generation of the last VT_PTY_FETCH_REQ (0 before the first). */
-    uint32_t pty_generation;
-    /* Non-zero while a VT_PTY_DIRTY has been sent and not yet fetched. */
-    uint8_t pty_dirty_sent;
+    /* Pseudo slots only (VT_PTY_STREAM_REQ): the output stream; the borrow
+     * behind its mapped ring, or -1 before one is attached; the master's
+     * notification endpoint the vt rings after writing into the ring, or -1. */
+    vt_stream_t stream;
+    int32_t pty_ring_borrow;
+    int32_t pty_doorbell;
     /* Non-zero once output or a locally echoed key has reached the terminal
      * since its last draw (vt_slot_sync clears it). */
     uint8_t dirty;
 } vt_slot_t;
+
+/* The vt's access to a master's transfer buffers and doorbells, as a grantee
+ * (docs/architecture/12-dma-transfers.md, docs/architecture/09-process-and-ipc.md).
+ * `offset` is a byte offset into the buffer, and every call returns 0 or a
+ * negative code.
+ *
+ *   read     copy `len` bytes of `buffer` out
+ *   lent_by  whether the vt's grant on `buffer` was lent by `lender_context`
+ *            with at least `rights` (WASMOS_BUFFER_GRANT_READ / WRITE)
+ *            (xfer_buffer_lent_by)
+ *   map      map `buffer`, lent by `lender_context` READ|WRITE, whose object
+ *            fits a ring of `bytes` (vt_pty_ring_object_fits), into the vt's
+ *            memory: *out_base and *out_borrow (the borrow to unmap) on
+ *            success; mapping a borrow again returns its window
+ *   unmap    unmap the window of `borrow`
+ *   notify   ring notification endpoint `endpoint` (ipc_notify)
+ *   owner    the context that owns endpoint `endpoint` (ipc_endpoint_owner) */
+typedef struct {
+    int (*read)(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset);
+    int (*lent_by)(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights);
+    int (*map)(void* user, int32_t buffer, uint32_t lender_context, uint32_t bytes, void** out_base,
+               int32_t* out_borrow);
+    void (*unmap)(void* user, int32_t borrow);
+    int (*notify)(void* user, int32_t endpoint);
+    int (*owner)(void* user, int32_t endpoint, uint32_t* out_context);
+    void* user;
+} vt_pty_xfer_t;
 
 typedef struct {
     idtable_t table;
@@ -88,6 +113,8 @@ typedef struct {
      * wasmos_term_reply_fn), with the slot's number as `user`; NULL drops the
      * answers. */
     wasmos_term_reply_fn reply;
+    /* How the pseudo slots reach their masters' buffers and doorbells. */
+    const vt_pty_xfer_t* xfer;
 } vt_slots_t;
 
 /* Every drawn grid is allocated for the maximum geometry: the framebuffer may
@@ -97,19 +124,21 @@ typedef struct {
 
 /* Prepare an empty table and allocate the fixed slots 0..fixed_count-1, owned
  * by `owner_context_id`: slot 0 GUI, the rest TEXT. `reply` receives every
- * slot's terminal answers (vt_slots_t.reply). Returns WASMOS_OK, or the status
- * of the allocation that failed (the table is destroyed again then). */
+ * slot's terminal answers (vt_slots_t.reply); `xfer` is how pseudo slots reach
+ * their masters (vt_slots_t.xfer). Returns WASMOS_OK, or the status of the
+ * allocation that failed (the table is destroyed again then). */
 int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id,
-                  wasmos_term_reply_fn reply);
+                  wasmos_term_reply_fn reply, const vt_pty_xfer_t* xfer);
 
-/* Free every slot and the table itself. */
+/* Free every slot and the table itself, unmapping every pseudo slot's ring. */
 void vt_slots_destroy(vt_slots_t* slots);
 
-/* Allocate a slot of `kind` with the next unused number, its tty reset, its
- * grid blank and its geometry VT_COLS_DEFAULT x VT_ROWS_DEFAULT, with a
- * terminal of that geometry unless it is the GUI slot. Returns the slot, or
- * NULL with *out_status set: WASMOS_FULL when the table cannot grow,
- * WASMOS_NOMEM when the grid or the terminal cannot be allocated. */
+/* Allocate a slot of `kind` with the next unused number, its tty reset and
+ * its geometry VT_COLS_DEFAULT x VT_ROWS_DEFAULT: a GUI slot with a blank grid,
+ * a TEXT slot with a grid and a terminal of that geometry, a PSEUDO slot with
+ * an output stream that has no ring yet. Returns the slot, or NULL with
+ * *out_status set: WASMOS_FULL when the table cannot grow, WASMOS_NOMEM when
+ * the grid or the terminal cannot be allocated. */
 vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_kind_t kind,
                           int* out_status);
 
@@ -121,7 +150,8 @@ vt_slot_t* vt_slots_get(vt_slots_t* slots, uint32_t number);
  * decides whether it is live. */
 vt_slot_t* vt_slots_from_ipc(vt_slots_t* slots, int32_t word);
 
-/* Free one slot and its grid. WASMOS_NOENT if no live slot has that number. */
+/* Free one slot: its grid and terminal, or its stream and the window of its
+ * ring. WASMOS_NOENT if no live slot has that number. */
 int vt_slots_free(vt_slots_t* slots, uint32_t number);
 
 /* Walk the live slots in unspecified order (idtable_first / idtable_next); the
@@ -147,11 +177,12 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
 #define VT_PTY_PER_OWNER_MAX 4u
 
 /* Pseudo slots open at once, all masters together: the bound that keeps the
- * vt's memory inside its max_memory (linker.metadata). A pseudo slot at
- * 160x64 with VT_PTY_HISTORY_LINES of scrollback holds about 2.5 MiB --
- * VT_SLOT_CELLS cells of grid (80 KiB), its terminal's two screens (0.5 MiB)
- * and 500 scrollback lines of 160 libtsm cells (1.9 MiB) -- so these take at
- * most about 20 MiB, beside the text slots and the link set. A heap the vt
+ * vt's memory inside its max_memory (linker.metadata). A pseudo slot holds at
+ * most VT_PTY_BACKLOG_MAX bytes of backlog on the heap and maps one ring
+ * buffer of at most VT_PTY_RING_MAX_BYTES rounded up to VT_PTY_PAGE_BYTES
+ * (wasmos/vt_pty.h; vt_pty_ring_object_fits refuses a larger buffer, and no
+ * two slots share one), so these take at most 8 x (256 KiB + 1 MiB + 4 KiB),
+ * about 10 MiB, beside the text slots and the link set. A heap the vt
  * exhausts fails every later allocation, the fixed slots' included. */
 #define VT_PTY_SLOTS_MAX 8u
 
@@ -232,52 +263,6 @@ int vt_pty_input_check(int32_t offset, int32_t size, const vt_pty_input_t* hdr);
  * serial input for a text slot goes (vt_ldisc_input). */
 void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, uint32_t len);
 
-/* Check a grid buffer's header (vt_pty.h) as the master wrote it: magic,
- * version, a header_size that holds the header, and 1..VT_MAX_COLS by
- * 1..VT_MAX_ROWS cells. On WASMOS_OK *out_bytes is the extent the grid needs,
- * header_size + cols * rows cells, which fits an int32 (the buffer calls'
- * offsets). Otherwise WASMOS_ERR_VT_PTY_BAD_GRID. */
-int vt_pty_grid_check(const vt_pty_grid_header_t* hdr, uint32_t* out_bytes);
-
-/* Attach grid buffer `buffer` with header `hdr` to pseudo slot `slot`, for the
- * master endpoint `master_ep`: re-lay the slot to the header's geometry
- * (vt_slot_regrid) and record the buffer, replacing an earlier one. A new
- * DIRTY edge starts, since the master fetches after the reply. Returns
- * WASMOS_OK, or WASMOS_ERR_VT_PTY_BAD_GRID with the slot unchanged. The caller
- * has checked that the buffer is as large as vt_pty_grid_check says. */
-int vt_slot_pty_attach(vt_slot_t* slot, int32_t buffer, int32_t master_ep,
-                       const vt_pty_grid_header_t* hdr);
-
-/* The slot's grid changed. Returns 1 when a VT_PTY_DIRTY is to be sent now --
- * the slot has a grid and none is outstanding -- and records it as sent;
- * otherwise 0. */
-int vt_slot_pty_touch(vt_slot_t* slot);
-
-/* The DIRTY vt_slot_pty_touch asked for could not be sent: the next change
- * asks again. */
-void vt_slot_pty_dirty_lost(vt_slot_t* slot);
-
-/* A VT_PTY_FETCH_REQ copies the grid now: advance and return the generation,
- * and let the next change raise a DIRTY again. */
-uint32_t vt_slot_pty_fetched(vt_slot_t* slot);
-
-/* Fill the fields the vt owns in a grid header -- cursor position, flags and
- * the current generation -- leaving the master's fields alone. */
-void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr);
-
-/* The vt's access to a master's transfer buffers, as a grantee
- * (docs/architecture/12-dma-transfers.md). `read` and `write` return 0 or a
- * negative code, and `offset` is a byte offset into the buffer. `lent_by`
- * answers whether the vt's grant on `buffer` was lent by `lender_context` with
- * at least `rights` (WASMOS_BUFFER_GRANT_READ / WRITE): 0, or a negative code
- * (xfer_buffer_lent_by). */
-typedef struct {
-    int (*read)(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset);
-    int (*write)(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset);
-    int (*lent_by)(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights);
-    void* user;
-} vt_pty_xfer_t;
-
 /* Bytes one VT_PTY_INPUT_REQ feeds at most: one input queue's worth
  * (vt_tty_t.input_q), so a master cannot hold the vt, which serves every slot,
  * in one request. The reply says how many were taken. */
@@ -290,36 +275,63 @@ typedef struct {
  * input does, at most VT_PTY_INPUT_MAX of them, all or none: the bytes are
  * read whole before any is fed, so a refused request typed nothing. Returns WASMOS_OK with
  * *out_taken bytes fed, or the vt code to answer with. */
-int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
-                       uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
-                       uint32_t* out_taken);
+int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, uint32_t requester_context_id,
+                       int32_t buffer, int32_t offset, int32_t size, uint32_t* out_taken);
 
-/* Serve VT_PTY_ATTACH_REQ for `requester_context_id`: read the header the
- * master wrote at the start of `buffer`, check that the buffer reaches as far
- * as the grid needs (by reading its last byte), and attach it to the slot
- * `slot_word` names (vt_slot_pty_attach), with `master_ep` receiving its
- * VT_PTY_DIRTY. The requester must have lent the buffer READ|WRITE, since
- * fetches write it; otherwise WASMOS_ERR_VT_PTY_NOT_LENT and the slot keeps
- * its grid. Returns WASMOS_OK or the vt code to answer with. */
-int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
-                        int32_t slot_word, int32_t buffer, int32_t master_ep);
+/* Check a request descriptor of `size` bytes at `offset` of the master's
+ * buffer (VT_PTY_STREAM_REQ, VT_PTY_WINSIZE_REQ): it must hold at least
+ * `need` bytes, and offset + size must fit an int32 (the buffer calls'
+ * offsets). Returns 1 when it does. */
+int vt_pty_desc_check(int32_t offset, int32_t size, uint32_t need);
 
-/* Serve VT_PTY_FETCH_REQ for `requester_context_id`: copy the slot's view,
- * cursor and next generation into its attached grid buffer; the master reads
- * it only after the reply, so the two never touch it at once. The grant
- * must still be the requester's, with WRITE (else WASMOS_ERR_VT_PTY_NOT_LENT).
- *
- * `view` is how many lines back from the live screen the view starts, capped
- * at the lines the slot's terminal holds in its scrollback: the top `view`
- * rows are scrollback lines, oldest first, each cut or blank-padded to the
- * slot's width, and the live screen's top rows follow (wasmos_term_draw, which
- * leaves the view in tty.cells). The cursor moves down with the screen and is
- * hidden once it falls below the view. Returns WASMOS_OK with
- * *out_generation and *out_view (the view applied) set, or the vt code to
- * answer with. */
-int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
-                       int32_t slot_word, uint32_t view, uint32_t* out_generation,
-                       uint32_t* out_view);
+/* Whether a ring buffer of `object_bytes` (its transfer object's size) may
+ * carry a ring of `ring_bytes`. Returns 1 when it does. */
+int vt_pty_ring_object_fits(uint32_t object_bytes, uint32_t ring_bytes);
+
+/* Serve VT_PTY_STREAM_REQ for `requester_context_id`: the vt_pty_stream_t at
+ * `offset` of `buffer`, sent with `size` in a buffer the requester lent the vt
+ * READ, names the slot, which only its owner may attach. The vt maps the
+ * ring buffer it names (lent READ|WRITE, ring_bytes in
+ * VT_PTY_RING_MIN_BYTES..VT_PTY_RING_MAX_BYTES, its object holding them and
+ * no more than their last page: vt_pty_ring_object_fits), attaches it as the
+ * slot's stream (vt_stream_attach) and rings the doorbell -- a notification
+ * endpoint the requester owns -- once, which proves the grant; the earlier
+ * ring, if any, is unmapped, and the backlog goes to the new ring. One ring
+ * serves one stream: a buffer whose ring another slot streams into is
+ * refused, and its window stays mapped for that slot. Returns WASMOS_OK;
+ * WASMOS_ERR_VT_PTY_NOT_LENT for a descriptor buffer not lent READ;
+ * WASMOS_ERR_VT_PTY_BAD_STREAM for a descriptor that cannot be read or is
+ * malformed, a doorbell the requester does not own or the vt cannot ring, a
+ * ring buffer that cannot be mapped, is larger than its ring, holds no valid
+ * ring or is another slot's -- the slot keeps its earlier stream then; or
+ * vt_slots_pty_lookup's codes. */
+int vt_slots_pty_stream(vt_slots_t* slots, uint32_t requester_context_id, int32_t buffer,
+                        int32_t offset, int32_t size);
+
+/* Serve VT_PTY_WINSIZE_REQ for `requester_context_id`: the vt_pty_winsize_t
+ * at `offset` of `buffer`, as for vt_slots_pty_stream, sets the slot's window
+ * size (tty.cols, tty.rows), what VT_IPC_GET_WINSIZE_REQ answers its programs.
+ * Returns WASMOS_OK with *out_slot set; WASMOS_ERR_VT_PTY_NOT_LENT;
+ * WASMOS_ERR_VT_PTY_BAD_WINSIZE for a descriptor that cannot be read or a size
+ * of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS; or vt_slots_pty_lookup's
+ * codes. */
+int vt_slots_pty_winsize(vt_slots_t* slots, uint32_t requester_context_id, int32_t buffer,
+                         int32_t offset, int32_t size, uint32_t* out_slot);
+
+/* The slot's window size, what VT_IPC_GET_WINSIZE_REQ answers a program the
+ * slot controls: a text slot's text geometry, the size a pseudo slot's master
+ * set (VT_COLS_DEFAULT x VT_ROWS_DEFAULT until it does). Returns WASMOS_OK
+ * with *out_cols and *out_rows set, or WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for
+ * the GUI slot, which has no text. */
+int vt_slot_winsize(const vt_slot_t* slot, uint16_t* out_cols, uint16_t* out_rows);
+
+/* Output for pseudo slot `slot`: into its stream (vt_stream_output), ringing
+ * the master's doorbell when any of it reached the ring. */
+void vt_slots_pty_output(vt_slots_t* slots, vt_slot_t* slot, const uint8_t* bytes, uint32_t len);
+
+/* A master reported room in its ring: every pseudo slot's backlog moves on
+ * (vt_stream_flush), and each master whose ring received bytes is rung. */
+void vt_slots_pty_space(vt_slots_t* slots);
 
 /* Reset a slot's tty to its initial state (cooked mode off, empty queues, the
  * terminal hard-reset: default colours and modes, empty screen and scrollback,

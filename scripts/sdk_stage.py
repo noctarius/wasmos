@@ -228,6 +228,7 @@ def main() -> int:
         "libcbor.zig",
         "libvg.zig",
         "libtls.zig",
+        "libterm.zig",
     ):
         copy(libc / "zig" / z, share / "zig")
     # wasmos.zig imports the generated error vocabulary by bare name.

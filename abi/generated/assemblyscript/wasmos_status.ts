@@ -274,13 +274,15 @@ export const WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO: i32 = -0x0008000B; // a pseudo sl
 export const WASMOS_ERR_VT_PTY_NO_SLOT: i32 = -0x0008000C; // no pseudo slot could be allocated: the slot table or the vt's memory is exhausted
 export const WASMOS_ERR_VT_PTY_NOT_OWNER: i32 = -0x0008000D; // the sender is not the master that opened this pseudo slot
 export const WASMOS_ERR_VT_PTY_NOT_PSEUDO: i32 = -0x0008000E; // the slot exists but is not a pseudo slot
-export const WASMOS_ERR_VT_PTY_BAD_GRID: i32 = -0x0008000F; // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
-export const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // the pseudo slot has no grid buffer attached
+export const WASMOS_ERR_VT_PTY_BAD_GRID: i32 = -0x0008000F; // deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)
+export const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)
 export const WASMOS_ERR_VT_PTY_BAD_INPUT: i32 = -0x00080011; // the input descriptor cannot be read or does not fit the size it was sent with
 export const WASMOS_ERR_VT_PTY_NOT_CTTY: i32 = -0x00080012; // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
 export const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080013; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 export const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty descriptor could be recorded: the vt's memory is exhausted
 export const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
+export const WASMOS_ERR_VT_PTY_BAD_STREAM: i32 = -0x00080016; // the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung
+export const WASMOS_ERR_VT_PTY_BAD_WINSIZE: i32 = -0x00080017; // the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
 export const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 export const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 export const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
@@ -986,13 +988,15 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VT_PTY_NO_SLOT: return "no pseudo slot could be allocated: the slot table or the vt's memory is exhausted";
     case WASMOS_ERR_VT_PTY_NOT_OWNER: return "the sender is not the master that opened this pseudo slot";
     case WASMOS_ERR_VT_PTY_NOT_PSEUDO: return "the slot exists but is not a pseudo slot";
-    case WASMOS_ERR_VT_PTY_BAD_GRID: return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry";
-    case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "the pseudo slot has no grid buffer attached";
+    case WASMOS_ERR_VT_PTY_BAD_GRID: return "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_ATTACH_REQ is retired)";
+    case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "deprecated: the vt keeps no grid for a pseudo slot (VT_PTY_FETCH_REQ is retired)";
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "the input descriptor cannot be read or does not fit the size it was sent with";
     case WASMOS_ERR_VT_PTY_NOT_CTTY: return "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer";
     case WASMOS_ERR_VT_PTY_NOT_LENT: return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs";
     case WASMOS_ERR_VT_TTY_NO_MEMORY: return "no /dev/tty descriptor could be recorded: the vt's memory is exhausted";
     case WASMOS_ERR_VT_TTY_HUNG_UP: return "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output";
+    case WASMOS_ERR_VT_PTY_BAD_STREAM: return "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung";
+    case WASMOS_ERR_VT_PTY_BAD_WINSIZE: return "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_CHARDEV_BAD_REPLY: return "a chardev reply of the wrong type, request or byte";

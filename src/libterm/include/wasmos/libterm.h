@@ -13,17 +13,19 @@
  * as that: libtsm's hash table is LGPL-2.1-or-later, so there is no static
  * libterm archive and a C module links -lterm as a -pie module (#834). The
  * vt (docs/architecture/19-virtual-terminal.md) runs one terminal per text
- * slot and per pseudo slot.
+ * slot; a pseudo slot's master runs its own (the graphical terminal,
+ * src/utils/terminal).
  *
  * Cells are the vt's 8-byte cell, layout-identical to fbtext_blit_cell_t
- * (wasmos_driver_abi.h) and vt_pty_cell_t (wasmos/vt_pty.h): a code point
- * and two indices into the 16-colour palette every text renderer draws
+ * (wasmos_driver_abi.h): a code point and two indices into the 16-colour
+ * palette every text renderer draws
  * (src/drivers/gpu/framebuffer/render.c, cga_palette). The terminal's ANSI
  * colours are mapped to that palette's order; a 256-colour or truecolour SGR
  * is shown as the nearest of the 16.
  *
- * The binding is C only. TODO(#834): no Zig binding, so a Zig module cannot
- * host a terminal without declaring these functions itself.
+ * Bindings: this header for C, libterm.zig for Zig (src/libc/zig). TODO(#1207):
+ * no Rust, Go or AssemblyScript binding, so a module in those languages
+ * declares these functions itself.
  *
  * A terminal belongs to one thread of control. Functions that return int32_t
  * return WASMOS_OK (0) or a negative code from abi/errors.yaml: WASMOS_INVAL

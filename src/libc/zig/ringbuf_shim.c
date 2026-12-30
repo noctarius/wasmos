@@ -53,3 +53,11 @@ uint32_t ringbuf_zig_write(void* handle, const void* src, uint32_t len) {
 uint32_t ringbuf_zig_read(void* handle, void* dst, uint32_t len) {
     return wasmos_ringbuf_read((wasmos_ringbuf_t*)handle, dst, len);
 }
+
+uint32_t ringbuf_zig_flags(const void* handle) {
+    return wasmos_ringbuf_flags((const wasmos_ringbuf_t*)handle);
+}
+
+int32_t ringbuf_zig_space_waiter(void* handle) {
+    return wasmos_ringbuf_space_waiter((wasmos_ringbuf_t*)handle);
+}

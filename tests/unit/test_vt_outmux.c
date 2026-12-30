@@ -249,19 +249,28 @@ static void test_a_carriage_return_returns_to_its_row(void) {
           "the second row was overwritten and the cursor is back on column 2");
 }
 
-/* A line laid out at one width is not modeled at another: after the slot is
- * re-laid out, a log line leaves the open line standing and goes below it,
- * whether the line ended on a deferred wrap or mid-row, and moves the cursor
+/* A line that wraps at one of two widths is not modeled across a change
+ * between them: after the slot is re-laid out, a log line leaves the open line
+ * standing and goes below it, whether the line ended on a deferred wrap at the
+ * old width, wrapped there, or wraps only at the new one, and moves the cursor
  * nowhere above it. */
 static void test_an_open_line_across_a_width_change_is_left_standing(void) {
-    static const char* lines[] = {"0123456789", "0123456789abc", "0123"};
-    for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+    static const struct {
+        const char* line;
+        uint16_t from;
+        uint16_t to;
+    } cases[] = {
+        {"0123456789", 10, 20},
+        {"0123456789abc", 10, 20},
+        {"0123456789abc", 20, 10},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         vt_outmux_t mux;
         sink_t s = {0};
         vt_outmux_init(&mux);
-        vt_outmux_set_cols(&mux, 10);
-        writer(&mux, &s, lines[i]);
-        vt_outmux_set_cols(&mux, 20);
+        vt_outmux_set_cols(&mux, cases[i].from);
+        writer(&mux, &s, cases[i].line);
+        vt_outmux_set_cols(&mux, cases[i].to);
         s.len = 0;
         s.buf[0] = '\0';
         klog(&mux, &s, "[x] y\n");
@@ -271,6 +280,36 @@ static void test_an_open_line_across_a_width_change_is_left_standing(void) {
         writer(&mux, &s, "\r");
         klog(&mux, &s, "[x] z\n");
         CHECK(strcmp(s.buf, "\r[x] z\n") == 0, "a fresh line is modeled again");
+    }
+}
+
+/* A line on one row at both widths is laid out the same before and after the
+ * change, so it stays modeled: a log line erases it, prints itself and repaints
+ * it. That holds for a width set from unknown (0, no wrap), for a wider and for
+ * a narrower width the line still fits.
+ *
+ * Regression: #1214 -- a restarted vt regrids its text slots from 80 to the
+ * framebuffer's 160 columns while the restarted shell's prompt "/ wamos> " is
+ * open; the vt's next log line went below the prompt without an erase, split
+ * the command being typed, and test_vt_restart_shell_input timed out. */
+static void test_a_one_row_open_line_survives_a_width_change(void) {
+    static const struct {
+        uint16_t from;
+        uint16_t to;
+    } cases[] = {{80, 160}, {0, 80}, {80, 20}};
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        vt_outmux_t mux;
+        sink_t s = {0};
+        vt_outmux_init(&mux);
+        vt_outmux_set_cols(&mux, cases[i].from);
+        writer(&mux, &s, "/ wamos> ");
+        vt_outmux_set_cols(&mux, cases[i].to);
+        type(&mux, &s, "ec");
+        s.len = 0;
+        s.buf[0] = '\0';
+        klog(&mux, &s, "[vt] keymap loaded\n");
+        CHECK(strcmp(s.buf, "\r\x1b[K[vt] keymap loaded\n/ wamos> ec") == 0,
+              "the prompt and the typed text are repainted below the log line");
     }
 }
 
@@ -303,6 +342,7 @@ int main(void) {
     test_a_backspace_from_a_deferred_wrap();
     test_a_carriage_return_returns_to_its_row();
     test_an_open_line_across_a_width_change_is_left_standing();
+    test_a_one_row_open_line_survives_a_width_change();
     test_the_same_width_keeps_the_open_line();
     if (g_failures != 0) {
         printf("test_vt_outmux: %d failure(s)\n", g_failures);

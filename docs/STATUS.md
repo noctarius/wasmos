@@ -3335,12 +3335,12 @@ linked feature documents for rationale and rollout plans.
   several rings' worth). Per slot, `vt_outmux` merges writer output with the
   kernel log so a log line never lands inside a typed command (it erases the open
   line, prints, and repaints it). `VT_IPC_WRITE_REQ` is retired.
-- Every vt text and pseudo slot's output is interpreted by a libterm terminal
+- Every vt text slot's output is interpreted by a libterm terminal
   (`libterm.wlp`: libtsm v4.3.0 from `libs/libtsm`, unmodified, plus the glue
-  in `src/libterm`; doc 19, "Escape Sequence Parser"), which holds the screen,
-  the scrollback and the cursor (#834 step 1). The vt is a `-pie` module
-  (`-lterm`, `max_memory` 32 MiB; at most `VT_PTY_SLOTS_MAX` pseudo slots, 4
-  per master). Output is fed with ONLCR; the ldisc echoes erases as `\b \b`
+  in `src/libterm`; doc 19, "Escape Sequence Parser"), which holds the screen
+  and the cursor (#834 step 1). The vt is a `-pie` module (`-lterm`,
+  `max_memory` 32 MiB; at most `VT_PTY_SLOTS_MAX` pseudo slots, 4 per
+  master). Output is fed with ONLCR; the ldisc echoes erases as `\b \b`
   (pending-wrap case #1199); the visible slot is drawn and blitted whole once
   per output batch (`FBTEXT_IPC_SCROLL_REQ` unused; the non-blit fallback
   clears per batch, #1200). Colours map to the CGA palette by ANSI order (SGR
@@ -3349,8 +3349,33 @@ linked feature documents for rationale and rollout plans.
   modifiers); device-attribute and cursor-position queries are answered into
   the slot's input. Host suites: `tests/unit/test_libterm.c` (plain and
   ASan/UBSan), `test_libterm_nomem.c`, `test_vt_slots.c`, `test_vt_outmux.c`,
-  `test_vt_ldisc.c`. Open: byte-stream pseudo slots with libterm in the master
-  (#834), a Zig binding (TODO #834).
+  `test_vt_ldisc.c`. `libterm.zig` binds it for Zig
+  (`tests/unit/test_libterm_zig.zig`); Rust, Go and AssemblyScript bindings
+  are open (#1207).
+- A pseudo slot is a byte stream (#834 step 2; doc 19, "Pseudo Slots"): the
+  vt keeps its line discipline and writes its output, with ONLCR, into a byte
+  ring the master owns and lends READ|WRITE (`VT_PTY_STREAM_REQ`), ringing a
+  notification endpoint the master granted it; the master rings the vt's
+  endpoint when a read finds the vt waiting for room. What does not fit waits
+  in a per-slot backlog of up to 256 KiB; past it output is dropped and
+  reported once in the stream (`[vt: <n> bytes of output dropped]`); stalling
+  the writer instead is #1206. One ring serves one stream, its buffer holds
+  the ring and no more than the rest of its last page, and the doorbell is a
+  notification endpoint the master owns; the vt grants its own endpoint only
+  to a master whose stream it attached. The window size is a slot property: the master
+  sets it (`VT_PTY_WINSIZE_REQ`), any process reads its controlling slot's
+  (`VT_IPC_GET_WINSIZE_REQ`); no resize notification (#425). The grid
+  protocol (`VT_PTY_ATTACH_REQ`, `VT_PTY_FETCH_REQ`, `VT_PTY_DIRTY`) is
+  retired. Tests: `tests/test_pty_stream.py` (128 KiB through a 1 KiB ring
+  drained at 128 bytes a millisecond: every line once, in order, no drop
+  report, the ring found full on about a thousand reads; a 0-column window
+  refused, the size the master set read back on the slot; streams refused
+  for a ring in a larger buffer, the vt's own endpoint as doorbell and a
+  second slot naming the first slot's ring, which then closes) and
+  `tests/unit/test_vt_slots.c` (stream attach and refusals, a 200 KiB burst
+  through a 1 KiB ring, the backlog's drop report in the program's bytes,
+  unmapping, one ring per stream, the doorbell's owner, the ring buffer's
+  bound, window-size bounds).
 - The wasm libc heap (`src/libc/src/stdlib.c`) keeps blocks in address order
   with a separate free list: `malloc` is first fit over free blocks only,
   `free` merges with both neighbours in constant time and ignores a repeated
@@ -4037,24 +4062,29 @@ linked feature documents for rationale and rollout plans.
   as `[font] raster arena exhausted`.
 - The graphical terminal (`terminal`, `src/utils/terminal/`, Zig over libui)
   hosts an unmodified `cli.wap` on a vt pseudo slot (doc 19, "Pseudo Slots";
-  doc 20, "Graphical Terminal"). The vt keeps the slot's emulation and a grid
-  per slot; the terminal is the slot's master: `VT_PTY_OPEN`, a lent grid
-  buffer (`VT_PTY_ATTACH`), `cli.wap` spawned pinned to the slot, and one
-  `VT_PTY_FETCH` per `VT_PTY_DIRTY` edge. Shipped with it:
+  doc 20, "Graphical Terminal"). The terminal is the slot's master and runs
+  the emulator itself: a fixed-layout Zig module whose link set loads
+  `libc.wlp` and `libterm.wlp` (`libterm.zig`), fed from the slot's byte
+  stream (a 64 KiB ring and a loop doorbell), with `cli.wap` spawned pinned
+  to the slot. Cursor and editing keys are encoded by libterm (DECCKM, xterm
+  modifiers); bold is struck twice. `wasmos-zig` links such a module with
+  `--import-symbols` after checking its C objects reach no undefined data.
+  Shipped with it:
   - **Session:** the PM refuses a pin to a slot the spawner does not own
     (kernel pty owner registry); `exit` ends a shell on a pseudo slot only;
     closing the window or the shell's exit closes the slot, and the vt's
     hangup ends the shell while its children keep running.
-  - **Geometry:** the grid follows the window (re-attach on resize, up to
-    `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS` = 160x64); the program is not told
-    (#425).
-  - **Scrollback:** 500 lines per pseudo slot, viewed with Shift+Page Up/Down
+  - **Geometry:** the grid follows the window (up to 160x64); a resize resizes
+    the terminal and sets the slot's window size, which programs read; they
+    are not told of a change (#425).
+  - **Scrollback:** 1000 lines in the terminal, viewed with Shift+Page Up/Down
     or the mouse wheel (`GFX_EVENT_WHEEL`; PS/2 IntelliMouse and virtio-input
     `REL_WHEEL`).
   - **Tests:** `tests/test_terminal.py` (typed command, paging, wheel, exit),
     `tests/test_terminal_resize.py` (one grip drag, margin click, close
     button), `tests/test_window_resize_churn.py` (repeated resizes), and
-    host suites for the slot table, scrollback views, keys and grid fit.
+    host suites for the slot table, the key mapping (libterm keys and
+    modifiers), grid fit and the libterm binding.
   - **Open:** selection and clipboard (#434), tabs and font size (#435), a
     remote-shell master (#436). The pointer tests place the pointer with
     `GuestPointer`, which reads `/sys/gfx/pointer` back (#423).

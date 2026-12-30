@@ -472,7 +472,7 @@ TESTS = [
     (RUN, 'test_cli_file_chan_asan', []),
     (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
     (RUN, 'test_vt_outmux', []),
-    (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
+    (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_stream.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
     (RUN, 'test_vt_slots', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), *LIBTERM, R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
@@ -1063,16 +1063,20 @@ def zig_test(
     deps=(),
     module_flags=(),
     module_deps=None,
+    c_source_flags=(),
 ):
     """`zig test` for the host, as a run step. Zig compiles and runs in one
     command; its caches live in the build directory. Zig scopes -I flags by
     their position relative to -M, so `module_flags` follow the module
-    definitions. `module_deps` maps a module name to the modules it imports."""
+    definitions. `module_deps` maps a module name to the modules it imports.
+    `c_source_flags` are clang flags for the C sources alone (a `-cflags ...
+    --` block ahead of them), for flags `zig test` itself does not take."""
     target = ["-target", zig_host_target()] if platform.system() == "Darwin" else []
     argv = [
         b.tools["zig"],
         "test",
         *target,
+        *(["-cflags", *c_source_flags, "--"] if c_source_flags else []),
         *c_sources,
         *c_flags,
         "--cache-dir",
@@ -1735,6 +1739,28 @@ def build(b):
                 {"human": ROOT / "src/utils/ps/human.zig"},
                 unit / "test_ps_human.zig",
                 deps=["human"],
+            )
+        )
+        # libterm.zig against libterm.c over libtsm (wasmos/libterm.h).
+        # wasmos/api.h is reached by -iquote, as test_libterm does, so
+        # libtsm's <assert.h> stays the host's.
+        steps.append(
+            zig_test(
+                b,
+                "libterm-zig",
+                {"libterm": libc / "zig/libterm.zig"},
+                unit / "test_libterm_zig.zig",
+                c_sources=[
+                    ROOT / "src/libterm/libterm.c",
+                    *libtsm_sources.sources(ROOT),
+                ],
+                c_source_flags=[
+                    "-w",
+                    *libtsm_sources.defines(),
+                    *LIBTERM,
+                ],
+                c_flags=[] if platform.system() == "Darwin" else ["-lc"],
+                deps=["libterm"],
             )
         )
         steps.append(

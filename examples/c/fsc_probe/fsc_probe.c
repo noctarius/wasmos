@@ -139,8 +139,10 @@
  *     get FSC_EPFLOOD_MSG as fast as the kernel takes it, with no yield;
  *     "[fsc] epflood tag=<tag> running" once a send to every target was
  *     refused full. libc's stat() of <stopdir> every FSC_EPFLOOD_STAT_EVERY
- *     sends ends it; it then removes <stopdir> and prints "[fsc] epflood
- *     tag=<tag> done sent=S full=F".
+ *     passes over the targets ends it, and so does a pass on which every
+ *     target refused for a reason other than a full queue (its owner ended:
+ *     "[fsc] epflood tag=<tag> targets gone"); it then removes <stopdir> and
+ *     prints "[fsc] epflood tag=<tag> done sent=S full=F".
  *
  *   fsc_probe statlatency <path> <count>
  *     No channel of its own: <count> libc stat()s of <path>, one after
@@ -214,8 +216,8 @@
 #define FSC_STALL_RUNNING 96u
 #define FSC_STALL_STAT_EVERY 128u
 /* epflood: the endpoint ids searched for the service's endpoints, the most it
- * floods, the message type it floods them with, and how often it checks its
- * stop directory. */
+ * floods, the message type it floods them with, and how often, in passes over
+ * the targets, it checks its stop directory. */
 #define FSC_EPFLOOD_SCAN 4096
 #define FSC_EPFLOOD_TARGETS 8u
 #define FSC_EPFLOOD_MSG 0x46532000
@@ -1930,25 +1932,40 @@ static int ep_flood(int32_t service, const char* tag, const char* stop) {
     }
     uint32_t refused_mask = 0;
     int running = 0;
-    for (;;) {
+    int gone = 0;
+    /* The stop directory is checked by pass, not by send counts: a target
+     * whose owner ended refuses with something other than FULL, which counts
+     * neither. A pass on which no target took a message or refused it full
+     * means every owner is gone, and ends the flood. */
+    for (uint32_t pass = 1;; ++pass) {
+        uint32_t answered = 0;
         for (uint32_t i = 0; i < count; ++i) {
             const int32_t rc =
                 wasmos_ipc_send(targets[i], g_endpoint, FSC_EPFLOOD_MSG, 0, 0, 0, 0, 0);
             if (rc == 0) {
                 sent++;
+                answered++;
             } else if (rc == WASMOS_FULL) {
                 full++;
+                answered++;
                 refused_mask |= 1u << i;
             }
+        }
+        if (answered == 0u) {
+            gone = 1;
+            break;
         }
         if (!running && refused_mask == (1u << count) - 1u) {
             running = 1;
             printf("[fsc] epflood tag=%s running\n", tag);
         }
         struct stat st;
-        if ((sent + full) % FSC_EPFLOOD_STAT_EVERY < count && stat(stop, &st) == 0) {
+        if (pass % FSC_EPFLOOD_STAT_EVERY == 0u && stat(stop, &st) == 0) {
             break;
         }
+    }
+    if (gone) {
+        printf("[fsc] epflood tag=%s targets gone\n", tag);
     }
     (void)rmdir(stop);
     printf("[fsc] epflood tag=%s done sent=%u full=%u\n", tag, (unsigned)sent, (unsigned)full);

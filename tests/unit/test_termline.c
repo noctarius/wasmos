@@ -84,12 +84,45 @@ static void test_tracker(void) {
     CHECK(t.col == 0, "CR and LF");
 }
 
+/* The tracker counts a malformed sequence as the decoder splits it: every
+ * byte that does not begin a well-formed sequence is one replacement
+ * character, one column. An overlong E0 80 80, a surrogate ED A0 80, a
+ * sequence above U+10FFFF (F4 90 80 80) and one cut short (E2 82 'A') each
+ * take as many columns as termline_columns gives them. */
+static void test_tracker_counts_malformed_sequences_as_decode_does(void) {
+    static const struct {
+        const char* bytes;
+        uint32_t len;
+    } cases[] = {
+        {"\xe0\x80\x80", 3},
+        {"\xed\xa0\x80", 3},
+        {"\xf4\x90\x80\x80", 4},
+        {"\xe2\x82"
+         "A",
+         3},
+        {"\xf0\x9f\x98", 3},
+        {"\xe2\x82\xac", 3},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        termline_tracker_t t = {0};
+        termline_track(&t, U8(cases[i].bytes), cases[i].len);
+        /* A sequence still open at the end is counted once it ends. */
+        termline_track(&t, U8("."), 1);
+        uint32_t want = termline_columns(0, U8(cases[i].bytes), cases[i].len) + 1u;
+        if (t.col != want) {
+            printf("  case %u: tracker %u, decoder %u\n", i, (unsigned)t.col, (unsigned)want);
+        }
+        CHECK(t.col == want, "the tracker and the decoder agree");
+    }
+}
+
 int main(void) {
     test_encode();
     test_decode();
     test_char_and_word_start();
     test_widths_and_columns();
     test_tracker();
+    test_tracker_counts_malformed_sequences_as_decode_does();
     if (g_failures) {
         printf("test_termline: %d failure(s)\n", g_failures);
         return 1;

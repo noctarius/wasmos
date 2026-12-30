@@ -196,16 +196,21 @@ void termline_track(termline_tracker_t* t, const uint8_t* bytes, uint32_t len) {
     for (uint32_t i = 0; i < len; ++i) {
         uint8_t b = bytes[i];
         if (t->need != 0u) {
-            if (is_continuation(b)) {
+            if (is_continuation(b) && (t->len != 1u || (b >= t->lo && b <= t->hi))) {
                 t->cp = (t->cp << 6) | (b & 0x3Fu);
+                t->len++;
                 if (--t->need == 0u) {
                     t->col += termline_char_width(t->cp);
+                    t->len = 0;
                 }
                 continue;
             }
-            /* A broken sequence draws as one replacement character. */
+            /* A malformed sequence is split as termline_utf8_decode splits
+             * it: each byte read so far is one replacement character, and
+             * this byte starts afresh. */
+            t->col += t->len;
             t->need = 0;
-            t->col += 1u;
+            t->len = 0;
         }
         switch (t->state) {
         case TRACK_ESC:
@@ -249,13 +254,12 @@ void termline_track(termline_tracker_t* t, const uint8_t* bytes, uint32_t len) {
         } else if (b < 0x7Fu) {
             t->col++;
         } else if (b >= 0x80u) {
-            uint8_t lo = 0;
-            uint8_t hi = 0;
-            uint32_t need = lead_needs(b, &lo, &hi);
+            uint32_t need = lead_needs(b, &t->lo, &t->hi);
             if (need == 0) {
                 t->col++;
             } else {
                 t->need = (uint8_t)need;
+                t->len = 1;
                 t->cp = b & (0x3Fu >> need);
             }
         }

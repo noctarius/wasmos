@@ -66,12 +66,17 @@ uint32_t termline_columns(uint32_t col, const uint8_t* s, uint32_t len);
  * '\n' return to column 0 ('\n' is output as CR LF), '\b' moves back one
  * column but not past 0, '\t' advances to the next tab stop, a character
  * advances by its width, and escape sequences (CSI, OSC, DCS, a two-byte ESC
- * sequence) do not move it. Cursor-positioning sequences are not followed: the
- * column is what a line of text written so far reached, as n_tty counts it. */
+ * sequence) do not move it. A malformed UTF-8 sequence counts as
+ * termline_utf8_decode splits it, one column per replacement character.
+ * Cursor-positioning sequences are not followed: the column is what a line of
+ * text written so far reached, as n_tty counts it. */
 typedef struct {
     uint32_t col;
     uint32_t cp;   /* code point of the UTF-8 sequence being read */
     uint8_t need;  /* continuation bytes the sequence still needs */
+    uint8_t len;   /* bytes of the sequence read so far */
+    uint8_t lo;    /* range the sequence's first continuation byte must */
+    uint8_t hi;    /*   lie in (termline_utf8_decode's) */
     uint8_t state; /* where in an escape sequence the stream is */
 } termline_tracker_t;
 

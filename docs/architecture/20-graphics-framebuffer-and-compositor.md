@@ -171,25 +171,28 @@ A renderer draws a cell in this order:
 4. The glyph is drawn in the foreground on the background; `UNDERLINE` and
    `STRIKE` draw a line across the whole cell in the foreground -- the
    underline just below the baseline, the strike through the middle of the
-   lower case (the rows of `_` and `-` in the FBTEXT server's Terminus faces).
+   lower case (the rows of `_` and `-` in the FBTEXT server's faces).
 5. `BLINK` is drawn steady.
 
 **Faces.** A glyph is chosen by its code point and its style,
 `wasmos_term_cell_style(attr)`: regular, bold, italic or bold italic, from the
 `BOLD` and `ITALIC` bits. Each renderer holds one face per style and draws a
 style it has none for in the face of that style without italic -- bold italic
-as bold, italic as regular. The FBTEXT renderer's faces are Terminus 8x16
-(`font_terminus16.h`, ter-u16n and ter-u16b of Terminus Font 4.49.1, SIL OFL
-1.1): about 1350 code points -- Latin with its extensions, Greek, Cyrillic,
-box drawing, block elements and common symbols -- in a regular and a bold
-face, `render.c`'s `g_faces[]`. Both faces share one sorted code-point table
-that `fbtext_glyph` binary-searches; a code point the font has no glyph for is
-drawn as the face's U+FFFD box, a control character or an empty cell as a
-space. An italic face is one more table and one `g_faces[]` entry; it changes
-neither the cell nor any protocol. `scripts/gen_console_font.py` generates the
-header from the release's BDF files (downloaded, sha256-checked, not vendored;
-`--check` compares the checked-in header), and the kernel's panic screen
-keeps printable ASCII of the regular face (`font_8x16.h`, the same script).
+as bold, italic as regular. The FBTEXT renderer's faces are 8x16 bitmaps
+derived from Terminus Font 4.49.1 (`font_console16.h`: ter-u16n and ter-u16b
+converted to C tables, SIL OFL 1.1; a Modified Version that does not carry the
+font's Reserved Font Name): about 1350 code points -- Latin with its
+extensions, Greek, Cyrillic, box drawing, block elements and common symbols --
+in a regular and a bold face, `render.c`'s `g_faces[]`. Both faces share one
+sorted code-point table that `fbtext_glyph` binary-searches; a code point the
+font has no glyph for is drawn as the face's U+FFFD box, a control character or
+an empty cell as a space. An italic face is one more table and one `g_faces[]`
+entry; it changes neither the cell nor any protocol.
+`scripts/gen_console_font.py` generates the headers from the release's BDF
+files (downloaded, sha256-checked, not vendored; `--check` compares the
+checked-in files), the kernel's panic screen keeps printable ASCII of the
+regular face (`font_8x16.h`), and the licence -- the release's copyright and
+OFL text -- is installed as `/boot/system/licenses/OFL-console-font.txt`.
 The graphical terminal's `STYLE_FONTS` holds a font id per style; it has only
 a regular face, so bold shows there as the bright colour and italic as upright
 text.

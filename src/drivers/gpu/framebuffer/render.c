@@ -1,5 +1,5 @@
 #include "fbtext_internal.h"
-#include "font_terminus16.h"
+#include "font_console16.h"
 #include <stdint.h>
 
 static inline void copy8(void* d, const void* s) {
@@ -85,19 +85,19 @@ static const uint32_t vga_palette[WASMOS_TERM_PALETTE_SIZE] = {
 
 /* A bitmap face: FONT_H rows of FONT_W pixels per glyph (one byte per row,
  * bit 7 the leftmost pixel), glyph i drawing code point
- * font_terminus16_cp[i]. Every face covers the same code points, the ones
- * font_terminus16.h lists, U+FFFD among them. */
+ * font_console16_cp[i]. Every face covers the same code points, the ones
+ * font_console16.h lists, U+FFFD among them. */
 typedef struct {
     const uint8_t (*glyphs)[FONT_H];
 } fbtext_face_t;
 
-static const fbtext_face_t g_face_regular = {font_terminus16_regular};
-static const fbtext_face_t g_face_bold = {font_terminus16_bold};
+static const fbtext_face_t g_face_regular = {font_console16_regular};
+static const fbtext_face_t g_face_bold = {font_console16_bold};
 
 /* The face of each glyph style, indexed by WASMOS_TERM_STYLE_*; 0 where there
  * is none. A style without a face draws the face of the style without its
  * italic bit: italic the regular face, bold italic the bold face. An italic
- * face is one more glyph table in font_terminus16.h and one entry here; it
+ * face is one more glyph table in font_console16.h and one entry here; it
  * changes neither the cell nor any protocol. */
 static const fbtext_face_t* const g_faces[WASMOS_TERM_STYLE_COUNT] = {
     [WASMOS_TERM_STYLE_REGULAR] = &g_face_regular,
@@ -105,19 +105,19 @@ static const fbtext_face_t* const g_faces[WASMOS_TERM_STYLE_COUNT] = {
 };
 
 /* The glyph index of code point `ch` in every face, or
- * FONT_TERMINUS16_REPLACEMENT (U+FFFD's box) when the font has no glyph for
+ * FONT_CONSOLE16_REPLACEMENT (U+FFFD's box) when the font has no glyph for
  * it. A control character (C0, DEL, C1) and an empty cell (0) are the space:
  * they occupy a cell without drawing anything. Binary search over the sorted
- * font_terminus16_cp. */
+ * font_console16_cp. */
 static uint32_t glyph_index(uint32_t ch) {
     if (ch < 0x20u || (ch >= 0x7Fu && ch < 0xA0u)) {
         ch = ' ';
     }
     uint32_t lo = 0;
-    uint32_t hi = FONT_TERMINUS16_COUNT;
+    uint32_t hi = FONT_CONSOLE16_COUNT;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
-        uint32_t cp = font_terminus16_cp[mid];
+        uint32_t cp = font_console16_cp[mid];
         if (cp == ch) {
             return mid;
         }
@@ -127,7 +127,7 @@ static uint32_t glyph_index(uint32_t ch) {
             hi = mid;
         }
     }
-    return FONT_TERMINUS16_REPLACEMENT;
+    return FONT_CONSOLE16_REPLACEMENT;
 }
 
 const uint8_t* fbtext_glyph(uint32_t ch, uint32_t style) {

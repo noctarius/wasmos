@@ -890,7 +890,7 @@ A key's character enters the slot's input as UTF-8 (`vt_input_handle_code_point`
 so a program reads `ö` as `0xC3 0xB6` and `€` as `0xE2 0x82 0xAC`. The two
 extended keys that type a character, keypad Enter and keypad `/`, type `\n` and
 `/`. Echo and program output are UTF-8 too: libterm decodes them into cells of
-code points, and the text console draws each from its Terminus faces, a
+code points, and the text console draws each from its bitmap faces, a
 character it has no glyph for as a box (doc 20, "Cell Rendering").
 
 #### Ctrl Chord Mapping
@@ -1311,7 +1311,7 @@ decoder in the system; no other component carries a keymap.
 - Dim and strike text: libtsm drops SGR 2 and 9, though the cell bits and
   both renderers draw them (#1218).
 - An italic glyph face, and a bold face in the graphical terminal: the
-  text console has regular and bold Terminus faces, the graphical terminal a
+  text console has regular and bold faces, the graphical terminal a
   regular face only; both select a face per glyph style and fall back (doc
   20, "Cell Rendering").
 - Telling a slot's reader that its window size changed (#425); the query

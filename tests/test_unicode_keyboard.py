@@ -52,7 +52,7 @@ from qemu_test_framework import (
 )
 
 KEYMAPS = os.path.join(ROOT, "scripts", "system", "keymaps")
-FONT = os.path.join(ROOT, "src", "drivers", "gpu", "framebuffer", "font_terminus16.h")
+FONT = os.path.join(ROOT, "src", "drivers", "gpu", "framebuffer", "font_console16.h")
 LOADED = re.compile(
     rb"\[vt\] keymap loaded: /boot/system/keymaps/[\w-]+\.kmap \(\d+ rows\)"
 )
@@ -124,10 +124,10 @@ def regular_glyphs() -> dict:
     """Code point -> 16 row bytes of the console font's regular face."""
     with open(FONT, encoding="utf-8") as f:
         text = f.read()
-    table = text[text.index("font_terminus16_cp[") :]
+    table = text[text.index("font_console16_cp[") :]
     table = table[table.index("{") + 1 : table.index("};")]
     cps = [int(v, 16) for v in re.findall(r"0x([0-9a-f]{4})", table)]
-    face = text[text.index("font_terminus16_regular[") :]
+    face = text[text.index("font_console16_regular[") :]
     rows = re.findall(r"\{((?:0x[0-9a-f]{2}, ){15}0x[0-9a-f]{2})\}", face)
     return {cp: bytes(int(b, 16) for b in r.split(", ")) for cp, r in zip(cps, rows)}
 

@@ -1,15 +1,16 @@
 """The console font generator (scripts/gen_console_font.py).
 
-It reads Terminus's 8x16 BDF faces, keeps one sorted code point table for the
+It reads Terminus Font's 8x16 BDF faces, keeps one sorted code point table for the
 regular and bold faces (refusing faces that cover different sets, a glyph that
 is not 8x16, or faces without U+FFFD, the box for missing code points), and
-writes the renderer's header and the kernel's ASCII header with the font's
-copyright and licence. The fixture is a few hand-written BDF glyphs; nothing
+writes the renderer's header, the kernel's ASCII header and the licence file
+with the font's copyright and licence. The fixture is a few hand-written BDF glyphs; nothing
 here downloads.
 """
 
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -93,10 +94,26 @@ class ConsoleFontGeneratorTest(unittest.TestCase):
             faces["regular"][cps.index(0xFFFD)], bytes(int(r, 16) for r in ROWS_BOX)
         )
         self.assertEqual(copyright_, "Copyright (C) Test")
-        text = gen.emit_terminus(cps, faces, copyright_, "OFL text\n")
-        self.assertIn(f"#define FONT_TERMINUS16_REPLACEMENT {cps.index(0xFFFD)}u", text)
+        text = gen.emit_console(cps, faces, copyright_, "OFL text\n")
+        self.assertIn(f"#define FONT_CONSOLE16_REPLACEMENT {cps.index(0xFFFD)}u", text)
         self.assertIn(" * OFL text", text)
         self.assertIn("/* U+00F6 ö */", text)
+
+    def test_the_licence_file_credits_the_source_without_its_name(self):
+        """The licence file installed on the ESP carries the font's copyright
+        and OFL text, and describes the tables as derived from Terminus Font,
+        not as that font (its Reserved Font Name)."""
+        extra = [glyph(0xFFFD, ROWS_BOX)]
+        src = self.sources(bdf(*ascii_glyphs(extra)), bdf(*ascii_glyphs(extra)))
+        with tempfile.TemporaryDirectory() as tmp:
+            names = gen.generate(src, tmp)
+            self.assertIn("OFL-console-font.txt", names)
+            with open(os.path.join(tmp, "OFL-console-font.txt"), encoding="utf-8") as f:
+                text = f.read()
+        self.assertIn("Derived from Terminus Font", text)
+        self.assertIn("it is not\n  Terminus Font", text)
+        self.assertIn("Copyright (C) Test", text)
+        self.assertTrue(text.endswith("OFL text\n"))
 
     def test_faces_covering_different_sets_are_refused(self):
         src = self.sources(

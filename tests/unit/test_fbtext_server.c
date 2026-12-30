@@ -627,9 +627,9 @@ static int test_underline_and_strike_cross_the_cell(void) {
     return cell_is(4, under, 0x00AA00u, 0x0000AAu) ? 0 : __LINE__;
 }
 
-/* Glyphs of the console font (font_terminus16.h, Terminus 4.49.1's ter-u16n
- * and ter-u16b), copied from the BDF faces so the cases do not read the
- * table under test. */
+/* Glyphs of the console font (font_console16.h, derived from Terminus Font
+ * 4.49.1's ter-u16n and ter-u16b), copied from those BDF faces so the cases
+ * do not read the table under test. */
 static const uint8_t g_regular_o_umlaut[16] = {
     0x00, 0x00, 0x24, 0x24, 0x00, 0x3c, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3c, 0x00, 0x00, 0x00, 0x00};
 static const uint8_t g_regular_zhe[16] = {

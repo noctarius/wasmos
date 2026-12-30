@@ -24,7 +24,7 @@
 #define FBTEXT_MAX_ROWS 64
 
 /* The rows of a cell UNDERLINE and STRIKE are drawn on: those of the font's
- * '_' and '-' (font_terminus16.h), so a line joins the glyphs beside it. */
+ * '_' and '-' (font_console16.h), so a line joins the glyphs beside it. */
 #define FBTEXT_UNDERLINE_ROW 13
 #define FBTEXT_STRIKE_ROW 7
 
@@ -35,8 +35,9 @@
 
 /* One cell of the grid: the text cell every renderer draws
  * (wasmos/term_cell.h), the type the vt's blit grid holds. Its code point is
- * drawn from the console font, Terminus 8x16 (font_terminus16.h, about 1350
- * code points: Latin, Greek, Cyrillic, box drawing, symbols). */
+ * drawn from the console font, 8x16 faces derived from Terminus Font
+ * (font_console16.h, about 1350 code points: Latin, Greek, Cyrillic, box
+ * drawing, symbols). */
 typedef wasmos_term_cell_t fbtext_cell_t;
 
 typedef struct {

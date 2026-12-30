@@ -67,9 +67,9 @@ typedef struct {
     void* user;
 } net_stack_fs_hooks_t;
 
-/* The loaders' state, owned by net-stack for its life. The fields are read
- * by the owner (client.doorbell, client_ready, ca_loaded) and the tests;
- * only this module writes them, but for net_stack_fs_drop_client. */
+/* The loaders' state, owned by net-stack for its life. Written only by this
+ * module's functions; the owner reads client.doorbell, client_ready and
+ * ca_loaded. */
 typedef struct {
     wasmos_driver_api_t* api; /* ticks, the console, the CA buffer */
     net_stack_fs_hooks_t hooks;

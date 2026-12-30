@@ -302,9 +302,9 @@ static void net_stack_ca_release_buffer(net_stack_fs_t* fs) {
 }
 
 /* The CA bundle's READ_PATH ended; fs-manager wrote the bytes straight into
- * ca_buffer, the request's attached range. On success, copy them into a
- * process-lifetime heap buffer with a trailing NUL (mbedTLS PEM requirement),
- * hand it over and mark the store loaded; on error, retry a bounded number of
+ * ca_buffer, the request's attached range. On success, copy them into a heap
+ * buffer with a trailing NUL (mbedTLS PEM requirement), hand its ownership
+ * over (apply_ca) and mark the store loaded; on error, retry a bounded number of
  * times then give up (TLS opens fail; no fall back to no-verify). */
 static void net_stack_ca_read_done(void* user, wasmos_sys_chan_op_t* op) {
     net_stack_fs_t* fs = (net_stack_fs_t*)user;

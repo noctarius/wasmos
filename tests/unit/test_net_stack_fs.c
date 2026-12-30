@@ -30,7 +30,7 @@ pid_t fork(void);
 void _exit(int status) __attribute__((noreturn));
 
 /* Client and service cores live as long as their process and have no
- * teardown, and the CA bundle is handed over for the process's life. */
+ * teardown, and the CA bundle handed to apply_ca is kept to the case's end. */
 const char* __asan_default_options(void);  // NOLINT(bugprone-reserved-identifier): ASan's hook
 const char* __asan_default_options(void) { // NOLINT(bugprone-reserved-identifier)
     return "detect_leaks=0";

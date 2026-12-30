@@ -281,9 +281,10 @@ static net_stack_fs_t g_fs;
 static wasmos_sys_native_hangup_hook_t g_fs_hangup_hook;
 
 /* The CA bundle once the loader hands it over: the NUL-terminated PEM,
- * malloc'd, kept until the TLS config is built from it. */
-static uint8_t* g_ca_bytes = NULL; /* NUL-terminated PEM, malloc'd for life */
-static uint32_t g_ca_len = 0u;     /* bytes + 1 (includes trailing NUL) */
+ * malloc'd. net_stack_ensure_tls_config frees it when it builds the TLS
+ * config from a filtered copy, and keeps it otherwise. */
+static uint8_t* g_ca_bytes = NULL;
+static uint32_t g_ca_len = 0u; /* bytes + 1 (includes trailing NUL) */
 static uint8_t g_ca_missing_logged = 0u;
 
 static err_t net_stack_linkoutput(struct netif* netif, struct pbuf* p);

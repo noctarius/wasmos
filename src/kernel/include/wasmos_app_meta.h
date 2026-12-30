@@ -12,9 +12,10 @@
  * set and not a complete one.  A NULL descriptor yields 0. */
 uint32_t wasmos_app_driver_cap_flags(const wasmos_app_desc_t* desc);
 
-/* Parse the boot module at `module_index` into *out_desc.  Returns 0 on success and -1
- * for a NULL argument, an index past module_count, a module that is not a .wap payload,
- * an empty or oversized module, or a package wasmos_app_parse rejects.  The descriptor
+/* Parse the boot module at `module_index` into *out_desc.  Returns 0 on success, -1 for a
+ * NULL argument, an index past module_count, a module that is not a .wap payload, or an
+ * empty or oversized module, and the packed code wasmos_app_parse returns for a package
+ * it rejects.  The descriptor
  * aliases into the boot module's bytes, which live for the lifetime of the kernel. */
 int wasmos_app_module_desc(const boot_info_t* boot_info, uint32_t module_index,
                            wasmos_app_desc_t* out_desc);

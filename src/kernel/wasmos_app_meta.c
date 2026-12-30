@@ -31,14 +31,16 @@ uint32_t wasmos_app_driver_cap_flags(const wasmos_app_desc_t* desc) {
     if (!desc) {
         return 0;
     }
-    for (uint32_t i = 0; i < desc->cap_count; ++i) {
-        if (str_eq_bytes(desc->caps[i].name, desc->caps[i].name_len, "io.port")) {
+    uint32_t at = 0;
+    wasmos_app_cap_request_t cap;
+    while (wasmos_app_cap_next(desc, &at, &cap)) {
+        if (str_eq_bytes(cap.name, cap.name_len, "io.port")) {
             cap_flags |= DEVMGR_CAP_IO_PORT;
-        } else if (str_eq_bytes(desc->caps[i].name, desc->caps[i].name_len, "mmio.map")) {
+        } else if (str_eq_bytes(cap.name, cap.name_len, "mmio.map")) {
             cap_flags |= DEVMGR_CAP_MMIO_MAP;
-        } else if (str_eq_bytes(desc->caps[i].name, desc->caps[i].name_len, "irq.route")) {
+        } else if (str_eq_bytes(cap.name, cap.name_len, "irq.route")) {
             cap_flags |= DEVMGR_CAP_IRQ;
-        } else if (str_eq_bytes(desc->caps[i].name, desc->caps[i].name_len, "dma.buffer")) {
+        } else if (str_eq_bytes(cap.name, cap.name_len, "dma.buffer")) {
             cap_flags |= DEVMGR_CAP_DMA;
         }
     }
@@ -52,9 +54,10 @@ uint32_t wasmos_app_driver_cap_flags(const wasmos_app_desc_t* desc) {
  * payload is never copied.  The descriptor is therefore valid only while the
  * module's memory is.
  *
- * Returns 0 on success and -1 for a missing or out-of-range module, a module
- * that is not of the WASMOS-APP type, one with a zero base or size or a size
- * above 4 GiB, a NULL out_desc, or a blob wasmos_app_parse rejects. */
+ * Returns 0 on success, -1 for a missing or out-of-range module, a module that
+ * is not of the WASMOS-APP type, one with a zero base or size or a size above
+ * 4 GiB, or a NULL out_desc, and the packed code wasmos_app_parse returns for a
+ * blob it rejects. */
 int wasmos_app_module_desc(const boot_info_t* boot_info, uint32_t module_index,
                            wasmos_app_desc_t* out_desc) {
     const boot_module_t* mod = app_meta_module_at(boot_info, module_index);

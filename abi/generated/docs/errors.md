@@ -635,6 +635,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x0020000B | the app.manifest asset's format is not CBOR |
 | `WASMOS_ERR_PACKAGE_SHORT` | -0x0020000C | the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again |
 | `WASMOS_ERR_PACKAGE_BAD_CAPS` | -0x0020000D | a dependency or capability record runs past the header's bounds, or a capability record names no capability |
+| `WASMOS_ERR_PACKAGE_BAD_SECTION` | -0x0020000E | a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow |
 
 ### `filechooser` (domain 33) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
 

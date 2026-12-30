@@ -362,6 +362,8 @@ TESTS = [
     (RUN, 'test_wasmos_exec_format', []),
     (CC, 'test_wasmos_app_deps', [R('tests/unit/test_wasmos_app_deps.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_deps', []),
+    (CC, 'test_wasmos_app_caps', [R('tests/unit/test_wasmos_app_caps.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_caps', []),
     (CC, 'test_wasmos_app_aot', [R('tests/unit/test_wasmos_app_aot.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_aot', []),
     (CC, 'test_wasmos_app_native', [R('tests/unit/test_wasmos_app_native.c'), *WASMOS_APP_PARSER]),

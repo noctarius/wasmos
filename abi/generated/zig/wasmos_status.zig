@@ -527,6 +527,7 @@ pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.m
 pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
 pub const WASMOS_ERR_PACKAGE_SHORT: i32 = -0x0020000C; // the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again
 pub const WASMOS_ERR_PACKAGE_BAD_CAPS: i32 = -0x0020000D; // a dependency or capability record runs past the header's bounds, or a capability record names no capability
+pub const WASMOS_ERR_PACKAGE_BAD_SECTION: i32 = -0x0020000E; // a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow
 pub const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00210001; // the user closed the dialog without choosing
 pub const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
 pub const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
@@ -1256,6 +1257,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "package.MANIFEST_NOT_CBOR",
         WASMOS_ERR_PACKAGE_SHORT => "package.SHORT",
         WASMOS_ERR_PACKAGE_BAD_CAPS => "package.BAD_CAPS",
+        WASMOS_ERR_PACKAGE_BAD_SECTION => "package.BAD_SECTION",
         WASMOS_ERR_FILECHOOSER_CANCELLED => "filechooser.CANCELLED",
         WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "filechooser.BAD_REQUEST",
         WASMOS_ERR_FILECHOOSER_NO_ROOM => "filechooser.NO_ROOM",
@@ -1899,6 +1901,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
         WASMOS_ERR_PACKAGE_SHORT => "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again",
         WASMOS_ERR_PACKAGE_BAD_CAPS => "a dependency or capability record runs past the header's bounds, or a capability record names no capability",
+        WASMOS_ERR_PACKAGE_BAD_SECTION => "a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow",
         WASMOS_ERR_FILECHOOSER_CANCELLED => "the user closed the dialog without choosing",
         WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it",
         WASMOS_ERR_FILECHOOSER_NO_ROOM => "the chosen paths do not fit the request's result region",
@@ -3911,6 +3914,7 @@ pub const PackageError = error{
     PackageManifestNotCbor,
     PackageShort,
     PackageBadCaps,
+    PackageBadSection,
 };
 /// The `PackageError` a packed `package` code names, or null for any other code.
 pub fn packageErrorFromCode(c: i32) ?PackageError {
@@ -3928,6 +3932,7 @@ pub fn packageErrorFromCode(c: i32) ?PackageError {
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => error.PackageManifestNotCbor,
         WASMOS_ERR_PACKAGE_SHORT => error.PackageShort,
         WASMOS_ERR_PACKAGE_BAD_CAPS => error.PackageBadCaps,
+        WASMOS_ERR_PACKAGE_BAD_SECTION => error.PackageBadSection,
         else => null,
     };
 }
@@ -3947,6 +3952,7 @@ pub fn packageErrorCode(e: anyerror) ?i32 {
         error.PackageManifestNotCbor => WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR,
         error.PackageShort => WASMOS_ERR_PACKAGE_SHORT,
         error.PackageBadCaps => WASMOS_ERR_PACKAGE_BAD_CAPS,
+        error.PackageBadSection => WASMOS_ERR_PACKAGE_BAD_SECTION,
         else => null,
     };
 }

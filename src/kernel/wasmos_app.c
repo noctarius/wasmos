@@ -36,10 +36,10 @@ extern const uint8_t wasmos_image_signing_pubkey[32];
  */
 
 /* The container layout (wasmos_app_header_t and every record) is
- * wasmos_wap_format.h, shared with the packer and the guest-side reader.  Only
- * the current version is accepted: every package is repacked from source on
- * each build, so a container at any other version is rejected by the version
- * check rather than reinterpreted. */
+ * wasmos_wap_format.h, shared with the packer and the guest-side reader.  The
+ * parser accepts WASMOS_APP_VERSION_MIN to WASMOS_APP_VERSION; a container at
+ * any other version is rejected by the version check rather than
+ * reinterpreted. */
 
 static wasmos_app_capability_granter_t g_capability_granter;
 static uint8_t g_subsystems_initialized;
@@ -502,25 +502,26 @@ static int wasmos_sig_record_parse(const uint8_t* blob, uint32_t signed_size, ui
     return 0;
 }
 
-/* Parses a WASMOS-APP container header into *out_desc.  Only the current version
- * is accepted: every package is repacked from source on each build, so a
- * container at any other version is one this kernel cannot have produced.
+/* Parses a WASMOS-APP container into *out_desc.  The versions from
+ * WASMOS_APP_VERSION_MIN to WASMOS_APP_VERSION are accepted, each bound to its
+ * header_size (wasmos_app_header_size).
  *
- * NOTHING IS COPIED: the descriptor's name, entry export, capability names,
- * payload and compiled-code pointers all point INTO `blob`, which is borrowed.
- * The descriptor is valid only while that blob stays mapped and unmodified, and
- * the caller must not free it while a descriptor refers to it.
+ * NOTHING IS COPIED: the descriptor's name, entry export, dependency names,
+ * capability records, payload and compiled-code pointers all point INTO `blob`,
+ * which is borrowed.  The descriptor is valid only while that blob stays mapped
+ * and unmodified, and the caller must not free it while a descriptor refers to
+ * it.
  *
  * Every variable-length field is bounds-checked against blob_size, and counts
- * above the descriptor's fixed array sizes are refused, so a malformed or
- * hostile package is rejected rather than parsed off the end.
+ * above the descriptor's fixed table sizes are refused, so a malformed or
+ * hostile package is rejected rather than parsed off the end.  The capability
+ * table has no fixed size: cap_count is bounded by the package's bytes.
  *
- * Returns 0 on success and -1 for a NULL argument, a blob too short to hold a
- * header, a version outside [WASMOS_APP_VERSION_MIN, WASMOS_APP_VERSION], or
- * any field that fails validation. */
+ * Returns 0, or a packed WASMOS_ERR_PACKAGE_* code naming the part that failed
+ * (wasmos_app.h). */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc) {
     if (!blob || !out_desc || blob_size < wasmos_app_header_size(WASMOS_APP_VERSION_MIN)) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     const wasmos_app_header_t* hdr = (const wasmos_app_header_t*)blob;
     uint32_t version = hdr->version;
@@ -537,11 +538,11 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     subsystem_tag_default_for_flags(0, subsystem_tag);
     uint32_t region_count = 0;
     if (version < WASMOS_APP_VERSION_MIN || version > WASMOS_APP_VERSION) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     header_size = hdr->header_size;
     if (header_size != wasmos_app_header_size(version) || header_size > blob_size) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     flags = hdr->flags;
     name_len = hdr->name_len;
@@ -552,11 +553,11 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     mem_hint_count = hdr->mem_hint_count;
     region_count = hdr->region_count;
     if (region_count > WASMOS_APP_MAX_REGIONS) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     compiled_count = hdr->compiled_count;
     if (compiled_count > WASMOS_APP_MAX_COMPILED) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     for (uint32_t i = 0; i < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++i) {
         subsystem_tag[i] = hdr->subsystem_tag[i];
@@ -564,34 +565,38 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN] = '\0';
     for (uint32_t i = 0; i < 8; ++i) {
         if ((uint8_t)hdr->magic[i] != (uint8_t)WASMOS_APP_MAGIC[i]) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_HEADER;
         }
     }
-    if (dep_count > WASMOS_APP_MAX_DEPS || cap_count > WASMOS_APP_MAX_CAP_REQUESTS) {
-        return -1;
+    /* TODO(#1247): dep_count is bounded by the descriptor's fixed table; a
+     * package with more dependency records is refused. */
+    if (dep_count > WASMOS_APP_MAX_DEPS) {
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     if (hdr->asset_count > WASMOS_APP_MAX_ASSETS || hdr->asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
         (hdr->asset_count == 0u) != (hdr->asset_size == 0u)) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     /* A library package is its own kind and requests nothing of a spawner
      * (wasmos_wap_format.h, WASMOS_APP_FLAG_LIBRARY). */
     if ((flags & WASMOS_APP_FLAG_LIBRARY) != 0u &&
         ((flags & ~WASMOS_APP_FLAG_LIBRARY) != 0u || cap_count != 0u || region_count != 0u ||
          entry_len != 0u)) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     /* Native payloads are privileged and valid for driver/service kinds. */
     if ((flags & WASMOS_APP_FLAG_NATIVE) &&
         !(flags & (WASMOS_APP_FLAG_DRIVER | WASMOS_APP_FLAG_SERVICE))) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     if (subsystem_tag_validate_bytes(subsystem_tag, WASMOS_APP_SUBSYSTEM_TAG_LEN) != 0) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
 
     out_desc->dep_count = 0;
     out_desc->cap_count = 0;
+    out_desc->cap_records = 0;
+    out_desc->cap_records_size = 0;
     out_desc->native_abi = version >= 16u ? hdr->native_abi : 0u;
     out_desc->reserved[0] = 0u;
     out_desc->reserved[1] = 0u;
@@ -605,25 +610,25 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
      * misread. */
     uint32_t off = header_size;
     if (check_bounds(off, name_len, blob_size) != 0) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     const uint8_t* name = &blob[off];
     off += name_len;
 
     if (check_bounds(off, entry_len, blob_size) != 0) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     const uint8_t* entry = &blob[off];
     off += entry_len;
 
     for (uint32_t i = 0; i < dep_count; ++i) {
         if (check_bounds(off, sizeof(wasmos_app_dep_record_t), blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_CAPS;
         }
         const wasmos_app_dep_record_t* dep = (const wasmos_app_dep_record_t*)&blob[off];
         off += sizeof(wasmos_app_dep_record_t);
         if (dep_record_valid(dep) != 0 || check_bounds(off, dep->name_len, blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_CAPS;
         }
         out_desc->deps[i].strength = dep->strength;
         out_desc->deps[i].kind = dep->kind;
@@ -633,33 +638,41 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         out_desc->dep_count++;
     }
 
+    /* The capability table is as long as cap_count says, bounded by the package
+     * alone: every record takes at least its fixed part, so a count the bytes
+     * left cannot hold is refused before the walk.  The descriptor keeps a view
+     * of the validated records rather than a copy (wasmos_app_cap_next). */
+    if (cap_count > (blob_size - off) / (uint32_t)sizeof(wasmos_cap_request_t)) {
+        return WASMOS_ERR_PACKAGE_BAD_CAPS;
+    }
+    const uint32_t cap_records_off = off;
     for (uint32_t i = 0; i < cap_count; ++i) {
         if (check_bounds(off, sizeof(wasmos_cap_request_t), blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_CAPS;
         }
         const wasmos_cap_request_t* cap = (const wasmos_cap_request_t*)&blob[off];
         off += sizeof(wasmos_cap_request_t);
         if (check_bounds(off, cap->name_len, blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_CAPS;
         }
-        out_desc->caps[i].name = &blob[off];
-        out_desc->caps[i].name_len = cap->name_len;
-        out_desc->caps[i].flags = cap->flags;
         off += cap->name_len;
-        out_desc->cap_count++;
     }
+    out_desc->cap_count = cap_count;
+    out_desc->cap_records = cap_count != 0u ? &blob[cap_records_off] : 0;
+    out_desc->cap_records_size = off - cap_records_off;
 
     out_desc->region_count = 0;
     for (uint32_t i = 0; i < region_count; ++i) {
         if (check_bounds(off, sizeof(wasmos_app_region_t), blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         const wasmos_app_region_t* r = (const wasmos_app_region_t*)&blob[off];
+        /* An inverted window would grant nothing and hide the typo. */
         if (r->kind == WASMOS_APP_REGION_IO && r->first > r->last) {
-            return -1; /* an inverted window would grant nothing and hide the typo */
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         if (r->kind == WASMOS_APP_REGION_BAR && r->bar_index >= 6u) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         out_desc->regions[i] = *r;
         out_desc->region_count++;
@@ -670,7 +683,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     uint32_t heap_pages_hint = 0;
     for (uint32_t i = 0; i < mem_hint_count; ++i) {
         if (check_bounds(off, sizeof(wasmos_mem_hint_t), blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         const wasmos_mem_hint_t* hint = (const wasmos_mem_hint_t*)&blob[off];
         off += sizeof(wasmos_mem_hint_t);
@@ -688,16 +701,16 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     if (hdr->asset_count != 0u) {
         if (hdr->asset_offset != off || check_bounds(off, hdr->asset_size, blob_size) != 0 ||
             asset_table_valid(&blob[off], hdr->asset_size, hdr->asset_count) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_ASSETS;
         }
         assets = &blob[off];
         off += hdr->asset_size;
     } else if (hdr->asset_offset != 0u) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_ASSETS;
     }
 
     if (check_bounds(off, wasm_size, blob_size) != 0) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_SECTION;
     }
 
     const uint8_t* wasm_bytes = &blob[off];
@@ -711,7 +724,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     uint32_t rec_size = wasmos_app_compiled_record_size(version);
     uint32_t table_size = compiled_count * rec_size;
     if (check_bounds(off, table_size, blob_size) != 0) {
-        return -1;
+        return WASMOS_ERR_PACKAGE_BAD_SECTION;
     }
     const uint8_t* table = &blob[off];
     off += table_size;
@@ -722,17 +735,17 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         uint16_t kind = version >= 15u ? rec.kind : (uint16_t)WASMOS_APP_COMPILED_KIND_AOT;
         if (rec.machine == 0u || rec.size == 0u || rec.hostcall_abi == 0u ||
             check_bounds(off, rec.size, blob_size) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         if (kind != WASMOS_APP_COMPILED_KIND_AOT &&
             (kind != WASMOS_APP_COMPILED_KIND_NATIVE || (flags & WASMOS_APP_FLAG_LIBRARY) == 0u ||
              wasm_size == 0u)) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         for (uint32_t j = 0; j < i; ++j) {
             if (out_desc->compiled[j].machine == rec.machine &&
                 out_desc->compiled[j].kind == kind) {
-                return -1;
+                return WASMOS_ERR_PACKAGE_BAD_SECTION;
             }
         }
         out_desc->compiled[i].machine = rec.machine;
@@ -756,7 +769,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         if (check_bounds(off, hdr->signature_size, blob_size) != 0 ||
             off + hdr->signature_size != blob_size ||
             wasmos_sig_record_parse(blob, off, hdr->signature_size, &sig) != 0) {
-            return -1;
+            return WASMOS_ERR_PACKAGE_BAD_SECTION;
         }
         signature_alg = sig.alg;
         signature_len = sig.signature_len;
@@ -786,6 +799,30 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     out_desc->asset_count = hdr->asset_count;
     out_desc->asset_size = hdr->asset_size;
     return 0;
+}
+
+int wasmos_app_cap_next(const wasmos_app_desc_t* desc, uint32_t* cursor,
+                        wasmos_app_cap_request_t* out) {
+    if (!desc || !cursor || !out || !desc->cap_records) {
+        return 0;
+    }
+    /* The parser validated the framing; the bounds are checked again so a
+     * cursor that did not come from this table reads nothing. */
+    const uint32_t at = *cursor;
+    if (check_bounds(at, sizeof(wasmos_cap_request_t), desc->cap_records_size) != 0) {
+        return 0;
+    }
+    wasmos_cap_request_t rec;
+    memcpy(&rec, desc->cap_records + at, sizeof(rec));
+    const uint32_t name_at = at + (uint32_t)sizeof(rec);
+    if (check_bounds(name_at, rec.name_len, desc->cap_records_size) != 0) {
+        return 0;
+    }
+    out->name = desc->cap_records + name_at;
+    out->name_len = rec.name_len;
+    out->flags = rec.flags;
+    *cursor = name_at + rec.name_len;
+    return 1;
 }
 
 int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, const uint8_t** bytes,
@@ -1672,16 +1709,15 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
         .image_name = desc->name,
         .image_name_len = desc->name_len,
     };
-    for (uint32_t i = 0; i < desc->cap_count; ++i) {
+    uint32_t cap_at = 0;
+    wasmos_app_cap_request_t cap;
+    while (wasmos_app_cap_next(desc, &cap_at, &cap)) {
         if (!g_capability_granter) {
             klog_write("[wasmos-app] capability granter missing\n");
             return WASMOS_ERR_APP_START_CAP_GRANT;
         }
-        if (g_capability_granter(owner_context_id,
-                                 desc->caps[i].name,
-                                 desc->caps[i].name_len,
-                                 desc->caps[i].flags,
-                                 &grant_ctx) != 0) {
+        if (g_capability_granter(owner_context_id, cap.name, cap.name_len, cap.flags, &grant_ctx) !=
+            0) {
             klog_write("[wasmos-app] capability grant failed\n");
             return WASMOS_ERR_APP_START_CAP_GRANT;
         }

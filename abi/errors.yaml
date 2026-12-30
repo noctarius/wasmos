@@ -699,6 +699,7 @@ domains:
       - { name: MANIFEST_NOT_CBOR,  description: "the app.manifest asset's format is not CBOR" }
       - { name: SHORT,           description: "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again" }
       - { name: BAD_CAPS,        description: "a dependency or capability record runs past the header's bounds, or a capability record names no capability" }
+      - { name: BAD_SECTION,     description: "a section after the capability records does not parse: a register window, memory hint, the payload, a compiled record or binary, or the signature record runs past the package or carries a value the format does not allow" }
 
   filechooser:
     id: 33

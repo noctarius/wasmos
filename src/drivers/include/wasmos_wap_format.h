@@ -116,14 +116,14 @@
 #define WASMOS_APP_SIG_RSA_MIN_LEN 256u
 #define WASMOS_APP_SIG_RSA_MAX_LEN 512u
 
-/* Most dependency and capability records one package carries.  A header count
- * above either makes a parser reject the whole package rather than truncate -- a
- * truncated table would desynchronise the section walk. */
+/* Most dependency records one package carries.  A header dep_count above it makes
+ * a parser reject the whole package rather than truncate -- a truncated table would
+ * desynchronise the section walk.  The capability records have no such bound:
+ * cap_count is limited only by the records fitting in the package.
+ * TODO(#1247): a fixed bound, shared with the watched-spawn reply's dependency
+ * table (SPAWN_WATCH_DEPS_MAX); a package cannot declare a seventeenth
+ * dependency until that reply carries a variable-length table. */
 #define WASMOS_APP_MAX_DEPS 16u
-/* TODO(#1240): a fixed table bound; the vt and the workbench declare 8 records
- * each, so neither can take another capability until the record table is sized
- * from the header's count. */
-#define WASMOS_APP_MAX_CAP_REQUESTS 8u
 
 /* Dependency declarations (the manifest's [deps] table, v10+).  A record names a
  * service by NAME (as registered with the process manager) or a service CLASS, never a

@@ -46,7 +46,7 @@
 
 /* What a record counts against at intake (fsmgr_pending_admit). */
 typedef enum {
-    FSMGR_COUNT_NONE = 0,   /* nothing: the process manager's, fs-manager's own, a mount request's */
+    FSMGR_COUNT_NONE = 0, /* nothing: the process manager's, fs-manager's own, a mount request's */
     FSMGR_COUNT_STREAM = 1, /* a channel client's stream READ */
 } fsmgr_count_t;
 

@@ -232,7 +232,9 @@ class FsChannelTest(unittest.TestCase):
             log,
         )[-1]
         self.assertGreater(int(m[1]), 0, "ipcflood: nothing refused")
-        self.assertEqual(int(m[2]), 0, f"ipcflood: {m[2]} answers were not NOT_AUTHORIZED")
+        self.assertEqual(
+            int(m[2]), 0, f"ipcflood: {m[2]} answers were not NOT_AUTHORIZED"
+        )
         for unit in floods:
             self._run(f"svc retract {unit}")
 

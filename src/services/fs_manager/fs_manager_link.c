@@ -118,7 +118,6 @@ static int link_ended_open(fsmgr_link_t* link, wasmos_sys_chan_t* chan, int32_t 
     return 1;
 }
 
-
 static void link_on_control_open(void* user, int32_t status) {
     fsmgr_link_t* link = (fsmgr_link_t*)user;
     if (link_ended_open(link, &link->control, status) || link->state != FSMGR_LINK_OPENING) {

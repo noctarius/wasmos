@@ -287,8 +287,7 @@ static int run_chanwrite(attack_t* a) {
         printf("[fgp] attack %s channel refused: %d\n", a->op, (int)rc);
         return 1;
     }
-    for (int32_t waited = 0; !g_chan_ended && waited <= PROBE_REPLY_MS;
-         waited += PROBE_POLL_MS) {
+    for (int32_t waited = 0; !g_chan_ended && waited <= PROBE_REPLY_MS; waited += PROBE_POLL_MS) {
         wasmos_sys_chan_client_poll(&g_cl);
         if (g_chan_ended) {
             break;

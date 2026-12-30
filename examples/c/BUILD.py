@@ -1009,3 +1009,15 @@ def _trust_fixtures(b):
             aot=False,
         )
         install(c, "examples/pkg_noinstall.wap", wap)
+    # The keymap utility's module under a manifest without keymap.set, whose
+    # VT_IPC_SET_KEYMAP_REQ the vt refuses (tests/test_keymap.py); it exists
+    # only with the utility (src/utils/keymap).
+    with b.component("WASMOS_UTIL_KEYMAP") as c:
+        wap = pack(
+            c,
+            "keymap_noset",
+            "keymap.wasm",
+            c.src("keymap_fixtures/keymap_noset.metadata"),
+            aot=False,
+        )
+        install(c, "examples/keymap_noset.wap", wap)

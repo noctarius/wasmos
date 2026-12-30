@@ -57,9 +57,10 @@ typedef enum {
     CAP_ACPI_OPREGION     = 17,  // mask bit 17: AML SystemIO ports outside the deny-list
     CAP_APPS_INSTALL      = 18,  // mask bit 18: install/remove packages in /user/apps
     CAP_SYSFS_REGISTER    = 19,  // mask bit 19: register nodes in /sys with sysfs
+    CAP_KEYMAP_SET        = 20,  // mask bit 20: change the vt's keyboard layout
 } capability_kind_t;
 
-#define CAPABILITY_KIND_COUNT 20u
+#define CAPABILITY_KIND_COUNT 21u
 #define CAP_ALL_MASK  ((1u << CAPABILITY_KIND_COUNT) - 1u)   // every kind
 #define CAPABILITY_DMA_WINDOW_LIMIT 16u
 ```
@@ -89,6 +90,7 @@ these kinds via `capability_grant_name`:
 | `"acpi.opregion"`      | `CAP_ACPI_OPREGION`      |
 | `"apps.install"`       | `CAP_APPS_INSTALL`       |
 | `"sysfs.register"`     | `CAP_SYSFS_REGISTER`     |
+| `"keymap.set"`         | `CAP_KEYMAP_SET`         |
 
 The kind values are ABI: `abi/constants.yaml` publishes them as `WASMOS_CAP_*`,
 and `capability.h` asserts that the enum matches. Any unrecognized name returns
@@ -133,6 +135,15 @@ checks `ipc_endpoint_has_cap` on the sender of each `SYSFS_REGISTER_REQ`. WHERE
 it may register is sysfs's own entitlement table, which maps each subtree to
 the service that owns it ([sysfs](40-sysfs.md), "Entitlement"). The services
 that own a subtree declare it.
+
+`CAP_KEYMAP_SET` gates changing the keyboard layout every console and
+graphical session types with: the vt checks `ipc_endpoint_has_cap` on the
+sender of each `VT_IPC_SET_KEYMAP_REQ` when it arrives and answers one without
+it `vt.KEYMAP_NOT_AUTHORIZED` ([Virtual Terminal](19-virtual-terminal.md),
+"Switching the layout"). The `keymap` utility declares it; showing and listing
+layouts need nothing. It gates only the live switch: the boot configuration
+`keymap set --save` writes (`VT_KEYMAP_CONFIG_PATH`) is protected by nothing
+but the write permissions of the volume it is on, `/boot` today (#1239).
 
 `CAP_ACPI_OPREGION` gates the port I/O of AML SystemIO operation regions:
 firmware AML reads and writes whatever ports its `OperationRegion`s declare,
@@ -426,7 +437,7 @@ any child exists, and again when the child starts and is granted them):
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
    `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,
-   `inventory.storage`, `keyring.register`, `keyring.admin`, `fs.inspect`, `apps.install` and `sysfs.register` are granted only when the process that asked for the
+   `inventory.storage`, `keyring.register`, `keyring.admin`, `fs.inspect`, `apps.install`, `sysfs.register` and `keymap.set` are granted only when the process that asked for the
    spawn holds the same kind, or holds `spawn.grant`. Otherwise any process
    could start a signed privileged utility -- `svc kill vt` -- as a deputy and
    steer it with arguments. What the requester holds is taken when the
@@ -477,7 +488,7 @@ slot past the first, the terminal, which starts a shell in its window, the
 workbench, the graphical session's shell whose Applications menu starts the
 terminal, and `apps`, which asks the workbench to start an app for the console
 user, hold the shell's capabilities (`system.control`, `svc.control`,
-`keyring.admin`, `fs.inspect`, `apps.install`);
+`keyring.admin`, `fs.inspect`, `apps.install`, `keymap.set`);
 device-manager and the supervisor hold
 `spawn.grant`, so the drivers and services they start get what their signed
 manifests declare. Submitting to the supervisor needs `svc.control`, which

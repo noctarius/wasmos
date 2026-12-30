@@ -224,25 +224,10 @@ endmenu
 
 menu "User interface"
 
-choice
-    prompt "Keyboard layout"
-    default WASMOS_KEYMAP_US
-    help
-      The layout the vt decodes keys with, read from /boot/system/keymaps
-      once the filesystem is up; until then, and if the file cannot be
-      read, the vt's built-in US layout decodes. Every layout file is
-      installed whichever is chosen. The choices are the layouts of
-      scripts/buildgen/keymap_layouts.py, symbol
-      WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>]; the files are generated from
-      XKB by scripts/gen_keymaps.py.
-
-config WASMOS_KEYMAP_US
-    bool "US (QWERTY)"
-
-config WASMOS_KEYMAP_DE_NODEADKEYS
-    bool "German (QWERTZ, no dead keys)"
-
-endchoice
+# The keyboard layouts: a switch per layout file installed under
+# /boot/system/keymaps and the vt's default layout, generated from XKB by
+# scripts/gen_keymaps.py (doc 19, "Keymap files").
+rsource "scripts/system/keymaps/Kconfig"
 
 config WASMOS_DISPLAY_WIDTH
     int "Preferred display width"

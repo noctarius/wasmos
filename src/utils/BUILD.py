@@ -24,6 +24,7 @@ def build(b):
         "dmesg",
         "svc",
         "trust",
+        "keymap",
         "lsipc",
         "lsof",
         "terminal",

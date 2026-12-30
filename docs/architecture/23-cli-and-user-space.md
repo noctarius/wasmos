@@ -22,7 +22,7 @@ declares:
 | Name         | `cli`                                   |
 | Entry export | `initialize`                            |
 | Kind         | `service`                               |
-| Capabilities | `system.control` (`halt`, `reboot`); `svc.control`, `keyring.admin`, `apps.install` and `fs.inspect`, held so that `svc`, `trust`, `pkg` and `lsof` start from the shell (doc 10, "Signed Packages") |
+| Capabilities | `system.control` (`halt`, `reboot`); `svc.control`, `keyring.admin`, `apps.install`, `fs.inspect` and `keymap.set`, held so that `svc`, `trust`, `pkg`, `lsof` and `keymap` start from the shell (doc 10, "Signed Packages") |
 | `wants_tty`  | `true` (PM allocates a controlling TTY) |
 | `[deps]`     | needs `fs.vfs`; wants `vt`, `devmgr.query` |
 | Memory       | `stack_pages` 16, `heap_pages` 16; `[link]` `stack_size` 8192, `initial_memory` = `max_memory` = 131072 |

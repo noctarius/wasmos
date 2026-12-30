@@ -39,6 +39,7 @@ static const wasmos_cap_name_t k_wasmos_cap_names[] = {
     {"acpi.opregion", WASMOS_CAP_ACPI_OPREGION},
     {"apps.install", WASMOS_CAP_APPS_INSTALL},
     {"sysfs.register", WASMOS_CAP_SYSFS_REGISTER},
+    {"keymap.set", WASMOS_CAP_KEYMAP_SET},
 };
 
 /* The kind named by the `len` bytes at `name` (not NUL-terminated), matched

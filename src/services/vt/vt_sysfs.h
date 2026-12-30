@@ -5,6 +5,8 @@
  *   tty/
  *     visible      the visible slot's number
  *     serial       the serial-bound slot's number
+ *     keymap       the active keyboard layout's name (vt_keymap_load.h),
+ *                  "builtin" while the built-in US layout decodes
  *     <n>/         one directory per live slot, named by its number
  *       kind       gui | text | pseudo
  *       cols rows  the slot's text geometry; not on the GUI slot, which has none
@@ -36,10 +38,11 @@
 
 /* devices/char/tty, the /dev/tty stream (vt_ttydev.h). */
 #define VT_SYSFS_TOKEN_DEV_TTY 1u
-/* tty/, tty/visible, tty/serial. */
+/* tty/, tty/visible, tty/serial, tty/keymap. */
 #define VT_SYSFS_TOKEN_ROOT 2u
 #define VT_SYSFS_TOKEN_VISIBLE 3u
 #define VT_SYSFS_TOKEN_SERIAL 4u
+#define VT_SYSFS_TOKEN_KEYMAP 5u
 
 #define VT_SYSFS_GROUP_SLOT 1u
 
@@ -67,16 +70,18 @@ typedef int32_t (*vt_sysfs_add_fn)(void* user, uint64_t parent_token, uint64_t t
  * add's code for the directory, in which case nothing below it is queued. */
 int32_t vt_sysfs_add_slot(const vt_slot_t* slot, vt_sysfs_add_fn add, void* user);
 
-/* Queue the whole subtree: tty/ with visible and serial, then every live slot
+/* Queue the whole subtree: tty/ with visible, serial and keymap, then every live slot
  * (vt_sysfs_add_slot). Run for every sysfs that appears. */
 void vt_sysfs_add_tree(vt_slots_t* slots, vt_sysfs_add_fn add, void* user);
 
-/* What a render reads beside the slot table. `pid_of` names the process that
- * owns an endpoint: its pid, or 0 when the endpoint is not live. */
+/* What a render reads beside the slot table. `keymap` is the active layout's
+ * name. `pid_of` names the process that owns an endpoint: its pid, or 0 when
+ * the endpoint is not live. */
 typedef struct {
     vt_slots_t* slots;
     uint32_t visible;
     uint32_t serial;
+    const char* keymap;
     uint32_t (*pid_of)(void* user, int32_t endpoint);
     void* user;
 } vt_sysfs_view_t;

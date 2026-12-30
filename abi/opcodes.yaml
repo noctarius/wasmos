@@ -1240,6 +1240,18 @@ subsystems:
           slot.  No arguments.  RESP arg0=columns, arg1=rows; ERROR
           WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender without a controlling
           slot the vt holds, or one whose controlling slot is the GUI slot.
+      - symbol: VT_IPC_SET_KEYMAP_REQ
+        value: 0x711
+        kind: req
+        doc: |
+          Switch the keyboard layout the vt decodes with: a vt_keymap_request_t
+          naming the layout (wasmos/keymap.h), arg0=buffer_id, arg1=byte offset,
+          arg2=size, in a buffer the sender owns and has lent the vt READ.  The
+          sender needs keymap.set.  The vt reads
+          /boot/system/keymaps/<name>.kmap and answers once it has: RESP
+          arg0=the rows applied; ERROR KEYMAP_NOT_AUTHORIZED, KEYMAP_BAD_REQUEST,
+          KEYMAP_BAD_NAME, KEYMAP_BUSY, FS_NOT_READY, KEYMAP_NOT_INSTALLED,
+          KEYMAP_MALFORMED or the read's own code, and the layout in use is kept.
       - { symbol: VT_IPC_RESP, value: 0x780, kind: resp }
       - symbol: VT_IPC_INPUT_NOTIFY
         value: 0x781

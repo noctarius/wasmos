@@ -97,7 +97,7 @@ static void init_fixed(vt_slots_t* slots) {
 }
 
 static vt_sysfs_view_t view_of(vt_slots_t* slots) {
-    vt_sysfs_view_t v = {slots, 1u, 1u, fake_pid_of, NULL};
+    vt_sysfs_view_t v = {slots, 1u, 1u, "us", fake_pid_of, NULL};
     return v;
 }
 
@@ -122,7 +122,7 @@ static int renders(const vt_sysfs_view_t* v, uint64_t token, const char* want) {
 
 /* -------------------------------------------------------------------- tests */
 
-static void test_the_tree_holds_tty_its_two_leaves_and_every_slot(void) {
+static void test_the_tree_holds_tty_its_leaves_and_every_slot(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     int status = 0;
@@ -144,6 +144,10 @@ static void test_the_tree_holds_tty_its_two_leaves_and_every_slot(void) {
     CHECK(ser && ser->parent == VT_SYSFS_TOKEN_ROOT && ser->kind == SYSFS_NODE_LEAF &&
               strcmp(ser->name, "serial") == 0,
           "tty/serial");
+    const entry_t* km = find_token(&log, VT_SYSFS_TOKEN_KEYMAP);
+    CHECK(km && km->parent == VT_SYSFS_TOKEN_ROOT && km->kind == SYSFS_NODE_LEAF &&
+              strcmp(km->name, "keymap") == 0,
+          "tty/keymap");
 
     static const char* const fixed_attrs[] = {"kind", "cols", "rows", "mode", "shell"};
     for (uint32_t n = 0; n < VT_FIXED_SLOTS + 1u; ++n) {
@@ -173,8 +177,8 @@ static void test_the_tree_holds_tty_its_two_leaves_and_every_slot(void) {
                   "a pseudo slot has an owner");
         }
     }
-    /* 3 + the GUI slot x 4 + 3 text slots x 6 + one pseudo slot x 7 */
-    CHECK(log.n == 3u + 4u + 3u * 6u + 7u, "nothing else is registered");
+    /* tty/ and its 3 leaves + the GUI slot x 4 + 3 text slots x 6 + one pseudo slot x 7 */
+    CHECK(log.n == 4u + 4u + 3u * 6u + 7u, "nothing else is registered");
     for (uint32_t i = 0; i < log.n; ++i) {
         CHECK(log.e[i].token != 0u, "no token is 0");
         CHECK(log.e[i].token != VT_SYSFS_TOKEN_DEV_TTY, "no token is /dev/tty's");
@@ -224,6 +228,18 @@ static void test_visible_and_serial_render_the_vt_globals(void) {
     v.serial = 3u;
     CHECK(renders(&v, VT_SYSFS_TOKEN_VISIBLE, "0\n"), "visible follows a switch");
     CHECK(renders(&v, VT_SYSFS_TOKEN_SERIAL, "3\n"), "serial follows a rebind");
+    vt_slots_destroy(&slots);
+}
+
+static void test_keymap_renders_the_active_layout(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_sysfs_view_t v = view_of(&slots);
+    CHECK(renders(&v, VT_SYSFS_TOKEN_KEYMAP, "us\n"), "keymap us");
+    v.keymap = "de-nodeadkeys";
+    CHECK(renders(&v, VT_SYSFS_TOKEN_KEYMAP, "de-nodeadkeys\n"), "keymap follows a switch");
+    v.keymap = "builtin";
+    CHECK(renders(&v, VT_SYSFS_TOKEN_KEYMAP, "builtin\n"), "the built-in layout");
     vt_slots_destroy(&slots);
 }
 
@@ -332,9 +348,10 @@ static void test_tokens_that_name_no_leaf_are_gone(void) {
 }
 
 int main(void) {
-    test_the_tree_holds_tty_its_two_leaves_and_every_slot();
+    test_the_tree_holds_tty_its_leaves_and_every_slot();
     test_a_slot_is_added_alone_and_a_refused_directory_stops_it();
     test_visible_and_serial_render_the_vt_globals();
+    test_keymap_renders_the_active_layout();
     test_a_slots_leaves_render_its_live_state();
     test_a_pseudo_slot_renders_its_owner_until_it_closes();
     test_tokens_that_name_no_leaf_are_gone();

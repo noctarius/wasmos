@@ -858,6 +858,8 @@ enum {
     WASMOS_CAP_APPS_INSTALL = 18,
     /* sysfs.register: register nodes in /sys with sysfs (SYSFS_REGISTER_REQ); where a holder may register is sysfs's own entitlement table (docs/architecture/40-sysfs.md, Entitlement). */
     WASMOS_CAP_SYSFS_REGISTER = 19,
+    /* keymap.set: change the keyboard layout the vt decodes with (VT_IPC_SET_KEYMAP_REQ; the keymap utility, the console shell). */
+    WASMOS_CAP_KEYMAP_SET = 20,
 };
 
 #endif /* WASMOS_GENERATED_CONSTANTS_H */

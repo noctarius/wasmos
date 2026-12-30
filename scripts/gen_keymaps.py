@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """Generate the vt's keyboard layout files from the XKB layouts.
 
-For every layout of scripts/buildgen/keymap_layouts.py this writes
-scripts/system/keymaps/<layout>[-<variant>].kmap, the code-point layout format
-the vt parses (src/services/vt/vt_keymap.h; doc 19, "Keymap files"), and
-COPYING.xkeyboard-config beside them, the licence of the data. The generated
-files are checked in: a build reads them and needs no network.
+For every layout and variant xkeyboard-config's evdev rules list (rules/base.xml,
+installed as evdev.xml) this writes scripts/system/keymaps/<layout>[-<variant>].kmap,
+the code-point layout format the vt parses (src/services/vt/vt_keymap.h; doc
+19, "Keymap files"); a layout it cannot resolve, or one that types no
+character, is skipped and the reason printed. Beside them it writes
+COPYING.xkeyboard-config, the licence of the data, and Kconfig, the "Keyboard
+layouts" menu: a switch per layout, its variants' switches under it (each
+depending on it), and the "Default keyboard layout" choice, whose options each
+depend on their switch (scripts/buildgen/keymap_layouts.py names them). A .kmap
+in the directory that the run does not write is removed. The generated files
+are checked in: a build reads them and needs no network.
 
 Sources, downloaded once into a cache directory (default <repo>/.cache/keymaps,
 gitignored) and verified against the SHA-256 keymap_layouts.py pins; a cached
 archive whose checksum matches is not fetched again, and without network access
 and without a valid cached copy the script fails and says so:
-- xkeyboard-config: symbols/ (the layouts and the "pc" base every layout sits
-  on) and keycodes/evdev (XKB key names to keycodes);
+- xkeyboard-config: rules/base.xml (the layouts and variants, with their
+  descriptions), symbols/ (the layouts and the "pc" base every layout sits on)
+  and keycodes/evdev (XKB key names to keycodes);
 - xorgproto: include/X11/keysymdef.h, whose "/* U+XXXX */" comments map keysym
   names to Unicode.
 
@@ -36,7 +43,8 @@ decodes itself) are left out.
 
 Usage: gen_keymaps.py [--check] [--cache-dir DIR] [--out-dir DIR]
   --check   regenerate into a temporary directory and fail (exit 2) when a
-            checked-in file differs; needs the cached archives or the network.
+            checked-in file differs, is missing, or is a .kmap the run would
+            not write; needs the cached archives or the network.
 """
 
 import argparse
@@ -47,6 +55,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if os.path.join(ROOT, "scripts", "buildgen") not in sys.path:
@@ -57,10 +66,14 @@ import keymap_layouts as layouts  # noqa: E402
 OUT_DIR = os.path.join(ROOT, "scripts", "system", "keymaps")
 CACHE_DIR = os.path.join(ROOT, ".cache", "keymaps")
 LICENSE_FILE = "COPYING.xkeyboard-config"
+KCONFIG_FILE = "Kconfig"
 
 # The most of a layout file the vt reads (VT_KEYMAP_MAX,
 # src/services/vt/vt_keymap_load.h); a longer file is refused here.
-KMAP_MAX = 4096
+KMAP_MAX = 8192
+
+# The characters of a layout name (the vt's rule, vt_keymap_name_valid).
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 
 # Linux keycodes above 88 with a set-1 make code without the 0xE0 prefix.
 EXTRA_SCANCODES = {89: 0x73, 124: 0x7D}
@@ -128,7 +141,7 @@ class Sources:
                     rel = m.name[len(top) + 1 :]
                     if name == "xkeyboard-config" and (
                         rel.startswith("symbols/")
-                        or rel in ("keycodes/evdev", "COPYING")
+                        or rel in ("keycodes/evdev", "COPYING", "rules/base.xml")
                     ):
                         self.files[rel] = tar.extractfile(m).read().decode("utf-8")
                     elif name == "xorgproto" and rel == "include/X11/keysymdef.h":
@@ -136,6 +149,7 @@ class Sources:
         for need in (
             "keycodes/evdev",
             "COPYING",
+            "rules/base.xml",
             "include/X11/keysymdef.h",
             "symbols/pc",
         ):
@@ -283,6 +297,19 @@ def _group1(toks):
     return names in (["group1"], ["1"])
 
 
+def _keysym(word):
+    """A keysym as a level holds it: None for NoSymbol (an empty level, which
+    keeps what a merge finds there), "VoidSymbol" for a level that types
+    nothing and replaces what was there. XKB reads both names, and their
+    synonyms "any" and "none", in any case (libxkbcommon resolve_keysym)."""
+    low = word.lower()
+    if low in ("nosymbol", "any"):
+        return None
+    if low in ("voidsymbol", "none"):
+        return "VoidSymbol"
+    return word
+
+
 def _levels(toks):
     """The keysyms of a `[ ... ]` list's tokens (the brackets stripped)."""
     out = []
@@ -293,7 +320,7 @@ def _levels(toks):
             syms = [t[1] for t in item if t[0] == "id"]
             out.append(tuple(syms) if len(syms) > 1 else (syms[0] if syms else None))
         elif len(item) == 1 and item[0][0] == "id":
-            out.append(None if item[0][1] in ("NoSymbol", "VoidSymbol") else item[0][1])
+            out.append(_keysym(item[0][1]))
         else:
             raise GenError(f"unexpected keysym {item}")
     return out
@@ -485,8 +512,13 @@ def keysym_code_point(sym, by_name, by_value):
         return 0
     if sym in KEYSYM_OVERRIDES:
         return KEYSYM_OVERRIDES[sym]
-    m = re.fullmatch(r"U([0-9A-Fa-f]{4,6})", sym)
-    if m:
+    # A name keysymdef.h defines wins over the "U<hex>" form: "U" itself is
+    # the capital letter. The form takes any count of hex digits, as
+    # libxkbcommon's xkb_keysym_from_name does ("U458" is U+0458).
+    m = re.fullmatch(r"U([0-9A-Fa-f]{1,8})", sym)
+    if sym in by_name:
+        cp = by_name[sym] or 0
+    elif m:
         cp = int(m.group(1), 16)
     elif re.fullmatch(r"0x[0-9A-Fa-f]+", sym):
         v = int(sym, 16)
@@ -496,8 +528,6 @@ def keysym_code_point(sym, by_name, by_value):
             cp = by_value[v]
         else:
             cp = v if (0x20 <= v <= 0x7E or 0xA0 <= v <= 0xFF) else 0
-    elif sym in by_name:
-        cp = by_name[sym] or 0
     elif sym.startswith("XF86"):
         cp = 0
     else:
@@ -585,27 +615,140 @@ def emit_kmap(layout, variant, rows, sha, license_text):
     return text
 
 
-def generate(src, out_dir):
-    """Write every layout and the licence into out_dir; returns the names."""
+def parse_registry(text):
+    """(layout, variant or None, description) of every layout and variant of
+    an XKB registry (rules/base.xml), in its order: each layout, then its
+    variants."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise GenError(f"rules/base.xml: {e}")
+    out = []
+    layouts = root.find("layoutList")
+    if layouts is None:
+        raise GenError("rules/base.xml: no layoutList")
+    for lay in layouts.findall("layout"):
+        item = lay.find("configItem")
+        layout = item.findtext("name", "").strip()
+        out.append((layout, None, item.findtext("description", layout).strip()))
+        for var in lay.findall("variantList/variant"):
+            vitem = var.find("configItem")
+            out.append(
+                (
+                    layout,
+                    vitem.findtext("name", "").strip(),
+                    vitem.findtext("description", "").strip(),
+                )
+            )
+    return out
+
+
+def _prompt(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def emit_kconfig(entries):
+    """The "Keyboard layouts" menu for `entries`, (layout, variant or None,
+    description) of every layout file written, each variant after its layout."""
+    out = [
+        f"# Generated by scripts/gen_keymaps.py from xkeyboard-config "
+        f"{layouts.XKEYBOARD_CONFIG_VERSION}",
+        "# rules/base.xml; regenerate, do not edit.",
+        "",
+        'menu "Keyboard layouts"',
+        "",
+        'comment "Each layout installs /boot/system/keymaps/<layout>[-<variant>].kmap"',
+        "",
+    ]
+    for layout, variant, desc in entries:
+        name = layouts.layout_name(layout, variant)
+        out.append(f"config {layouts.kconfig_symbol(name)}")
+        out.append(f"\tbool {_prompt(desc)}")
+        if variant:
+            out.append(f"\tdepends on {layouts.kconfig_symbol(layout)}")
+        elif layout == layouts.DEFAULT_LAYOUT:
+            out.append("\tdefault y")
+        out.append("")
+    out += [
+        "choice",
+        '\tprompt "Default keyboard layout"',
+        f"\tdefault {layouts.kconfig_default_symbol(layouts.DEFAULT_LAYOUT)}",
+        "\thelp",
+        "\t  The layout the vt loads at boot when /boot/system/keyboard names",
+        "\t  none, names one that is not installed, or cannot be read. Only",
+        "\t  the layouts switched on above are offered.",
+        "",
+    ]
+    for layout, variant, desc in entries:
+        name = layouts.layout_name(layout, variant)
+        out.append(f"config {layouts.kconfig_default_symbol(name)}")
+        out.append(f"\tbool {_prompt(desc)}")
+        out.append(f"\tdepends on {layouts.kconfig_symbol(name)}")
+        out.append("")
+    out += ["endchoice", "", "endmenu", ""]
+    return "\n".join(out)
+
+
+def generate(src, out_dir, log=None):
+    """Write every layout, the licence and the Kconfig menu into out_dir, and
+    remove a .kmap there that this run does not write; returns the names
+    written. `log` receives a line per layout skipped."""
     by_name, by_value = parse_keysymdef(src.files["include/X11/keysymdef.h"])
     keycodes = parse_keycodes(src.files["keycodes/evdev"])
     db = SymbolsDB(src.symbols())
     lic = notice(src.files["COPYING"])
     written = []
+    entries = []
+    seen = {}
+    skipped_layouts = set()
     os.makedirs(out_dir, exist_ok=True)
-    for layout, variant, _prompt in layouts.LAYOUTS:
-        rows = layout_rows(db, keycodes, by_name, by_value, layout, variant)
-        fname = layouts.layout_name(layout, variant) + ".kmap"
+    for layout, variant, desc in parse_registry(src.files["rules/base.xml"]):
+        name = layouts.layout_name(layout, variant)
+        reason = None
+        rows = None
+        if not NAME_RE.fullmatch(name):
+            reason = "its name holds a character the vt refuses"
+        elif variant and layout in skipped_layouts:
+            reason = f"its layout {layout} is skipped"
+        elif name.lower() in seen or layouts.kconfig_symbol(name) in seen.values():
+            reason = "its file name or Kconfig symbol is another layout's"
+        else:
+            try:
+                rows = layout_rows(db, keycodes, by_name, by_value, layout, variant)
+            except GenError as e:
+                reason = str(e)
+            else:
+                if not rows:
+                    reason = "it types no character"
+        if reason is not None:
+            if variant is None:
+                skipped_layouts.add(layout)
+            if log:
+                log(f"skipped {name}: {reason}")
+            continue
+        seen[name.lower()] = layouts.kconfig_symbol(name)
+        fname = name + ".kmap"
         with open(
             os.path.join(out_dir, fname), "w", encoding="utf-8", newline="\n"
         ) as f:
             f.write(emit_kmap(layout, variant, rows, src.sha, lic))
         written.append(fname)
+        entries.append((layout, variant, desc))
+    if layouts.DEFAULT_LAYOUT + ".kmap" not in written:
+        raise GenError(f"the default layout {layouts.DEFAULT_LAYOUT} was not written")
+    for stale in sorted(os.listdir(out_dir)):
+        if stale.endswith(".kmap") and stale not in written:
+            os.unlink(os.path.join(out_dir, stale))
     with open(
         os.path.join(out_dir, LICENSE_FILE), "w", encoding="utf-8", newline="\n"
     ) as f:
         f.write(src.files["COPYING"])
     written.append(LICENSE_FILE)
+    with open(
+        os.path.join(out_dir, KCONFIG_FILE), "w", encoding="utf-8", newline="\n"
+    ) as f:
+        f.write(emit_kconfig(entries))
+    written.append(KCONFIG_FILE)
     return written
 
 
@@ -617,15 +760,20 @@ def main(argv=None):
     ap.add_argument("--cache-dir", default=CACHE_DIR)
     ap.add_argument("--out-dir", default=OUT_DIR)
     args = ap.parse_args(argv)
+
+    def log(line):
+        print(f"gen_keymaps: {line}", file=sys.stderr)
+
     try:
         src = Sources(fetch(args.cache_dir))
         if not args.check:
-            for f in generate(src, args.out_dir):
-                print(f"gen_keymaps: wrote {os.path.join(args.out_dir, f)}")
+            written = generate(src, args.out_dir, log)
+            print(f"gen_keymaps: wrote {len(written)} files into {args.out_dir}")
             return 0
         with tempfile.TemporaryDirectory() as tmp:
             stale = []
-            for f in generate(src, tmp):
+            written = generate(src, tmp)
+            for f in written:
                 with open(os.path.join(tmp, f), "rb") as a:
                     want = a.read()
                 try:
@@ -635,14 +783,18 @@ def main(argv=None):
                     have = None
                 if want != have:
                     stale.append(f)
+            extra = sorted(
+                f
+                for f in os.listdir(args.out_dir)
+                if f.endswith(".kmap") and f not in written
+            )
             for f in stale:
-                print(
-                    f"gen_keymaps: {f} is stale; run scripts/gen_keymaps.py",
-                    file=sys.stderr,
-                )
-            return 2 if stale else 0
+                log(f"{f} is stale; run scripts/gen_keymaps.py")
+            for f in extra:
+                log(f"{f} is no longer generated; run scripts/gen_keymaps.py")
+            return 2 if stale or extra else 0
     except GenError as e:
-        print(f"gen_keymaps: {e}", file=sys.stderr)
+        log(str(e))
         return 1
 
 

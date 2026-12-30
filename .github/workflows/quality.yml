@@ -143,3 +143,25 @@ jobs:
       - name: Lint (fail on any error)
         if: ${{ !cancelled() }}
         run: ninja -C out/quality lint
+
+      # The generated keymaps (scripts/system/keymaps/, scripts/system/keymaps/
+      # Kconfig) and console font tables must match what their generators
+      # produce from the pinned upstream sources. The sources are downloaded
+      # into .cache/ and verified against the SHA-256s pinned in the scripts,
+      # so the cache key is the files that pin them: a bumped pin downloads
+      # anew. Kept out of `lint` (quality.sh) because the first run needs the
+      # network.
+      - name: Cache generator sources
+        if: ${{ !cancelled() }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/keymaps
+            .cache/console-font
+          key: generator-sources-${{ hashFiles('scripts/buildgen/keymap_layouts.py', 'scripts/gen_console_font.py') }}
+
+      - name: Generated keymaps and console font are current
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/gen_keymaps.py --check
+          python3 scripts/gen_console_font.py --check

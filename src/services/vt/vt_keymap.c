@@ -1,6 +1,8 @@
 /* vt_keymap.c - the vt's keyboard layout (vt_keymap.h). */
 #include "vt_keymap.h"
 
+#include "wasmos_status.h"
+
 /* The built-in US layout, set-1 scancodes 0x00..0x39 (unlisted keys type
  * nothing). The ISO key 0x56 types '<' and '>', as X11's "pc" base does. */
 static const uint8_t g_us_plain[0x3A] = {
@@ -155,4 +157,168 @@ int vt_keymap_replace(vt_keymap_t* km, vt_keymap_t* scratch, const char* data, u
         *km = *scratch;
     }
     return rows;
+}
+
+int vt_keymap_name_valid(const char* name, uint32_t len) {
+    if (!name || len == 0u || len > VT_KEYMAP_NAME_MAX) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        char c = name[i];
+        int alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!alnum && (i == 0u || (c != '_' && c != '-'))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int32_t vt_keymap_copy_name(const char* name, uint32_t len, char* out, uint32_t cap) {
+    if (!vt_keymap_name_valid(name, len) || len >= cap) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_NAME;
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        out[i] = name[i];
+    }
+    out[len] = '\0';
+    return (int32_t)len;
+}
+
+static int is_blank(char c) {
+    return c == ' ' || c == '\t' || c == '\r';
+}
+
+int32_t vt_keymap_config_parse(const char* data, uint32_t len, char* out, uint32_t cap) {
+    static const char keyword[] = "layout";
+    const char* p = data;
+    const char* end = data + len;
+    while (p < end) {
+        const char* eol = p;
+        while (eol < end && *eol != '\n') {
+            eol++;
+        }
+        const char* q = p;
+        p = eol < end ? eol + 1 : eol;
+        while (q < eol && is_blank(*q)) {
+            q++;
+        }
+        if (q == eol || *q == '#') {
+            continue;
+        }
+        /* The first setting: "layout", blanks, the name, trailing blanks. */
+        for (uint32_t i = 0; i + 1u < sizeof(keyword); ++i, ++q) {
+            if (q >= eol || *q != keyword[i]) {
+                return WASMOS_ERR_VT_KEYMAP_BAD_CONFIG;
+            }
+        }
+        if (q >= eol || !is_blank(*q)) {
+            return WASMOS_ERR_VT_KEYMAP_BAD_CONFIG;
+        }
+        while (q < eol && is_blank(*q)) {
+            q++;
+        }
+        const char* name = q;
+        while (q < eol && !is_blank(*q)) {
+            q++;
+        }
+        const char* name_end = q;
+        while (q < eol && is_blank(*q)) {
+            q++;
+        }
+        if (q != eol || name == name_end) {
+            return WASMOS_ERR_VT_KEYMAP_BAD_CONFIG;
+        }
+        return vt_keymap_copy_name(name, (uint32_t)(name_end - name), out, cap);
+    }
+    return 0;
+}
+
+int32_t vt_keymap_request_take(int authorized, int32_t buffer, int32_t offset, int32_t size,
+                               vt_keymap_read_fn read, void* user, char* out, uint32_t cap) {
+    vt_keymap_request_t req;
+    char name[VT_KEYMAP_NAME_MAX];
+    if (!authorized) {
+        return WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED;
+    }
+    if (!read || offset < 0 || size < (int32_t)sizeof(req) ||
+        (int64_t)offset + (int64_t)size > INT32_MAX ||
+        read(user, buffer, &req, (uint32_t)sizeof(req), (uint32_t)offset) != 0 ||
+        req.version != VT_KEYMAP_REQUEST_VERSION ||
+        req.name_len != (uint32_t)size - (uint32_t)sizeof(req)) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
+    }
+    if (req.name_len == 0u || req.name_len > VT_KEYMAP_NAME_MAX) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_NAME;
+    }
+    if (read(user, buffer, name, req.name_len, (uint32_t)offset + (uint32_t)sizeof(req)) != 0) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
+    }
+    return vt_keymap_copy_name(name, req.name_len, out, cap);
+}
+
+int32_t vt_keymap_file_name(const char* data, uint32_t len, char* out, uint32_t cap) {
+    static const char keyword[] = "name";
+    const char* p = data;
+    const char* end = data + len;
+    while (p < end) {
+        const char* eol = p;
+        while (eol < end && *eol != '\n') {
+            eol++;
+        }
+        const char* q = p;
+        p = eol < end ? eol + 1 : eol;
+        uint32_t i = 0;
+        while (i + 1u < sizeof(keyword) && q < eol && *q == keyword[i]) {
+            ++q;
+            ++i;
+        }
+        if (i + 1u < sizeof(keyword) || q >= eol || !is_blank(*q)) {
+            continue;
+        }
+        while (q < eol && is_blank(*q)) {
+            q++;
+        }
+        const char* name = q;
+        while (q < eol && !is_blank(*q)) {
+            q++;
+        }
+        const int32_t n = vt_keymap_copy_name(name, (uint32_t)(q - name), out, cap);
+        return n > 0 ? n : 0;
+    }
+    return 0;
+}
+
+static char ascii_lower(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+int vt_keymap_name_equal_nocase(const char* a, const char* b) {
+    uint32_t i = 0;
+    while (a[i] != '\0' && ascii_lower(a[i]) == ascii_lower(b[i])) {
+        ++i;
+    }
+    return ascii_lower(a[i]) == ascii_lower(b[i]);
+}
+
+int32_t vt_keymap_path(const char* name, char* out, uint32_t cap) {
+    static const char dir[] = VT_KEYMAP_DIR "/";
+    static const char ext[] = ".kmap";
+    uint32_t len = 0;
+    while (name && len <= VT_KEYMAP_NAME_MAX && name[len] != '\0') {
+        len++;
+    }
+    if (!vt_keymap_name_valid(name, len) || sizeof(dir) - 1u + len + sizeof(ext) > (uint64_t)cap) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_NAME;
+    }
+    uint32_t n = 0;
+    for (uint32_t i = 0; i + 1u < sizeof(dir); ++i) {
+        out[n++] = dir[i];
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        out[n++] = name[i];
+    }
+    for (uint32_t i = 0; i < sizeof(ext); ++i) {
+        out[n++] = ext[i];
+    }
+    return (int32_t)(n - 1u);
 }

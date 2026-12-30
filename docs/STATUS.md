@@ -1466,7 +1466,7 @@ linked feature documents for rationale and rollout plans.
 - Kconfig's top-level menus follow the system: Target, Kernel (with the boot
   command line, which generates `\kernel.cmdline`), Drivers (the RTC choice and
   a switch per optional driver, which drops its build, its boot rules and its
-  ESP package), User interface (keyboard layout, preferred display mode, font
+  ESP package), User interface (keyboard layouts, preferred display mode, font
   weights), Package signing, Applications (languages, demo apps, Games),
   Networking (static or DHCP eth0, which generates `/boot/system/net/interfaces`),
   Emulation (RAM, CPU count, the interactive targets' NIC backend -- user NAT,
@@ -3356,11 +3356,7 @@ linked feature documents for rationale and rollout plans.
   libui hands key handlers the code point and scancode in one key code
   (`ui_key_char`/`ui_key_scancode`), and the graphical terminal sends the
   character as UTF-8. Ctrl+letter follows the layout's plain layer (Ctrl+W
-  reaches programs; Ctrl+Z stays on Z in QWERTZ). The layout files
-  (`us.kmap`, `de-nodeadkeys.kmap`) are generated from xkeyboard-config 2.48
-  and xorgproto 2026.1 by `scripts/gen_keymaps.py` and checked in; every XKB
-  layout as an option, a boot-time keymap file and runtime switching are
-  #1232. Line editing -- the vt's canonical line discipline and the shell's
+  reaches programs; Ctrl+Z stays on Z in QWERTZ). Line editing -- the vt's canonical line discipline and the shell's
   own editor (`cli_line.c`) -- is UTF-8: Backspace, Ctrl+W, Ctrl+U and a
   history recall erase whole characters over the columns they took, a tab's
   recomputed from the line's start column as n_tty does (`src/shared/termline.c`;
@@ -3370,6 +3366,23 @@ linked feature documents for rationale and rollout plans.
   installed as `system/licenses/OFL-console-font.txt`; #1231), so typed and printed non-ASCII text
   shows; `tests/test_unicode_keyboard.py` types `öäüß€<>|` on a German layout
   into a text slot and the graphical terminal.
+- Keyboard layouts (#1232; doc 19, "Keyboard Layouts"). Every layout and
+  variant of xkeyboard-config 2.48's evdev rules is generated and checked in
+  (597 `.kmap` files, about 1.9 MiB; only `custom` is skipped) by
+  `scripts/gen_keymaps.py`, which also writes the Kconfig "Keyboard layouts"
+  menu: a switch per layout (`us` on), its variants under it, and the
+  "Default keyboard layout" choice. Only switched-on layouts are installed
+  under `/boot/system/keymaps`. At boot the vt reads `/boot/system/keyboard`
+  (`layout <name>`) and falls back to the build's default for a missing,
+  unparseable or not-installed choice, to the built-in US layout for a
+  malformed file. `VT_IPC_SET_KEYMAP_REQ` (descriptor in a client-owned
+  transfer buffer, deferred reply, capability `keymap.set`) switches at run
+  time, keeping held modifiers and releasing held keys with the character
+  they typed; `/sys/tty/keymap` names the active layout. The `keymap`
+  utility shows (`keymap`), lists (`keymap list`) and switches (`keymap set
+  <name> [--save]`, `--save` writing the boot configuration);
+  `tests/test_keymap.py` switches, types German keys, and boots again with
+  the saved layout.
 - Every vt text slot's output is interpreted by a libterm terminal
   (`libterm.wlp`: libtsm v4.3.0 from `libs/libtsm`, unmodified, plus the glue
   in `src/libterm`; doc 19, "Escape Sequence Parser"), which holds the screen

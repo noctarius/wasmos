@@ -67,6 +67,7 @@
 #include "vt_ldisc.h"
 #include "vt_slots.h"
 #include "vt_keymap.h"
+#include "vt_keys.h"
 #include "termline.h"
 #include "vt_keymap_load.h"
 #include "vt_sysfs.h"
@@ -123,9 +124,8 @@ static wasmos_sys_sysfs_owner_t g_sysfs_owner;
 static vt_ttydevs_t g_ttydevs;
 static uint32_t g_switch_generation = 1;
 static uint8_t g_switch_barrier = 0;
-static uint8_t g_ctrl_down = 0;
-static uint8_t g_shift_down = 0;
-static uint8_t g_altgr_down = 0;
+/* The modifiers held and the character each held key typed (vt_keys.h). */
+static vt_keys_t g_keys;
 static uint16_t g_vt_cols = VT_COLS_DEFAULT;
 static uint16_t g_vt_rows = VT_ROWS_DEFAULT;
 
@@ -644,33 +644,89 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
 }
 
 /* The active keyboard layout (vt_keymap.h), the system's only decoder: the
- * built-in US layout until the file vt_keymap_load reads from
- * /boot/system/keymaps is applied (vt_parse_keymap); on any failure the
- * built-in stays. */
+ * built-in US layout until vt_keymap_load applies a file from
+ * /boot/system/keymaps (vt_parse_keymap); on any failure the layout in use
+ * stays. */
 static vt_keymap_t g_km;
-
-/* The code point `sc` types with the modifiers held, 0 for none
- * (vt_keymap_decode). */
-static uint32_t vt_keymap_char(uint32_t sc) {
-    return vt_keymap_decode(&g_km, sc, g_shift_down, g_altgr_down);
-}
 
 /* vt_keymap_load's apply hook: a layout file replaces the active layout
  * whole (vt_keymap_replace) once it has a row -- a key the file has no row
- * for types nothing -- and a file without rows changes nothing. */
+ * for types nothing -- and a file without rows changes nothing. The modifiers
+ * and held keys (g_keys) are not the layout's, so a replacement keeps them. */
 static int vt_parse_keymap(const char* data, uint32_t len) {
     static vt_keymap_t parsed;
     return vt_keymap_replace(&g_km, &parsed, data, len);
 }
 
-/* The active layout's file, read through vt_keymap_load once fs.vfs is
- * reported. The build names the file (Kconfig "Keyboard layout",
- * src/services/vt/BUILD.py). */
-#ifndef VT_KEYMAP_PATH
-#define VT_KEYMAP_PATH "/boot/system/keymaps/us.kmap"
+/* The build's default layout (Kconfig "Default keyboard layout",
+ * src/services/vt/BUILD.py), loaded when the boot configuration names none
+ * that can be read. */
+#ifndef VT_KEYMAP_DEFAULT
+#define VT_KEYMAP_DEFAULT "us"
 #endif
 
+/* The boot selection and switches (vt_keymap_load.h). */
 static vt_keymap_load_t g_keymap;
+
+/* The VT_IPC_SET_KEYMAP_REQ being served: answered when its read ends
+ * (vt_keymap_switched). vt_keymap_load reads one layout at a time, so there is
+ * at most one. */
+static int32_t g_keymap_reply_ep = -1;
+static int32_t g_keymap_request_id = 0;
+
+/* vt_keymap_load's switch hook: answer the VT_IPC_SET_KEYMAP_REQ being
+ * served, RESP arg0=the rows applied or ERROR arg0=the code. */
+static void vt_keymap_switched(void* user, int32_t status, int rows) {
+    (void)user;
+    if (g_keymap_request_id == 0) {
+        return;
+    }
+    (void)vt_ipc_reply_retry(g_keymap_reply_ep,
+                             status == 0 ? VT_IPC_RESP : VT_IPC_ERROR,
+                             g_keymap_request_id,
+                             status == 0 ? rows : status,
+                             0);
+    g_keymap_reply_ep = -1;
+    g_keymap_request_id = 0;
+}
+
+/* Serve VT_IPC_SET_KEYMAP_REQ (abi/opcodes.yaml; wasmos/keymap.h): the sender
+ * needs keymap.set, and the descriptor must be in a buffer the sender lent the
+ * vt READ (xfer_buffer_lent_by, doc 12). Returns 0 when the read is under way
+ * and vt_keymap_switched answers, else the code to answer now. */
+/* vt_keymap_request_take's read hook: the request's buffer, only when its
+ * sender (`user`, the source endpoint) lent it READ. */
+static int32_t vt_keymap_request_read(void* user, int32_t buffer, void* dst, uint32_t len,
+                                      uint32_t offset) {
+    const int32_t source = (int32_t)(intptr_t)user;
+    const uint32_t context = vt_context_of(source);
+    if (context == 0u) {
+        return WASMOS_ERR_VT_KEYMAP_BAD_REQUEST;
+    }
+    const int32_t rc =
+        wasmos_xfer_buffer_lent_by(buffer, (int32_t)context, WASMOS_BUFFER_GRANT_READ);
+    if (rc != 0) {
+        return rc;
+    }
+    return wasmos_xfer_buffer_read(buffer, dst, (int32_t)len, (int32_t)offset);
+}
+
+static int32_t vt_keymap_set(const wasmos_ipc_message_t* msg) {
+    char name[VT_KEYMAP_NAME_MAX + 1u];
+    const int32_t len =
+        vt_keymap_request_take(wasmos_ipc_endpoint_has_cap(msg->source, WASMOS_CAP_KEYMAP_SET) == 1,
+                               msg->arg0,
+                               msg->arg1,
+                               msg->arg2,
+                               vt_keymap_request_read,
+                               (void*)(intptr_t)msg->source,
+                               name,
+                               (uint32_t)sizeof(name));
+    if (len < 0) {
+        return len;
+    }
+    return vt_keymap_load_switch(&g_keymap, g_fs_ep, name, (uint32_t)len);
+}
 
 /* Echo a typed byte into its slot (VT_INPUT_MODE_ECHO).  It is writer output of
  * that slot like any other, so it lands in the slot's grid whether or not the
@@ -730,17 +786,17 @@ static void vt_input_handle_code_point(uint32_t tty_index, uint32_t cp) {
  * it to a GFX_EVENT_KEY for the focused window.  The vt is the single decoder,
  * so the message carries the decoded character plus the raw scancode and
  * modifier state.
- * arg0=the Unicode code point the key types, decoded without regard to Ctrl
- * (0 if none), arg1=scancode, arg2=flags (bit0=down, bit1=extended,
- * bit2=shift, bit3=ctrl, bit4=altgr). */
-static void vt_forward_key_to_compositor(int32_t scancode, int32_t keyup, int32_t extended) {
+ * arg0=`cp`, the Unicode code point the key types, decoded without regard to
+ * Ctrl (0 if none) -- a release carries its press's (vt_keys.h) -- arg1=scancode,
+ * arg2=flags (bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr). */
+static void vt_forward_key_to_compositor(int32_t scancode, int32_t keyup, int32_t extended,
+                                         uint32_t cp) {
     int32_t sink = vt_gfx_sink();
     if (sink < 0) {
         return; /* compositor has not claimed vt-0 yet */
     }
-    uint32_t cp = (!extended && scancode > 0) ? vt_keymap_char((uint32_t)scancode) : 0u;
-    int32_t flags = (keyup == 0 ? 1 : 0) | (extended ? 2 : 0) | (g_shift_down ? 4 : 0) |
-                    (g_ctrl_down ? 8 : 0) | (g_altgr_down ? 16 : 0);
+    int32_t flags = (keyup == 0 ? 1 : 0) | (extended ? 2 : 0) | (g_keys.shift ? 4 : 0) |
+                    (g_keys.ctrl ? 8 : 0) | (g_keys.altgr ? 16 : 0);
     (void)wasmos_ipc_send(sink, g_vt_ep, VT_IPC_KEY_FORWARD, 0, (int32_t)cp, scancode, flags, 0);
 }
 
@@ -767,20 +823,10 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
      * still forwarded, press and release, so a gfx app can bind a modifier as a
      * key of its own (a game's fire or run key); the flags word of every other
      * key carries the same state for apps that only need chords. */
-    int modifier = 0;
-    if (scancode == 0x1D) { /* Ctrl (left + extended right) */
-        g_ctrl_down = keyup ? 0 : 1;
-        modifier = 1;
-    } else if (scancode == 0x2A || scancode == 0x36) { /* Left/Right Shift */
-        g_shift_down = keyup ? 0 : 1;
-        modifier = 1;
-    } else if (scancode == 0x38 && extended) { /* AltGr (right Alt) */
-        g_altgr_down = keyup ? 0 : 1;
-        modifier = 1;
-    }
-    if (modifier) {
+    const vt_key_t key = vt_keys_event(&g_keys, &g_km, scancode, keyup, extended);
+    if (key.modifier) {
         if (g_active_tty == 0) {
-            vt_forward_key_to_compositor(scancode, keyup, extended);
+            vt_forward_key_to_compositor(scancode, keyup, extended, 0u);
         }
         return;
     }
@@ -794,13 +840,13 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
                 (void)vt_switch_tty((uint32_t)(scancode - 0x3B));
                 return;
             }
-            if (g_ctrl_down && g_shift_down && scancode >= 0x3B &&
+            if (g_keys.ctrl && g_keys.shift && scancode >= 0x3B &&
                 scancode <= 0x3E) { /* Ctrl+Shift+F1..F4 => tty0..tty3 */
                 (void)vt_switch_tty((uint32_t)(scancode - 0x3B));
                 return;
             }
         }
-        vt_forward_key_to_compositor(scancode, keyup, extended);
+        vt_forward_key_to_compositor(scancode, keyup, extended, key.cp);
         return;
     }
 
@@ -832,8 +878,8 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
          * vt_term_reply. */
         for (uint32_t i = 0; i < sizeof(g_vt_nav_keys) / sizeof(g_vt_nav_keys[0]); ++i) {
             if (g_vt_nav_keys[i].scancode == (uint8_t)scancode) {
-                uint32_t mods = (g_shift_down ? WASMOS_TERM_MOD_SHIFT : 0u) |
-                                (g_ctrl_down ? WASMOS_TERM_MOD_CTRL : 0u);
+                uint32_t mods = (g_keys.shift ? WASMOS_TERM_MOD_SHIFT : 0u) |
+                                (g_keys.ctrl ? WASMOS_TERM_MOD_CTRL : 0u);
                 vt_slot_t* slot = vt_slots_get(&g_slots, g_active_tty);
                 if (slot) {
                     vt_slot_key(slot, g_vt_nav_keys[i].key, mods);
@@ -843,7 +889,7 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
         }
     }
 
-    if (g_ctrl_down && g_shift_down) {
+    if (g_keys.ctrl && g_keys.shift) {
         /* Set 1 scancodes: F1..F4 => 0x3B..0x3E map to tty0..tty3. */
         if (scancode >= 0x3B && scancode <= 0x3E) {
             (void)vt_switch_tty((uint32_t)(scancode - 0x3B));
@@ -862,9 +908,9 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
     if (extended) {
         cp = scancode == 0x1C ? (uint32_t)'\n' : scancode == 0x35 ? (uint32_t)'/' : 0u;
     } else {
-        cp = g_ctrl_down ? vt_keymap_control(&g_km, (uint32_t)scancode) : 0u;
+        cp = g_keys.ctrl ? vt_keymap_control(&g_km, (uint32_t)scancode) : 0u;
         if (cp == 0) {
-            cp = vt_keymap_char((uint32_t)scancode);
+            cp = key.cp;
         }
     }
     if (cp == 0) {
@@ -1374,7 +1420,12 @@ static void vt_on_ready_ack(void* user, const wasmos_ipc_message_t* msg) {
 /* The leaves of tty/, rendered from the slot table as they are read
  * (vt_sysfs.h); devices/char/tty is a STREAM and renders nothing. */
 static int32_t vt_tty_on_render(void* user, uint64_t token, char* out, uint32_t cap) {
-    vt_sysfs_view_t view = {&g_slots, g_active_tty, g_serial_tty, vt_pid_of_endpoint, 0};
+    vt_sysfs_view_t view = {&g_slots,
+                            g_active_tty,
+                            g_serial_tty,
+                            vt_keymap_load_active(&g_keymap),
+                            vt_pid_of_endpoint,
+                            0};
     (void)user;
     return vt_sysfs_render(&view, token, out, cap);
 }
@@ -2003,6 +2054,20 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         break;
     }
 
+    case VT_IPC_SET_KEYMAP_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        const int32_t status = vt_keymap_set(&msg);
+        if (status != 0) {
+            (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
+            break;
+        }
+        g_keymap_reply_ep = msg.source;
+        g_keymap_request_id = msg.request_id;
+        break;
+    }
+
     case VT_IPC_GET_WINSIZE_REQ: {
         if (msg.source < 0 || msg.request_id == 0) {
             break;
@@ -2101,7 +2166,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_start_watch(&g_watch_kbd, "kbd", vt_on_kbd_bound);
     vt_start_watch(&g_watch_sin, "sin", vt_on_sin_bound);
     vt_keymap_init(&g_km);
-    vt_keymap_load_init(&g_keymap, &g_loop, VT_KEYMAP_PATH, vt_parse_keymap);
+    vt_keys_init(&g_keys);
+    vt_keymap_load_init(
+        &g_keymap, &g_loop, VT_KEYMAP_DEFAULT, vt_parse_keymap, vt_keymap_switched, 0);
     vt_start_watch(&g_watch_fs, "fs.vfs", vt_on_fs_bound);
     vt_tty_init(proc_endpoint);
 

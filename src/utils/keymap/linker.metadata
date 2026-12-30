@@ -1,0 +1,18 @@
+version = 1
+[package]
+name  = "keymap"
+entry = "wasmos_main"
+kind  = "app"
+native = false
+aot = true
+[resources]
+stack_pages = 16
+heap_pages  = 16
+[[capabilities]]
+name  = "ipc.basic"
+flags = 0
+# Switches the vt's keyboard layout (VT_IPC_SET_KEYMAP_REQ); granted only when
+# the requester (the console shell) holds it too.
+[[capabilities]]
+name  = "keymap.set"
+flags = 0

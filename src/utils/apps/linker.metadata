@@ -39,5 +39,9 @@ name = "apps.install"
 flags = 0
 
 [[capabilities]]
+name = "keymap.set"
+flags = 0
+
+[[capabilities]]
 name = "fs.inspect"
 flags = 0

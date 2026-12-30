@@ -283,6 +283,16 @@ export const WASMOS_ERR_VT_TTY_NO_MEMORY: i32 = -0x00080014; // no /dev/tty desc
 export const WASMOS_ERR_VT_TTY_HUNG_UP: i32 = -0x00080015; // the slot this /dev/tty descriptor is bound to has closed, so it takes no more output
 export const WASMOS_ERR_VT_PTY_BAD_STREAM: i32 = -0x00080016; // the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung
 export const WASMOS_ERR_VT_PTY_BAD_WINSIZE: i32 = -0x00080017; // the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
+export const WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED: i32 = -0x00080018; // the sender does not hold keymap.set, which changing the keyboard layout needs
+export const WASMOS_ERR_VT_KEYMAP_BAD_REQUEST: i32 = -0x00080019; // the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with
+export const WASMOS_ERR_VT_KEYMAP_BAD_NAME: i32 = -0x0008001A; // the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)
+export const WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: i32 = -0x0008001B; // no layout file of that name is installed under /boot/system/keymaps
+export const WASMOS_ERR_VT_KEYMAP_MALFORMED: i32 = -0x0008001C; // the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept
+export const WASMOS_ERR_VT_KEYMAP_BUSY: i32 = -0x0008001D; // the vt is reading a layout already; it reads one at a time
+export const WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: i32 = -0x0008001E; // the keyboard configuration file's first setting is not a layout line (layout <name>)
+export const WASMOS_ERR_VT_KEYMAP_NO_VT: i32 = -0x0008001F; // no vt service is registered: the keymap utility found nothing to ask
+export const WASMOS_ERR_VT_KEYMAP_NO_REPLY: i32 = -0x00080020; // no answer of the vt's kind arrived for the keymap request
+export const WASMOS_ERR_VT_KEYMAP_CLIENT_START: i32 = -0x00080021; // the keymap utility could not start the task that makes its request
 export const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 export const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 export const WASMOS_ERR_CHARDEV_BAD_REPLY: i32 = -0x00090003; // a chardev reply of the wrong type, request or byte
@@ -997,6 +1007,16 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VT_TTY_HUNG_UP: return "the slot this /dev/tty descriptor is bound to has closed, so it takes no more output";
     case WASMOS_ERR_VT_PTY_BAD_STREAM: return "the stream descriptor cannot be read, its ring buffer cannot be mapped, is larger than its ring, is another slot's or holds no initialised ring of the size it states, or its doorbell is not the master's or cannot be rung";
     case WASMOS_ERR_VT_PTY_BAD_WINSIZE: return "the window-size descriptor cannot be read, or names a size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS";
+    case WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED: return "the sender does not hold keymap.set, which changing the keyboard layout needs";
+    case WASMOS_ERR_VT_KEYMAP_BAD_REQUEST: return "the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with";
+    case WASMOS_ERR_VT_KEYMAP_BAD_NAME: return "the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)";
+    case WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: return "no layout file of that name is installed under /boot/system/keymaps";
+    case WASMOS_ERR_VT_KEYMAP_MALFORMED: return "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept";
+    case WASMOS_ERR_VT_KEYMAP_BUSY: return "the vt is reading a layout already; it reads one at a time";
+    case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: return "the keyboard configuration file's first setting is not a layout line (layout <name>)";
+    case WASMOS_ERR_VT_KEYMAP_NO_VT: return "no vt service is registered: the keymap utility found nothing to ask";
+    case WASMOS_ERR_VT_KEYMAP_NO_REPLY: return "no answer of the vt's kind arrived for the keymap request";
+    case WASMOS_ERR_VT_KEYMAP_CLIENT_START: return "the keymap utility could not start the task that makes its request";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_CHARDEV_BAD_REPLY: return "a chardev reply of the wrong type, request or byte";

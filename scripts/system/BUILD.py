@@ -674,9 +674,9 @@ def esp(b, initfs_img):
     ]
     if b.cfg.WASMOS_SVC_APPREG:
         files.append(("system/apps.catalog", app_catalog(b, files)))
-    trees = [
-        ("system/keymaps", system / "keymaps"),
-    ]
+    # The keyboard layouts are files of the vt's (src/services/vt/BUILD.py),
+    # installed one by one as Kconfig switches them on.
+    trees = []
     # Trees an option adds, removed from an existing ESP when it is off.
     remove = []
     if not b.cfg.WASMOS_SVC_FONTSVC:

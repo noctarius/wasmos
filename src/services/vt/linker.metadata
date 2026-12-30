@@ -39,9 +39,11 @@ max_memory = 33554432
 wants = ["fb", "kbd", "sin", "fs.vfs"]
 provides = ["vt"]
 
-[[capabilities]]
-name = "ipc.basic"
-flags = 0
+# A package carries at most WASMOS_APP_MAX_CAP_REQUESTS (8) capability records
+# (wasmos_wap_format.h), and the vt needs eight kinds; ipc.basic, which every
+# process has and which grants nothing (doc 10, "Signed Packages"), is left out.
+# TODO(#1240): the record count is a fixed limit; the vt is at it, so a ninth
+# capability cannot be declared until the format follows the header's count.
 
 # Registers the console ring (klog_register_ring): every tty's output and the
 # kernel log arrive there, and the vt owns COM1 (serial_owner_write).
@@ -51,7 +53,7 @@ flags = 0
 
 # The vt spawns the shell (cli) for each console slot past the first. A process
 # may start a package holding an authority capability only if it holds that
-# capability itself (or spawn.grant), so the vt holds the shell's four
+# capability itself (or spawn.grant), so the vt holds the shell's
 # (docs/architecture/10-capability-and-policy.md, "Signed Packages").
 [[capabilities]]
 name = "system.control"
@@ -67,6 +69,10 @@ flags = 0
 
 [[capabilities]]
 name = "apps.install"
+flags = 0
+
+[[capabilities]]
+name = "keymap.set"
 flags = 0
 
 [[capabilities]]

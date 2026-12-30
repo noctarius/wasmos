@@ -1034,6 +1034,16 @@ enum {
      * slot the vt holds, or one whose controlling slot is the GUI slot.
      */
     VT_IPC_GET_WINSIZE_REQ = 0x710,
+    /* Switch the keyboard layout the vt decodes with: a vt_keymap_request_t
+     * naming the layout (wasmos/keymap.h), arg0=buffer_id, arg1=byte offset,
+     * arg2=size, in a buffer the sender owns and has lent the vt READ.  The
+     * sender needs keymap.set.  The vt reads
+     * /boot/system/keymaps/<name>.kmap and answers once it has: RESP
+     * arg0=the rows applied; ERROR KEYMAP_NOT_AUTHORIZED, KEYMAP_BAD_REQUEST,
+     * KEYMAP_BAD_NAME, KEYMAP_BUSY, FS_NOT_READY, KEYMAP_NOT_INSTALLED,
+     * KEYMAP_MALFORMED or the read's own code, and the layout in use is kept.
+     */
+    VT_IPC_SET_KEYMAP_REQ = 0x711,
     VT_IPC_RESP = 0x780,
     /* vt -> a slot's registered reader: input is available on your slot; drain
      * it with VT_IPC_READ_REQ.  Fire-and-forget (request_id 0), arg0=slot.
@@ -2698,6 +2708,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x70E: return "VT_PTY_STREAM_REQ";
         case 0x70F: return "VT_PTY_WINSIZE_REQ";
         case 0x710: return "VT_IPC_GET_WINSIZE_REQ";
+        case 0x711: return "VT_IPC_SET_KEYMAP_REQ";
         case 0x780: return "VT_IPC_RESP";
         case 0x781: return "VT_IPC_INPUT_NOTIFY";
         case 0x782: return "VT_IPC_KEY_FORWARD";

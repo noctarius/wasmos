@@ -120,6 +120,9 @@
  * above either makes a parser reject the whole package rather than truncate -- a
  * truncated table would desynchronise the section walk. */
 #define WASMOS_APP_MAX_DEPS 16u
+/* TODO(#1240): a fixed table bound; the vt and the workbench declare 8 records
+ * each, so neither can take another capability until the record table is sized
+ * from the header's count. */
 #define WASMOS_APP_MAX_CAP_REQUESTS 8u
 
 /* Dependency declarations (the manifest's [deps] table, v10+).  A record names a

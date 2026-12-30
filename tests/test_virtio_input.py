@@ -79,9 +79,9 @@ class VirtioInputTest(unittest.TestCase):
         mark = self.session.mark()
         # Mixed case: Shift travels as its own key, so the uppercase letters
         # are only right if the modifier's make and break codes are. Only keys
-        # that sit in the same place on every layout the vt loads (QMP types US
-        # positions; the default keymap is de-nodeadkeys, which swaps Y/Z and
-        # moves the punctuation).
+        # that sit in the same place on the common Latin layouts (QMP types US
+        # positions; the build's default layout may be another, such as
+        # de-nodeadkeys, which swaps Y/Z and moves the punctuation).
         mon.type_text("echo VinOkMark\n", delay_s=0.05)
         if not self.session.expect_from(mark, b"VinOkMark", timeout_s=20):
             self.fail(

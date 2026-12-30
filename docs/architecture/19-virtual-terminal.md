@@ -292,7 +292,7 @@ terminal answers through `VT_PTY_INPUT` (see "Pseudo Slots", Input).
 | `g_fb_ep`             | -1   | Framebuffer driver endpoint                       |
 | `g_kbd_ep`            | -1   | Keyboard driver endpoint                          |
 | `g_serial_in_ep`      | -1   | Serial driver endpoint (service name `sin`)       |
-| `g_fs_ep`             | -1   | Filesystem endpoint, for the keymap file          |
+| `g_fs_ep`             | -1   | Filesystem endpoint, for the keymap files         |
 | `g_active_tty`        | 1    | Visible slot index (`VT_KLOG_TTY`, the system console) |
 | `g_serial_tty`        | 1    | Serial-bound slot index (`VT_IPC_BIND_SERIAL_REQ`) |
 | `g_slots`             | —    | Slot table (`vt_slots_t`, an `idtable_t` of `vt_slot_t`) |
@@ -399,7 +399,8 @@ the VT owns the framebuffer.
 `VT_PTY_OPEN_REQ`, `VT_PTY_INPUT_REQ`, `VT_PTY_CLOSE_REQ`, `VT_PTY_STREAM_REQ`
 and `VT_PTY_WINSIZE_REQ` (0x709, 0x70C–0x70F) are the pseudo-slot master
 protocol, and `VT_IPC_GET_WINSIZE_REQ` (0x710) any process's query of its
-controlling slot's window size; see *Pseudo Slots*.
+controlling slot's window size; see *Pseudo Slots*. `VT_IPC_SET_KEYMAP_REQ`
+(0x711) switches the keyboard layout; see *Keyboard Layouts*.
 
 `VT_IPC_SET_ATTR_REQ` and `VT_IPC_SET_MODE_REQ` carry no slot: they apply to the
 slot whose reader or writer the sender is, and any other sender is refused with
@@ -788,14 +789,59 @@ indexed by the PS/2 set-1 make code without the `0xE0` prefix, so the ISO key
 `0x56` and F11/F12 are in range; each entry is a Unicode code point, 0 for none.
 With AltGr held the AltGr layers decide where they have a character (Shift
 picking Shift+AltGr's) and otherwise the key types as without AltGr. The
-built-in layout is US. Once `fs.vfs` registers, `vt_keymap_load` reads the
-layout file the build selected (`VT_KEYMAP_PATH`, from the Kconfig "Keyboard
-layout" choice; at most 4096 bytes) from `/boot/system/keymaps/` with
-`FS_IPC_READ_PATH_REQ`; `vt_keymap_replace()` parses it into an empty layout
-of its own and makes that the active one when it has a row, so a key the file
-has no row for types nothing (the generator leaves out keys that type nothing
-in any level), and any failure keeps the built-in. CapsLock is not tracked; AltGr is
-(`g_altgr_down`).
+built-in layout is US; which file replaces it, and when, is *Keyboard
+Layouts*. `vt_keymap_replace()` parses a layout file into an empty layout of
+its own and makes that the active one when it has a row, so a key the file has
+no row for types nothing (the generator leaves out keys that type nothing in
+any level), and a file without rows changes nothing. CapsLock is not tracked;
+AltGr is (`vt_keys_t`).
+
+#### Keyboard Layouts
+
+The installed layouts are the files of `/boot/system/keymaps/`, one
+`<name>.kmap` per layout; a name is 1 to 63 characters of `A-Z a-z 0-9 _ -`,
+the first a letter or a digit (`wasmos/keymap.h`), and is checked before any
+path is built from it. The vt alone reads them (`vt_keymap_load.c`,
+host-tested in `tests/unit/test_vt_keymap_load.c`), each with one
+`FS_IPC_READ_PATH_REQ` on its own loop, one read at a time; a file longer than
+`VT_KEYMAP_MAX` (8192 bytes, the generator's limit too) is malformed.
+
+**Boot selection.** Once `fs.vfs` registers, the vt reads the boot
+configuration `/boot/system/keyboard` (doc 42): `#` comment lines, then
+
+    layout <name>
+
+A configuration that is missing, names no layout, cannot be parsed or names an
+invalid one selects the build's default layout (Kconfig "Default keyboard
+layout", `-DVT_KEYMAP_DEFAULT`), and so does a named layout that is not
+installed. A malformed layout keeps the built-in US layout, as does a default
+whose file cannot be read. Every outcome is logged (`[vt] keymap ...`). A
+selection fs-manager's end interrupts is made again, from the configuration,
+from the next filesystem; one made is not made again. The build ships a
+configuration naming no layout.
+
+**Switching.** `VT_IPC_SET_KEYMAP_REQ` names a layout in a
+`vt_keymap_request_t` (`wasmos/keymap.h`) -- `{version, name_len}` and the
+name -- in a transfer buffer the CLIENT owns and lends the vt READ (arg0 =
+buffer, arg1 = offset, arg2 = size; doc 12). The sender needs `keymap.set`
+(doc 10). The vt refuses at once a sender without it
+(`vt.KEYMAP_NOT_AUTHORIZED`), a buffer not lent READ by the sender or a
+malformed descriptor (`vt.KEYMAP_BAD_REQUEST`), an invalid name
+(`vt.KEYMAP_BAD_NAME`), a switch while a layout read is in flight
+(`vt.KEYMAP_BUSY`) and one before the boot selection could start
+(`fs.NOT_READY`); otherwise it reads the layout and answers from the read's
+completion -- a deferred reply, the vt serving other requests meanwhile: RESP
+arg0 = the rows applied, or ERROR `vt.KEYMAP_NOT_INSTALLED`,
+`vt.KEYMAP_MALFORMED`, `PEER_GONE` when fs-manager ends first, or the read's
+code. A failed switch keeps the layout in use. The `keymap` utility
+(`src/utils/keymap/`) is its client: `keymap`, `keymap list`, and `keymap set
+<name> [--save]`, whose `--save` writes the boot configuration.
+
+A switch replaces the layout, not the keyboard state: the modifiers held stay
+held and apply to the new layout, and a key held across the switch releases
+with the character its press typed (`vt_keys.c`, host-tested in
+`tests/unit/test_vt_keys.c`). The active layout's name is
+`/sys/tty/keymap` (doc 40), `builtin` while the built-in decodes.
 
 #### Keymap files
 
@@ -821,23 +867,29 @@ into set-1 scancodes (keycode less 8 for Linux keycodes 1-88, plus `KEY_RO` and
 `KEY_YEN`). The generated files carry their provenance and the data's MIT/X11
 licence notice, with `COPYING.xkeyboard-config` beside them, and are checked in,
 so a build needs no network; `gen_keymaps.py --check` regenerates and reports a
-stale file. Adding a layout is an entry in `keymap_layouts.py` (whose names give
-the file `<layout>[-<variant>].kmap` and the Kconfig symbol
-`WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>]`), a config of that name in the Kconfig
-"Keyboard layout" choice, and a run of the generator. Every layout file is
-installed whichever is chosen.
+stale file.
+
+The generator writes every layout and variant xkeyboard-config's evdev rules
+list (`rules/base.xml`), skipping with a logged reason one it cannot resolve
+or that types nothing, and beside them `scripts/system/keymaps/Kconfig`: the
+"Keyboard layouts" menu, one switch per layout
+(`WASMOS_KEYMAP_<LAYOUT>`, `us` on by default) with its variants nested under
+it (`WASMOS_KEYMAP_<LAYOUT>_<VARIANT>`), and the "Default keyboard layout"
+choice over the switched-on ones (`WASMOS_KEYMAP_DEFAULT_<...>`, US by
+default). Only switched-on layouts are installed.
 
 #### Modifier Tracking
 
 | Scancode  | Key              | Action            |
 |-----------|------------------|-------------------|
-| 0x1D      | Ctrl (L + E ext) | `g_ctrl_down`     |
-| 0x2A      | Left Shift       | `g_shift_down`    |
-| 0x36      | Right Shift      | `g_shift_down`    |
-| 0x38 ext  | AltGr            | `g_altgr_down`    |
+| 0x1D      | Ctrl (L + E ext) | `vt_keys_t.ctrl`  |
+| 0x2A      | Left Shift       | `vt_keys_t.shift` |
+| 0x36      | Right Shift      | `vt_keys_t.shift` |
+| 0x38 ext  | AltGr            | `vt_keys_t.altgr` |
 
 A modifier key's press and release update the modifier state and produce no
-character. On `vt-0` both are also forwarded to the compositor
+character. Any other key's press decodes with the modifiers held then, and its
+release carries the same character (`vt_keys.c`). On `vt-0` both are also forwarded to the compositor
 (`VT_IPC_KEY_FORWARD`, character 0), so a gfx app can bind a modifier as a key of
 its own -- Doom's fire (Ctrl) and run (Shift); every other key's flags word
 carries the same state for apps that only need chords.
@@ -1307,9 +1359,10 @@ slowly (`tests/test_pty_stream.py`).
 | 7     | libterm.wlp (libtsm) as every slot's terminal emulator; the vt's own parser and cell code retired; ONLCR; whole-grid repaint per output batch (#834 step 1) | Shipped  |
 | 8     | Pseudo slots as byte streams into a master-owned ring with doorbells; the slot's window size and `VT_IPC_GET_WINSIZE_REQ`; the graphical terminal on libterm; the grid protocol retired (#834 step 2) | Shipped  |
 
-Keymap layouts are data files generated from XKB (`us.kmap`,
-`de-nodeadkeys.kmap` in `scripts/system/keymaps/`, installed under
-`/boot/system/keymaps/`; "Keymap files").  The VT holds the only scancode
+Keymap layouts are data files generated from XKB (every layout and variant
+in `scripts/system/keymaps/`, the switched-on ones installed under
+`/boot/system/keymaps/`; "Keymap files"), selected at boot and switched at
+run time by the vt ("Keyboard Layouts").  The VT holds the only scancode
 decoder in the system; no other component carries a keymap.
 
 ### Deferred
@@ -1326,5 +1379,3 @@ decoder in the system; no other component carries a keymap.
 - Telling a slot's reader that its window size changed (#425); the query
   exists.
 - A remote-shell master on pseudo slots (#436).
-- Every XKB layout as a Kconfig option, a boot-time keymap configuration file,
-  and switching the layout at run time (#1232).

@@ -77,6 +77,7 @@ today's relative paths (`/boot/system/services/vt.wap` becomes
 │   └── fonts/  sounds/  keymaps/
 └── etc/
     ├── environment           the default environment (PATH, LIB_PATH, APP_PATH)
+    ├── keyboard              the keyboard layout the vt loads at boot (doc 19)
     ├── sysinit.rc
     ├── devmgr/rules/default.rules
     ├── net/interfaces  net/certificates/ca-certs.pem
@@ -336,7 +337,8 @@ Each step lands alone and keeps both architectures booting.
    sysinit from it; device-manager's second rule stage and relative paths;
    the `/boot/` constants in the sources (among them
    `SYSINIT_SCRIPT_PATH`, `DEVMGR_RULES_BOOT_ROOT`, `KEYRING_DIR`,
-   `VT_CLI_PATH`, `NET_STACK_IFCFG_PATH`, the font and soundfont paths); the
+   `VT_CLI_PATH`, `NET_STACK_IFCFG_PATH`, `VT_KEYMAP_DIR`, the font and
+   soundfont paths); the
    29 `/boot/` paths of `sysinit.rc`; tests, skills and docs. *Check:* the
    full suite on both architectures, the ESP still populated.
 8. **`/boot` is read-only.** The ESP staging drops everything but the
@@ -350,7 +352,9 @@ Each step lands alone and keeps both architectures booting.
    language-runtime battery runs the hellos by bare name; neither the ESP nor
    `wasmos.img` holds a probe.
 10. **Configuration under `etc/`.** `sysinit.rc`, the environment, rules,
-    network configuration and keys move to their `etc/` names. *Check:* the
+    network configuration, keys and the keyboard configuration
+    (`/boot/system/keyboard`, `VT_KEYMAP_CONFIG_PATH`; `keymap set --save`
+    writes it) move to their `etc/` names. *Check:* the
     keyring, network and device-rule tests on both architectures.
 
 ---

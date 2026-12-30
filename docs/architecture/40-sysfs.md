@@ -69,7 +69,7 @@ owner's own table; asking the owner is the only read that cannot be stale.
 | `devices/` | device-manager | its device records (PCI, ACPI, block, volume) |
 | `devices/char/null`, `zero`, `urandom` | sysfs itself | none (built in) |
 | `devices/char/tty` | vt | its slot table |
-| `tty/` | vt | its slot table, its visible and serial-bound slots |
+| `tty/` | vt | its slot table, its visible and serial-bound slots, the keyboard layout |
 | `units/` | supervisor | its unit table |
 | `mounts/` | fs-manager | its mount table |
 | `services/`, `class/`, `proc/` | process manager | its name table, its class registry, its process table |
@@ -123,6 +123,7 @@ as does the test-only owner, `examples/c/sysfs_probe`.
   tty/                         vt:
     visible                      the visible slot's number
     serial                       the serial-bound slot's number
+    keymap                       the active keyboard layout's name
     <n>/                         kind cols rows mode shell (the GUI slot:
                                  no cols rows), and for a pseudo slot owner
 ```
@@ -191,7 +192,9 @@ directories, with each sysfs that appears.
 **vt's `tty/`.** vt's slot table ([Virtual Terminal](19-virtual-terminal.md),
 "Slot kinds"), rendered from the table at every read (`vt_sysfs.c`, host-tested
 in `tests/unit/test_vt_sysfs.c`). `visible` and `serial` are the numbers of the
-visible and the serial-bound slot. Each live slot, text and pseudo alike, is a
+visible and the serial-bound slot; `keymap` is the name of the keyboard layout
+the vt decodes with, `builtin` while its built-in US layout does (doc 19,
+"Keyboard Layouts"). Each live slot, text and pseudo alike, is a
 directory named by its number, which is never given to another slot, as a pid
 names a process: `kind` is `gui`, `text` or `pseudo`; `cols` and `rows` its
 text geometry, for a pseudo slot the size its master set, and absent on the GUI

@@ -657,7 +657,7 @@ def emit_kconfig(entries):
         "",
         'menu "Keyboard layouts"',
         "",
-        "comment \"Each layout installs /boot/system/keymaps/<layout>[-<variant>].kmap\"",
+        'comment "Each layout installs /boot/system/keymaps/<layout>[-<variant>].kmap"',
         "",
     ]
     for layout, variant, desc in entries:
@@ -768,9 +768,7 @@ def main(argv=None):
         src = Sources(fetch(args.cache_dir))
         if not args.check:
             written = generate(src, args.out_dir, log)
-            print(
-                f"gen_keymaps: wrote {len(written)} files into {args.out_dir}"
-            )
+            print(f"gen_keymaps: wrote {len(written)} files into {args.out_dir}")
             return 0
         with tempfile.TemporaryDirectory() as tmp:
             stale = []

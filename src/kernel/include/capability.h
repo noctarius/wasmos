@@ -40,7 +40,7 @@ typedef enum {
     CAP_KEYRING_ADMIN = 15,     /* change what the keyring trusts (trust, the console shell) */
     CAP_FS_INSPECT = 16,        /* list other processes' open files (lsof, the console shell) */
     CAP_ACPI_OPREGION = 17,     /* AML SystemIO port access outside the deny-list (acpi-bus) */
-    CAP_APPS_INSTALL = 18,  /* install/remove packages in /user/apps (pkg, the shell's holders) */
+    CAP_APPS_INSTALL = 18,   /* install/remove packages in /user/apps (pkg, the shell's holders) */
     CAP_SYSFS_REGISTER = 19, /* register nodes in /sys (the services that own its subtrees) */
     CAP_KEYMAP_SET = 20      /* change the vt's keyboard layout (keymap, the shell's holders) */
 } capability_kind_t;

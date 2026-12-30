@@ -293,7 +293,6 @@ class KeymapGeneratorTest(unittest.TestCase):
                 parsed[vals[0]] = vals[1:]
         self.assertEqual(parsed, r)
 
-
     def test_nosymbol_keeps_and_voidsymbol_clears_a_level(self):
         r = rows("xx", "voided")
         # "any" is NoSymbol: latin's 1 stays; "none" is VoidSymbol: Shift's !
@@ -373,7 +372,10 @@ class KeymapRunTest(unittest.TestCase):
         self.run_gen()
         top = os.path.join(self.out, "Kconfig.top")
         with open(top, "w") as f:
-            f.write('mainmenu "test"\nsource "%s"\n' % os.path.join(self.out, gen.KCONFIG_FILE))
+            f.write(
+                'mainmenu "test"\nsource "%s"\n'
+                % os.path.join(self.out, gen.KCONFIG_FILE)
+            )
         kconf = kconfiglib.Kconfig(top, warn_to_stderr=False)
         syms = kconf.syms
         self.assertEqual(syms["WASMOS_KEYMAP_US"].str_value, "y")

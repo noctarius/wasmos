@@ -283,6 +283,7 @@
         "test_gfx_keyboard.py",
         "test_terminal.py",
         "test_terminal_resize.py",
+        "test_term_cell_colours.py",
         "test_irq_input.py",
         "test_virtio_input.py",
         "test_virtio_input_declined.py",

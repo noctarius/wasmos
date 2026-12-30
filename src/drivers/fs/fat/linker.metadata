@@ -15,16 +15,16 @@ heap_pages = 16
 # The initial 320 KiB: FAT directory and cluster-chain scratch on top of the
 # 8 KiB block buffer, and the op contexts: the client pool plus one quiesce
 # context per shutdown kind (fs_fat.c, g_quiesce), each a full fat_op_ctx_t.
-# Above it, room for the channel windows of the `fs.vfs` holder's reserve of 4
+# Above it, room for the channel windows of the `fs.vfs` holder's reserve of 3
 # plus the shared pool of 2, at 40 KiB per channel and 64 KiB of formal-size
 # rounding each, and 128 KiB of heap for the channel library and per-op
 # inline buffers (docs/architecture/33-completion-ports.md, "Memory budget"):
-# 320 + 6 x 104 + 128 = 1072 KiB, declared 1088 KiB. The maximum is a
+# 320 + 5 x 104 + 128 = 968 KiB, declared 1024 KiB. The maximum is a
 # ceiling, committed as windows are placed.
 [link]
 stack_size = 8192
 initial_memory = 327680
-max_memory = 1114112
+max_memory = 1048576
 
 # Which disk this instance serves is not known at build time: it is resolved at
 # run time from the `block` (or `volume`) service CLASS, at the instance encoding

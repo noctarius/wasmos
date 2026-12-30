@@ -193,7 +193,7 @@ export const WASMOS_ERR_FS_RANGE: i32 = -0x00040012; // seek/offset out of range
 export const WASMOS_ERR_FS_UNSUPPORTED: i32 = -0x00040013; // unknown/unsupported request type
 export const WASMOS_ERR_FS_OPEN: i32 = -0x00040014; // operation forbidden on a currently-open file
 export const WASMOS_ERR_FS_CORRUPT: i32 = -0x00040015; // on-disk structure inconsistency detected
-export const WASMOS_ERR_FS_NOT_AUTHORIZED: i32 = -0x00040016; // caller is not permitted to issue this request (e.g. clone-cwd is process-manager only)
+export const WASMOS_ERR_FS_NOT_AUTHORIZED: i32 = -0x00040016; // caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs
 export const WASMOS_ERR_FS_NO_CLIENT_SLOT: i32 = -0x00040017; // per-client state could not be tracked (slot table full / allocation failed)
 export const WASMOS_ERR_FS_NOT_ABSOLUTE: i32 = -0x00040018; // path must be absolute (does not start with '/')
 export const WASMOS_ERR_FS_NO_BACKEND: i32 = -0x00040019; // no registered backend serves the requested mount
@@ -222,7 +222,7 @@ export const WASMOS_ERR_FS_IS_SYMLINK: i32 = -0x0004002F; // the final component
 export const WASMOS_ERR_FS_NOT_SYMLINK: i32 = -0x00040030; // readlink named a path whose final component is not a symbolic link
 export const WASMOS_ERR_FS_INTERNAL: i32 = -0x00040031; // a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried
 export const WASMOS_ERR_FS_SYMLINK_REDIRECT: i32 = -0x00040032; // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
-export const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x00040033; // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
+export const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x00040033; // deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders
 export const WASMOS_ERR_FS_STREAM_LIMIT: i32 = -0x00040034; // the client already holds as many waiting stream reads at fs-manager as one client may; final
 export const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // a MOUNT refused while fs-manager places another; a later MOUNT may succeed
 export const WASMOS_ERR_NET_WOULD_BLOCK: i32 = -0x00050001; // operation is deferred; completion arrives as a later event (retryable)
@@ -907,7 +907,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_UNSUPPORTED: return "unknown/unsupported request type";
     case WASMOS_ERR_FS_OPEN: return "operation forbidden on a currently-open file";
     case WASMOS_ERR_FS_CORRUPT: return "on-disk structure inconsistency detected";
-    case WASMOS_ERR_FS_NOT_AUTHORIZED: return "caller is not permitted to issue this request (e.g. clone-cwd is process-manager only)";
+    case WASMOS_ERR_FS_NOT_AUTHORIZED: return "caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs";
     case WASMOS_ERR_FS_NO_CLIENT_SLOT: return "per-client state could not be tracked (slot table full / allocation failed)";
     case WASMOS_ERR_FS_NOT_ABSOLUTE: return "path must be absolute (does not start with '/')";
     case WASMOS_ERR_FS_NO_BACKEND: return "no registered backend serves the requested mount";
@@ -936,7 +936,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_NOT_SYMLINK: return "readlink named a path whose final component is not a symbolic link";
     case WASMOS_ERR_FS_INTERNAL: return "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried";
     case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
-    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders";
     case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
     case WASMOS_ERR_FS_MOUNT_PENDING: return "a MOUNT refused while fs-manager places another; a later MOUNT may succeed";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";

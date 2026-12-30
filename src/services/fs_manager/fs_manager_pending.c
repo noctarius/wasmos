@@ -22,23 +22,26 @@ uint32_t fsmgr_pending_init(fsmgr_pending_table_t* table) {
     return table->reserve_free;
 }
 
+int32_t fsmgr_pending_ipc_admit(int32_t type, int from_process_manager) {
+    const int fs_request = type >= FS_IPC_OPEN_REQ && type < FSMGR_IPC_BACKEND_INFO_REQ;
+    if (fs_request && !from_process_manager) {
+        return WASMOS_ERR_FS_NOT_AUTHORIZED;
+    }
+    return 0;
+}
+
 int32_t fsmgr_pending_admit(const fsmgr_pending_table_t* table, int32_t context,
                             fsmgr_count_t count) {
     uint32_t n = 0;
-    uint32_t cap;
     if (count == FSMGR_COUNT_NONE) {
         return 0;
     }
-    cap = count == FSMGR_COUNT_STREAM ? FSMGR_CLIENT_STREAM_READS : FSMGR_IPC_CLIENT_INFLIGHT;
     for (const fsmgr_pending_t* e = table->live; e; e = e->next) {
         if (e->context == context && e->count == (uint8_t)count) {
             n++;
         }
     }
-    if (n < cap) {
-        return 0;
-    }
-    return count == FSMGR_COUNT_STREAM ? WASMOS_ERR_FS_STREAM_LIMIT : WASMOS_ERR_FS_CLIENT_INFLIGHT;
+    return n < FSMGR_CLIENT_STREAM_READS ? 0 : WASMOS_ERR_FS_STREAM_LIMIT;
 }
 
 fsmgr_pending_t* fsmgr_pending_alloc(fsmgr_pending_table_t* table, fsmgr_step_t step,

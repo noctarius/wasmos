@@ -63,11 +63,14 @@
  *     succeed. "[fsc] flood tag=<tag> running" follows the opens.
  *
  *   fsc_probe ipcflood <path> <count> <tag> <stopdir>
- *     No channel: sends <count> plain-IPC FS_IPC_STAT_REQ of <path> to fs.vfs
- *     at once, collects every answer, and repeats until a STAT of <stopdir>
- *     succeeds: "[fsc] ipcflood tag=<tag> done rounds=R ok=N inflight=I
- *     other=O", I counting the answers WASMOS_ERR_FS_CLIENT_INFLIGHT.
- *     "[fsc] ipcflood tag=<tag> running" follows the first round.
+ *     Sends <count> plain-IPC FS_IPC_STAT_REQ of <path> to fs.vfs at once,
+ *     collects every answer, and repeats until libc's stat() of <stopdir>
+ *     succeeds: "[fsc] ipcflood tag=<tag> done rounds=R refused=N other=O",
+ *     N counting the answers WASMOS_ERR_FS_NOT_AUTHORIZED, O every other
+ *     answer and every send that failed. fs-manager serves FS_IPC_* as plain
+ *     IPC to the process manager alone, so the flood is pressure on its
+ *     service endpoint, never work at a backend. "[fsc] ipcflood tag=<tag>
+ *     running" follows the first round.
  *
  *   fsc_probe ipcrefused <path> [forge]
  *     No channel: sends fs.vfs one plain-IPC FS_IPC_STAT_REQ of <path> and
@@ -109,6 +112,8 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
+#include "sys/stat.h"
+#include "unistd.h"
 #include "wasmos/api.h"
 #include "wasmos/chan.h"
 #include "wasmos/ipc.h"
@@ -1297,8 +1302,7 @@ static int32_t ipc_path_buffer(const char* path, int32_t* out_borrow) {
 static uint32_t g_flood_count;
 static uint32_t g_flood_sent;
 static uint32_t g_flood_got;
-static uint32_t g_flood_ok;
-static uint32_t g_flood_inflight;
+static uint32_t g_flood_refused;
 static uint32_t g_flood_other;
 static int g_flood_gone;
 
@@ -1317,17 +1321,15 @@ static void flood_on_message(void* user, const wasmos_ipc_message_t* m) {
         return;
     }
     g_flood_got++;
-    if (m->type == FS_IPC_RESP) {
-        g_flood_ok++;
-    } else if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
-        g_flood_inflight++;
+    if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_NOT_AUTHORIZED) {
+        g_flood_refused++;
     } else {
         g_flood_other++;
     }
 }
 
 static int ipc_flood_run(const char* path, uint32_t count, const char* tag, const char* stop,
-                         int32_t bid, int32_t borrow, int32_t stop_bid, int32_t stop_borrow) {
+                         int32_t bid, int32_t borrow) {
     uint32_t rounds = 0;
     g_flood_count = count;
     (void)wasmos_sys_event_set_default(&g_loop, flood_on_message, 0);
@@ -1358,47 +1360,31 @@ static int ipc_flood_run(const char* path, uint32_t count, const char* tag, cons
         if (rounds++ == 0u) {
             printf("[fsc] ipcflood tag=%s running\n", tag);
         }
-        wasmos_ipc_message_t m;
-        if (ipc_request((int32_t)g_vfs,
-                        FS_IPC_STAT_REQ,
-                        (int32_t)strlen(stop),
-                        0,
-                        stop_bid,
-                        stop_borrow,
-                        &m) != 0) {
-            printf("[fsc] ipcflood tag=%s stop check failed\n", tag);
-            return 1;
-        }
-        if (m.type == FS_IPC_RESP) {
+        struct stat st;
+        if (stat(stop, &st) == 0) {
             break;
         }
     }
-    printf("[fsc] ipcflood tag=%s done rounds=%u ok=%u inflight=%u other=%u\n",
+    printf("[fsc] ipcflood tag=%s done rounds=%u refused=%u other=%u\n",
            tag,
            (unsigned)rounds,
-           (unsigned)g_flood_ok,
-           (unsigned)g_flood_inflight,
+           (unsigned)g_flood_refused,
            (unsigned)g_flood_other);
     return g_flood_other ? 1 : 0;
 }
 
 static int ipc_flood(const char* path, uint32_t count, const char* tag, const char* stop) {
     int32_t borrow = 0;
-    int32_t stop_borrow = 0;
     const int32_t bid = ipc_path_buffer(path, &borrow);
-    const int32_t stop_bid = ipc_path_buffer(stop, &stop_borrow);
     int rc = 1;
-    if (bid < 0 || stop_bid < 0 || count == 0u) {
+    if (bid < 0 || count == 0u) {
         printf("[fsc] ipcflood tag=%s no buffer\n", tag);
     } else {
-        rc = ipc_flood_run(path, count, tag, stop, bid, borrow, stop_bid, stop_borrow);
+        rc = ipc_flood_run(path, count, tag, stop, bid, borrow);
     }
-    /* Releasing a buffer revokes fs.vfs's borrow of it. */
+    /* Releasing the buffer revokes fs.vfs's borrow of it. */
     if (bid >= 0) {
         (void)wasmos_xfer_buffer_release(bid);
-    }
-    if (stop_bid >= 0) {
-        (void)wasmos_xfer_buffer_release(stop_bid);
     }
     return rc;
 }

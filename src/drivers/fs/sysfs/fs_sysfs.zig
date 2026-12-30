@@ -1913,7 +1913,7 @@ fn unmountFrom(context: u32) bool {
 
 // --- the channel -------------------------------------------------------------------
 
-/// The channel service: fs-manager's control, ipc, data and stream channels
+/// The channel service: fs-manager's control, data and stream channels
 /// and the shared pool, admitted by the trust rule with the sysfs reserve
 /// (docs/architecture/33-completion-ports.md, "What a backend believes, and
 /// from whom").

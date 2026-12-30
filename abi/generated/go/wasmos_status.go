@@ -204,7 +204,7 @@ const (
 	WASMOS_ERR_FS_UNSUPPORTED int32 = -0x00040013 // unknown/unsupported request type
 	WASMOS_ERR_FS_OPEN int32 = -0x00040014 // operation forbidden on a currently-open file
 	WASMOS_ERR_FS_CORRUPT int32 = -0x00040015 // on-disk structure inconsistency detected
-	WASMOS_ERR_FS_NOT_AUTHORIZED int32 = -0x00040016 // caller is not permitted to issue this request (e.g. clone-cwd is process-manager only)
+	WASMOS_ERR_FS_NOT_AUTHORIZED int32 = -0x00040016 // caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs
 	WASMOS_ERR_FS_NO_CLIENT_SLOT int32 = -0x00040017 // per-client state could not be tracked (slot table full / allocation failed)
 	WASMOS_ERR_FS_NOT_ABSOLUTE int32 = -0x00040018 // path must be absolute (does not start with '/')
 	WASMOS_ERR_FS_NO_BACKEND int32 = -0x00040019 // no registered backend serves the requested mount
@@ -233,7 +233,7 @@ const (
 	WASMOS_ERR_FS_NOT_SYMLINK int32 = -0x00040030 // readlink named a path whose final component is not a symbolic link
 	WASMOS_ERR_FS_INTERNAL int32 = -0x00040031 // a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried
 	WASMOS_ERR_FS_SYMLINK_REDIRECT int32 = -0x00040032 // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
-	WASMOS_ERR_FS_CLIENT_INFLIGHT int32 = -0x00040033 // the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)
+	WASMOS_ERR_FS_CLIENT_INFLIGHT int32 = -0x00040033 // deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders
 	WASMOS_ERR_FS_STREAM_LIMIT int32 = -0x00040034 // the client already holds as many waiting stream reads at fs-manager as one client may; final
 	WASMOS_ERR_FS_MOUNT_PENDING int32 = -0x00040035 // a MOUNT refused while fs-manager places another; a later MOUNT may succeed
 	WASMOS_ERR_NET_WOULD_BLOCK int32 = -0x00050001 // operation is deferred; completion arrives as a later event (retryable)
@@ -1112,7 +1112,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_CORRUPT:
 		return "on-disk structure inconsistency detected"
 	case WASMOS_ERR_FS_NOT_AUTHORIZED:
-		return "caller is not permitted to issue this request (e.g. clone-cwd is process-manager only)"
+		return "caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs"
 	case WASMOS_ERR_FS_NO_CLIENT_SLOT:
 		return "per-client state could not be tracked (slot table full / allocation failed)"
 	case WASMOS_ERR_FS_NOT_ABSOLUTE:
@@ -1170,7 +1170,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_SYMLINK_REDIRECT:
 		return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)"
 	case WASMOS_ERR_FS_CLIENT_INFLIGHT:
-		return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)"
+		return "deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders"
 	case WASMOS_ERR_FS_STREAM_LIMIT:
 		return "the client already holds as many waiting stream reads at fs-manager as one client may; final"
 	case WASMOS_ERR_FS_MOUNT_PENDING:

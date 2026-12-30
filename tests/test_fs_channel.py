@@ -17,9 +17,10 @@ modes are described in its header. One session, the methods run by name:
   after that READ completed: the attached range it targets already holds the
   file's bytes when the acknowledgement ends the request;
 - d: two channel clients keep the /user and /boot backends busy past every
-  bound and a plain-IPC client floods fs-manager, while process-manager
-  spawns by path from /boot and from /user and a third channel client are
-  served; no flood request fails;
+  bound and a plain-IPC client floods fs-manager's service endpoint with
+  FS_IPC_* requests, every one refused fs.NOT_AUTHORIZED, while
+  process-manager spawns by path from /boot and from /user and a third
+  channel client are served; no channel flood request fails;
 - e: a client exits with READs and OPENs in flight, and the next client's
   channel is not completed by their late answers;
 - f: a MOUNT sent while fs-manager places another is refused MOUNT_PENDING
@@ -227,11 +228,11 @@ class FsChannelTest(unittest.TestCase):
             self.assertEqual(int(m[1]), 0, f"flood {tag}: {m[1]} requests failed")
         log = self._syslog_wait(r"\[fsc\] ipcflood tag=i done", 1)
         m = re.findall(
-            r"\[fsc\] ipcflood tag=i done rounds=(\d+) ok=(\d+) inflight=(\d+) other=(\d+)",
+            r"\[fsc\] ipcflood tag=i done rounds=(\d+) refused=(\d+) other=(\d+)",
             log,
         )[-1]
-        self.assertGreater(int(m[1]), 0, "ipcflood: nothing answered")
-        self.assertEqual(int(m[3]), 0, f"ipcflood: {m[3]} other answers")
+        self.assertGreater(int(m[1]), 0, "ipcflood: nothing refused")
+        self.assertEqual(int(m[2]), 0, f"ipcflood: {m[2]} answers were not NOT_AUTHORIZED")
         for unit in floods:
             self._run(f"svc retract {unit}")
 

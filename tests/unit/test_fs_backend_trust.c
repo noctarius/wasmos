@@ -671,16 +671,18 @@ static void test_admission_reserve_and_pool(void) {
     party_t* probe = party_new(0);
     party_t* probe2 = party_new(0);
     fsbt_bind(&g_trust, (int32_t)fsm->ep);
-    wasmos_sys_chan_t h[5];
-    st_t hs[5];
-    for (int i = 0; i < 5; ++i) {
+    CHECK(FSBT_RESERVE_DEFAULT == 3u, "the reserve is control, data and a spare");
+    wasmos_sys_chan_t h[FSBT_RESERVE_DEFAULT + 1u];
+    st_t hs[FSBT_RESERVE_DEFAULT + 1u];
+    for (uint32_t i = 0; i <= FSBT_RESERVE_DEFAULT; ++i) {
         offer(fsm, &h[i], &hs[i]);
     }
     pump();
-    for (int i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < FSBT_RESERVE_DEFAULT; ++i) {
         CHECK(hs[i].calls == 1 && hs[i].status == 0, "the holder is admitted up to its reserve");
     }
-    CHECK(hs[4].calls == 1 && hs[4].status == WASMOS_NOMEM, "...and refused past it");
+    CHECK(hs[FSBT_RESERVE_DEFAULT].calls == 1 && hs[FSBT_RESERVE_DEFAULT].status == WASMOS_NOMEM,
+          "...and refused past it");
     wasmos_sys_chan_t p[3];
     st_t ps[3];
     offer(probe, &p[0], &ps[0]);
@@ -704,14 +706,14 @@ static void test_admission_reserve_and_pool(void) {
     CHECK(r.reply[1] == 1, "UNMOUNT is honoured from the mount owner");
     CHECK(!fsbt_may_unmount(&g_trust, probe->kp.ctx), "...and from no other context");
 
-    /* sysfs's reserve is 20. */
+    /* sysfs's reserve: control, data, a spare and 16 stream channels. */
     reset();
     fsbt_init(&g_trust, &g_bops, 0, &g_party[0].svc, FSBT_RESERVE_SYSFS);
     fsm = party_new(0);
     fsbt_bind(&g_trust, (int32_t)fsm->ep);
-    wasmos_sys_chan_t s[21];
-    st_t ss[21];
-    for (int i = 0; i < 21; ++i) {
+    wasmos_sys_chan_t s[FSBT_RESERVE_SYSFS + 1u];
+    st_t ss[FSBT_RESERVE_SYSFS + 1u];
+    for (uint32_t i = 0; i <= FSBT_RESERVE_SYSFS; ++i) {
         offer(fsm, &s[i], &ss[i]);
         if (i % 4 == 3) {
             pump(); /* within the library's per-lender offer window */
@@ -719,10 +721,11 @@ static void test_admission_reserve_and_pool(void) {
     }
     pump();
     int opened = 0;
-    for (int i = 0; i < 21; ++i) {
+    for (uint32_t i = 0; i <= FSBT_RESERVE_SYSFS; ++i) {
         opened += ss[i].calls == 1 && ss[i].status == 0;
     }
-    CHECK(opened == 20, "sysfs admits the holder's 20");
+    CHECK(FSBT_RESERVE_SYSFS == 19u && opened == (int)FSBT_RESERVE_SYSFS,
+          "sysfs admits the holder's 19");
 }
 
 /* Part of #690: a backend serves FS requests only to fs-manager. A channel

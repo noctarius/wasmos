@@ -134,7 +134,7 @@ typedef struct {
     int control_up, up, failed, idle, slow;
     int32_t failed_status;
     int refused;
-    int open_rest_on_control_up; /* open ipc and data at EV_CONTROL_UP */
+    int open_rest_on_control_up; /* open data at EV_CONTROL_UP */
 } events_t;
 
 static events_t g_ev;
@@ -209,7 +209,7 @@ static party_t* f_new(void) {
     return f;
 }
 
-/* A backend admitting fs-manager's control, ipc and data channels and a full
+/* A backend admitting fs-manager's control and data channels and a full
  * stream pool, at the sizes the link asks for. */
 static party_t* backend_new(void) {
     party_t* b = party_new();
@@ -220,7 +220,7 @@ static party_t* backend_new(void) {
     l.cq_entries = 64;
     l.inline_bytes = 256;
     l.max_request = 4064;
-    l.channels = 3u + FSMGR_STREAM_CHANS_MAX + 1u;
+    l.channels = 2u + FSMGR_STREAM_CHANS_MAX + 1u;
     b->is_service = 1;
     CHECK(wasmos_sys_chan_service_init_ops(&b->svc, &g_kops, &b->kp, &l, &g_bops, b) == 0,
           "service init");
@@ -347,22 +347,21 @@ static wasmos_sys_chan_target_t target_of(const party_t* a, uint32_t buf, uint32
 
 /* ===================================================================== */
 
-/* The channel a request rides (doc 33, "The backend link"), and who the
- * process manager is: the owner of the endpoint it sent from, never what its
- * arguments name. */
+/* The channel a plain-IPC request rides (doc 33, "The backend link"), and
+ * who the process manager is: the owner of the endpoint it sent from, never
+ * what its arguments name. */
 static void test_channel_choice_and_process_manager(void) {
-    CHECK(fsmgr_link_choose(1, 0, 0) == FSMGR_LINK_CONTROL, "the PM's requests ride control");
-    CHECK(fsmgr_link_choose(0, 1, 0) == FSMGR_LINK_CONTROL, "fs-manager's own ride control");
-    CHECK(fsmgr_link_choose(0, 0, 0) == FSMGR_LINK_IPC, "another client's ride ipc");
-    CHECK(fsmgr_link_choose(1, 0, 1) == FSMGR_LINK_STREAM, "a stream READ rides the pool");
-    CHECK(fsmgr_link_choose(0, 0, 1) == FSMGR_LINK_STREAM, "anyone's stream READ");
+    CHECK(fsmgr_link_choose(1, 0) == FSMGR_LINK_CONTROL, "the PM's requests ride control");
+    CHECK(fsmgr_link_choose(0, 0) == FSMGR_LINK_DATA, "another process's mount steps ride data");
+    CHECK(fsmgr_link_choose(1, 1) == FSMGR_LINK_STREAM, "a stream READ rides the pool");
+    CHECK(fsmgr_link_choose(0, 1) == FSMGR_LINK_STREAM, "anyone's stream READ");
     CHECK(fsmgr_link_is_process_manager(3, 3), "the PM endpoint's owner is the PM");
     CHECK(!fsmgr_link_is_process_manager(4, 3), "a source naming the PM's context is not");
     CHECK(!fsmgr_link_is_process_manager(-1, -1), "an unknown owner is nobody");
 }
 
-/* A backend is opened once per endpoint: control at the first sighting, ipc
- * and data after it is answered; a second sighting -- the lookup's result and
+/* A backend is opened once per endpoint: control at the first sighting, data
+ * after it is answered; a second sighting -- the lookup's result and
  * the ADD in either order -- while the channels open or are open is ignored. A
  * backend at a new endpoint (a restart) is opened again. */
 static void test_a_backend_seen_twice_is_opened_once(void) {
@@ -374,17 +373,17 @@ static void test_a_backend_seen_twice_is_opened_once(void) {
     CHECK(link && rc == 0, "first sighting");
     CHECK(fsmgr_link_sight(&g_set, b->ep, 7, &rc) == 0 && rc == 0, "second ignored while opening");
     pump();
-    CHECK(g_ev.control_up == 1 && g_ev.up == 1, "control, then ipc and data, once");
-    CHECK(b->opens == 3, "three channels opened");
+    CHECK(g_ev.control_up == 1 && g_ev.up == 1, "control, then data, once");
+    CHECK(b->opens == 2, "two channels opened");
     CHECK(fsmgr_link_sight(&g_set, b->ep, 7, &rc) == 0, "a sighting of an open link is ignored");
     pump();
-    CHECK(b->opens == 3, "no second set of opens");
+    CHECK(b->opens == 2, "no second set of opens");
 
     party_t* b2 = backend_new();
     fsmgr_link_t* again = fsmgr_link_sight(&g_set, b2->ep, 8, &rc);
     CHECK(again && again != link, "a new endpoint is a new link");
     pump();
-    CHECK(b2->opens == 3 && g_ev.up == 2, "and is opened");
+    CHECK(b2->opens == 2 && g_ev.up == 2, "and is opened");
 }
 
 /* An open that is refused fails the link: reported once, its open channels
@@ -483,8 +482,8 @@ static void test_requests_on_one_buffer_share_one_reborrow(void) {
     r1.probe_upstream = grant;
     r2.probe_upstream = grant;
     int32_t rc = 0;
-    CHECK(submit(link, FSMGR_LINK_IPC, FS_IPC_READ_REQ, &t1, &r1, &rc) && rc == 0, "read 1");
-    CHECK(submit(link, FSMGR_LINK_IPC, FS_IPC_READ_REQ, &t2, &r2, &rc) && rc == 0, "read 2");
+    CHECK(submit(link, FSMGR_LINK_DATA, FS_IPC_READ_REQ, &t1, &r1, &rc) && rc == 0, "read 1");
+    CHECK(submit(link, FSMGR_LINK_DATA, FS_IPC_READ_REQ, &t2, &r2, &rc) && rc == 0, "read 2");
     pump();
     CHECK(b->nheld == 2, "backend holds both");
     CHECK(reborrows_of(grant) == 1, "one reborrow serves both");
@@ -512,7 +511,7 @@ static void test_an_inline_target_makes_no_reborrow(void) {
     rec_t r;
     memset(&r, 0, sizeof(r));
     int32_t rc = 0;
-    CHECK(submit(link, FSMGR_LINK_IPC, FS_IPC_READ_REQ, &t, &r, &rc) && rc == 0, "read");
+    CHECK(submit(link, FSMGR_LINK_DATA, FS_IPC_READ_REQ, &t, &r, &rc) && rc == 0, "read");
     pump();
     CHECK(b->nheld == 1, "held");
     CHECK(reborrows_of(grant) == 0, "no reborrow for an inline target");
@@ -540,8 +539,8 @@ static void test_an_overlapping_target_is_refused(void) {
     memset(&r1, 0, sizeof(r1));
     memset(&r2, 0, sizeof(r2));
     int32_t rc = 0;
-    CHECK(submit(link, FSMGR_LINK_IPC, FS_IPC_READ_REQ, &t1, &r1, &rc) != 0, "first");
-    CHECK(submit(link, FSMGR_LINK_IPC, FS_IPC_READ_REQ, &t2, &r2, &rc) == 0 &&
+    CHECK(submit(link, FSMGR_LINK_DATA, FS_IPC_READ_REQ, &t1, &r1, &rc) != 0, "first");
+    CHECK(submit(link, FSMGR_LINK_DATA, FS_IPC_READ_REQ, &t2, &r2, &rc) == 0 &&
               rc == WASMOS_ERR_CHAN_NOT_ATTACHED,
           "overlap refused NOT_ATTACHED");
     pump();
@@ -571,7 +570,7 @@ static void test_the_stream_pool_grows_and_shrinks(void) {
     }
     pump();
     CHECK(link->stream_count == 2u, "a second channel opened when the first filled");
-    CHECK(b->opens == 5, "control, ipc, data and two stream channels");
+    CHECK(b->opens == 4, "control, data and two stream channels");
     CHECK(b->nheld == 70, "every read reached the backend");
     CHECK(fsmgr_link_inflight(link) == 70u, "all in flight");
     for (int i = 0; i < b->nheld; ++i) {
@@ -683,9 +682,9 @@ static void test_a_backend_end_ends_each_submission_once(void) {
     memset(r, 0, sizeof(r));
     int32_t rc = 0;
     (void)submit(link, FSMGR_LINK_CONTROL, FS_IPC_STAT_REQ, 0, &r[0], &rc);
-    (void)submit(link, FSMGR_LINK_IPC, FS_IPC_STAT_REQ, 0, &r[1], &rc);
+    (void)submit(link, FSMGR_LINK_DATA, FS_IPC_STAT_REQ, 0, &r[1], &rc);
     fsmgr_link_close_fd(link, 9);
-    (void)submit(link, FSMGR_LINK_IPC, FS_IPC_STAT_REQ, 0, &r[2], &rc);
+    (void)submit(link, FSMGR_LINK_DATA, FS_IPC_STAT_REQ, 0, &r[2], &rc);
     pump();
     kill_party(b);
     pump();
@@ -710,7 +709,7 @@ static void test_taking_a_link_down_ends_each_submission_once(void) {
     memset(&r, 0, sizeof(r));
     memset(&q, 0, sizeof(q));
     int32_t rc = 0;
-    (void)submit(link, FSMGR_LINK_IPC, FS_IPC_STAT_REQ, 0, &r, &rc);
+    (void)submit(link, FSMGR_LINK_DATA, FS_IPC_STAT_REQ, 0, &r, &rc);
     const uint32_t reason = WASMOS_SHUTDOWN_REASON_UNMOUNT;
     CHECK(fsmgr_link_submit(link,
                             FSMGR_LINK_CONTROL,
@@ -748,7 +747,7 @@ static void test_taking_a_link_down_ends_each_submission_once(void) {
 }
 
 /* A link taken down while its control channel is still opening, and one
- * failed while its ipc and data channels are, closes each channel the backend
+ * failed while its data channel is, closes each channel the backend
  * accepts afterwards: the link is freed once they close, and the backend keeps
  * no channel (no seat of its reserve) for it. */
 static void test_a_channel_that_opens_after_the_link_ended_is_closed(void) {
@@ -774,13 +773,13 @@ static void test_a_channel_that_opens_after_the_link_ended_is_closed(void) {
     pump();
     CHECK(link->state == FSMGR_LINK_CONTROL_UP, "control up");
     b2->open_defer = 1;
-    CHECK(fsmgr_link_open_rest(link) == 0, "ipc and data opening");
+    CHECK(fsmgr_link_open_rest(link) == 0, "data opening");
     pump();
     fsmgr_link_fail(link, WASMOS_ERR_FS_BACKEND_IPC);
     b2->open_defer = 0;
     wasmos_sys_chan_service_resume(&b2->svc);
     pump();
-    CHECK(b2->opens == 3, "the backend accepted ipc and data late");
+    CHECK(b2->opens == 2, "the backend accepted data late");
     CHECK(b2->svc.chan_count == 0u, "and the failed link closed every channel");
 }
 
@@ -878,7 +877,7 @@ static void test_a_write_names_its_data_as_an_input_target(void) {
     r.probe_upstream = grant;
     int32_t rc = 0;
     fsmgr_sub_t* sub = fsmgr_link_submit(
-        link, FSMGR_LINK_IPC, FS_IPC_WRITE_REQ, &req, sizeof(req), 0, &t, 0, rec_cb, &r, &rc);
+        link, FSMGR_LINK_DATA, FS_IPC_WRITE_REQ, &req, sizeof(req), 0, &t, 0, rec_cb, &r, &rc);
     pump();
     CHECK(sub && rc == 0, "submitted");
     CHECK(r.calls == 0 && b->nheld == 1, "the backend took the WRITE (not refused NOT_LENT)");

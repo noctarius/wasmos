@@ -214,7 +214,7 @@ enum {
     WASMOS_ERR_FS_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 19), /* unknown/unsupported request type */
     WASMOS_ERR_FS_OPEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 20), /* operation forbidden on a currently-open file */
     WASMOS_ERR_FS_CORRUPT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 21), /* on-disk structure inconsistency detected */
-    WASMOS_ERR_FS_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 22), /* caller is not permitted to issue this request (e.g. clone-cwd is process-manager only) */
+    WASMOS_ERR_FS_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 22), /* caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs */
     WASMOS_ERR_FS_NO_CLIENT_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 23), /* per-client state could not be tracked (slot table full / allocation failed) */
     WASMOS_ERR_FS_NOT_ABSOLUTE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 24), /* path must be absolute (does not start with '/') */
     WASMOS_ERR_FS_NO_BACKEND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 25), /* no registered backend serves the requested mount */
@@ -243,7 +243,7 @@ enum {
     WASMOS_ERR_FS_NOT_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 48), /* readlink named a path whose final component is not a symbolic link */
     WASMOS_ERR_FS_INTERNAL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 49), /* a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried */
     WASMOS_ERR_FS_SYMLINK_REDIRECT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 50), /* backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) */
-    WASMOS_ERR_FS_CLIENT_INFLIGHT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 51), /* the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered) */
+    WASMOS_ERR_FS_CLIENT_INFLIGHT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 51), /* deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders */
     WASMOS_ERR_FS_STREAM_LIMIT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 52), /* the client already holds as many waiting stream reads at fs-manager as one client may; final */
     WASMOS_ERR_FS_MOUNT_PENDING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 53), /* a MOUNT refused while fs-manager places another; a later MOUNT may succeed */
     WASMOS_ERR_NET_WOULD_BLOCK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 1), /* operation is deferred; completion arrives as a later event (retryable) */
@@ -1578,7 +1578,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_UNSUPPORTED: return "unknown/unsupported request type";
     case WASMOS_ERR_FS_OPEN: return "operation forbidden on a currently-open file";
     case WASMOS_ERR_FS_CORRUPT: return "on-disk structure inconsistency detected";
-    case WASMOS_ERR_FS_NOT_AUTHORIZED: return "caller is not permitted to issue this request (e.g. clone-cwd is process-manager only)";
+    case WASMOS_ERR_FS_NOT_AUTHORIZED: return "caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs";
     case WASMOS_ERR_FS_NO_CLIENT_SLOT: return "per-client state could not be tracked (slot table full / allocation failed)";
     case WASMOS_ERR_FS_NOT_ABSOLUTE: return "path must be absolute (does not start with '/')";
     case WASMOS_ERR_FS_NO_BACKEND: return "no registered backend serves the requested mount";
@@ -1607,7 +1607,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_NOT_SYMLINK: return "readlink named a path whose final component is not a symbolic link";
     case WASMOS_ERR_FS_INTERNAL: return "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried";
     case WASMOS_ERR_FS_SYMLINK_REDIRECT: return "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)";
-    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)";
+    case WASMOS_ERR_FS_CLIENT_INFLIGHT: return "deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders";
     case WASMOS_ERR_FS_STREAM_LIMIT: return "the client already holds as many waiting stream reads at fs-manager as one client may; final";
     case WASMOS_ERR_FS_MOUNT_PENDING: return "a MOUNT refused while fs-manager places another; a later MOUNT may succeed";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";

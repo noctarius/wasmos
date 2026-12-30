@@ -832,8 +832,8 @@ comptime {
 pub const trust = struct {
     pub const Trust = opaque {};
 
-    pub const RESERVE_DEFAULT: u32 = 4;
-    pub const RESERVE_SYSFS: u32 = 20;
+    pub const RESERVE_DEFAULT: u32 = 3;
+    pub const RESERVE_SYSFS: u32 = 19;
     pub const POOL: u32 = 2;
 
     pub const INFO_IPC: u32 = 1;

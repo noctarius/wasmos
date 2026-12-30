@@ -121,8 +121,9 @@
  *     tried again after a yield. "[fsc] replystall tag=<tag> running" once
  *     FSC_STALL_RUNNING requests were taken; libc's stat() of <stopdir> every
  *     FSC_STALL_STAT_EVERY requests ends it; it then removes <stopdir> and
- *     prints "[fsc] replystall tag=<tag> done sent=N". fs-manager answers a process other than the process manager
- *     with one send (#1233), so the full endpoint costs it nothing.
+ *     prints "[fsc] replystall tag=<tag> done sent=N". fs-manager answers a
+ *     process other than the process manager with one send (#1233), so the
+ *     full endpoint costs it nothing.
  *
  *   fsc_probe epflood <service> <tag> <stopdir>
  *     No channel: looks <service> up by name and keeps every OTHER message
@@ -1878,8 +1879,7 @@ static int ep_flood(int32_t service, const char* tag, const char* stop) {
     int32_t targets[FSC_EPFLOOD_TARGETS];
     uint32_t count = 0;
     const int32_t owner = wasmos_ipc_endpoint_owner(service);
-    for (int32_t ep = 0; owner >= 0 && ep < FSC_EPFLOOD_SCAN && count < FSC_EPFLOOD_TARGETS;
-         ++ep) {
+    for (int32_t ep = 0; owner >= 0 && ep < FSC_EPFLOOD_SCAN && count < FSC_EPFLOOD_TARGETS; ++ep) {
         if (ep != service && wasmos_ipc_endpoint_owner(ep) == owner) {
             targets[count++] = ep;
         }

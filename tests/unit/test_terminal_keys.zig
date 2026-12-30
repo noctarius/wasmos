@@ -48,6 +48,29 @@ test "Ctrl+letter sends its control byte" {
     try std.testing.expectEqualStrings("\x17", send(key(0x11, 'w'), keys.FLAG_CTRL));
 }
 
+// The terminal follows the vt's Ctrl rule for a text slot (vt_keymap_control:
+// the control character of the key's plain-layer character when that is a
+// letter or one of @ [ \ ] ^ _, else the key's character). The event carries
+// the decoded character, which is the plain-layer one without Shift and AltGr,
+// and the same letter with Shift.
+test "Ctrl follows the vt's rule: letters and @[\\]^_ of the plain layer" {
+    const ctrl = keys.FLAG_CTRL;
+    const shift = keys.FLAG_SHIFT;
+    const altgr = keys.FLAG_ALTGR;
+    try std.testing.expectEqualStrings("\x1a", send(key(0x15, 'z'), ctrl));
+    try std.testing.expectEqualStrings("\x01", send(key(0x1E, 'A'), ctrl | shift));
+    try std.testing.expectEqualStrings("\x1b", send(key(0x1A, '['), ctrl));
+    try std.testing.expectEqualStrings("\x1c", send(key(0x2B, '\\'), ctrl));
+    // A character outside the set is typed as it is, as on a text slot.
+    try std.testing.expectEqualStrings("`", send(key(0x29, '`'), ctrl));
+    try std.testing.expectEqualStrings("{", send(key(0x1A, '{'), ctrl | shift));
+    try std.testing.expectEqualStrings("1", send(key(0x02, '1'), ctrl));
+    // Shift+2 types '@' on US; its plain-layer character is '2', no chord.
+    try std.testing.expectEqualStrings("@", send(key(0x03, '@'), ctrl | shift));
+    // AltGr+8 types '[' on German; its plain-layer character is '8'.
+    try std.testing.expectEqualStrings("[", send(key(0x09, '['), ctrl | altgr));
+}
+
 test "the cursor and editing keys are libterm's keys and send no bytes themselves" {
     const ext = keys.FLAG_EXTENDED;
     const cases = [_][2]u32{

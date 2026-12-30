@@ -4,8 +4,8 @@
 //! and editing keys are handed to libterm (wasmos_term_key), which encodes
 //! them as the program's modes ask -- `ESC O A` for Up once a program set
 //! DECCKM, `ESC [ A` otherwise, the xterm modified forms with Shift or Ctrl.
-//! Any other key sends bytes: Ctrl+key its control byte, anything else the
-//! character the vt decoded, encoded as UTF-8. A key code is libui's
+//! Any other key sends bytes: Ctrl+key its control byte by the vt's rule
+//! (controlKey), anything else the character the vt decoded, encoded as UTF-8. A key code is libui's
 //! (ui_key_char, libui.zig keyChar): the Unicode code point in bits 0..23,
 //! the set-1 scancode in bits 24..31. The vt forwards an extended key without a
 //! character, so the two extended keys that type one -- keypad Enter and
@@ -14,10 +14,26 @@
 //! host calls, so the host unit suite tests it directly
 //! (tests/unit/test_terminal_keys.zig).
 
+/// Whether Ctrl turns the key typing `cp` with `flags` into a control byte
+/// (its low five bits), by the vt's rule for a text slot (vt_keymap_control):
+/// the key's plain-layer character is a letter or one of @ [ \ ] ^ _. The
+/// event carries the decoded character: a letter is the plain layer's letter
+/// with or without Shift; any other character is the plain layer's only
+/// without Shift and AltGr. A key whose plain-layer character is a letter but
+/// that types something else with AltGr (AltGr+Q is '@' on German) is typed
+/// as that character, where a text slot sends the letter's control byte
+/// (doc 19, "Ctrl Chord Mapping").
+pub fn controlKey(cp: u32, flags: u32) bool {
+    if ((cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z')) return true;
+    if ((flags & (FLAG_SHIFT | FLAG_ALTGR)) != 0) return false;
+    return cp >= '@' and cp <= '_';
+}
+
 /// Key-event flag bits (libui's UI_KEY_FLAG_*, as libui.zig KeyFlag).
 pub const FLAG_EXTENDED: u32 = 0x02;
 pub const FLAG_SHIFT: u32 = 0x04;
 pub const FLAG_CTRL: u32 = 0x08;
+pub const FLAG_ALTGR: u32 = 0x10;
 
 /// What a key does to the view of earlier output instead of typing: Shift+
 /// Page Up pages back (+1), Shift+Page Down pages forward (-1), as on a
@@ -103,8 +119,7 @@ pub fn bytesFor(key: u32, flags: u32, out: *[4]u8) []const u8 {
         }
     }
     if (cp == 0) return out[0..0];
-    if ((flags & FLAG_CTRL) != 0 and cp >= 0x40 and cp <= 0x7E) {
-        // Ctrl+@ .. Ctrl+_ and their lower-case forms: the low five bits.
+    if ((flags & FLAG_CTRL) != 0 and controlKey(cp, flags)) {
         out[0] = @intCast(cp & 0x1F);
         return out[0..1];
     }

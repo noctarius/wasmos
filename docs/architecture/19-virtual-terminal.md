@@ -897,9 +897,9 @@ character it has no glyph for as a box (doc 20, "Cell Rendering").
 
 Ctrl+key types the control character of the key's plain-layer character when
 that is a letter or one of `@ [ \ ] ^ _` (its low five bits, as a Linux console
-does; `vt_keymap_control`), and nothing for any other key. Following the plain
-layer keeps every chord on the key labelled with its letter in every layout
-(Ctrl+Z on the German Z key, 0x15). For example:
+does; `vt_keymap_control`); any other key types its character as without Ctrl.
+Following the plain layer keeps every chord on the key labelled with its letter
+in every layout (Ctrl+Z on the German Z key, 0x1A). For example:
 
 | Chord  | US scancode | Byte sent  |
 |--------|-------------|------------|
@@ -911,6 +911,15 @@ layer keeps every chord on the key labelled with its letter in every layout
 | Ctrl+[ | 0x1A        | 0x1B (ESC) |
 
 vt-0 receives no text-queue keyboard input; keys route to the compositor.
+
+The graphical terminal (`src/utils/terminal/keys.zig`, `controlKey`) applies
+the same rule to the character its key event carries, the one the vt decoded
+with the modifiers held. That is the plain-layer character for a letter with or
+without Shift, and for any other key without Shift and AltGr, so the terminal
+treats `@ [ \ ] ^ _` as a chord only without either. The event does not carry
+the plain-layer character itself, which leaves one difference: Ctrl+AltGr on a
+letter key (AltGr+Q is `@` on German) sends the AltGr character in the
+terminal, where a text slot sends the letter's control character.
 
 ---
 

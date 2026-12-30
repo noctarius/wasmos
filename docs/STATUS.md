@@ -2212,7 +2212,7 @@ linked feature documents for rationale and rollout plans.
   trampoline); their promise operations come from a fixed leak pool because the
   WASM targets are `no_std` / freestanding with no heap.
 - Completion channels (docs/architecture/33-completion-ports.md) carry every
-  fs request but the direct fs-manager clients': client-owned SQ, CQ and
+  fs request but the process manager's: client-owned SQ, CQ and
   result buffer, opened with a `BUFFER_BORROW_OFFER` of the open descriptor,
   rung through notify grants, one loop-form client per event loop
   (`src/libsys/common/chan.c`, `chan_wasm.c`, `chan_loop_wasm.c`; native
@@ -2227,9 +2227,14 @@ linked feature documents for rationale and rollout plans.
   client and the layer (`src/libc/assemblyscript/chan.ts`, every AS module
   compiled with the threads feature). Every module linked with a maximum
   carries a 192 KiB channel allowance (`WASMOS_SDK_CHAN_MEMORY_ALLOWANCE`). The
-  utilities and services that send `FS_IPC_*` themselves still use plain IPC,
-  capped at 16 requests in flight (`WASMOS_ERR_FS_CLIENT_INFLIGHT`); they move
-  in PR 4 of the series (#1062).
+  utilities and services that sent `FS_IPC_*` themselves are channel clients
+  too (#1204, #1216). fs-manager serves `FS_IPC_*` as plain IPC to the process
+  manager alone: anyone else's is answered once, `WASMOS_ERR_FS_NOT_AUTHORIZED`,
+  with no record and no backend touched (`fsmgr_pending_ipc_admit`); its own
+  `FSMGR_IPC_*` protocol and sysfs's owner protocol stay plain IPC. The
+  backend link is control, data and sysfs's stream pool, and a backend
+  admits the `fs.vfs` holder 3 channels (sysfs 19).
+  `WASMOS_ERR_FS_CLIENT_INFLIGHT` is returned by nothing (#1062).
 
 - WARP is the default and primary JIT/AOT backend and follows the ring-3
   execution model; internal modules can fall back to JIT if an embedded AOT
@@ -2594,9 +2599,9 @@ linked feature documents for rationale and rollout plans.
   submissions once with `WASMOS_ERR_FS_BACKEND_IPC`; a client's hangup leaves
   its requests to complete unanswered, closing a file that was opened for it.
   The record table grows from the heap with 64 records reserved for the
-  process manager; any other plain-IPC sender is capped at 16 requests in
-  flight (`WASMOS_ERR_FS_CLIENT_INFLIGHT`, retryable) and 16 sysfs stream READs
-  (`WASMOS_ERR_FS_STREAM_LIMIT`). `WASMOS_ERR_FS_BUSY` is final everywhere.
+  process manager; an `FS_IPC_*` request any other process sends as plain IPC
+  is refused `WASMOS_ERR_FS_NOT_AUTHORIZED`, and a channel client holds at
+  most 16 sysfs stream READs (`WASMOS_ERR_FS_STREAM_LIMIT`). `WASMOS_ERR_FS_BUSY` is final everywhere.
   Every process-manager request is answered within 15 s
   (`FSMGR_PM_REQUEST_TIMEOUT_MS`). Remaining synchronous: the startup
   registration of `fs.vfs` at the PM (TODO(#139)). fs-manager serves client

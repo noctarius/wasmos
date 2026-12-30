@@ -191,7 +191,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_SYMLINK_REDIRECT` | -0x00040032 | backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC) |
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` | -0x00040033 | deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders |
 | `WASMOS_ERR_FS_STREAM_LIMIT` | -0x00040034 | the client already holds as many waiting stream reads at fs-manager as one client may; final |
-| `WASMOS_ERR_FS_MOUNT_PENDING` | -0x00040035 | a MOUNT refused while fs-manager places another; a later MOUNT may succeed |
+| `WASMOS_ERR_FS_MOUNT_PENDING` | -0x00040035 | a MOUNT refused while fs-manager places another, or a MOUNT or UNMOUNT refused while the same sender's earlier MOUNT or UNMOUNT is still resolving its path; a later request may succeed |
 
 ### `net` (domain 5) — networking stack / socket failures (was NET_STATUS_*)
 

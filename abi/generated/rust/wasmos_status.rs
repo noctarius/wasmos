@@ -224,7 +224,7 @@ pub const WASMOS_ERR_FS_INTERNAL: i32 = -0x00040031; // a backend invariant fail
 pub const WASMOS_ERR_FS_SYMLINK_REDIRECT: i32 = -0x00040032; // backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)
 pub const WASMOS_ERR_FS_CLIENT_INFLIGHT: i32 = -0x00040033; // deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders
 pub const WASMOS_ERR_FS_STREAM_LIMIT: i32 = -0x00040034; // the client already holds as many waiting stream reads at fs-manager as one client may; final
-pub const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // a MOUNT refused while fs-manager places another; a later MOUNT may succeed
+pub const WASMOS_ERR_FS_MOUNT_PENDING: i32 = -0x00040035; // a MOUNT refused while fs-manager places another, or a MOUNT or UNMOUNT refused while the same sender's earlier MOUNT or UNMOUNT is still resolving its path; a later request may succeed
 pub const WASMOS_ERR_NET_WOULD_BLOCK: i32 = -0x00050001; // operation is deferred; completion arrives as a later event (retryable)
 pub const WASMOS_ERR_NET_INVALID: i32 = -0x00050002; // invalid request arguments (socket, address, or length)
 pub const WASMOS_ERR_NET_NOT_READY: i32 = -0x00050003; // interface or socket is not in a state that permits the operation
@@ -945,7 +945,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_FS_SYMLINK_REDIRECT => "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)",
         WASMOS_ERR_FS_CLIENT_INFLIGHT => "deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders",
         WASMOS_ERR_FS_STREAM_LIMIT => "the client already holds as many waiting stream reads at fs-manager as one client may; final",
-        WASMOS_ERR_FS_MOUNT_PENDING => "a MOUNT refused while fs-manager places another; a later MOUNT may succeed",
+        WASMOS_ERR_FS_MOUNT_PENDING => "a MOUNT refused while fs-manager places another, or a MOUNT or UNMOUNT refused while the same sender's earlier MOUNT or UNMOUNT is still resolving its path; a later request may succeed",
         WASMOS_ERR_NET_WOULD_BLOCK => "operation is deferred; completion arrives as a later event (retryable)",
         WASMOS_ERR_NET_INVALID => "invalid request arguments (socket, address, or length)",
         WASMOS_ERR_NET_NOT_READY => "interface or socket is not in a state that permits the operation",

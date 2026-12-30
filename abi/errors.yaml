@@ -215,7 +215,7 @@ domains:
       - { name: SYMLINK_REDIRECT, description: "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)" }
       - { name: CLIENT_INFLIGHT, description: "deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders" }
       - { name: STREAM_LIMIT,   description: "the client already holds as many waiting stream reads at fs-manager as one client may; final" }
-      - { name: MOUNT_PENDING,  description: "a MOUNT refused while fs-manager places another; a later MOUNT may succeed" }
+      - { name: MOUNT_PENDING,  description: "a MOUNT refused while fs-manager places another, or a MOUNT or UNMOUNT refused while the same sender's earlier MOUNT or UNMOUNT is still resolving its path; a later request may succeed" }
 
   net:
     id: 5

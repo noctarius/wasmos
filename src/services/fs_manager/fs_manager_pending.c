@@ -41,6 +41,9 @@ int32_t fsmgr_pending_admit(const fsmgr_pending_table_t* table, int32_t context,
             n++;
         }
     }
+    if (count == FSMGR_COUNT_RESOLVE) {
+        return n < FSMGR_CLIENT_RESOLVES ? 0 : WASMOS_ERR_FS_MOUNT_PENDING;
+    }
     return n < FSMGR_CLIENT_STREAM_READS ? 0 : WASMOS_ERR_FS_STREAM_LIMIT;
 }
 

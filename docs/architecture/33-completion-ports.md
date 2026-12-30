@@ -1713,7 +1713,7 @@ Codes added or changed outside the `chan` domain:
 | `WASMOS_ERR_SYSFS_SNAPSHOT_LIMIT` (new) | the opener already holds as many open snapshots of rendered sysfs leaves as sysfs keeps for one context; final, like `EMFILE` |
 | `WASMOS_ERR_FS_CLIENT_INFLIGHT` (deprecated) | returned by nothing; the slot stays (#1062). It was fs-manager's cap on the plain-IPC fs requests of one sender other than the process manager, retired with those requests |
 | `WASMOS_ERR_FS_NOT_AUTHORIZED` (widened) | also: an `FS_IPC_*` request sent to fs-manager as plain IPC by any process but the process manager (§"Plain IPC"); final |
-| `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req`, `fs_manager.c:2369`; `fsmgr_mount_place` after the resolving STAT, `:2468`). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, its TODO at `device_manager.c:4000`; `mount` reports it) |
+| `WASMOS_ERR_FS_MOUNT_PENDING` (new) | a MOUNT was refused because fs-manager is placing another mount (`handle_mount_req`, `fs_manager.c:2369`; `fsmgr_mount_place` after the resolving STAT, `:2468`), or a MOUNT or UNMOUNT because the same sender's earlier one is still resolving its path (`FSMGR_CLIENT_RESOLVES`, §"Plain IPC"). Final for that request: nothing retries it; a caller may submit the MOUNT again once the other completes (the device manager spends one of its bounded retries on it, its TODO at `device_manager.c:4000`; `mount` reports it) |
 | `WASMOS_ERR_FS_STREAM_LIMIT` (new) | the client already holds `FSMGR_CLIENT_STREAM_READS` waiting stream READs at fs-manager; final |
 | `WASMOS_ERR_FS_BUSY` (redefined) | the object is in use: a rename of an open file, a second READ on a stream that has one in flight, a target range the same client's earlier request still holds (a client bypassing its channel library), a target whose direction the held reborrow of the same client buffer lacks (fs-manager's mapping of `WASMOS_ERR_CHAN_RIGHTS_BUSY`, #1177). Final; nothing retries it |
 | `WASMOS_ERR_FS_BACKEND_IPC` (redefined) | the request did not reach the backend or fs-manager (a submission the backend link or the client's channel could not make), or the backend ended or left its class before it completed the request |
@@ -2473,10 +2473,13 @@ never holds it.
   only the process manager's requests, fs-manager's own and the bounded
   induced CLOSEs; the UNMOUNT quiesce is fs-manager's own, on the control
   channel. A channel client's `FSMGR_IPC_*` record completes
-  `WASMOS_ERR_CHAN_BAD_REQUEST`. A MOUNT's resolving STAT is one at a time
-  (a MOUNT while another is placed is refused); an UNMOUNT's has no bound of
-  its own (`TODO(#1062)` at `handle_unmount_req`): one sender can keep as
-  many in flight as fs-manager's heap holds records for.
+  `WASMOS_ERR_CHAN_BAD_REQUEST`. A context other than the process manager
+  holds at most one resolving STAT, of a MOUNT or an UNMOUNT, at a time
+  (`FSMGR_CLIENT_RESOLVES`); its next MOUNT or UNMOUNT is answered
+  `WASMOS_ERR_FS_MOUNT_PENDING` until that lookup ends. The bound is per
+  context, never system-wide, so no process's lookups refuse another's (the
+  device manager's boot mounts, each sent after the previous one is
+  answered).
 - **The process manager always gets a record.** fs-manager reserves 64
   pending records for it (`IPC_QUEUE_DEPTH` places on each of its two reply
   endpoints, §"The Process Manager"), so its request is never answered
@@ -2669,9 +2672,10 @@ stays 256 KiB; the maximum is a ceiling, committed on first touch):
   reserve of 64; a refused plain-IPC `FS_IPC_*` request takes no record. A
   record that cannot be allocated defers a channel record or answers a
   plain-IPC one (an `FSMGR_IPC_*` request's) `WASMOS_NOMEM` (never the
-  process manager's), so exhaustion is answered, never fatal. The UNMOUNT
-  resolving STATs are not bounded per sender (§"Plain IPC"), so for them
-  this is the bound. No buffer is
+  process manager's), so exhaustion is answered, never fatal. A context
+  other than the process manager holds at most one MOUNT or UNMOUNT
+  resolving STAT (§"Plain IPC"); contexts are not bounded in number, so for
+  those lookups this is the bound. No buffer is
   acquired per request: paths travel in the SQ payloads, where IPC needs a
   path buffer per record (`pending_send_path`, 2 MiB nominal).
 

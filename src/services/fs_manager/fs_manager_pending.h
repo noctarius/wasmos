@@ -221,7 +221,9 @@ int32_t fsmgr_pending_ipc_admit(int32_t type, int from_process_manager);
 
 /* Whether a request of `context` that counts as `count` may be taken: 0, or
  * WASMOS_ERR_FS_STREAM_LIMIT once `context` has FSMGR_CLIENT_STREAM_READS
- * stream READs in flight. A FSMGR_COUNT_NONE request is always taken. */
+ * stream READs in flight, or WASMOS_ERR_FS_MOUNT_PENDING once it has
+ * FSMGR_CLIENT_RESOLVES resolving STATs in flight. A FSMGR_COUNT_NONE
+ * request is always taken. */
 int32_t fsmgr_pending_admit(const fsmgr_pending_table_t* table, int32_t context,
                             fsmgr_count_t count);
 

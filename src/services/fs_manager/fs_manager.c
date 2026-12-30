@@ -2961,6 +2961,10 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         fsmgr_mount_place(source, request_id, fstype, has_source ? source_id : 0, mount);
         return;
     }
+    /* One resolving STAT per context other than the process manager's at a
+     * time (FSMGR_CLIENT_RESOLVES): the next is answered
+     * WASMOS_ERR_FS_MOUNT_PENDING (doc 33, "Plain IPC"). */
+    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     fsmgr_pending_t* entry =
         pending_for_client(FSMGR_STEP_MOUNT_RESOLVE, -1, &sink, state->context_id);
@@ -3136,9 +3140,8 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
         fsmgr_unmount_start(source, request_id, state->context_id, victim);
         return;
     }
-    /* TODO(#1062): a resolving STAT has no bound of its own, so one sender's
-     * concurrent UNMOUNTs of unmounted paths can hold as many records, and
-     * data-channel submissions, as fs-manager's heap allows. */
+    /* One resolving STAT per context, as for MOUNT (handle_mount_req). */
+    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     entry = pending_for_client(FSMGR_STEP_UNMOUNT_RESOLVE, -1, &sink, state->context_id);
     if (!entry) {
@@ -3173,6 +3176,11 @@ static void fsmgr_unmount_resolved(fsmgr_pending_t* entry) {
         send_fs_error(client, request_id, WASMOS_ERR_FS_NO_BACKEND);
         return;
     }
+    /* The UNMOUNT record counts against nothing: fsmgr_unmount_start takes
+     * the mount out of the table, so each of the FS_BACKEND_CAP mounts has
+     * at most one. Set here because this runs from the resolving STAT's
+     * completion, not in the request's own turn. */
+    g_req_count = FSMGR_COUNT_NONE;
     fsmgr_unmount_start(client, request_id, context, victim);
 }
 

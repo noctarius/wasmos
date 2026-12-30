@@ -80,6 +80,17 @@
  *     manager endpoint) in its spare argument word, arg3: what a request says
  *     about a context is no part of who sent it.
  *
+ *   fsc_probe resolveflood <path> <count> <rounds>
+ *     No channel: sends fs.vfs <count> plain-IPC FSMGR_IPC_UNMOUNT_REQs of
+ *     <path> (a directory nothing is mounted at) at once, collects every
+ *     answer, and repeats until one is refused WASMOS_ERR_FS_MOUNT_PENDING
+ *     or <rounds> rounds are spent: "[fsc] resolveflood rounds=R pending=P
+ *     nobackend=N other=O". fs-manager holds one resolving STAT per context
+ *     at a time, so an UNMOUNT that arrives while the probe's earlier one
+ *     resolves is refused MOUNT_PENDING; one resolved finds no mount
+ *     (NO_BACKEND). O counts every other answer, every send that failed and
+ *     every answer missing after FSC_DEADLINE_MS without one.
+ *
  *   fsc_probe mount2 <dirA> <dirB>
  *     No channel: sends fs.vfs two plain-IPC FSMGR_IPC_MOUNT_REQs back to
  *     back, a tmpfs at <dirA> and one at <dirB>, collects both answers and
@@ -1389,6 +1400,82 @@ static int ipc_flood(const char* path, uint32_t count, const char* tag, const ch
     return rc;
 }
 
+/* resolveflood: one round's answers, counted by g_loop's default handler. */
+static uint32_t g_resolve_count;
+static uint32_t g_resolve_got;
+static uint32_t g_resolve_pending;
+static uint32_t g_resolve_nobackend;
+static uint32_t g_resolve_other;
+
+static void resolve_on_message(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    if (m->type == WASMOS_IPC_HANGUP || m->request_id < FSC_IPC_REQUEST_BASE ||
+        m->request_id >= FSC_IPC_REQUEST_BASE + (int32_t)g_resolve_count) {
+        return;
+    }
+    g_resolve_got++;
+    if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_MOUNT_PENDING) {
+        g_resolve_pending++;
+    } else if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_NO_BACKEND) {
+        g_resolve_nobackend++;
+    } else {
+        g_resolve_other++;
+    }
+}
+
+/* Pump g_loop until `*got` reaches `want`, or FSC_DEADLINE_MS pass with
+ * nothing delivered. Returns the answers still missing. */
+static uint32_t ipc_answers_wait(const uint32_t* got, uint32_t want) {
+    const int32_t saved = g_loop.poll_timeout_ms;
+    uint32_t idle = 0;
+    g_loop.poll_timeout_ms = FSC_TICK_MS;
+    while (*got < want && idle < (uint32_t)(FSC_DEADLINE_MS / FSC_TICK_MS)) {
+        idle = wasmos_sys_event_loop_poll(&g_loop, 8) > 0 ? 0u : idle + 1u;
+    }
+    g_loop.poll_timeout_ms = saved;
+    return *got < want ? want - *got : 0u;
+}
+
+static int resolve_flood(const char* path, uint32_t count, uint32_t rounds) {
+    int32_t borrow = 0;
+    const int32_t bid = ipc_path_buffer(path, &borrow);
+    uint32_t round = 0;
+    if (bid < 0 || count == 0u) {
+        printf("[fsc] resolveflood no buffer\n");
+        return 1;
+    }
+    g_resolve_count = count;
+    (void)wasmos_sys_event_set_default(&g_loop, resolve_on_message, 0);
+    while (round < rounds && g_resolve_pending == 0u) {
+        uint32_t sent = 0;
+        g_resolve_got = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (wasmos_ipc_send((int32_t)g_vfs,
+                                g_endpoint,
+                                FSMGR_IPC_UNMOUNT_REQ,
+                                FSC_IPC_REQUEST_BASE + (int32_t)i,
+                                (int32_t)strlen(path),
+                                0,
+                                bid,
+                                borrow) == 0) {
+                sent++;
+            } else {
+                g_resolve_other++;
+            }
+        }
+        g_resolve_other += ipc_answers_wait(&g_resolve_got, sent);
+        round++;
+    }
+    /* Releasing the buffer revokes fs.vfs's borrow of it. */
+    (void)wasmos_xfer_buffer_release(bid);
+    printf("[fsc] resolveflood rounds=%u pending=%u nobackend=%u other=%u\n",
+           (unsigned)round,
+           (unsigned)g_resolve_pending,
+           (unsigned)g_resolve_nobackend,
+           (unsigned)g_resolve_other);
+    return 0;
+}
+
 /* ipcrefused: one plain-IPC STAT of `path` from g_endpoint, as an IPC future
  * of g_loop. With `forge`, arg3 carries the process manager's context id. */
 static int ipc_refused(const char* path, int forge) {
@@ -1519,7 +1606,8 @@ static int usage(void) {
     printf("usage: fsc_probe proto <dir> | stream | flood <file> <tag> <stopdir>\n"
            "       | ipcflood <path> <count> <tag> <stopdir> | ipcrefused <path> [forge]\n"
            "       | exit <file>\n"
-           "       | closeread <file> | copy <src> <dst> | mount2 <dirA> <dirB>\n");
+           "       | closeread <file> | copy <src> <dst> | mount2 <dirA> <dirB>\n"
+           "       | resolveflood <path> <count> <rounds>\n");
     return 2;
 }
 
@@ -1527,6 +1615,7 @@ int main(int argc, char** argv) {
     int ipcflood = 0;
     int ipcrefused = 0;
     int mount2 = 0;
+    int resolveflood = 0;
     if (argc < 2) {
         return usage();
     }
@@ -1549,6 +1638,8 @@ int main(int argc, char** argv) {
         ipcrefused = 1;
     } else if (strcmp(argv[1], "mount2") == 0 && argc >= 4) {
         mount2 = 1;
+    } else if (strcmp(argv[1], "resolveflood") == 0 && argc >= 5) {
+        resolveflood = 1;
     } else if (strcmp(argv[1], "exit") == 0 && argc >= 3) {
         g_mode = FSC_EXIT;
         g_dir = argv[2];
@@ -1589,6 +1680,9 @@ int main(int argc, char** argv) {
     }
     if (mount2) {
         return mount_two(argv[2], argv[3]);
+    }
+    if (resolveflood) {
+        return resolve_flood(argv[2], (uint32_t)atoi(argv[3]), (uint32_t)atoi(argv[4]));
     }
     if (wasmos_sys_chan_client_init(&g_cl, (uint32_t)g_endpoint) != 0) {
         printf("[fsc] no channel client\n");

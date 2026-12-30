@@ -31,6 +31,9 @@ modes are described in its header. One session, the methods run by name:
 - h: the same request naming the process manager's context in its spare
   argument word is refused all the same: the sender is its source endpoint's
   owner, never what a request says;
+- i: of UNMOUNTs one process sends at once, one that arrives while its earlier
+  one still resolves its path is refused fs.MOUNT_PENDING: one resolving
+  lookup per process (doc 33, "Plain IPC");
 - z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
   client was gone when it was answered.
 """
@@ -272,6 +275,24 @@ class FsChannelTest(unittest.TestCase):
             b"fs.NOT_AUTHORIZED",
             f"a plain-IPC STAT was answered: {line.group(0).decode(errors='replace')}",
         )
+
+    def test_i_one_resolving_lookup_per_process(self):
+        # fs-manager holds one MOUNT or UNMOUNT resolving STAT per process at a
+        # time: of UNMOUNTs sent at once, one that arrives while the probe's
+        # earlier one resolves is refused MOUNT_PENDING, and every other finds
+        # no mount at the path.
+        out = self._run(
+            f"{PROBE} resolveflood /boot/examples 16 32", timeout_s=120
+        )
+        line = re.search(
+            rb"\[fsc\] resolveflood rounds=(\d+) pending=(\d+) nobackend=(\d+) "
+            rb"other=(\d+)\r?\n",
+            out,
+        )
+        self.assertIsNotNone(line, out.decode(errors="replace"))
+        summary = line.group(0).decode(errors="replace")
+        self.assertGreater(int(line.group(2)), 0, summary)
+        self.assertEqual(int(line.group(4)), 0, summary)
 
     def test_g_a_plain_ipc_fs_request_is_not_authorized(self):
         self._ipc_refused(forge=False)

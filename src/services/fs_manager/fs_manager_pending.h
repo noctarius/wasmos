@@ -36,6 +36,12 @@
 /* Stream READs (READs on sysfs descriptors) one context holds at fs-manager
  * before the next is answered WASMOS_ERR_FS_STREAM_LIMIT. */
 #define FSMGR_CLIENT_STREAM_READS 16u
+/* Resolving STATs of MOUNT and UNMOUNT one context other than the process
+ * manager holds at fs-manager before its next MOUNT or UNMOUNT is answered
+ * WASMOS_ERR_FS_MOUNT_PENDING (doc 33, "Plain IPC"). Per context, so one
+ * process's lookups never refuse another's (the device manager's boot
+ * mounts). */
+#define FSMGR_CLIENT_RESOLVES 1u
 /* fs-manager's deadline on a request of the process manager's, counted from
  * the turn fs-manager takes it and covering every backend step of it (doc 33,
  * "The Process Manager"). Equal to the process manager's own step deadline
@@ -46,8 +52,9 @@
 
 /* What a record counts against at intake (fsmgr_pending_admit). */
 typedef enum {
-    FSMGR_COUNT_NONE = 0, /* nothing: the process manager's, fs-manager's own, a mount request's */
-    FSMGR_COUNT_STREAM = 1, /* a channel client's stream READ */
+    FSMGR_COUNT_NONE = 0,    /* nothing: the process manager's, fs-manager's own */
+    FSMGR_COUNT_STREAM = 1,  /* a channel client's stream READ */
+    FSMGR_COUNT_RESOLVE = 2, /* a MOUNT's or UNMOUNT's resolving STAT */
 } fsmgr_count_t;
 
 /* What a record is waiting for, and so what its submission's end completes. */

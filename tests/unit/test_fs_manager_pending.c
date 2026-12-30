@@ -157,6 +157,30 @@ static void test_stream_reads_have_their_own_cap(void) {
     table_teardown(&table);
 }
 
+/* A context other than the process manager holds at most
+ * FSMGR_CLIENT_RESOLVES (1) resolving STAT of a MOUNT or UNMOUNT: the next
+ * is refused WASMOS_ERR_FS_MOUNT_PENDING, so one process cannot fill
+ * fs-manager's heap and a backend's data channel with lookups. Another
+ * context's lookup is not refused (no system-wide flag the device manager's
+ * boot mounts could stall on), and the context's next one is taken once its
+ * lookup ended. */
+static void test_one_resolving_lookup_per_context(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    assert(FSMGR_CLIENT_RESOLVES == 1u);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == 0);
+    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_UNMOUNT_RESOLVE, -1, 0);
+    entry->context = 7;
+    entry->count = FSMGR_COUNT_RESOLVE;
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == WASMOS_ERR_FS_MOUNT_PENDING);
+    assert(fsmgr_pending_admit(&table, 8, FSMGR_COUNT_RESOLVE) == 0);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_NONE) == 0);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_STREAM) == 0);
+    fsmgr_pending_free(&table, entry);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == 0);
+    table_teardown(&table);
+}
+
 /* The process manager's records come from its reserve first, so an exhausted
  * heap does not fail its module reads; past the reserve they come from the
  * heap, and with both spent the allocation fails (the caller answers
@@ -417,6 +441,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_plain_ipc_request_of_another_context_is_not_authorized),
         WASMOS_TEST_CASE(test_the_process_managers_requests_are_never_capped),
         WASMOS_TEST_CASE(test_stream_reads_have_their_own_cap),
+        WASMOS_TEST_CASE(test_one_resolving_lookup_per_context),
         WASMOS_TEST_CASE(test_the_process_manager_draws_on_its_reserve_first),
         WASMOS_TEST_CASE(test_a_reused_record_carries_nothing_over),
         WASMOS_TEST_CASE(test_an_ended_client_leaves_its_records_in_flight_unanswered),

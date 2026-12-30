@@ -479,6 +479,8 @@ TESTS = [
     (RUN, 'test_vt_sysfs', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), *LIBTERM, R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
+    (CC, 'test_termline', [*C11, '-iquote', R('src/shared'), R('tests/unit/test_termline.c'), R('src/shared/termline.c'), R('src/shared/termline_wcwidth.c')]),
+    (RUN, 'test_termline', []),
     # libterm.wlp's API over libtsm (wasmos/libterm.h): cells, colours, the
     # cursor, scrollback views, resize, answers and key encoding.
     (CC, 'test_libterm', [*C11, *LIBTERM, R('tests/unit/test_libterm.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),

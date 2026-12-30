@@ -165,8 +165,17 @@ static uint32_t g_serial_out_len = 0;
 static fbtext_blit_cell_t* g_blit_grid = 0; /* VT-side mapped write pointer */
 static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
+/* The BLIT_ATTACH intent while its answer is outstanding, 0 when none. */
+static int32_t g_blit_attach_req = 0;
+/* The bound framebuffer refused the grid (FBTEXT_IPC_ERROR to BLIT_ATTACH): no
+ * attach is tried again until the next bind, and the text plane stays blank. */
+static uint8_t g_blit_refused = 0;
+/* The framebuffer's GEOMETRY_REQ intent while it is in flight, 0 when none:
+ * the grid is attached once the geometry is known (vt_on_geometry). */
+static int32_t g_geometry_req = 0;
 /* A repaint of the visible text slot could not be sent (no grid attached, or
- * the driver's queue stayed full); vt_render_active repaints again. */
+ * the driver's queue stayed full); vt_render_active repaints again at the
+ * loop's next wake. */
 static uint8_t g_repaint_owed = 0;
 _Static_assert(VT_FIXED_SLOTS == VT_CONSOLE_FIXED_SLOTS,
                "the kernel's pin check counts the same fixed slots as the vt");
@@ -480,13 +489,17 @@ static void vt_blit_init(void);
  * output reached it since its last draw (vt_slot_sync).  The terminal reports
  * no scroll or damage events, so a repaint is always the whole grid: copied
  * into the blit buffer and sent as one FBTEXT_IPC_BLIT_GRID_REQ
- * (vt_fb_send_switch).  A framebuffer without the grid attached is attached
- * first (vt_blit_init).  A repaint that cannot be sent -- the attach failed,
- * or the driver's queue stayed full through every retry -- sets
- * g_repaint_owed, and vt_render_active repaints again after the loop's next
- * wake: a blit carries the whole grid, so a later one replaces the lost one
- * and only time is lost.  A slot switch is not failed for it.  Returns 0, or
- * -1 for an invalid slot or an unallocated grid. */
+ * (vt_fb_send_switch).  A grid whose attach failed locally is attached again
+ * here, but never while the geometry query is in flight -- its answer attaches
+ * (vt_on_geometry) -- and never after the framebuffer refused it.  A repaint
+ * that cannot be sent -- no grid attached, or the driver's queue stayed full
+ * through every retry -- sets g_repaint_owed, and vt_render_active repaints
+ * again at the loop's next wake: a blit carries the whole grid, so a later one
+ * replaces the lost one.  A slot switch is not failed for it.
+ * TODO(#1220): nothing wakes the loop for that retry -- it parks untimed and
+ * no event reports room on the driver's queue (#1062) -- so on an idle system
+ * the slot stays blank until an unrelated message arrives.  Returns 0, or -1
+ * for an invalid slot or an unallocated grid. */
 static int32_t vt_replay_tty(uint32_t tty_index) {
     vt_slot_t* slot = vt_slots_get(&g_slots, tty_index);
     if (!slot || !slot->tty.cells) {
@@ -500,7 +513,7 @@ static int32_t vt_replay_tty(uint32_t tty_index) {
     if (g_fb_ep < 0) {
         return 0; /* the next framebuffer bind repaints (vt_on_geometry) */
     }
-    if (!g_blit_ready) {
+    if (!g_blit_ready && g_geometry_req == 0 && !g_blit_refused) {
         vt_blit_init();
     }
     if (!g_blit_ready || !g_blit_grid) {
@@ -981,11 +994,10 @@ static void vt_klog_ring_init(void) {
  * naming a slot the table does not hold is dropped.
  *
  * The visible slot, if it received anything, is repainted once at the end
- * with one full-grid blit (vt_render_active).  Per-cell rendering would issue
- * one framebuffer IPC per character, and the ring delivers bursts of whole lines
- * -- thousands of cells during boot -- which is the same queue-flooding shape
- * that wedged tty switches before the blit path existed.  The terminal is
- * authoritative, so a batch repaint loses nothing. */
+ * with one full-grid blit (vt_render_active).  The ring delivers bursts of
+ * whole lines -- thousands of cells during boot -- and one framebuffer IPC per
+ * batch, rather than per character, keeps them from flooding the driver's
+ * queue.  The terminal is authoritative, so a batch repaint loses nothing. */
 static void vt_drain_klog_ring(void) {
     if (!g_klog_ring_ready) {
         return;
@@ -1057,14 +1069,15 @@ static void vt_drain_klog_ring(void) {
     vt_render_active();
 }
 
-/* Set up the shared cell-grid blit buffer: acquire an xfer-buffer, map it into
- * the VT's linear memory (write side), grant the framebuffer driver READ
- * access, and hand it the buffer/borrow ids so it can map and render from it.
- * On failure g_blit_ready stays 0, nothing reaches the screen, and the next
- * repaint (vt_replay_tty) tries again. */
+/* Drop the blit grid: forget an attach still awaiting its answer and release
+ * the buffer, which revokes the framebuffer's borrow of it. */
 static void vt_blit_release(void) {
     g_blit_ready = 0;
     g_blit_grid = 0;
+    if (g_blit_attach_req > 0) {
+        wasmos_sys_intent_cancel(&g_loop, g_blit_attach_req);
+        g_blit_attach_req = 0;
+    }
     if (g_blit_bid >= 0) {
         /* Releasing revokes the grant the previous framebuffer held. */
         (void)wasmos_xfer_buffer_release(g_blit_bid);
@@ -1072,6 +1085,30 @@ static void vt_blit_release(void) {
     }
 }
 
+/* The framebuffer's answer to BLIT_ATTACH. A refusal leaves the text plane
+ * blank: it is logged, the grid released, and no attach is tried again until
+ * the next framebuffer bind (vt_on_fb_bound). */
+static void vt_on_blit_attached(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    g_blit_attach_req = 0;
+    if (msg->type == FBTEXT_IPC_RESP) {
+        return;
+    }
+    printf("[vt] the framebuffer refused the blit grid (%d); text slots stay blank until it binds "
+           "again\n",
+           (int)msg->arg0);
+    vt_blit_release();
+    g_blit_refused = 1;
+}
+
+/* Set up the shared cell-grid blit buffer: acquire an xfer-buffer, map it into
+ * the VT's linear memory (write side), grant the framebuffer driver READ
+ * access, and hand it the buffer/borrow ids with BLIT_ATTACH, answered
+ * through vt_on_blit_attached. The driver handles its queue in order, so a
+ * BLIT_GRID sent before the answer finds the grid attached. Called once per
+ * framebuffer bind, after the geometry query (vt_on_geometry). On a local
+ * failure g_blit_ready stays 0, nothing reaches the screen, and the next
+ * repaint (vt_replay_tty) attaches again. */
 static void vt_blit_init(void) {
     vt_blit_release();
     if (g_fb_ep < 0) {
@@ -1087,11 +1124,18 @@ static void vt_blit_init(void) {
     int32_t grant =
         off < 0 ? -1 : wasmos_xfer_buffer_borrow(g_fb_ep, g_blit_bid, WASMOS_BUFFER_GRANT_READ);
     /* Hand the driver the ids to map; it renders on FBTEXT_IPC_BLIT_GRID_REQ. */
-    if (grant < 0 || vt_fb_send_switch(FBTEXT_IPC_BLIT_ATTACH_REQ,
-                                       g_blit_bid,
-                                       grant,
-                                       (int32_t)g_vt_cols,
-                                       (int32_t)g_vt_rows) != 0) {
+    if (grant < 0 || wasmos_sys_intent_send(&g_loop,
+                                            g_fb_ep,
+                                            g_vt_ep,
+                                            FBTEXT_IPC_BLIT_ATTACH_REQ,
+                                            g_blit_bid,
+                                            grant,
+                                            (int32_t)g_vt_cols,
+                                            (int32_t)g_vt_rows,
+                                            vt_on_blit_attached,
+                                            0,
+                                            &g_blit_attach_req) != 0) {
+        g_blit_attach_req = 0;
         vt_blit_release();
         return;
     }
@@ -1189,13 +1233,16 @@ static void vt_spawn_cli_for_slot(uint32_t slot) {
  * next one. */
 
 /* Repaint the visible text slot on a framebuffer that has just been attached or
- * re-laid out. vt-0 belongs to the compositor and is never repainted here. */
+ * re-laid out. vt-0 belongs to the compositor and is never repainted here. A
+ * CLEAR that cannot be sent leaves the repaint owed (vt_render_active). */
 static void vt_fb_repaint(void) {
     if (g_fb_ep < 0 || g_active_tty == 0u) {
         return;
     }
     if (vt_fb_send_switch(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0) == 0) {
         (void)vt_replay_tty(g_active_tty);
+    } else {
+        g_repaint_owed = 1;
     }
 }
 
@@ -1209,7 +1256,6 @@ static void vt_apply_geometry(int32_t cols, int32_t rows) {
 
 /* The framebuffer's geometry reply: re-lay the grids out for it (keeping the
  * current geometry when the query failed), attach the blit grid, repaint. */
-static int32_t g_geometry_req = 0; /* the query's intent id while it is in flight */
 
 static void vt_on_geometry(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
@@ -1225,6 +1271,7 @@ static void vt_on_fb_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t en
     (void)user;
     (void)watch;
     vt_blit_release();
+    g_blit_refused = 0;
     g_fb_ep = endpoint;
     if (wasmos_sys_intent_send(&g_loop,
                                g_fb_ep,

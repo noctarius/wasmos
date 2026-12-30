@@ -57,7 +57,7 @@ doc 35) and are named by number, which is the table id minus one. The
 `VT_FIXED_SLOTS` (4) fixed slots vt-0..vt-3 are allocated first at init and
 exist for the vt's lifetime. Each fixed slot's cell grid comes from the vt's
 libc heap, sized for the maximum geometry (`VT_SLOT_CELLS`, 160 x 64 cells of
-8 bytes: 80 KiB); a pseudo slot has none.
+16 bytes: 160 KiB); a pseudo slot has none.
 
 **vt-1 is an ordinary text slot that also shows the kernel log.** Its stream is
 the output of its own processes (its shell and what that shell runs) merged with
@@ -340,10 +340,15 @@ modes, doc 20), and the display presenter announces itself with
 **Grid blit.** Cells reach the framebuffer driver only through the grid
 blit. `vt` owns a transfer buffer of `VT_BLIT_MAX_CELLS` (160 x 64) 16-byte
 cells, 160 KiB (`fbtext_blit_cell_t[]`, which is `vt_cell_t` and the driver's
-`fbtext_cell_t`): `BLIT_ATTACH` (once per framebuffer driver the vt binds)
-lends it to the driver with READ to map; `BLIT_GRID` (per repaint) tells the
-driver to render `cols*rows` cells from it in one shot. The driver refuses a
-grid larger than the buffer lent (`gfx.INVALID`). One IPC per repaint, rather
+`fbtext_cell_t`): `BLIT_ATTACH` (once per framebuffer bind, once the
+`GEOMETRY_REQ` answer is in) lends it to the driver with READ to map;
+`BLIT_GRID` (per repaint) tells the driver to render `cols*rows` cells from it
+in one shot. The attach is an intent: a refusal (`FBTEXT_IPC_ERROR`) is logged
+and leaves the text plane blank until the framebuffer binds again; an attach
+that failed before it was sent is retried by the next repaint. The driver
+refuses a grid larger than the buffer lent (`gfx.INVALID`), and holds one grid
+mapping at a time: a re-attach unmaps the grid it supersedes, and the vt's
+hangup unmaps its grid. One IPC per repaint, rather
 than one per cell, keeps a full-screen repaint from overflowing the driver's
 queue. Console-ring drains use the blit too: rendering is deferred for the
 whole drain and the visible slot is repainted once at its end.
@@ -661,7 +666,8 @@ pixels is doc 20, "Cell Rendering".
   character. An empty cell and a space both come out as 0, which every
   renderer draws blank; an underlined space stays a space, so its underline
   shows. A two-column character fills a `WIDE_LEFT` cell holding it and a
-  blank `WIDE_RIGHT` cell in its colours.
+  blank `WIDE_RIGHT` cell in its colours; one written in the last column,
+  where its right half has no column, is a blank cell in its colours.
 - **Colours:** tagged colour words. ANSI colours 0..15 (SGR 30-37, 90-97,
   and `38;5;n` / `48;5;n` below 16) are palette colours in ANSI order, which
   the renderer's theme draws; SGR 39/49 are the default tag, also the
@@ -708,10 +714,14 @@ it.
 6. `vt_replay_tty(slot_index)`: repaint the target slot -- copy its grid into
    the blit buffer and send one `FBTEXT_IPC_BLIT_GRID_REQ`, retried up to
    `VT_FB_SWITCH_CTRL_RETRIES` while the driver's queue is full. A blit that
-   cannot be sent (the grid could not be attached, or the queue stayed full)
-   does not fail the switch: it leaves a repaint owed, and the visible slot is
-   repainted after the loop's next wake (`vt_render_active`); a later blit
-   carries the whole grid, so it replaces the lost one. On failure (a slot
+   cannot be sent (no grid attached, or the queue stayed full) does not fail
+   the switch: it leaves a repaint owed, and the visible slot is repainted at
+   the loop's next wake (`vt_render_active`); a later blit carries the whole
+   grid, so it replaces the lost one. Nothing wakes the loop for that retry
+   itself -- it parks untimed and no event reports room on the driver's queue
+   -- so on an idle system the slot stays blank until an unrelated message
+   arrives (#1220). A `CLEAR` that cannot be sent when a framebuffer binds or
+   re-lays out leaves the repaint owed the same way. On failure (a slot
    without a grid): clear the barrier, return `vt.SWITCH_REPLAY`.
 7. Increment `g_switch_generation`. Set `g_active_tty = slot_index`.
 8. Emit `VT_TRACE_SWITCH`. Clear `g_switch_barrier`.
@@ -1224,6 +1234,7 @@ the only scancode decoder in the system; no other component carries a keymap.
 
 - Stalling a pseudo slot's writer instead of dropping its output past the
   backlog (#1206).
+- A wake for a repaint whose blit could not be sent (#1220).
 - Dim and strike text: libtsm drops SGR 2 and 9, though the cell bits and
   both renderers draw them (#1218).
 - Bold and italic glyph faces: the renderers have a regular face only and

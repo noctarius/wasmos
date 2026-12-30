@@ -133,12 +133,12 @@ service to be reachable.
 
 Print `<text>` to the console after variable expansion.
 
-| Flag | Effect                                               |
-|------|------------------------------------------------------|
-| `-n` | Omit the trailing newline                            |
-| `-e` | Interpret backslash escapes (`\n \t \r \a \b \f \v`) |
-| `-E` | Disable escape interpretation (default)              |
-| `--` | Stop flag parsing; everything after is literal text  |
+| Flag | Effect                                                         |
+|------|----------------------------------------------------------------|
+| `-n` | Omit the trailing newline                                      |
+| `-e` | Interpret backslash escapes (`\n \t \r \a \b \f \v`, `\e` = ESC) |
+| `-E` | Disable escape interpretation (default)                        |
+| `--` | Stop flag parsing; everything after is literal text            |
 
 Quoting inside `<text>`:
 

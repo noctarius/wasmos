@@ -874,6 +874,9 @@ pub const FBTEXT_IPC_ERROR: i32 = 0x6FF;
 /// handle this.  The value stays reserved rather than being reused.
 pub const VT_IPC_WRITE_REQ: i32 = 0x700;
 pub const VT_IPC_READ_REQ: i32 = 0x701;
+/// Colours and attributes of the slot's next output: arg0=fg, arg1=bg,
+/// each a base-16 palette index 0..15 in ANSI order (1 red, 4 blue,
+/// 8..15 bright; wasmos/term_cell.h), arg2=attr (bit 0 bold).
 pub const VT_IPC_SET_ATTR_REQ: i32 = 0x702;
 pub const VT_IPC_SWITCH_TTY: i32 = 0x703;
 pub const VT_IPC_GET_ACTIVE_TTY: i32 = 0x704;

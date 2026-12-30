@@ -100,11 +100,42 @@ static void* mock_xfer_buffer_acquire(uint32_t kind, uint32_t size, uint32_t* ou
     return g_fb_pixels;
 }
 
+/* The borrows the server maps, as the native API keeps them: one mapping per
+ * borrow at a time (a second map of a mapped borrow is refused, native ABI
+ * 19), held until unmapped. */
+#define MAPPED_MAX 64
+static uint32_t g_mapped[MAPPED_MAX];
+static int g_mapped_len;
+/* The borrow id the vt's next attach lends; the vt lends a fresh borrow per
+ * attach. */
+static uint32_t g_next_borrow = 12;
+
+static int mapped_index(uint32_t borrow_id) {
+    for (int i = 0; i < g_mapped_len; i++) {
+        if (g_mapped[i] == borrow_id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void* mock_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id) {
     (void)kind;
     (void)buffer_id;
-    (void)borrow_id;
+    if (mapped_index(borrow_id) >= 0 || g_mapped_len == MAPPED_MAX) {
+        return 0;
+    }
+    g_mapped[g_mapped_len++] = borrow_id;
     return g_grid;
+}
+
+static int mock_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
+    int i = mapped_index(borrow_id);
+    if (i < 0) {
+        return -1;
+    }
+    g_mapped[i] = g_mapped[--g_mapped_len];
+    return 0;
 }
 
 static uint32_t mock_xfer_buffer_borrowed_size(uint32_t borrow_id) {
@@ -212,6 +243,7 @@ static wasmos_driver_api_t make_api(void) {
     api.framebuffer_set_geometry = mock_framebuffer_set_geometry;
     api.xfer_buffer_acquire = mock_xfer_buffer_acquire;
     api.xfer_buffer_map_borrowed = mock_xfer_buffer_map_borrowed;
+    api.xfer_buffer_unmap_borrowed = mock_xfer_buffer_unmap_borrowed;
     api.xfer_buffer_borrowed_size = mock_xfer_buffer_borrowed_size;
     api.xfer_buffer_borrow = mock_xfer_buffer_borrow;
     api.xfer_buffer_release = mock_xfer_buffer_release;
@@ -246,7 +278,7 @@ static nd_ipc_message_t message(uint32_t type, uint32_t source, uint32_t request
 static void serve_mode_change(int refuse, int refuse_rc, int empty_polls) {
     g_script_len = 0;
     g_script_pos = 0;
-    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, 12);
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, g_next_borrow++);
     g_script[g_script_len++] = message(FBTEXT_IPC_SET_RESOLUTION_REQ, GFX_EP, 1, 640, 480);
     g_empty_polls = empty_polls;
     g_sent_len = 0;
@@ -342,7 +374,7 @@ static void grid_fill(uint32_t ch) {
 static void serve_blit(uint32_t lent) {
     g_script_len = 0;
     g_script_pos = 0;
-    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, 12);
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, g_next_borrow++);
     g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_GRID_REQ, VT_EP, 0, BOOT_COLS, BOOT_ROWS);
     g_empty_polls = 1;
     g_sent_len = 0;
@@ -376,6 +408,95 @@ static int test_a_blit_past_the_lent_grid_draws_nothing(void) {
     grid_fill('#');
     serve_blit(BOOT_COLS * (uint32_t)sizeof(fbtext_blit_cell_t));
     return inked_pixels() == 0u ? 0 : __LINE__;
+}
+
+/* The vt attaches a fresh grid `attaches` times -- as it does on every
+ * framebuffer bind and after a restart -- and then, with `hangup`, ends. */
+static void serve_attaches(int attaches, int hangup) {
+    g_script_len = 0;
+    g_script_pos = 0;
+    for (int i = 0; i < attaches; i++) {
+        g_script[g_script_len++] =
+            message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, g_next_borrow++);
+    }
+    if (hangup) {
+        g_script[g_script_len++] = message(WASMOS_IPC_HANGUP, 0xFFFFFFFFu, 0, VT_EP, 0);
+    }
+    g_empty_polls = 1;
+    g_sent_len = 0;
+    g_refuse_geometry = 0;
+    wasmos_driver_api_t api = make_api();
+    (void)fbtext_serve(&api, &g_backend);
+}
+
+/* Regression: #1221 -- the server never unmapped a grid it had mapped.
+ * A re-attach supersedes the grid the vt attached before, and the server lets
+ * go of its mapping: each mapping holds one of the server's
+ * ND_BORROW_PER_OWNER_MAX borrowed mappings, so keeping superseded ones would
+ * end in an attach the kernel refuses -- and no text at all. */
+static int test_a_repeated_attach_holds_one_mapping(void) {
+    serve_attaches(5, 0);
+    if (g_mapped_len != 1) {
+        return __LINE__;
+    }
+    serve_attaches(3, 0);
+    return g_mapped_len == 1 ? 0 : __LINE__;
+}
+
+/* Regression: #1221 -- a vt that ended kept its grid mapped in the server.
+ * The vt's end ends its grid: the server unmaps it and draws no blit from it. */
+static int test_the_vt_hanging_up_releases_its_grid(void) {
+    serve_attaches(1, 1);
+    if (g_mapped_len != 0) {
+        return __LINE__;
+    }
+    g_script_len = 0;
+    g_script_pos = 0;
+    grid_fill('#');
+    memset(g_fb_pixels, 0, (size_t)BOOT_W * BOOT_H * sizeof(uint32_t));
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_GRID_REQ, VT_EP, 0, BOOT_COLS, BOOT_ROWS);
+    g_empty_polls = 1;
+    g_sent_len = 0;
+    wasmos_driver_api_t api = make_api();
+    (void)fbtext_serve(&api, &g_backend);
+    return inked_pixels() == 0u ? 0 : __LINE__;
+}
+
+/* A hangup of an endpoint that attached nothing leaves the grid attached. */
+static int test_another_peer_hanging_up_keeps_the_grid(void) {
+    serve_attaches(1, 0);
+    g_script_len = 0;
+    g_script_pos = 0;
+    g_script[g_script_len++] = message(WASMOS_IPC_HANGUP, 0xFFFFFFFFu, 0, GFX_EP, 0);
+    g_empty_polls = 1;
+    wasmos_driver_api_t api = make_api();
+    (void)fbtext_serve(&api, &g_backend);
+    return g_mapped_len == 1 ? 0 : __LINE__;
+}
+
+/* An attach the server cannot map is answered with an error the vt can act
+ * on. */
+static int test_a_refused_attach_is_answered(void) {
+    serve_attaches(1, 0);
+    uint32_t held = g_mapped[0];
+    g_script_len = 0;
+    g_script_pos = 0;
+    /* The borrow it already maps: the native API refuses a second mapping. */
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 41, 11, held);
+    g_empty_polls = 1;
+    g_sent_len = 0;
+    wasmos_driver_api_t api = make_api();
+    (void)fbtext_serve(&api, &g_backend);
+    for (int i = 0; i < g_sent_len; i++) {
+        if (g_sent[i].endpoint == VT_EP && g_sent[i].msg.request_id == 41u) {
+            return g_sent[i].msg.type == FBTEXT_IPC_ERROR &&
+                           g_sent[i].msg.arg0 == (uint32_t)WASMOS_ERR_GFX_INVALID &&
+                           g_mapped_len == 1
+                       ? 0
+                       : __LINE__;
+        }
+    }
+    return __LINE__;
 }
 
 #define PAL(i) (WASMOS_TERM_COLOR_PALETTE | (uint32_t)(i))
@@ -533,6 +654,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_notify_to_a_gone_vt_is_dropped),
         WASMOS_TEST_CASE(test_a_blit_inside_the_lent_grid_is_drawn),
         WASMOS_TEST_CASE(test_a_blit_past_the_lent_grid_draws_nothing),
+        WASMOS_TEST_CASE(test_a_repeated_attach_holds_one_mapping),
+        WASMOS_TEST_CASE(test_the_vt_hanging_up_releases_its_grid),
+        WASMOS_TEST_CASE(test_another_peer_hanging_up_keeps_the_grid),
+        WASMOS_TEST_CASE(test_a_refused_attach_is_answered),
         WASMOS_TEST_CASE(test_direct_palette_and_default_colours_are_drawn),
         WASMOS_TEST_CASE(test_bold_is_the_bright_palette_colour),
         WASMOS_TEST_CASE(test_inverse_swaps_and_dim_fades_the_glyph),

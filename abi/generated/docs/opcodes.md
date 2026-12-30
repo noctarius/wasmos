@@ -161,7 +161,7 @@ every subsystem.
 |---|---|---|---|
 | `VT_IPC_WRITE_REQ` | 0x700 | req | Retired.  A process's console output reaches its controlling slot through wasmos_console_write and the vt's console ring, so nothing writes a slot four bytes per message any more and the vt does not handle this.  The value stays reserved rather than being reused.  |
 | `VT_IPC_READ_REQ` | 0x701 | req |  |
-| `VT_IPC_SET_ATTR_REQ` | 0x702 | req |  |
+| `VT_IPC_SET_ATTR_REQ` | 0x702 | req | Colours and attributes of the slot's next output: arg0=fg, arg1=bg, each a base-16 palette index 0..15 in ANSI order (1 red, 4 blue, 8..15 bright; wasmos/term_cell.h), arg2=attr (bit 0 bold).  |
 | `VT_IPC_SWITCH_TTY` | 0x703 | req |  |
 | `VT_IPC_GET_ACTIVE_TTY` | 0x704 | req |  |
 | `VT_IPC_REGISTER_WRITER` | 0x705 | req |  |

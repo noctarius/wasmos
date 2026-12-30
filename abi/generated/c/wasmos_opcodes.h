@@ -959,6 +959,10 @@ enum {
      */
     VT_IPC_WRITE_REQ = 0x700,
     VT_IPC_READ_REQ = 0x701,
+    /* Colours and attributes of the slot's next output: arg0=fg, arg1=bg,
+     * each a base-16 palette index 0..15 in ANSI order (1 red, 4 blue,
+     * 8..15 bright; wasmos/term_cell.h), arg2=attr (bit 0 bold).
+     */
     VT_IPC_SET_ATTR_REQ = 0x702,
     VT_IPC_SWITCH_TTY = 0x703,
     VT_IPC_GET_ACTIVE_TTY = 0x704,

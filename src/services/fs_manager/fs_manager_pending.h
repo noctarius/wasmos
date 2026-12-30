@@ -219,7 +219,8 @@ typedef struct {
     uint32_t reserve_free;
     uint32_t count;
     /* The request fs-manager is serving in this turn (fsmgr_pending_serve):
-     * the identity fsmgr_pending_claim gives a record. */
+     * the identity fsmgr_pending_claim gives a record. A completion runs
+     * outside its request's turn and claims through fsmgr_pending_follow. */
     fsmgr_req_ident_t serving;
 } fsmgr_pending_table_t;
 
@@ -274,16 +275,13 @@ fsmgr_pending_t* fsmgr_pending_claim(fsmgr_pending_table_t* table, fsmgr_step_t 
 
 /* Claim the record a request continues with at `backend` for `step` once
  * its record `from` completed (an UNMOUNT's quiesce after its resolving
- * STAT), counting as `count`: it is keyed by `from`'s context and takes
+ * STAT), counting as `count`. The request is `from`'s, never the one being
+ * served: this runs from `from`'s completion, outside that request's turn.
+ * So the record takes `from`'s PM flag, deadline (counted from the turn the
+ * request was taken), channel kind and context, draws on the process
+ * manager's reserve only for the process manager's request, and takes
  * `from`'s sink over (`from` holds none afterwards). The caller ends `from`.
- * Returns NULL when no memory is left, with `from` unchanged.
- *
- * TODO(#1234): the record takes the PM flag, deadline and channel kind of
- * the request being served (fsmgr_pending_serve), which from a completion is
- * whatever request fs-manager took last, not `from`'s request: an ordinary
- * process's UNMOUNT taken after a process-manager request draws on the
- * process manager's reserve and is answered WASMOS_TIMEOUT at its
- * deadline. */
+ * Returns NULL when no memory is left, with `from` unchanged. */
 fsmgr_pending_t* fsmgr_pending_follow(fsmgr_pending_table_t* table, fsmgr_pending_t* from,
                                       fsmgr_step_t step, int32_t backend, fsmgr_count_t count);
 

@@ -432,6 +432,82 @@ static void test_answered_records_leave_the_reserve(void) {
     table_teardown(&table);
 }
 
+/* Regression: #1234 -- a record created from a completion took the identity
+ * of whatever request fs-manager had served last. An ordinary process's
+ * UNMOUNT, continued from its resolving STAT's completion after a request of
+ * the process manager's was served, was created as the process manager's: it
+ * drew on the process manager's reserve and carried its 15 s deadline, at
+ * which fsmgr_pm_time_out answered the client WASMOS_TIMEOUT and ended the
+ * record while the quiesce still waited, so the quiesce was never sent. The
+ * UNMOUNT record continues the resolving record's request: that process's
+ * context, sink, PM flag and channel kind, counted as nothing. */
+static void test_a_continued_record_keeps_its_own_requests_identity(void) {
+    fsmgr_pending_table_t table;
+    uint32_t next = 0;
+    const fsmgr_req_ident_t app = {0, FSMGR_COUNT_RESOLVE, 1 /* FSMGR_LINK_DATA */, 0u};
+    const fsmgr_req_ident_t pm = {1, FSMGR_COUNT_NONE, 0 /* FSMGR_LINK_CONTROL */, 16000u};
+    table_setup(&table);
+
+    /* The application's UNMOUNT, whose path is no mount as written, takes its
+     * resolving record on its own turn. */
+    fsmgr_pending_serve(&table, &app);
+    fsmgr_pending_t* resolve = fsmgr_pending_claim(&table, FSMGR_STEP_UNMOUNT_RESOLVE, -1, 7, 0);
+    assert(resolve && !resolve->pm && resolve->count == FSMGR_COUNT_RESOLVE);
+    resolve->sink = fsmgr_sink_ipc(300, 21, 7);
+    /* The process manager's module read is served next. */
+    fsmgr_pending_serve(&table, &pm);
+    fsmgr_pending_t* module_read = fsmgr_pending_claim(&table, FSMGR_STEP_FORWARD, 40, 2, 0);
+    assert(module_read && module_read->pm && module_read->from_reserve);
+    const uint32_t reserve_free = table.reserve_free;
+
+    /* The STAT completes; the UNMOUNT continues with its quiesce's record. */
+    fsmgr_pending_t* unmount =
+        fsmgr_pending_follow(&table, resolve, FSMGR_STEP_UNMOUNT, 41, FSMGR_COUNT_NONE);
+    assert(unmount);
+    assert(!unmount->pm);
+    assert(!unmount->from_reserve);
+    assert(table.reserve_free == reserve_free);
+    assert(unmount->deadline_ms == 0u);
+    assert(unmount->chan_kind == 1 /* FSMGR_LINK_DATA */);
+    assert(unmount->count == FSMGR_COUNT_NONE);
+    assert(unmount->context == 7);
+    assert(unmount->step == FSMGR_STEP_UNMOUNT && unmount->backend == 41);
+    assert(unmount->sink.kind == FSMGR_SINK_IPC && unmount->sink.endpoint == 300 &&
+           unmount->sink.request_id == 21);
+    assert(resolve->sink.kind == FSMGR_SINK_NONE);
+    /* Only the process manager's own record ever comes due. */
+    assert(fsmgr_pending_next_overdue(&table, 60000u) == module_read);
+    fsmgr_pending_answered(&table, module_read);
+    assert(fsmgr_pending_next_overdue(&table, 60000u) == 0);
+    assert(!fsmgr_pending_next_deadline(&table, 60000u, &next));
+    /* The context's next MOUNT or UNMOUNT is taken once the lookup ended. */
+    fsmgr_pending_free(&table, resolve);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == 0);
+    table_teardown(&table);
+}
+
+/* The process manager's own UNMOUNT continues as the process manager's: from
+ * its reserve, with the deadline counted from the turn its request was taken,
+ * not from the completion, on the channel its request rode. */
+static void test_a_continued_record_of_the_process_manager_keeps_its_deadline(void) {
+    fsmgr_pending_table_t table;
+    const fsmgr_req_ident_t pm = {1, FSMGR_COUNT_NONE, 0 /* FSMGR_LINK_CONTROL */, 16000u};
+    const fsmgr_req_ident_t app = {0, FSMGR_COUNT_NONE, 1 /* FSMGR_LINK_DATA */, 0u};
+    table_setup(&table);
+    fsmgr_pending_serve(&table, &pm);
+    fsmgr_pending_t* resolve = fsmgr_pending_claim(&table, FSMGR_STEP_UNMOUNT_RESOLVE, -1, 2, 0);
+    assert(resolve && resolve->pm && resolve->deadline_ms == 16000u);
+    resolve->sink = fsmgr_sink_ipc(12, 3, 2);
+    fsmgr_pending_serve(&table, &app);
+    fsmgr_pending_t* unmount =
+        fsmgr_pending_follow(&table, resolve, FSMGR_STEP_UNMOUNT, 41, FSMGR_COUNT_NONE);
+    assert(unmount && unmount->pm && unmount->from_reserve);
+    assert(unmount->deadline_ms == 16000u);
+    assert(unmount->chan_kind == 0 /* FSMGR_LINK_CONTROL */);
+    assert(unmount->context == 2);
+    table_teardown(&table);
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -450,6 +526,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_the_process_managers_requests_time_out_at_15_s),
         WASMOS_TEST_CASE(test_a_deadline_across_the_clock_wrap),
         WASMOS_TEST_CASE(test_answered_records_leave_the_reserve),
+        WASMOS_TEST_CASE(test_a_continued_record_keeps_its_own_requests_identity),
+        WASMOS_TEST_CASE(test_a_continued_record_of_the_process_manager_keeps_its_deadline),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_pending: ok\n");

@@ -4330,9 +4330,8 @@ static int32_t fsmgr_chan_on_request(wasmos_sys_chan_service_t* svc,
     g_req_entry->result_max = req->result_max;
     g_req_entry->client_buffer = (int32_t)req->result_buffer_id;
     g_req_entry->client_grant = (int32_t)req->result_borrow_id;
-    /* The plain-IPC request's view is restored afterwards: a record a later
-     * answer creates for it (an unmount's quiesce after its resolving STAT)
-     * reads these. */
+    /* The identity in place before is restored afterwards, so the channel
+     * request's identity names no other request's records. */
     const fsmgr_req_ident_t saved = g_pending.serving;
     const fsmgr_req_ident_t ident = {
         0,

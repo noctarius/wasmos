@@ -113,9 +113,8 @@ fsmgr_pending_t* fsmgr_pending_claim(fsmgr_pending_table_t* table, fsmgr_step_t 
 
 fsmgr_pending_t* fsmgr_pending_follow(fsmgr_pending_table_t* table, fsmgr_pending_t* from,
                                       fsmgr_step_t step, int32_t backend, fsmgr_count_t count) {
-    fsmgr_req_ident_t ident = table->serving;
+    const fsmgr_req_ident_t ident = {from->pm, (uint8_t)count, from->chan_kind, from->deadline_ms};
     fsmgr_pending_t* entry;
-    ident.count = (uint8_t)count;
     entry = fsmgr_pending_alloc(table, step, backend, ident.pm);
     if (!entry) {
         return 0;

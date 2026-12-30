@@ -2,22 +2,22 @@
  *
  * fs-manager is the channel CLIENT of every filesystem backend
  * (docs/architecture/33-completion-ports.md, "The backend link"): every
- * request it sends a backend, its own and its plain-IPC clients', travels in
- * an SQ record and is answered in a CQ slot, so nothing on the link is
- * refusable. Per backend endpoint it holds:
+ * request it sends a backend, its own and its clients', travels in an SQ
+ * record and is answered in a CQ slot, so nothing on the link is refusable.
+ * Per backend endpoint it holds:
  *  - control: the process manager's requests and fs-manager's own (mount
  *    points, BACKEND_INFO, the UNMOUNT quiesce) and at most
  *    FSMGR_RELEASE_CLOSES_MAX induced CLOSEs; the rest of those wait in the
  *    link's growable queue;
- *  - ipc: the requests of every other plain-IPC client;
- *  - data: channel clients' requests (served from PR 3b);
+ *  - data: channel clients' requests, and the resolving STATs of the
+ *    plain-IPC MOUNT and UNMOUNT requests of any other process;
  *  - stream: a pool of channels for READs on sysfs descriptors, which may wait
  *    without end, opened as the open ones fill, up to FSMGR_STREAM_CHANS_MAX.
  *
  * The channels are opened once per backend endpoint, at its first sighting
  * (the class lookup's result or a class ADD; a later sighting is ignored):
- * control first, then ipc and data when fs-manager asks (after BACKEND_INFO
- * named the mount). No open has a deadline; one still unanswered after
+ * control first, then data when fs-manager asks (after BACKEND_INFO named the
+ * mount). No open has a deadline; one still unanswered after
  * FSMGR_LINK_OPEN_LOG_MS is reported once and keeps waiting. A refused or
  * failed open fails the link: its open channels are closed and nothing is
  * routed to it again; a restart is a new endpoint and a new link.
@@ -47,9 +47,9 @@
  * manager's requests from queuing behind more than this many of them. */
 #define FSMGR_RELEASE_CLOSES_MAX 16u
 /* Stream channels one sysfs backend's pool may hold (doc 33: 16 x 63 waiting
- * stream READs system-wide); the backend admits fs.vfs's holder 4 + 16. */
+ * stream READs system-wide); the backend admits fs.vfs's holder 3 + 16. */
 #define FSMGR_STREAM_CHANS_MAX 16u
-/* The largest SQ record the control, ipc and data channels carry (doc 33,
+/* The largest SQ record the control and data channels carry (doc 33,
  * "Params"): a WRITE's bytes travel in the record while 16 + length fits. */
 #define FSMGR_LINK_MAX_REQUEST 4064u
 /* An open still unanswered after this long is reported once. */
@@ -58,16 +58,18 @@
 /* The channel a submission rides. */
 typedef enum {
     FSMGR_LINK_CONTROL = 0,
-    FSMGR_LINK_IPC = 1,
     FSMGR_LINK_DATA = 2,
     FSMGR_LINK_STREAM = 3,
 } fsmgr_link_kind_t;
 
-/* Which channel carries a request (doc 33, "The backend link"): a stream READ
- * (a READ on a sysfs descriptor) the stream pool, whoever sent it; anything
- * else from the process manager or fs-manager itself the control channel;
- * anything else from another plain-IPC client the ipc channel. */
-fsmgr_link_kind_t fsmgr_link_choose(int from_process_manager, int own, int stream_read);
+/* Which channel carries a request that arrived as plain IPC (doc 33, "The
+ * backend link"): a stream READ (a READ on a sysfs descriptor) the stream
+ * pool; anything else from the process manager the control channel, whose
+ * every request is the process manager's, fs-manager's own or a bounded
+ * induced CLOSE; anything else from another process (the steps of its
+ * FSMGR_IPC_* MOUNT or UNMOUNT) the data channel. A channel client's
+ * requests ride the data channel too. */
+fsmgr_link_kind_t fsmgr_link_choose(int from_process_manager, int stream_read);
 
 /* Whether a request's source belongs to the process manager: its endpoint's
  * owner is the owner of the process manager's endpoint (`proc_owner`). A
@@ -80,9 +82,9 @@ int fsmgr_link_is_process_manager(int32_t source_owner, int32_t proc_owner);
 /* A link's state. */
 typedef enum {
     FSMGR_LINK_OPENING = 1,  /* the control channel's open is outstanding */
-    FSMGR_LINK_CONTROL_UP,   /* control is open; ipc and data not yet asked for */
-    FSMGR_LINK_REST_OPENING, /* ipc and data opens outstanding */
-    FSMGR_LINK_UP,           /* control, ipc and data open */
+    FSMGR_LINK_CONTROL_UP,   /* control is open; data not yet asked for */
+    FSMGR_LINK_REST_OPENING, /* the data channel's open is outstanding */
+    FSMGR_LINK_UP,           /* control and data open */
     FSMGR_LINK_FAILED,       /* an open was refused or failed */
     FSMGR_LINK_DOWN,         /* the backend ended, left its class, or was unmounted */
 } fsmgr_link_state_t;
@@ -90,7 +92,7 @@ typedef enum {
 /* What a link reports to fs-manager. */
 typedef enum {
     FSMGR_LINK_EV_CONTROL_UP = 1, /* control opened: send BACKEND_INFO */
-    FSMGR_LINK_EV_UP,             /* ipc and data opened too: the link carries everything */
+    FSMGR_LINK_EV_UP,             /* data opened too: the link carries everything */
     FSMGR_LINK_EV_FAILED,         /* an open failed with `status`; the link is FAILED */
     FSMGR_LINK_EV_IDLE,           /* nothing but a quiesce is in flight on the link */
     FSMGR_LINK_EV_SLOW_OPEN,      /* an open is still unanswered after FSMGR_LINK_OPEN_LOG_MS */
@@ -171,10 +173,8 @@ struct fsmgr_link {
     int32_t pid;
     uint8_t state; /* fsmgr_link_state_t */
     uint8_t slow_logged;
-    uint8_t rest_open; /* ipc and data opens answered successfully */
     uint32_t open_since_ms;
     wasmos_sys_chan_t control;
-    wasmos_sys_chan_t ipc;
     wasmos_sys_chan_t data;
     fsmgr_stream_t* streams;
     uint32_t stream_count;
@@ -216,9 +216,9 @@ fsmgr_link_t* fsmgr_link_find(fsmgr_links_t* set, uint32_t endpoint);
 fsmgr_link_t* fsmgr_link_sight(fsmgr_links_t* set, uint32_t endpoint, int32_t pid,
                                int32_t* out_status);
 
-/* Open the ipc and data channels of a link whose control channel is up.
- * EV_UP follows when both are open, EV_FAILED when either fails. Returns 0 or
- * the code of an open that could not start (the link is then FAILED). */
+/* Open the data channel of a link whose control channel is up. EV_UP follows
+ * when it is open, EV_FAILED when it fails. Returns 0 or the code of an open
+ * that could not start (the link is then FAILED). */
 int32_t fsmgr_link_open_rest(fsmgr_link_t* link);
 
 /* Submit `opcode` with `payload` on `kind` of `link`. With `target` NULL the

@@ -92,7 +92,9 @@ test "the holder's reserve, the shared pool, and the holder's hangup" {
     const t = trust.create(&ops, &b, null, trust.RESERVE_DEFAULT).?;
     trust.bind(t, 10);
     var chans: [16]u8 = undefined;
-    for (0..4) |i| try std.testing.expectEqual(@as(i32, 0), trust.onOpen(t, &chans[i], 5));
+    // The reserve: control, data and one spare.
+    try std.testing.expectEqual(@as(u32, 3), trust.RESERVE_DEFAULT);
+    for (0..3) |i| try std.testing.expectEqual(@as(i32, 0), trust.onOpen(t, &chans[i], 5));
     try std.testing.expectEqual(NOMEM, trust.onOpen(t, &chans[4], 5));
     try std.testing.expectEqual(@as(i32, 0), trust.onOpen(t, &chans[5], 6));
     try std.testing.expectEqual(@as(i32, 0), trust.onOpen(t, &chans[6], 7));
@@ -103,7 +105,7 @@ test "the holder's reserve, the shared pool, and the holder's hangup" {
     // A new holder (context 6, endpoint 11) waits for the old holder's channels.
     trust.bind(t, 11);
     try std.testing.expectEqual(DEFER, trust.onOpen(t, &chans[8], 6));
-    for (0..4) |i| trust.onDrop(t, &chans[i]);
+    for (0..3) |i| trust.onDrop(t, &chans[i]);
     try std.testing.expectEqual(@as(i32, 0), trust.onOpen(t, &chans[8], 6));
 
     // A former holder's late hangup changes nothing; the holder's unbinds.

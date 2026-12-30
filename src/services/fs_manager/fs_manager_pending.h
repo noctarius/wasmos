@@ -12,8 +12,9 @@
  * The table has no fixed size (docs/architecture/33-completion-ports.md,
  * "Plain IPC"): records come from the heap, and FSMGR_PENDING_PM_RESERVE of
  * them are set aside for the process manager, whose requests are never
- * answered WASMOS_NOMEM while the reserve lasts. A plain-IPC sender other than
- * the process manager is capped instead (fsmgr_pending_admit).
+ * answered WASMOS_NOMEM while the reserve lasts. An FS_IPC_* request sent as
+ * plain IPC by any other process is refused at intake and gets no record
+ * (fsmgr_pending_ipc_admit).
  *
  * Split out of fs_manager.c, which cannot be linked without IPC and transfer-
  * buffer stubs, so the table's bookkeeping is testable on its own.
@@ -32,12 +33,15 @@
  * each of its two reply endpoints to fs-manager (doc 33, "The Process
  * Manager"). */
 #define FSMGR_PENDING_PM_RESERVE 64u
-/* Requests one plain-IPC sender other than the process manager has in flight
- * at fs-manager before the next is answered WASMOS_ERR_FS_CLIENT_INFLIGHT. */
-#define FSMGR_IPC_CLIENT_INFLIGHT 16u
 /* Stream READs (READs on sysfs descriptors) one context holds at fs-manager
  * before the next is answered WASMOS_ERR_FS_STREAM_LIMIT. */
 #define FSMGR_CLIENT_STREAM_READS 16u
+/* Resolving STATs of MOUNT and UNMOUNT one context other than the process
+ * manager holds at fs-manager before its next MOUNT or UNMOUNT is answered
+ * WASMOS_ERR_FS_MOUNT_PENDING (doc 33, "Plain IPC"). Per context, so one
+ * process's lookups never refuse another's (the device manager's boot
+ * mounts). */
+#define FSMGR_CLIENT_RESOLVES 1u
 /* fs-manager's deadline on a request of the process manager's, counted from
  * the turn fs-manager takes it and covering every backend step of it (doc 33,
  * "The Process Manager"). Equal to the process manager's own step deadline
@@ -46,11 +50,20 @@
  * process manager's place on its reply endpoint. */
 #define FSMGR_PM_REQUEST_TIMEOUT_MS 15000u
 
-/* What a record counts against at intake (fsmgr_pending_admit). */
+/* What a record counts against at intake (fsmgr_pending_admit).
+ *
+ * FSMGR_COUNT_NONE counts nothing here: the process manager's records and
+ * fs-manager's own; a channel client's records other than stream READs, which
+ * its channel paces (doc 33, "Taking requests"); and an UNMOUNT's own record
+ * (fsmgr_unmount_start), at most one per mount.
+ * FSMGR_COUNT_STREAM is a channel client's stream READ
+ * (FSMGR_CLIENT_STREAM_READS per context); FSMGR_COUNT_RESOLVE a MOUNT's or
+ * UNMOUNT's resolving STAT from a process other than the process manager
+ * (FSMGR_CLIENT_RESOLVES per context). */
 typedef enum {
-    FSMGR_COUNT_NONE = 0,   /* the process manager's, or fs-manager's own */
-    FSMGR_COUNT_IPC = 1,    /* a plain-IPC request of another sender */
-    FSMGR_COUNT_STREAM = 2, /* a stream READ, from anyone but the process manager */
+    FSMGR_COUNT_NONE = 0,
+    FSMGR_COUNT_STREAM = 1,
+    FSMGR_COUNT_RESOLVE = 2,
 } fsmgr_count_t;
 
 /* What a record is waiting for, and so what its submission's end completes. */
@@ -205,12 +218,21 @@ void fsmgr_pending_mem_free(void* p);
  * out). */
 uint32_t fsmgr_pending_init(fsmgr_pending_table_t* table);
 
+/* Whether a request that arrived as plain IPC on fs-manager's service
+ * endpoint is served (doc 33, "Plain IPC"): 0, or WASMOS_ERR_FS_NOT_AUTHORIZED
+ * for an FS_IPC_* request (an opcode of the fs request range, 0x400 to 0x41F)
+ * whose sender is not the process manager. `from_process_manager` is
+ * fsmgr_link_is_process_manager's answer for the source endpoint's owner,
+ * never anything the request names. Every other client sends FS_IPC_* on a
+ * completion channel; fs-manager's own protocol (FSMGR_IPC_*) and every
+ * other type are served as plain IPC from anyone. */
+int32_t fsmgr_pending_ipc_admit(int32_t type, int from_process_manager);
+
 /* Whether a request of `context` that counts as `count` may be taken: 0, or
- * WASMOS_ERR_FS_CLIENT_INFLIGHT once `context` has FSMGR_IPC_CLIENT_INFLIGHT
- * counted plain-IPC records in flight, or WASMOS_ERR_FS_STREAM_LIMIT once it
- * has FSMGR_CLIENT_STREAM_READS stream READs. A FSMGR_COUNT_NONE request
- * (the process manager's, fs-manager's own) is always taken; stream READs do
- * not count against the plain-IPC cap. */
+ * WASMOS_ERR_FS_STREAM_LIMIT once `context` has FSMGR_CLIENT_STREAM_READS
+ * stream READs in flight, or WASMOS_ERR_FS_MOUNT_PENDING once it has
+ * FSMGR_CLIENT_RESOLVES resolving STATs in flight. A FSMGR_COUNT_NONE
+ * request is always taken. */
 int32_t fsmgr_pending_admit(const fsmgr_pending_table_t* table, int32_t context,
                             fsmgr_count_t count);
 

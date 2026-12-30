@@ -1021,7 +1021,7 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 
 // --- the channel ---------------------------------------------------------------
 
-/// The channel service: fs-manager's control, ipc and data channels and the
+/// The channel service: fs-manager's control and data channels and the
 /// shared pool, admitted by the trust rule (doc 33, "What a backend believes,
 /// and from whom").
 var g_svc: chan.Service = .{};

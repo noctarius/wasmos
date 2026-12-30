@@ -12,14 +12,14 @@ stack_pages = 16
 heap_pages = 16
 
 # Linear memory: the helper's default 64 KiB of image and heap, and room above
-# it for the channel windows of the `fs.vfs` holder's reserve of 4 plus the
+# it for the channel windows of the `fs.vfs` holder's reserve of 3 plus the
 # shared pool of 2, at 40 KiB per channel and 64 KiB of formal-size rounding
 # each, and 128 KiB of heap for the channel library
 # (docs/architecture/33-completion-ports.md, "Memory budget"):
-# 64 + 6 x 104 + 128 = 816 KiB, declared 832 KiB. The maximum is a ceiling,
+# 64 + 5 x 104 + 128 = 712 KiB, declared 768 KiB. The maximum is a ceiling,
 # committed as windows are placed.
 [link]
-max_memory = 851968
+max_memory = 786432
 
 [[capabilities]]
 name = "ipc.basic"

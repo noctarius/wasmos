@@ -4,8 +4,11 @@ fs-manager holds grants from every client, so its own access to a buffer says
 nothing about whose buffer it is. examples/c/fsmgr_grant_probe plays a client
 that lends fs-manager a buffer (`lender`) and an ordinary, capability-less
 application that names that buffer in its own requests (`attack`); the probe's
-header lists the requests. Each must be refused with fs.NOT_LENT, and the
-lender's marker must be whole afterwards.
+header lists the requests. fs-manager's own requests (FSMGR_IPC_*) and a WRITE
+on a completion channel must be refused with fs.NOT_LENT; an FS_IPC_* request
+sent as plain IPC is served to the process manager alone and must be refused
+with fs.NOT_AUTHORIZED before the buffer is looked at. The lender's marker must
+be whole afterwards.
 """
 
 import os
@@ -27,10 +30,13 @@ PROBE = "/boot/examples/fsmgr_grant_probe"
 # between, each a module start, generous under TCG.
 LENDER_MS = 60000
 
-# Requests that write the named buffer, then requests that only read it. The fd
-# ops pass client_grant_ok, the rest the checks of #1172.
+# Requests that write the named buffer, then requests that only read it.
 WRITING_OPS = ("mounts", "listopen", "chdir", "fdread")
-READING_OPS = ("mountwait", "mount", "umount", "fdwrite")
+READING_OPS = ("mountwait", "mount", "umount", "fdwrite", "chanwrite")
+# A channel READ whose attached target is another client's buffer writes it.
+WRITING_OPS = WRITING_OPS + ("chanread",)
+# The plain-IPC FS_IPC_* requests among them: refused fs.NOT_AUTHORIZED.
+UNAUTHORIZED_OPS = ("chdir", "fdread", "fdwrite")
 
 
 class FsmgrClientGrantTest(unittest.TestCase):
@@ -91,10 +97,11 @@ class FsmgrClientGrantTest(unittest.TestCase):
         answers = {op: self._attack(bid, borrow, op) for op in ops}
         verdict = self._verdict(mark, tag)
         for op, answer in answers.items():
+            expected = b"refused-unauthorized" if op in UNAUTHORIZED_OPS else b"refused"
             with self.subTest(op=op):
                 self.assertEqual(
                     answer,
-                    b"refused",
+                    expected,
                     f"fs-manager served {op} on another client's buffer: "
                     f"{answer!r}{self._tail()}",
                 )
@@ -105,8 +112,10 @@ class FsmgrClientGrantTest(unittest.TestCase):
         )
 
     def test_a_requests_that_write_a_buffer_name_only_the_requesters_own(self):
-        """QUERY_MOUNTS, LIST_OPEN, CHDIR and an fd READ naming a buffer another
-        client lent fs-manager are refused, and that buffer is left whole.
+        """QUERY_MOUNTS, LIST_OPEN, CHDIR, a plain-IPC fd READ and a channel fd
+        READ naming a buffer another client lent fs-manager are refused --
+        CHDIR and the plain-IPC READ, FS_IPC_* requests, as not authorized --
+        and that buffer is left whole.
 
         Regression: #1172 -- QUERY_MOUNTS wrote the mount table, LIST_OPEN its
         listing and CHDIR the new working directory into whatever buffer the
@@ -115,8 +124,8 @@ class FsmgrClientGrantTest(unittest.TestCase):
         self._run("w", WRITING_OPS)
 
     def test_b_requests_that_read_a_buffer_name_only_the_requesters_own(self):
-        """MOUNT_WAIT, MOUNT, UNMOUNT and an fd WRITE naming a buffer another
-        client lent fs-manager are refused.
+        """MOUNT_WAIT, MOUNT, UNMOUNT, a plain-IPC fd WRITE and a channel fd
+        WRITE naming a buffer another client lent fs-manager are refused.
 
         Regression: #1172 -- MOUNT_WAIT, MOUNT and UNMOUNT read their
         descriptor or path out of whatever buffer the request named.

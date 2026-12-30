@@ -444,13 +444,12 @@ static void pending_abort(fsmgr_pending_t* entry, wasmos_error_code_t code) {
 
 /* Claim a record for the request being served, whose answer goes to `sink`
  * and whose state is keyed by `context`; the record takes the sink over
- * (`*sink` is NONE afterwards). A sender other than the process manager past
- * its cap is answered WASMOS_ERR_FS_CLIENT_INFLIGHT (or, for a stream READ,
- * WASMOS_ERR_FS_STREAM_LIMIT); a plain-IPC request's record that cannot be
- * allocated is answered WASMOS_NOMEM -- the process manager's only once its
- * reserve and the heap are both spent (fs_manager_pending.h). A channel
- * request takes the record fsmgr_chan_on_request allocated for it, with its
- * result target. Returns NULL when it answered. */
+ * (`*sink` is NONE afterwards). A channel client's stream READ past its cap
+ * is answered WASMOS_ERR_FS_STREAM_LIMIT; a plain-IPC request's record that
+ * cannot be allocated is answered WASMOS_NOMEM -- the process manager's only
+ * once its reserve and the heap are both spent (fs_manager_pending.h). A
+ * channel request takes the record fsmgr_chan_on_request allocated for it,
+ * with its result target. Returns NULL when it answered. */
 static uint32_t fsmgr_now_ms(void);
 
 static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend,
@@ -527,8 +526,9 @@ static int32_t pending_submit(fsmgr_pending_t* entry, uint32_t opcode, const voi
     if (entry->sub) {
         return 0;
     }
-    /* A range another request holds (a plain-IPC client's overlapping
-     * target), or a direction the buffer's held reborrow lacks, is answered
+    /* A range another request of the client holds (an overlapping target
+     * its library did not refuse), or a direction the buffer's held reborrow
+     * lacks, is answered
      * WASMOS_ERR_FS_BUSY, final for this request: nothing retries it, and
      * the reborrow is never widened to the other direction (least
      * privilege).
@@ -2961,6 +2961,10 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         fsmgr_mount_place(source, request_id, fstype, has_source ? source_id : 0, mount);
         return;
     }
+    /* One resolving STAT per context other than the process manager's at a
+     * time (FSMGR_CLIENT_RESOLVES): the next is answered
+     * WASMOS_ERR_FS_MOUNT_PENDING (doc 33, "Plain IPC"). */
+    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     fsmgr_pending_t* entry =
         pending_for_client(FSMGR_STEP_MOUNT_RESOLVE, -1, &sink, state->context_id);
@@ -3136,6 +3140,8 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
         fsmgr_unmount_start(source, request_id, state->context_id, victim);
         return;
     }
+    /* One resolving STAT per context, as for MOUNT (handle_mount_req). */
+    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_RESOLVE;
     fsmgr_reply_sink_t sink = fsmgr_sink_ipc(source, request_id, state->context_id);
     entry = pending_for_client(FSMGR_STEP_UNMOUNT_RESOLVE, -1, &sink, state->context_id);
     if (!entry) {
@@ -3170,6 +3176,11 @@ static void fsmgr_unmount_resolved(fsmgr_pending_t* entry) {
         send_fs_error(client, request_id, WASMOS_ERR_FS_NO_BACKEND);
         return;
     }
+    /* The UNMOUNT record counts against nothing: fsmgr_unmount_start takes
+     * the mount out of the table, so each of the FS_BACKEND_CAP mounts has
+     * at most one. Set here because this runs from the resolving STAT's
+     * completion, not in the request's own turn. */
+    g_req_count = FSMGR_COUNT_NONE;
     fsmgr_unmount_start(client, request_id, context, victim);
 }
 
@@ -3763,8 +3774,8 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req);
  * answered WASMOS_ERR_FS_BUSY, final; nothing is forwarded.
  *
  * A READ on a sysfs descriptor -- a stream, which may wait for input without
- * end -- rides the backend's stream pool and counts against the context's
- * stream cap, not its plain-IPC cap. READ_APP, which no backend serves on a
+ * end -- rides the backend's stream pool and, from a channel client, counts
+ * against the context's stream cap. READ_APP, which no backend serves on a
  * channel, is refused WASMOS_ERR_FS_UNSUPPORTED.
  *
  * A channel client's READ names no buffer: its count is the request's
@@ -3831,8 +3842,8 @@ static void handle_fd_req(fs_client_state_t* state, fsmgr_reply_sink_t* sink, in
             (void)sink_error(sink, WASMOS_ERR_FS_NOT_LENT);
             return;
         }
-        g_req_kind = fsmgr_link_choose(g_req_pm, 0, stream);
-        g_req_count = g_req_pm ? FSMGR_COUNT_NONE : stream ? FSMGR_COUNT_STREAM : FSMGR_COUNT_IPC;
+        g_req_kind = fsmgr_link_choose(g_req_pm, stream);
+        g_req_count = FSMGR_COUNT_NONE;
     } else if (type == FS_IPC_WRITE_REQ) {
         if (cw->data_buffer_id == 0u ? cw->data_len != cw->length : cw->data_len != 0u) {
             (void)sink_error(sink, WASMOS_ERR_FS_BAD_ARGS);
@@ -3928,10 +3939,11 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
 
     /* The process manager is recognised by the owner of the endpoint it sent
      * from, never by what a request names: its requests ride the control
-     * channel and are never capped (doc 33, "Plain IPC"). */
+     * channel and are never capped; the steps of another process's MOUNT or
+     * UNMOUNT ride the data channel (doc 33, "Plain IPC"). */
     g_req_pm = fsmgr_link_is_process_manager(source_owner, g_proc_owner);
-    g_req_kind = fsmgr_link_choose(g_req_pm, 0, 0);
-    g_req_count = g_req_pm ? FSMGR_COUNT_NONE : FSMGR_COUNT_IPC;
+    g_req_kind = fsmgr_link_choose(g_req_pm, 0);
+    g_req_count = FSMGR_COUNT_NONE;
     g_req_chan = 0;
     g_req_entry = 0;
 
@@ -4026,6 +4038,17 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
         if (mounts_err != WASMOS_ERR_NONE) {
             send_fs_error(source, request_id, mounts_err);
         }
+        return;
+    }
+
+    /* An FS_IPC_* request is served as plain IPC to the process manager
+     * alone; every other client sends it on a completion channel. Anyone
+     * else's is answered once, WASMOS_ERR_FS_NOT_AUTHORIZED (one send, no
+     * retry), before any client state, record or backend is touched (doc
+     * 33, "Plain IPC"). */
+    const int32_t admit = fsmgr_pending_ipc_admit(type, g_req_pm);
+    if (admit != 0) {
+        (void)wasmos_ipc_send(source, g_fs_endpoint, FS_IPC_ERROR, request_id, admit, 0, 0, 0);
         return;
     }
 
@@ -4407,8 +4430,9 @@ static const wasmos_sys_chan_service_ops_t g_chan_ops = {
  * a wait for whoever needs it to answer (docs/architecture/18-filesystem-
  * stack.md, "Deferred Replies").
  *
- * Does not return: a failure to create an endpoint, the channel client or the
- * select set, or to register the name, parks the process in
+ * Does not return: a failure to create an endpoint, to learn the process
+ * manager endpoint's owner, to create the channel client or the select set,
+ * or to register the name, parks the process in
  * wasmos_sys_ipc_recv_loop instead of exiting, so the declared int32_t result
  * is never produced. proc_endpoint comes from the spawn-info contract. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
@@ -4421,6 +4445,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     log_msg("[fs-manager] init start\n");
     if (g_proc_endpoint < 0 || g_reply_endpoint < 0 || g_fs_endpoint < 0) {
         log_msg("[fs-manager] endpoint init failed\n");
+        wasmos_sys_ipc_recv_loop();
+    }
+    /* Without the owner no request is the process manager's, so every
+     * FS_IPC_* it sends would be refused and nothing could be spawned. */
+    if (g_proc_owner < 0) {
+        log_msg("[fs-manager] process manager owner unknown\n");
         wasmos_sys_ipc_recv_loop();
     }
     if (wasmos_sys_chan_client_init(&g_cl, (uint32_t)g_reply_endpoint) != 0) {

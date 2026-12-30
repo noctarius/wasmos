@@ -838,18 +838,17 @@ policy; the workbench is an app like any other.
   per directory `CHDIR` and chunked `READDIR`, per `*.wap` `OPEN`, `READ` of
   the header and then up to the end of the asset table (no `SEEK`; a header
   placing the table beyond `WASMOS_APP_MAX_ASSET_BYTES` is skipped), `CLOSE`;
-  then `CHDIR` back to the root. One request is in flight at a time, through
-  one transfer buffer the workbench owns and lends fs-manager once. A scan
+  then `CHDIR` back to the root. One request is in flight at a time, a
+  callback-form request of the libsys fs layer on the window loop's fs
+  channel ([Completion Channels](33-completion-ports.md)). A scan
   starts only while no start the workbench sent is waiting for the process
   manager's answer (or one has waited past the stall limit), since the
   process manager gives a new process its starter's working directory. A
   directory that is not there and a package that cannot be read or parsed are
-  skipped; a request refused `WASMOS_ERR_FS_CLIENT_INFLIGHT` (fs-manager's cap
-  on the workbench's plain-IPC requests in flight, doc 33, "Plain IPC") is
-  sent again after a pause, at most eight times, after which the scan fails;
-  `FS_BUSY` is final. A failing scan still moves the
-  working directory back to the root, unless the filesystem stopped answering
-  (a request unanswered for 3000 ticks abandons the scan). The manifest is read
+  skipped, whatever the refusal (nothing is sent again, `FS_BUSY` included);
+  a request the fs layer cannot send fails the scan. A failing scan still moves the working directory back to the root,
+  unless the filesystem stopped answering (a request unanswered for 3000
+  ticks is cancelled and abandons the scan). The manifest is read
   with libsys `wasmos/wap_meta.h` (`app_catalog.c`).
 - **When it scans:** at start, whenever the menu is opened, after every LIST,
   and on a timer until a scan has succeeded. A new catalog replaces the menu

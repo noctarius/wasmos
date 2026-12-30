@@ -3,7 +3,7 @@
 > **Documentation status: Implemented reference.** The VFS router, mounting and
 > unmounting, symbolic links, open-file listing, and the initfs, FAT, WFS, tmpfs
 > and sysfs backends are implemented. The one open item described here is the
-> retirement of `FS_IPC_READ_PATH` (Structural Invariants, 4).
+> retirement of `FS_IPC_READ_PATH` (Structural Invariants, 4, #152).
 
 This document describes the filesystem stack: the `fs_manager` VFS router,
 the backend registration model, the client state allocator, the FS IPC opcode
@@ -38,8 +38,11 @@ WASM service (client)
        └──► fs_sysfs  ← system introspection at /sys, rendered by its owners
 ```
 
-Both layers use the same FS opcode set. A client reaches `fs_manager` by plain
-IPC; `fs_manager` reaches every backend only over completion channels
+Both layers use the same FS opcode set. A client reaches `fs_manager` over a
+completion channel to `fs.vfs`; only the process manager sends `FS_IPC_*`
+requests as plain IPC, and `fs_manager`'s own protocol (`FSMGR_IPC_*`: mount
+administration, `QUERY_MOUNTS`, `LIST_OPEN`, `MOUNT_WAIT`, `CLONE_CWD`) stays
+plain IPC. `fs_manager` reaches every backend only over completion channels
 ([Completion Ports](33-completion-ports.md), "The backend link"), one request
 per SQ record and one completion per CQ slot. `fs_manager` acts as a
 transparent proxy: it receives a request from a client, determines which
@@ -360,11 +363,12 @@ So every request `fs_manager` sends a backend is a RECORD
 - The backend link ([Completion Ports](33-completion-ports.md), "The backend
   link"): per backend endpoint a control channel (the process manager's
   requests and `fs_manager`'s own: BACKEND_INFO, mount points, the unmount
-  quiesce, induced CLOSEs), an ipc channel (every other plain-IPC client's), a
-  data channel (channel clients'), and for sysfs a pool of stream channels for
-  READs that may wait without end. The channels are opened once per backend
-  endpoint, at its first sighting, with no deadline; nothing on them is
-  refusable, so `fs_manager` has no release endpoint and no retry timer.
+  quiesce, induced CLOSEs), a data channel (channel clients' requests, and the
+  resolving STATs of other processes' MOUNT and UNMOUNT), and for sysfs a
+  pool of stream channels for READs that may wait without end. The channels
+  are opened once per backend endpoint, at its first sighting, with no
+  deadline; nothing on them is refusable, so `fs_manager` has no release
+  endpoint and no retry timer.
 - The main loop parks on the service endpoint, the reply endpoint (the process
   manager's start-up answers and every backend's `WASMOS_IPC_HANGUP`), the
   sysfs owner endpoint, the channel client's doorbell (the backend channels)
@@ -403,12 +407,14 @@ So every request `fs_manager` sends a backend is a RECORD
 - The table has no fixed size. The process manager is recognised by the owner
   of the endpoint it sent from, never by what a request names; its requests
   ride the control channel, are never capped, and draw on 64 records reserved
-  for it before the heap. Every other plain-IPC sender has at most
-  `FSMGR_IPC_CLIENT_INFLIGHT` (16) requests in flight; the 17th is refused
-  `WASMOS_ERR_FS_CLIENT_INFLIGHT`, which is retryable. Its READs on sysfs
-  descriptors count against `FSMGR_CLIENT_STREAM_READS` (16) instead, the 17th
-  refused `WASMOS_ERR_FS_STREAM_LIMIT`. A record the heap cannot supply is
-  refused `WASMOS_NOMEM`.
+  for it before the heap. An `FS_IPC_*` request any other process sends as
+  plain IPC is answered once, `WASMOS_ERR_FS_NOT_AUTHORIZED` (one send, no
+  retry), and takes no record and reaches no backend
+  (`fsmgr_pending_ipc_admit`; [Completion Ports](33-completion-ports.md),
+  "Plain IPC"). A channel client's READs on sysfs descriptors count against
+  `FSMGR_CLIENT_STREAM_READS` (16), the 17th refused
+  `WASMOS_ERR_FS_STREAM_LIMIT`. A record the heap cannot supply is refused
+  `WASMOS_NOMEM`.
 - Every request of the process manager's carries a deadline,
   `FSMGR_PM_REQUEST_TIMEOUT_MS` (15 s, equal to the process manager's own step
   deadline), counted from the turn `fs_manager` takes it and entered in the
@@ -978,7 +984,9 @@ service watch or a hand-off, never synchronously
 through `driver.zig`'s `mayServe`, the Zig ones):
 
 - **Channels.** The `fs.vfs` holder's channel offers are admitted to the
-  backend's owner reserve; every other context shares a pool of 2 channels.
+  backend's owner reserve: 3 channels (control, data and one spare), sysfs 19
+  (16 stream channels more); every other context shares a pool of 2
+  channels.
   A non-holder's channel is served BACKEND_INFO only, answered and naming
   nobody; every other request completes `WASMOS_ERR_FS_NOT_AUTHORIZED`
   (`fsbt_may_serve`, user decision D-j). A request or offer that arrives
@@ -1027,10 +1035,14 @@ through `driver.zig`'s `mayServe`, the Zig ones):
    `FS_IPC_READ_PATH` is a single open, read and close: it returns at most one
    transfer buffer (or the client's smaller capacity) and reports a longer file
    as a successful read of its first bytes.
-   net-stack and keyring send it on an fs channel
-   ([Completion Ports](33-completion-ports.md)), where `result_max` bounds it.
-   TODO: its remaining plain-IPC callers (device-manager, vt) move off plain
-   IPC and its plain-IPC form is retired (#152).
+   net-stack, keyring, vt and device-manager send it on an fs channel
+   ([Completion Ports](33-completion-ports.md)), where `result_max` bounds it;
+   as plain IPC it is refused like every `FS_IPC_*` request from a process
+   other than the process manager, which never sends it.
+   TODO(#152): READ_PATH still truncates a file longer than one transfer
+   buffer (or the request's `result_max`) without an error; its callers move
+   to STAT/OPEN/READ/CLOSE, and it is retired with `fs_manager`'s
+   `FSMGR_STEP_READ_PATH_*` steps.
 
 5. **`fs_manager` is the sole client-facing endpoint.** Services never talk
    directly to `fs_fat` or `fs_init`. All FS traffic goes through

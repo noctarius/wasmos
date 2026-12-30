@@ -748,6 +748,9 @@ static void chan_submitted(wasmos_sys_chan_t* chan, uint32_t flags) {
     }
 }
 
+/* TODO(#1210): on a loop-form channel a callback-form submission's deadline
+ * does not re-arm the loop's deadline timer, so its timeout_ms expires only at
+ * a poll something else causes and does not bound the loop's park. */
 int32_t wasmos_sys_chan_submit_cb(wasmos_sys_chan_t* chan, wasmos_sys_chan_op_t* op,
                                   uint32_t opcode, const void* payload, uint32_t length,
                                   uint32_t result_max, int32_t timeout_ms, uint32_t flags,

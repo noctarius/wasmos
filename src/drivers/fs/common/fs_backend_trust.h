@@ -44,15 +44,15 @@ extern "C" {
 /* The service name whose holder is fs-manager. */
 #define FSBT_HOLDER_NAME "fs.vfs"
 
-/* Channels the holder's context may hold: control, ipc, data and one spare;
+/* Channels the holder's context may hold: control, data and one spare;
  * sysfs adds its 16 stream channels (doc 33, "The backend link"). */
-#define FSBT_RESERVE_DEFAULT 4u
-#define FSBT_RESERVE_SYSFS 20u
+#define FSBT_RESERVE_DEFAULT 3u
+#define FSBT_RESERVE_SYSFS 19u
 /* Channels every other context shares (the test probe, diagnostics). */
 #define FSBT_POOL 2u
 
 /* The channel sizes a backend accepts (doc 33, "The backend link",
- * "Params"): fs-manager's control, ipc and data channels ask for exactly
+ * "Params"): fs-manager's control and data channels ask for exactly
  * these; a stream channel (sysfs) asks for a 4 KiB SQ and no result buffer.
  * At most 40 KiB of windows per channel, which each backend's `max_memory`
  * is sized for (doc 33, "Memory budget"). */

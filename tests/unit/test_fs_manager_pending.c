@@ -1,8 +1,8 @@
 /* test_fs_manager_pending.c — the FS manager's table of requests in flight to
  * backends (fs_manager_pending.h): a table with no fixed size, the process
- * manager's reserved records, the caps on every other plain-IPC sender, what
- * ends a record's claim on a client, and finding the records a backend holds
- * between steps.
+ * manager's reserved records, the refusal of every other plain-IPC FS_IPC_*
+ * sender, the stream-READ cap, what ends a record's claim on a client, and
+ * finding the records a backend holds between steps.
  *
  * src/services/fs_manager/fs_manager_pending.c is the only source linked in.
  * fsmgr_pending_mem_alloc is supplied here over malloc and can be told to fail,
@@ -102,34 +102,33 @@ static void test_the_table_grows_past_64(void) {
     table_teardown(&table);
 }
 
-/* A plain-IPC sender other than the process manager has at most
- * FSMGR_IPC_CLIENT_INFLIGHT requests in flight: the 17th is answered
- * WASMOS_ERR_FS_CLIENT_INFLIGHT (retryable), another context is not affected,
- * and one ending makes room. */
-static void test_the_17th_request_of_one_context_is_capped(void) {
-    fsmgr_pending_table_t table;
-    table_setup(&table);
-    fsmgr_pending_t* first = 0;
-    for (uint32_t i = 0; i < FSMGR_IPC_CLIENT_INFLIGHT; ++i) {
-        assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == 0);
-        fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 0);
-        entry->context = 7;
-        entry->count = FSMGR_COUNT_IPC;
-        first = first ? first : entry;
-    }
-    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == WASMOS_ERR_FS_CLIENT_INFLIGHT);
-    assert(fsmgr_pending_admit(&table, 8, FSMGR_COUNT_IPC) == 0);
-    fsmgr_pending_free(&table, first);
-    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == 0);
-    table_teardown(&table);
+/* fs-manager's intake of a plain-IPC FS_IPC_* request (doc 33, "Plain IPC"):
+ * from any context but the process manager's it is refused
+ * WASMOS_ERR_FS_NOT_AUTHORIZED, the first one already, whatever the request
+ * is; the process manager's is taken; fs-manager's own protocol (FSMGR_IPC_*)
+ * and the types outside the fs request range are served as plain IPC from
+ * anyone. Who sent it is the source endpoint's owner
+ * (fsmgr_link_is_process_manager), never anything the request names. */
+static void test_a_plain_ipc_request_of_another_context_is_not_authorized(void) {
+    assert(fsmgr_pending_ipc_admit(FS_IPC_STAT_REQ, 0) == WASMOS_ERR_FS_NOT_AUTHORIZED);
+    assert(fsmgr_pending_ipc_admit(FS_IPC_OPEN_REQ, 0) == WASMOS_ERR_FS_NOT_AUTHORIZED);
+    assert(fsmgr_pending_ipc_admit(FS_IPC_READ_PATH_REQ, 0) == WASMOS_ERR_FS_NOT_AUTHORIZED);
+    assert(fsmgr_pending_ipc_admit(FS_IPC_READLINK_REQ, 0) == WASMOS_ERR_FS_NOT_AUTHORIZED);
+    assert(fsmgr_pending_ipc_admit(FS_IPC_STAT_REQ, 1) == 0);
+    assert(fsmgr_pending_ipc_admit(FS_IPC_READ_REQ, 1) == 0);
+    assert(fsmgr_pending_ipc_admit(FSMGR_IPC_MOUNT_REQ, 0) == 0);
+    assert(fsmgr_pending_ipc_admit(FSMGR_IPC_UNMOUNT_REQ, 0) == 0);
+    assert(fsmgr_pending_ipc_admit(FSMGR_IPC_QUERY_MOUNTS_REQ, 0) == 0);
+    assert(fsmgr_pending_ipc_admit(FSMGR_IPC_MOUNT_WAIT_REQ, 0) == 0);
+    assert(fsmgr_pending_ipc_admit(FS_IPC_RESP, 0) == 0);
 }
 
 /* The process manager is never capped: its requests count as nothing, however
- * many of them are in flight. */
+ * many of them are in flight (here three times the reserve). */
 static void test_the_process_managers_requests_are_never_capped(void) {
     fsmgr_pending_table_t table;
     table_setup(&table);
-    for (uint32_t i = 0; i < 3u * FSMGR_IPC_CLIENT_INFLIGHT; ++i) {
+    for (uint32_t i = 0; i < 3u * FSMGR_PENDING_PM_RESERVE; ++i) {
         assert(fsmgr_pending_admit(&table, 1, FSMGR_COUNT_NONE) == 0);
         fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 40, 1);
         assert(entry);
@@ -141,8 +140,8 @@ static void test_the_process_managers_requests_are_never_capped(void) {
 }
 
 /* A context's stream READs count against FSMGR_CLIENT_STREAM_READS, and the
- * 17th is WASMOS_ERR_FS_STREAM_LIMIT (final); 16 of them waiting do not count
- * against the plain-IPC cap, so the same context still reaches its files. */
+ * 17th is WASMOS_ERR_FS_STREAM_LIMIT (final); another context is not
+ * affected, and the context's other requests count against nothing here. */
 static void test_stream_reads_have_their_own_cap(void) {
     fsmgr_pending_table_t table;
     table_setup(&table);
@@ -153,7 +152,32 @@ static void test_stream_reads_have_their_own_cap(void) {
         entry->count = FSMGR_COUNT_STREAM;
     }
     assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_STREAM) == WASMOS_ERR_FS_STREAM_LIMIT);
-    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_IPC) == 0);
+    assert(fsmgr_pending_admit(&table, 8, FSMGR_COUNT_STREAM) == 0);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_NONE) == 0);
+    table_teardown(&table);
+}
+
+/* A context other than the process manager holds at most
+ * FSMGR_CLIENT_RESOLVES (1) resolving STAT of a MOUNT or UNMOUNT: the next
+ * is refused WASMOS_ERR_FS_MOUNT_PENDING, so one process cannot fill
+ * fs-manager's heap and a backend's data channel with lookups. Another
+ * context's lookup is not refused (no system-wide flag the device manager's
+ * boot mounts could stall on), and the context's next one is taken once its
+ * lookup ended. */
+static void test_one_resolving_lookup_per_context(void) {
+    fsmgr_pending_table_t table;
+    table_setup(&table);
+    assert(FSMGR_CLIENT_RESOLVES == 1u);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == 0);
+    fsmgr_pending_t* entry = fsmgr_pending_alloc(&table, FSMGR_STEP_UNMOUNT_RESOLVE, -1, 0);
+    entry->context = 7;
+    entry->count = FSMGR_COUNT_RESOLVE;
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == WASMOS_ERR_FS_MOUNT_PENDING);
+    assert(fsmgr_pending_admit(&table, 8, FSMGR_COUNT_RESOLVE) == 0);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_NONE) == 0);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_STREAM) == 0);
+    fsmgr_pending_free(&table, entry);
+    assert(fsmgr_pending_admit(&table, 7, FSMGR_COUNT_RESOLVE) == 0);
     table_teardown(&table);
 }
 
@@ -414,9 +438,10 @@ int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_new_record_is_in_flight_with_nothing_attached),
         WASMOS_TEST_CASE(test_the_table_grows_past_64),
-        WASMOS_TEST_CASE(test_the_17th_request_of_one_context_is_capped),
+        WASMOS_TEST_CASE(test_a_plain_ipc_request_of_another_context_is_not_authorized),
         WASMOS_TEST_CASE(test_the_process_managers_requests_are_never_capped),
         WASMOS_TEST_CASE(test_stream_reads_have_their_own_cap),
+        WASMOS_TEST_CASE(test_one_resolving_lookup_per_context),
         WASMOS_TEST_CASE(test_the_process_manager_draws_on_its_reserve_first),
         WASMOS_TEST_CASE(test_a_reused_record_carries_nothing_over),
         WASMOS_TEST_CASE(test_an_ended_client_leaves_its_records_in_flight_unanswered),

@@ -63,18 +63,60 @@
  *     succeed. "[fsc] flood tag=<tag> running" follows the opens.
  *
  *   fsc_probe ipcflood <path> <count> <tag> <stopdir>
- *     No channel: sends <count> plain-IPC FS_IPC_STAT_REQ of <path> to fs.vfs
- *     at once, collects every answer, and repeats until a STAT of <stopdir>
- *     succeeds: "[fsc] ipcflood tag=<tag> done rounds=R ok=N inflight=I
- *     other=O", I counting the answers WASMOS_ERR_FS_CLIENT_INFLIGHT.
- *     "[fsc] ipcflood tag=<tag> running" follows the first round.
+ *     Sends <count> plain-IPC FS_IPC_STAT_REQ of <path> to fs.vfs at once,
+ *     collects every answer, and repeats until libc's stat() of <stopdir>
+ *     succeeds: "[fsc] ipcflood tag=<tag> done rounds=R refused=N other=O",
+ *     N counting the answers WASMOS_ERR_FS_NOT_AUTHORIZED, O every other
+ *     answer, every send that failed and every answer still missing after
+ *     FSC_DEADLINE_MS without one. fs-manager serves FS_IPC_* as plain
+ *     IPC to the process manager alone, so the flood is pressure on its
+ *     service endpoint, never work at a backend. "[fsc] ipcflood tag=<tag>
+ *     running" follows the first round.
  *
- *   fsc_probe mount2 <dirA> <dirB>
- *     No channel: sends fs.vfs two plain-IPC FSMGR_IPC_MOUNT_REQs back to
- *     back, a tmpfs at <dirA> and one at <dirB>, collects both answers and
- *     prints "[fsc] mount2 first=<status> second=<status>": fs-manager places
- *     one mount at a time, so the second is refused while the first's backend
- *     comes up.
+ *   fsc_probe ipcrefused <path> [forge]
+ *     No channel: sends fs.vfs one plain-IPC FS_IPC_STAT_REQ of <path> and
+ *     prints "[fsc] ipcrefused forged=<0|1> status=<s>", <s> "ok" for an
+ *     FS_IPC_RESP or the FS_IPC_ERROR's code. With `forge` the send names the
+ *     process manager's endpoint as its source, the one thing fs-manager
+ *     tells the process manager by (its owner); <s> is then the send's own
+ *     result, "DENIED" when the kernel refuses a source endpoint the sender
+ *     does not own, "ok" when a forged request reached fs-manager.
+ *
+ *   fsc_probe resolveflood <path> <count> <rounds>
+ *     No channel: sends fs.vfs <count> plain-IPC FSMGR_IPC_UNMOUNT_REQs of
+ *     <path> (a directory nothing is mounted at) at once, collects every
+ *     answer, and repeats until one is refused WASMOS_ERR_FS_MOUNT_PENDING
+ *     or <rounds> rounds are spent: "[fsc] resolveflood rounds=R pending=P
+ *     nobackend=N other=O". fs-manager holds one resolving STAT per context
+ *     at a time, so an UNMOUNT that arrives while the probe's earlier one
+ *     resolves is refused MOUNT_PENDING; one resolved finds no mount
+ *     (NO_BACKEND). O counts every other answer, every send that failed and
+ *     every answer missing after FSC_DEADLINE_MS without one.
+ *
+ *   fsc_probe mount2 <self> <dirA> <dirB>
+ *     No channel: two processes' plain-IPC FSMGR_IPC_MOUNT_REQs resolving at
+ *     once, so the per-context bound on resolving lookups (doc 33, "Plain
+ *     IPC") refuses neither. It makes a chain of FSC_MOUNT_LINKS symbolic
+ *     links <dirA>.l0 -> <dirA>.l1 -> ... -> <dirA>, spawns <self> as
+ *     "mountpeer <dirB> <endpoint>" and, once the peer reports ready, sends a
+ *     MOUNT of a tmpfs at <dirA>.l0, then tells the peer to send its own.
+ *     fs-manager takes the probe's MOUNT first (it was queued first) and
+ *     follows every link of its path with a STAT of its own (doc 18,
+ *     "Redirect"); the peer's MOUNT resolves in one STAT and is placed. Its
+ *     backend never registers (FSC_HELD_FSTYPE), so that placement stays in
+ *     progress until fs-manager's 15 s mount deadline, and the probe's MOUNT
+ *     reaches placement inside it and is refused there. Prints "[fsc] mount2
+ *     first=<status> second=<status>", first the probe's MOUNT and second
+ *     the peer's ("none" when its answer is missing after FSC_MOUNT_HOLD_MS),
+ *     then "[fsc] mount2 ms first=<ms> second=<ms>", when each answer
+ *     arrived counted from the probe's send, at the scheduler tick's
+ *     resolution (-1 for a missing one), and removes the links.
+ *
+ *   fsc_probe mountpeer <dir> <endpoint>
+ *     mount2's peer: sends FSC_PEER_READY to <endpoint>, waits for
+ *     FSC_PEER_GO from it, sends a plain-IPC FSMGR_IPC_MOUNT_REQ of
+ *     FSC_HELD_FSTYPE at <dir> and reports the answer's status in
+ *     FSC_PEER_DONE.
  *
  *   fsc_probe exit <file>
  *     Opens <file> 8 times, then submits 3 READs on each descriptor and 8
@@ -101,6 +143,8 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
+#include "sys/stat.h"
+#include "unistd.h"
 #include "wasmos/api.h"
 #include "wasmos/chan.h"
 #include "wasmos/ipc.h"
@@ -112,6 +156,22 @@
  * theirs from 1, far below. */
 #define FSC_IPC_REQUEST_BASE 0x46530000
 #define FSC_LOOP_REQUEST_BASE 1
+/* mount2 and its peer: message types only these two processes exchange, on
+ * their g_endpoints. READY (peer to mount2) carries nothing; GO (mount2 to
+ * peer) nothing; DONE (peer to mount2) arg0 = the status of the peer's MOUNT. */
+#define FSC_PEER_READY 0x46531000
+#define FSC_PEER_GO 0x46531001
+#define FSC_PEER_DONE 0x46531002
+/* mount2: the links fs-manager follows before the probe's MOUNT is placed,
+ * under FSMGR_SYMLINK_HOPS (40). */
+#define FSC_MOUNT_LINKS 32u
+/* mount2's peer: a FAT mount on a disk no block driver serves. fs-fat waits
+ * for that disk in the block class and never registers, so fs-manager keeps
+ * the placement in progress for FSMGR_MOUNT_TIMEOUT_MS (15 s), then answers
+ * WASMOS_ERR_FS_NOT_READY and retracts the unit. mount2 waits FSC_MOUNT_HOLD_MS
+ * for that answer. */
+#define FSC_HELD_FSTYPE "fat source=fsc-no-such-disk"
+#define FSC_MOUNT_HOLD_MS 30000u
 #define FSC_TICK_MS 100
 #define FSC_DEADLINE_MS 10000
 #define FSC_INLINE 256u
@@ -1289,8 +1349,7 @@ static int32_t ipc_path_buffer(const char* path, int32_t* out_borrow) {
 static uint32_t g_flood_count;
 static uint32_t g_flood_sent;
 static uint32_t g_flood_got;
-static uint32_t g_flood_ok;
-static uint32_t g_flood_inflight;
+static uint32_t g_flood_refused;
 static uint32_t g_flood_other;
 static int g_flood_gone;
 
@@ -1309,17 +1368,17 @@ static void flood_on_message(void* user, const wasmos_ipc_message_t* m) {
         return;
     }
     g_flood_got++;
-    if (m->type == FS_IPC_RESP) {
-        g_flood_ok++;
-    } else if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_CLIENT_INFLIGHT) {
-        g_flood_inflight++;
+    if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_NOT_AUTHORIZED) {
+        g_flood_refused++;
     } else {
         g_flood_other++;
     }
 }
 
+static uint32_t ipc_answers_wait(const uint32_t* got, uint32_t want, uint32_t idle_ms);
+
 static int ipc_flood_run(const char* path, uint32_t count, const char* tag, const char* stop,
-                         int32_t bid, int32_t borrow, int32_t stop_bid, int32_t stop_borrow) {
+                         int32_t bid, int32_t borrow) {
     uint32_t rounds = 0;
     g_flood_count = count;
     (void)wasmos_sys_event_set_default(&g_loop, flood_on_message, 0);
@@ -1340,9 +1399,7 @@ static int ipc_flood_run(const char* path, uint32_t count, const char* tag, cons
                 g_flood_other++;
             }
         }
-        while (g_flood_got < g_flood_sent && !g_flood_gone) {
-            (void)wasmos_sys_event_loop_poll(&g_loop, 1);
-        }
+        g_flood_other += ipc_answers_wait(&g_flood_got, g_flood_sent, FSC_DEADLINE_MS);
         if (g_flood_gone) {
             printf("[fsc] ipcflood tag=%s fs.vfs ended\n", tag);
             return 1;
@@ -1350,49 +1407,160 @@ static int ipc_flood_run(const char* path, uint32_t count, const char* tag, cons
         if (rounds++ == 0u) {
             printf("[fsc] ipcflood tag=%s running\n", tag);
         }
-        wasmos_ipc_message_t m;
-        if (ipc_request((int32_t)g_vfs,
-                        FS_IPC_STAT_REQ,
-                        (int32_t)strlen(stop),
-                        0,
-                        stop_bid,
-                        stop_borrow,
-                        &m) != 0) {
-            printf("[fsc] ipcflood tag=%s stop check failed\n", tag);
-            return 1;
-        }
-        if (m.type == FS_IPC_RESP) {
+        struct stat st;
+        if (stat(stop, &st) == 0) {
             break;
         }
     }
-    printf("[fsc] ipcflood tag=%s done rounds=%u ok=%u inflight=%u other=%u\n",
+    printf("[fsc] ipcflood tag=%s done rounds=%u refused=%u other=%u\n",
            tag,
            (unsigned)rounds,
-           (unsigned)g_flood_ok,
-           (unsigned)g_flood_inflight,
+           (unsigned)g_flood_refused,
            (unsigned)g_flood_other);
     return g_flood_other ? 1 : 0;
 }
 
 static int ipc_flood(const char* path, uint32_t count, const char* tag, const char* stop) {
     int32_t borrow = 0;
-    int32_t stop_borrow = 0;
     const int32_t bid = ipc_path_buffer(path, &borrow);
-    const int32_t stop_bid = ipc_path_buffer(stop, &stop_borrow);
     int rc = 1;
-    if (bid < 0 || stop_bid < 0 || count == 0u) {
+    if (bid < 0 || count == 0u) {
         printf("[fsc] ipcflood tag=%s no buffer\n", tag);
     } else {
-        rc = ipc_flood_run(path, count, tag, stop, bid, borrow, stop_bid, stop_borrow);
+        rc = ipc_flood_run(path, count, tag, stop, bid, borrow);
     }
-    /* Releasing a buffer revokes fs.vfs's borrow of it. */
+    /* Releasing the buffer revokes fs.vfs's borrow of it. */
     if (bid >= 0) {
         (void)wasmos_xfer_buffer_release(bid);
     }
-    if (stop_bid >= 0) {
-        (void)wasmos_xfer_buffer_release(stop_bid);
-    }
     return rc;
+}
+
+/* resolveflood: one round's answers, counted by g_loop's default handler. */
+static uint32_t g_resolve_count;
+static uint32_t g_resolve_got;
+static uint32_t g_resolve_pending;
+static uint32_t g_resolve_nobackend;
+static uint32_t g_resolve_other;
+
+static void resolve_on_message(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    if (m->type == WASMOS_IPC_HANGUP || m->request_id < FSC_IPC_REQUEST_BASE ||
+        m->request_id >= FSC_IPC_REQUEST_BASE + (int32_t)g_resolve_count) {
+        return;
+    }
+    g_resolve_got++;
+    if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_MOUNT_PENDING) {
+        g_resolve_pending++;
+    } else if (m->type == FS_IPC_ERROR && m->arg0 == WASMOS_ERR_FS_NO_BACKEND) {
+        g_resolve_nobackend++;
+    } else {
+        g_resolve_other++;
+    }
+}
+
+/* Pump g_loop until `*got` reaches `want`, or `idle_ms` pass with nothing
+ * delivered. Returns the answers still missing. */
+static uint32_t ipc_answers_wait(const uint32_t* got, uint32_t want, uint32_t idle_ms) {
+    const int32_t saved = g_loop.poll_timeout_ms;
+    uint32_t idle = 0;
+    g_loop.poll_timeout_ms = FSC_TICK_MS;
+    while (*got < want && idle < idle_ms / FSC_TICK_MS) {
+        idle = wasmos_sys_event_loop_poll(&g_loop, 8) > 0 ? 0u : idle + 1u;
+    }
+    g_loop.poll_timeout_ms = saved;
+    return *got < want ? want - *got : 0u;
+}
+
+static int resolve_flood(const char* path, uint32_t count, uint32_t rounds) {
+    int32_t borrow = 0;
+    const int32_t bid = ipc_path_buffer(path, &borrow);
+    uint32_t round = 0;
+    if (bid < 0 || count == 0u) {
+        printf("[fsc] resolveflood no buffer\n");
+        return 1;
+    }
+    g_resolve_count = count;
+    (void)wasmos_sys_event_set_default(&g_loop, resolve_on_message, 0);
+    while (round < rounds && g_resolve_pending == 0u) {
+        uint32_t sent = 0;
+        g_resolve_got = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (wasmos_ipc_send((int32_t)g_vfs,
+                                g_endpoint,
+                                FSMGR_IPC_UNMOUNT_REQ,
+                                FSC_IPC_REQUEST_BASE + (int32_t)i,
+                                (int32_t)strlen(path),
+                                0,
+                                bid,
+                                borrow) == 0) {
+                sent++;
+            } else {
+                g_resolve_other++;
+            }
+        }
+        g_resolve_other += ipc_answers_wait(&g_resolve_got, sent, FSC_DEADLINE_MS);
+        round++;
+    }
+    /* Releasing the buffer revokes fs.vfs's borrow of it. */
+    (void)wasmos_xfer_buffer_release(bid);
+    printf("[fsc] resolveflood rounds=%u pending=%u nobackend=%u other=%u\n",
+           (unsigned)round,
+           (unsigned)g_resolve_pending,
+           (unsigned)g_resolve_nobackend,
+           (unsigned)g_resolve_other);
+    return 0;
+}
+
+/* ipcrefused: one plain-IPC STAT of `path` from g_endpoint, as an IPC future
+ * of g_loop; with `forge`, one sent naming the process manager's endpoint as
+ * its source. */
+static int ipc_refused(const char* path, int forge) {
+    int32_t borrow = 0;
+    const int32_t bid = ipc_path_buffer(path, &borrow);
+    if (bid < 0) {
+        printf("[fsc] ipcrefused no buffer: %s\n", err_name(bid));
+        return 1;
+    }
+    if (forge) {
+        const int32_t rc = wasmos_ipc_send((int32_t)g_vfs,
+                                           g_proc_endpoint,
+                                           FS_IPC_STAT_REQ,
+                                           FSC_IPC_REQUEST_BASE,
+                                           (int32_t)strlen(path),
+                                           0,
+                                           bid,
+                                           borrow);
+        (void)wasmos_xfer_buffer_release(bid);
+        /* The send's refusal is a transport code (WASMOS_DENIED), which
+         * wasmos_error_code_name does not name. */
+        printf("[fsc] ipcrefused forged=1 status=%s\n",
+               rc == 0 ? "ok" : wasmos_status_str((wasmos_status_t)rc));
+        return 0;
+    }
+    wasmos_sys_wasm_ipc_future_t op;
+    wasmos_sys_wasm_ipc_future_init(&op, 0, 0);
+    wasmos_future_t* f = wasmos_sys_wasm_ipc_future_send(&g_loop,
+                                                         &op,
+                                                         (int32_t)g_vfs,
+                                                         g_endpoint,
+                                                         FS_IPC_STAT_REQ,
+                                                         (int32_t)strlen(path),
+                                                         0,
+                                                         bid,
+                                                         borrow,
+                                                         0);
+    int32_t status = f ? loop_wait(f) : WASMOS_INVAL;
+    if (status == 0) {
+        const wasmos_ipc_message_t* r = wasmos_sys_wasm_ipc_future_reply(&op);
+        status = r->type == FS_IPC_RESP    ? 0
+                 : r->type == FS_IPC_ERROR ? r->arg0
+                                           : WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    /* Releasing the buffer revokes fs.vfs's borrow of it. */
+    (void)wasmos_xfer_buffer_release(bid);
+    printf("[fsc] ipcrefused forged=0 status=%s\n", err_name(status));
+    return 0;
 }
 
 /* One of mount2's MOUNTs: its descriptor buffer and its IPC future. */
@@ -1403,12 +1571,13 @@ typedef struct {
     wasmos_future_t* f;
 } fsc_mount_t;
 
-/* Send FSMGR_IPC_MOUNT_REQ of a tmpfs at `dir` as an IPC future of g_loop, the
- * descriptor in a buffer of this probe's lent READ to fs.vfs. On a failure
- * before the send, m->status holds its code and m->f is NULL. */
-static void mount_send(fsc_mount_t* m, const char* dir) {
-    char desc[160];
-    snprintf(desc, sizeof(desc), "type=tmpfs mount=%s", dir);
+/* Send FSMGR_IPC_MOUNT_REQ of `type` at `dir` as an IPC future of g_loop, the
+ * descriptor ("type=<type> mount=<dir>", `type` with its own tokens) in a
+ * buffer of this probe's lent READ to fs.vfs. On a failure before the send,
+ * m->status holds its code and m->f is NULL. */
+static void mount_send(fsc_mount_t* m, const char* type, const char* dir) {
+    char desc[192];
+    snprintf(desc, sizeof(desc), "type=%s mount=%s", type, dir);
     const int32_t len = (int32_t)strlen(desc);
     m->f = 0;
     m->bid = wasmos_xfer_buffer_acquire(len);
@@ -1458,18 +1627,169 @@ static void mount_settle(fsc_mount_t* m) {
     }
 }
 
-/* Both MOUNTs go out back to back, so the second reaches fs-manager while the
- * first is being placed. */
-static int mount_two(const char* a, const char* b) {
-    static fsc_mount_t mounts[2];
-    mount_send(&mounts[0], a);
-    mount_send(&mounts[1], b);
-    mount_settle(&mounts[0]);
-    mount_settle(&mounts[1]);
-    printf("[fsc] mount2 first=%s second=%s\n",
-           err_name(mounts[0].status),
-           err_name(mounts[1].status));
+/* mount2 and its peer: what each heard from the other, set by g_loop's
+ * default handler (peer_on_message). g_peer is the other process's endpoint:
+ * the peer's, from its FSC_PEER_READY, in mount2; mount2's, from the
+ * argument, in the peer. */
+static int32_t g_peer = -1;
+static uint32_t g_peer_ready;
+static uint32_t g_peer_go;
+static uint32_t g_peer_done;
+static int32_t g_peer_status;
+static int32_t g_peer_done_tick;
+
+static void peer_on_message(void* user, const wasmos_ipc_message_t* m) {
+    (void)user;
+    if (m->type == FSC_PEER_READY && g_peer < 0) {
+        g_peer = m->source;
+        g_peer_ready = 1u;
+    } else if (m->type == FSC_PEER_GO && m->source == g_peer) {
+        g_peer_go = 1u;
+    } else if (m->type == FSC_PEER_DONE && m->source == g_peer) {
+        g_peer_status = m->arg0;
+        g_peer_done_tick = wasmos_sched_ticks();
+        g_peer_done = 1u;
+    }
+}
+
+/* The name of link `i` of the chain to `dir` (<dir>.l<i>), or `dir` itself
+ * for i == FSC_MOUNT_LINKS, into `out`. */
+static void mount_link_name(const char* dir, uint32_t i, char* out, uint32_t size) {
+    if (i == FSC_MOUNT_LINKS) {
+        snprintf(out, size, "%s", dir);
+    } else {
+        snprintf(out, size, "%s.l%u", dir, (unsigned)i);
+    }
+}
+
+/* Make the chain <dir>.l0 -> <dir>.l1 -> ... -> <dir> of absolute links,
+ * replacing links of those names a former run left. Returns 1 when every
+ * link was made. */
+static int mount_links_make(const char* dir) {
+    char link[192];
+    char target[192];
+    for (uint32_t i = FSC_MOUNT_LINKS; i-- > 0u;) {
+        mount_link_name(dir, i, link, sizeof(link));
+        mount_link_name(dir, i + 1u, target, sizeof(target));
+        (void)unlink(link);
+        if (symlink(target, link) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void mount_links_remove(const char* dir) {
+    char link[192];
+    for (uint32_t i = 0; i < FSC_MOUNT_LINKS; ++i) {
+        mount_link_name(dir, i, link, sizeof(link));
+        (void)unlink(link);
+    }
+}
+
+/* Spawn `self` as "mountpeer <dir> <g_endpoint>", watched from g_endpoint.
+ * The descriptor, path and arguments share one buffer lent READ|WRITE to the
+ * process manager (abi/opcodes.yaml, PROC_IPC_SPAWN_WATCHED). Returns 0, or
+ * a negative code with nothing spawned. */
+static int32_t peer_spawn(const char* self, const char* dir) {
+    static const char mode[] = "mountpeer";
+    char endpoint[16];
+    const int endpoint_len = snprintf(endpoint, sizeof(endpoint), "%d", (int)g_endpoint);
+    const uint32_t path_off = (uint32_t)sizeof(wasmos_spawn_watch_desc_t);
+    const uint32_t path_len = (uint32_t)strlen(self);
+    const uint32_t dir_len = (uint32_t)strlen(dir) + 1u;
+    const uint32_t args_off = path_off + path_len;
+    const uint32_t args_len = (uint32_t)sizeof(mode) + dir_len + (uint32_t)endpoint_len + 1u;
+    const int32_t size = (int32_t)(args_off + args_len);
+    wasmos_spawn_watch_desc_t desc;
+    wasmos_ipc_message_t reply;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = SPAWN_WATCH_DESC_VERSION;
+    desc.notify_endpoint = (uint32_t)g_endpoint;
+    desc.path_off = path_off;
+    desc.path_len = path_len;
+    desc.args_off = args_off;
+    desc.args_len = args_len;
+    const int32_t bid = wasmos_xfer_buffer_acquire(size);
+    if (bid < 0) {
+        return bid;
+    }
+    int32_t rc = WASMOS_ERR_FS_BUFFER;
+    uint32_t at = args_off;
+    if (wasmos_xfer_buffer_write(bid, &desc, (int32_t)sizeof(desc), 0) == 0 &&
+        wasmos_xfer_buffer_write(bid, self, (int32_t)path_len, (int32_t)path_off) == 0 &&
+        wasmos_xfer_buffer_write(bid, mode, (int32_t)sizeof(mode), (int32_t)at) == 0 &&
+        wasmos_xfer_buffer_write(
+            bid, dir, (int32_t)dir_len, (int32_t)(at += (uint32_t)sizeof(mode))) == 0 &&
+        wasmos_xfer_buffer_write(bid, endpoint, endpoint_len + 1, (int32_t)(at += dir_len)) == 0) {
+        rc = wasmos_xfer_buffer_borrow(
+            g_proc_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    }
+    if (rc >= 0) {
+        rc = ipc_request(g_proc_endpoint, PROC_IPC_SPAWN_WATCHED, bid, 0, size, 0, &reply);
+        if (rc == 0 && reply.type != PROC_IPC_RESP) {
+            rc = reply.arg1 < 0 ? reply.arg1 : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        }
+    }
+    (void)wasmos_xfer_buffer_release(bid);
+    return rc;
+}
+
+/* The probe's MOUNT is queued on fs.vfs before the peer is told to send its
+ * own, so fs-manager takes it first; it resolves through FSC_MOUNT_LINKS
+ * links, one STAT each, while the peer's, from another context (doc 33,
+ * "Plain IPC": FSMGR_CLIENT_RESOLVES is per context), resolves in one STAT
+ * and is placed. The peer's backend never registers, so that placement stays
+ * in progress until fs-manager's FSMGR_MOUNT_TIMEOUT_MS refuses it
+ * WASMOS_ERR_FS_NOT_READY: the probe's MOUNT reaches placement inside that
+ * window whatever the speed of its STATs. */
+static int mount_two(const char* self, const char* a, const char* b) {
+    static fsc_mount_t mine;
+    char first[192];
+    const char* peer = "none";
+    (void)wasmos_sys_event_set_default(&g_loop, peer_on_message, 0);
+    if (!mount_links_make(a)) {
+        printf("[fsc] mount2 no links\n");
+        mount_links_remove(a);
+        return 1;
+    }
+    const int32_t spawned = peer_spawn(self, b);
+    if (spawned != 0 || ipc_answers_wait(&g_peer_ready, 1u, FSC_DEADLINE_MS) != 0u) {
+        printf("[fsc] mount2 no peer: %s\n", spawned != 0 ? err_name(spawned) : "not ready");
+        mount_links_remove(a);
+        return 1;
+    }
+    mount_link_name(a, 0u, first, sizeof(first));
+    const int32_t sent_tick = wasmos_sched_ticks();
+    mount_send(&mine, "tmpfs", first);
+    if (wasmos_ipc_send(g_peer, g_endpoint, FSC_PEER_GO, 0, 0, 0, 0, 0) != 0) {
+        printf("[fsc] mount2 peer not told\n");
+    }
+    mount_settle(&mine);
+    const int32_t mine_tick = wasmos_sched_ticks();
+    if (ipc_answers_wait(&g_peer_done, 1u, FSC_MOUNT_HOLD_MS) == 0u) {
+        peer = err_name(g_peer_status);
+    }
+    mount_links_remove(a);
+    printf("[fsc] mount2 first=%s second=%s\n", err_name(mine.status), peer);
+    printf("[fsc] mount2 ms first=%d second=%d\n",
+           (int)(mine_tick - sent_tick) * (1000 / WASMOS_SCHED_TICK_HZ),
+           g_peer_done ? (int)(g_peer_done_tick - sent_tick) * (1000 / WASMOS_SCHED_TICK_HZ) : -1);
     return 0;
+}
+
+/* mount2's peer: ready, then its MOUNT of `dir` on mount2's word. */
+static int mount_peer(const char* dir, int32_t parent) {
+    static fsc_mount_t m;
+    g_peer = parent;
+    (void)wasmos_sys_event_set_default(&g_loop, peer_on_message, 0);
+    if (wasmos_ipc_send(parent, g_endpoint, FSC_PEER_READY, 0, 0, 0, 0, 0) != 0 ||
+        ipc_answers_wait(&g_peer_go, 1u, FSC_DEADLINE_MS) != 0u) {
+        return 1;
+    }
+    mount_send(&m, FSC_HELD_FSTYPE, dir);
+    mount_settle(&m);
+    return wasmos_ipc_send(parent, g_endpoint, FSC_PEER_DONE, 0, m.status, 0, 0, 0) == 0 ? 0 : 1;
 }
 
 /* Look fs.vfs up by name, as an IPC future of g_loop. */
@@ -1488,14 +1808,20 @@ static int lookup_vfs(void) {
 
 static int usage(void) {
     printf("usage: fsc_probe proto <dir> | stream | flood <file> <tag> <stopdir>\n"
-           "       | ipcflood <path> <count> <tag> <stopdir> | exit <file>\n"
-           "       | closeread <file> | copy <src> <dst> | mount2 <dirA> <dirB>\n");
+           "       | ipcflood <path> <count> <tag> <stopdir> | ipcrefused <path> [forge]\n"
+           "       | exit <file>\n"
+           "       | closeread <file> | copy <src> <dst> | mount2 <self> <dirA> <dirB>\n"
+           "       | mountpeer <dir> <endpoint>\n"
+           "       | resolveflood <path> <count> <rounds>\n");
     return 2;
 }
 
 int main(int argc, char** argv) {
     int ipcflood = 0;
+    int ipcrefused = 0;
     int mount2 = 0;
+    int mountpeer = 0;
+    int resolveflood = 0;
     if (argc < 2) {
         return usage();
     }
@@ -1514,8 +1840,14 @@ int main(int argc, char** argv) {
         g_stop = argv[4];
     } else if (strcmp(argv[1], "ipcflood") == 0 && argc >= 6) {
         ipcflood = 1;
-    } else if (strcmp(argv[1], "mount2") == 0 && argc >= 4) {
+    } else if (strcmp(argv[1], "ipcrefused") == 0 && argc >= 3) {
+        ipcrefused = 1;
+    } else if (strcmp(argv[1], "mount2") == 0 && argc >= 5) {
         mount2 = 1;
+    } else if (strcmp(argv[1], "mountpeer") == 0 && argc >= 4) {
+        mountpeer = 1;
+    } else if (strcmp(argv[1], "resolveflood") == 0 && argc >= 5) {
+        resolveflood = 1;
     } else if (strcmp(argv[1], "exit") == 0 && argc >= 3) {
         g_mode = FSC_EXIT;
         g_dir = argv[2];
@@ -1551,8 +1883,17 @@ int main(int argc, char** argv) {
     if (ipcflood) {
         return ipc_flood(argv[2], (uint32_t)atoi(argv[3]), argv[4], argv[5]);
     }
+    if (ipcrefused) {
+        return ipc_refused(argv[2], argc >= 4 && strcmp(argv[3], "forge") == 0);
+    }
     if (mount2) {
-        return mount_two(argv[2], argv[3]);
+        return mount_two(argv[2], argv[3], argv[4]);
+    }
+    if (mountpeer) {
+        return mount_peer(argv[2], (int32_t)atoi(argv[3]));
+    }
+    if (resolveflood) {
+        return resolve_flood(argv[2], (uint32_t)atoi(argv[3]), (uint32_t)atoi(argv[4]));
     }
     if (wasmos_sys_chan_client_init(&g_cl, (uint32_t)g_endpoint) != 0) {
         printf("[fsc] no channel client\n");

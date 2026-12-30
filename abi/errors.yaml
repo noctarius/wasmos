@@ -178,7 +178,7 @@ domains:
       - { name: UNSUPPORTED,   description: "unknown/unsupported request type" }
       - { name: OPEN,          description: "operation forbidden on a currently-open file" }
       - { name: CORRUPT,       description: "on-disk structure inconsistency detected" }
-      - { name: NOT_AUTHORIZED, description: "caller is not permitted to issue this request (e.g. clone-cwd is process-manager only)" }
+      - { name: NOT_AUTHORIZED, description: "caller is not permitted to issue this request: an FS_IPC_* request sent to fs-manager as plain IPC by any process but the process manager (every other client uses a completion channel), CLONE_CWD from any process but the process manager, or a backend request on a channel whose client does not hold fs.vfs" }
       - { name: NO_CLIENT_SLOT, description: "per-client state could not be tracked (slot table full / allocation failed)" }
       - { name: NOT_ABSOLUTE,   description: "path must be absolute (does not start with '/')" }
       - { name: NO_BACKEND,     description: "no registered backend serves the requested mount" }
@@ -213,9 +213,9 @@ domains:
       - { name: NOT_SYMLINK,    description: "readlink named a path whose final component is not a symbolic link" }
       - { name: INTERNAL,       description: "a backend invariant failed: a task record could not be started, or a journal transaction was already open when one began. Not a capacity condition and never retried" }
       - { name: SYMLINK_REDIRECT, description: "backend to fs-manager only, on a channel: the walk met a symbolic link; the completion's reply words say how much of the path it consumed and the target is its result (FS_IPC_SYMLINK_REDIRECT on plain IPC)" }
-      - { name: CLIENT_INFLIGHT, description: "the sender, a plain-IPC client other than the process manager, already has as many requests in flight at fs-manager as one client may (retryable once one of them is answered)" }
+      - { name: CLIENT_INFLIGHT, description: "deprecated, returned by nothing (#1062): was fs-manager's cap on the plain-IPC requests one sender other than the process manager had in flight, retired with plain-IPC fs requests from those senders" }
       - { name: STREAM_LIMIT,   description: "the client already holds as many waiting stream reads at fs-manager as one client may; final" }
-      - { name: MOUNT_PENDING,  description: "a MOUNT refused while fs-manager places another; a later MOUNT may succeed" }
+      - { name: MOUNT_PENDING,  description: "a MOUNT refused while fs-manager places another, or a MOUNT or UNMOUNT refused while the same sender's earlier MOUNT or UNMOUNT is still resolving its path; a later request may succeed" }
 
   net:
     id: 5

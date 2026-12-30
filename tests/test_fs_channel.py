@@ -17,13 +17,25 @@ modes are described in its header. One session, the methods run by name:
   after that READ completed: the attached range it targets already holds the
   file's bytes when the acknowledgement ends the request;
 - d: two channel clients keep the /user and /boot backends busy past every
-  bound and a plain-IPC client floods fs-manager, while process-manager
-  spawns by path from /boot and from /user and a third channel client are
-  served; no flood request fails;
+  bound and a plain-IPC client floods fs-manager's service endpoint with
+  FS_IPC_* requests, every one refused fs.NOT_AUTHORIZED, while
+  process-manager spawns by path from /boot and from /user and a third
+  channel client are served; no channel flood request fails;
 - e: a client exits with READs and OPENs in flight, and the next client's
   channel is not completed by their late answers;
-- f: a MOUNT sent while fs-manager places another is refused MOUNT_PENDING
-  (abi/errors.yaml), final, and the first is placed;
+- f: of two processes' MOUNTs both resolving at once, the one that reaches
+  placement while fs-manager places the other is refused MOUNT_PENDING
+  (abi/errors.yaml), final; the other, whose backend never registers, is
+  answered NOT_READY at fs-manager's mount deadline;
+- g: an FS_IPC_* request sent to fs-manager as plain IPC by a process other
+  than the process manager is refused fs.NOT_AUTHORIZED (doc 33, "Plain
+  IPC");
+- h: a send naming the process manager's endpoint as its source, the one
+  thing fs-manager tells the process manager by, is refused by the kernel
+  and never reaches fs-manager;
+- i: of UNMOUNTs one process sends at once, one that arrives while its earlier
+  one still resolves its path is refused fs.MOUNT_PENDING: one resolving
+  lookup per process (doc 33, "Plain IPC");
 - z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
   client was gone when it was answered.
 """
@@ -221,11 +233,13 @@ class FsChannelTest(unittest.TestCase):
             self.assertEqual(int(m[1]), 0, f"flood {tag}: {m[1]} requests failed")
         log = self._syslog_wait(r"\[fsc\] ipcflood tag=i done", 1)
         m = re.findall(
-            r"\[fsc\] ipcflood tag=i done rounds=(\d+) ok=(\d+) inflight=(\d+) other=(\d+)",
+            r"\[fsc\] ipcflood tag=i done rounds=(\d+) refused=(\d+) other=(\d+)",
             log,
         )[-1]
-        self.assertGreater(int(m[1]), 0, "ipcflood: nothing answered")
-        self.assertEqual(int(m[3]), 0, f"ipcflood: {m[3]} other answers")
+        self.assertGreater(int(m[1]), 0, "ipcflood: nothing refused")
+        self.assertEqual(
+            int(m[2]), 0, f"ipcflood: {m[2]} answers were not NOT_AUTHORIZED"
+        )
         for unit in floods:
             self._run(f"svc retract {unit}")
 
@@ -235,22 +249,60 @@ class FsChannelTest(unittest.TestCase):
         self._proto()
 
     def test_f_a_mount_while_another_is_placed_is_pending(self):
-        # fs-manager places one mount at a time: the second MOUNT, sent while
-        # the first's backend comes up, is refused MOUNT_PENDING and the first
-        # is placed.
+        # fs-manager places one mount at a time. Two processes MOUNT, so the
+        # per-process bound on resolving lookups refuses neither. The probe's
+        # MOUNT is queued first and its path runs through 32 links; its
+        # peer's, one STAT long, is placed meanwhile, on a disk nothing
+        # serves, so its backend never registers and the placement holds
+        # until fs-manager's 15 s mount deadline answers it NOT_READY. The
+        # probe's MOUNT reaches placement inside that window and is refused
+        # MOUNT_PENDING there.
         out = self._run(
-            f"{PROBE} mount2 /home/user/fscm1 /home/user/fscm2", timeout_s=60
+            f"{PROBE} mount2 {PROBE_WAP} /home/user/fscm1 /home/user/fscm2",
+            timeout_s=90,
         )
         line = re.search(rb"\[fsc\] mount2 first=(\S+) second=(\S+)\r?\n", out)
         self.assertIsNotNone(line, out.decode(errors="replace"))
-        self.assertEqual(line.group(1), b"ok", line.group(0).decode(errors="replace"))
         self.assertEqual(
-            line.group(2), b"fs.MOUNT_PENDING", line.group(0).decode(errors="replace")
+            line.group(1), b"fs.MOUNT_PENDING", line.group(0).decode(errors="replace")
         )
-        out = self._run("umount /home/user/fscm1", timeout_s=40)
-        self.assertIn(
-            b"umount: /home/user/fscm1 unmounted", out, out.decode(errors="replace")
+        self.assertEqual(
+            line.group(2), b"fs.NOT_READY", line.group(0).decode(errors="replace")
         )
+
+    def _ipc_refused(self, forge: bool, expected: bytes) -> None:
+        args = f"{PROBE_WAP} forge" if forge else PROBE_WAP
+        out = self._run(f"{PROBE} ipcrefused {args}")
+        line = re.search(rb"\[fsc\] ipcrefused forged=(\d) status=(\S+)\r?\n", out)
+        self.assertIsNotNone(line, out.decode(errors="replace"))
+        self.assertEqual(line.group(1), b"1" if forge else b"0", line.group(0))
+        self.assertEqual(
+            line.group(2),
+            expected,
+            f"a plain-IPC STAT was let through: {line.group(0).decode(errors='replace')}",
+        )
+
+    def test_i_one_resolving_lookup_per_process(self):
+        # fs-manager holds one MOUNT or UNMOUNT resolving STAT per process at a
+        # time: of UNMOUNTs sent at once, one that arrives while the probe's
+        # earlier one resolves is refused MOUNT_PENDING, and every other finds
+        # no mount at the path.
+        out = self._run(f"{PROBE} resolveflood /boot/examples 16 32", timeout_s=120)
+        line = re.search(
+            rb"\[fsc\] resolveflood rounds=(\d+) pending=(\d+) nobackend=(\d+) "
+            rb"other=(\d+)\r?\n",
+            out,
+        )
+        self.assertIsNotNone(line, out.decode(errors="replace"))
+        summary = line.group(0).decode(errors="replace")
+        self.assertGreater(int(line.group(2)), 0, summary)
+        self.assertEqual(int(line.group(4)), 0, summary)
+
+    def test_g_a_plain_ipc_fs_request_is_not_authorized(self):
+        self._ipc_refused(forge=False, expected=b"fs.NOT_AUTHORIZED")
+
+    def test_h_a_request_sent_as_the_process_manager_is_refused(self):
+        self._ipc_refused(forge=True, expected=b"DENIED")
 
     def test_z_user_unmounts_after_the_exited_clients(self):
         out = self._run(f"{PROBE} exit {USER_COPY}")

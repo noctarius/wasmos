@@ -12,8 +12,8 @@
 #define FSMGR_SUB_SUBMITTED 2u /* the library holds it; its callback is owed */
 #define FSMGR_SUB_ENDED 3u     /* its callback ran; on the reap list */
 
-/* Channel parameters (doc 33, "The backend link", "Params"). Control, ipc
- * and data carry path requests whose walk may return a symbolic link's target
+/* Channel parameters (doc 33, "The backend link", "Params"). Control and
+ * data carry path requests whose walk may return a symbolic link's target
  * and BACKEND_INFO's identity, so they have a result buffer of 1 KiB chunks;
  * stream channels carry only sysfs stream READs, into a client's range or,
  * without a target, inline (at most FSMGR_LINK_STREAM_INLINE bytes), and need
@@ -39,14 +39,11 @@ static const wasmos_sys_chan_params_t k_params_stream = {
  * close acknowledgement's. */
 #define FSMGR_CHAN_DEPTH (64u - 1u)
 
-fsmgr_link_kind_t fsmgr_link_choose(int from_process_manager, int own, int stream_read) {
+fsmgr_link_kind_t fsmgr_link_choose(int from_process_manager, int stream_read) {
     if (stream_read) {
         return FSMGR_LINK_STREAM;
     }
-    if (from_process_manager || own) {
-        return FSMGR_LINK_CONTROL;
-    }
-    return FSMGR_LINK_IPC;
+    return from_process_manager ? FSMGR_LINK_CONTROL : FSMGR_LINK_DATA;
 }
 
 int fsmgr_link_is_process_manager(int32_t source_owner, int32_t proc_owner) {
@@ -100,7 +97,6 @@ static void link_fail(fsmgr_link_t* link, int32_t status) {
     }
     link->state = FSMGR_LINK_FAILED;
     link_close_chan(&link->control);
-    link_close_chan(&link->ipc);
     link_close_chan(&link->data);
     link_drop_queues(link, WASMOS_ERR_CHAN_CLOSED);
     link_event(link, FSMGR_LINK_EV_FAILED, status);
@@ -122,20 +118,6 @@ static int link_ended_open(fsmgr_link_t* link, wasmos_sys_chan_t* chan, int32_t 
     return 1;
 }
 
-static void link_rest_opened(fsmgr_link_t* link, wasmos_sys_chan_t* chan, int32_t status) {
-    if (link_ended_open(link, chan, status) || link->state != FSMGR_LINK_REST_OPENING) {
-        return;
-    }
-    if (status != 0) {
-        link_fail(link, status);
-        return;
-    }
-    if (++link->rest_open == 2u) {
-        link->state = FSMGR_LINK_UP;
-        link_event(link, FSMGR_LINK_EV_UP, 0);
-    }
-}
-
 static void link_on_control_open(void* user, int32_t status) {
     fsmgr_link_t* link = (fsmgr_link_t*)user;
     if (link_ended_open(link, &link->control, status) || link->state != FSMGR_LINK_OPENING) {
@@ -149,14 +131,17 @@ static void link_on_control_open(void* user, int32_t status) {
     link_event(link, FSMGR_LINK_EV_CONTROL_UP, 0);
 }
 
-static void link_on_ipc_open(void* user, int32_t status) {
-    fsmgr_link_t* link = (fsmgr_link_t*)user;
-    link_rest_opened(link, &link->ipc, status);
-}
-
 static void link_on_data_open(void* user, int32_t status) {
     fsmgr_link_t* link = (fsmgr_link_t*)user;
-    link_rest_opened(link, &link->data, status);
+    if (link_ended_open(link, &link->data, status) || link->state != FSMGR_LINK_REST_OPENING) {
+        return;
+    }
+    if (status != 0) {
+        link_fail(link, status);
+        return;
+    }
+    link->state = FSMGR_LINK_UP;
+    link_event(link, FSMGR_LINK_EV_UP, 0);
 }
 
 fsmgr_link_t* fsmgr_link_sight(fsmgr_links_t* set, uint32_t endpoint, int32_t pid,
@@ -209,23 +194,13 @@ int32_t fsmgr_link_open_rest(fsmgr_link_t* link) {
     link->open_since_ms = link_now(set);
     link->slow_logged = 0;
     rc = wasmos_sys_chan_open_cb(set->cl,
-                                 &link->ipc,
+                                 &link->data,
                                  link->endpoint,
                                  CHAN_PROTOCOL_FS,
                                  &k_params_main,
                                  0,
-                                 link_on_ipc_open,
+                                 link_on_data_open,
                                  link);
-    if (rc == 0) {
-        rc = wasmos_sys_chan_open_cb(set->cl,
-                                     &link->data,
-                                     link->endpoint,
-                                     CHAN_PROTOCOL_FS,
-                                     &k_params_main,
-                                     0,
-                                     link_on_data_open,
-                                     link);
-    }
     if (rc != 0) {
         link_fail(link, rc);
     }
@@ -294,8 +269,6 @@ static wasmos_sys_chan_t* link_chan(fsmgr_link_t* link, fsmgr_link_kind_t kind) 
     switch (kind) {
     case FSMGR_LINK_CONTROL:
         return &link->control;
-    case FSMGR_LINK_IPC:
-        return &link->ipc;
     case FSMGR_LINK_DATA:
         return &link->data;
     default:
@@ -698,7 +671,6 @@ void fsmgr_link_down(fsmgr_link_t* link) {
     link->state = FSMGR_LINK_DOWN;
     link_drop_queues(link, WASMOS_ERR_CHAN_CLOSED);
     link_close_chan(&link->control);
-    link_close_chan(&link->ipc);
     link_close_chan(&link->data);
     for (fsmgr_stream_t* s = link->streams; s; s = s->next) {
         if (s->chan.state == WASMOS_SYS_CHAN_OPEN) {
@@ -733,8 +705,7 @@ static int chan_idle(const wasmos_sys_chan_t* chan) {
 /* Nothing refers to a DOWN link any more: every channel is off the
  * client's list and every submission has been reaped. */
 static int link_unreferenced(const fsmgr_link_t* link) {
-    if (link->subs != 0u || !chan_idle(&link->control) || !chan_idle(&link->ipc) ||
-        !chan_idle(&link->data)) {
+    if (link->subs != 0u || !chan_idle(&link->control) || !chan_idle(&link->data)) {
         return 0;
     }
     for (const fsmgr_stream_t* s = link->streams; s; s = s->next) {

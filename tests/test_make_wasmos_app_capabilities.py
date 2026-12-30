@@ -173,6 +173,140 @@ def _dep_records(wap: bytes) -> list:
     return out
 
 
+def _cap_records(wap: bytes) -> list:
+    """Decode the capability table of a packed .wap: it follows the name, the
+    entry and the dependency records."""
+    header_size = struct.unpack_from("<H", wap, 10)[0]
+    name_len, entry_len, _wasm_size, dep_count, cap_count = struct.unpack_from(
+        "<IIIII", wap, 16
+    )
+    off = header_size + name_len + entry_len
+    for _ in range(dep_count):
+        length = struct.unpack_from("<BBH", wap, off)[2]
+        off += 4 + length
+    out = []
+    for _ in range(cap_count):
+        length, flags = struct.unpack_from("<II", wap, off)
+        off += 8
+        out.append((wap[off : off + length].decode(), flags))
+        off += length
+    return out
+
+
+# Twelve distinct capability names: more records than a package carried when
+# the packer and the kernel kept a table of eight.
+_TWELVE_CAPS = [
+    "ipc.basic",
+    "console.owner",
+    "system.control",
+    "svc.control",
+    "keyring.admin",
+    "apps.install",
+    "keymap.set",
+    "fs.inspect",
+    "sysfs.register",
+    "svc.class",
+    "spawn.grant",
+    "dma.buffer",
+]
+
+
+class MakeWasmosAppCapabilityCountTest(unittest.TestCase):
+    """The packer writes every capability a manifest or the positional form
+    declares: the record count follows the declaration, with no bound of the
+    packer's own."""
+
+    def setUp(self):
+        self.packer = Path(default_host_tool_path("make_wasmos_app"))
+        self.assertTrue(self.packer.exists(), f"{self.packer} must exist")
+        self._td = tempfile.TemporaryDirectory()
+        self.td = Path(self._td.name)
+        self.wasm = self.td / "dummy.wasm"
+        self.wasm.write_bytes(b"\x00asm")
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_a_manifest_with_twelve_capabilities_packs_all_of_them(self):
+        caps = "\n".join(
+            f'[[capabilities]]\nname = "{name}"\nflags = {i}\n'
+            for i, name in enumerate(_TWELVE_CAPS)
+        )
+        manifest = self.td / "m.toml"
+        manifest.write_text(
+            _manifest("svc", '[deps]\nwants = ["fs.vfs"]\n\n' + caps),
+            encoding="utf-8",
+        )
+        out = self.td / "m.wap"
+        result = subprocess.run(
+            [
+                str(self.packer),
+                "--manifest",
+                str(manifest),
+                "--in",
+                str(self.wasm),
+                "--out",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wap = out.read_bytes()
+        self.assertEqual(
+            _cap_records(wap), [(name, i) for i, name in enumerate(_TWELVE_CAPS)]
+        )
+        # The payload follows the table where the header's counts say.
+        self.assertTrue(wap.endswith(b"\x00asm"))
+
+    def test_the_positional_form_packs_twelve_capabilities(self):
+        out = self.td / "p.wap"
+        pairs = [arg for name in _TWELVE_CAPS for arg in (name, "0")]
+        result = subprocess.run(
+            [
+                str(self.packer),
+                str(self.wasm),
+                str(out),
+                "cap-count",
+                "wasmos_main",
+                "1",
+                "1",
+                "4",
+                str(len(_TWELVE_CAPS)),
+                *pairs,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(_cap_records(out.read_bytes()), [(n, 0) for n in _TWELVE_CAPS])
+
+    def test_a_positional_count_past_the_pairs_given_is_refused(self):
+        out = self.td / "p.wap"
+        result = subprocess.run(
+            [
+                str(self.packer),
+                str(self.wasm),
+                str(out),
+                "cap-count",
+                "wasmos_main",
+                "1",
+                "1",
+                "4",
+                "4294967295",
+                "ipc.basic",
+                "0",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid capability argument layout", result.stderr)
+
+
 class MakeWasmosAppDepsTest(unittest.TestCase):
     def setUp(self):
         self.packer = Path(default_host_tool_path("make_wasmos_app"))

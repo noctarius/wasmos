@@ -109,8 +109,10 @@ typedef struct {
 } manifest_dep_t;
 
 /* Parsed form of a linker manifest: the packer's whole input apart from the
- * payload bytes. Fixed-capacity throughout, and parse_linker_manifest() fails
- * rather than truncating when a table overflows. `kind` is the manifest's kind
+ * payload bytes. The capability table grows with the manifest -- a package
+ * carries as many capability records as it declares -- and manifest_release()
+ * frees it. Every other table has a fixed capacity, and parse_linker_manifest()
+ * fails rather than truncating when one overflows. `kind` is the manifest's kind
  * string ("driver", "service", "app" or "library"; main() maps it to a FLAG_*
  * bit and refuses any other). Strings are NUL-terminated here but are written to the package as raw
  * bytes with an explicit length. */
@@ -127,11 +129,38 @@ typedef struct {
     uint32_t heap_pages;
     manifest_dep_t deps[WASMOS_APP_MAX_DEPS];
     uint32_t dep_count;
-    manifest_cap_t caps[8];
+    manifest_cap_t* caps; /* cap_count used of cap_capacity, heap-allocated */
     uint32_t cap_count;
+    uint32_t cap_capacity;
     manifest_region_t regions[WASMOS_APP_MAX_REGIONS];
     uint32_t region_count;
 } linker_manifest_t;
+
+/* Frees what parse_linker_manifest() allocated for *m, which it may have
+ * filled only partly; safe on a manifest it zeroed and on one released before. */
+static void manifest_release(linker_manifest_t* m) {
+    free(m->caps);
+    m->caps = NULL;
+    m->cap_count = 0;
+    m->cap_capacity = 0;
+}
+
+/* Appends a zeroed capability entry to m->caps, growing the table by doubling.
+ * Returns its index, or -1 when memory runs out. */
+static int manifest_add_cap(linker_manifest_t* m) {
+    if (m->cap_count == m->cap_capacity) {
+        uint32_t capacity = m->cap_capacity != 0u ? m->cap_capacity * 2u : 8u;
+        manifest_cap_t* grown =
+            (manifest_cap_t*)realloc(m->caps, (size_t)capacity * sizeof(*grown));
+        if (!grown) {
+            return -1;
+        }
+        m->caps = grown;
+        m->cap_capacity = capacity;
+    }
+    memset(&m->caps[m->cap_count], 0, sizeof(m->caps[0]));
+    return (int)m->cap_count++;
+}
 
 static int parse_u32_auto(const char* s, uint32_t* out) {
     if (!s || !out || !*s) {
@@ -308,11 +337,12 @@ static int parse_dep_list(const char* path, const char* val, uint8_t strength,
  * subsystem is filled in from the native flag as "NATIVE" or "WASM".
  *
  * Returns 0 on success, -1 on any failure: unreadable file, a malformed numeric
- * or boolean value, an unknown region kind, a table exceeding its capacity (8
- * capabilities, WASMOS_APP_MAX_REGIONS regions, WASMOS_APP_MAX_DEPS dependencies), an
- * invalid [deps] entry, an [ipc] table, a missing name or entry, or an
- * invalid subsystem tag. *out is fully overwritten either way and holds partial data on
- * failure. */
+ * or boolean value, an unknown region kind, a table exceeding its capacity
+ * (WASMOS_APP_MAX_REGIONS regions, WASMOS_APP_MAX_DEPS dependencies), no memory
+ * for the capability table, an invalid [deps] entry, an [ipc] table, a missing
+ * name or entry, or an invalid subsystem tag. *out is fully overwritten either
+ * way and holds partial data on failure; the caller releases it with
+ * manifest_release() in both cases. */
 static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
     if (!path || !out) {
         return -1;
@@ -387,12 +417,11 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
         }
         if (strcmp(s, "[[capabilities]]") == 0) {
             sec = SEC_CAP;
-            if (out->cap_count >= 8) {
+            cap_idx = manifest_add_cap(out);
+            if (cap_idx < 0) {
                 fclose(f);
                 return -1;
             }
-            cap_idx = (int)out->cap_count++;
-            memset(&out->caps[cap_idx], 0, sizeof(out->caps[cap_idx]));
             continue;
         }
         if (strcmp(s, "[[regions]]") == 0) {
@@ -653,6 +682,9 @@ static int check_deps(int count, char** paths) {
         if (units[i].colour == 0 && dep_walk(units, (size_t)count, (size_t)i, path, 0)) {
             rc = 1;
         }
+    }
+    for (int i = 0; i < count; ++i) {
+        manifest_release(&units[i].manifest);
     }
     free(path);
     free(units);
@@ -984,6 +1016,274 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
     return fclose(f) == 0 ? 0 : 1;
 }
 
+/* The --manifest form's options, as main() read them from the command line. */
+typedef struct {
+    const char* manifest_path;
+    const char* in_path;
+    const char* out_path;
+    const char* const* compiled_arg;
+    const uint16_t* compiled_kind;
+    uint32_t compiled_count;
+    const char* sign_seed_path;
+    const char* sign_rsa_path;
+    uint32_t hostcall_abi;
+    uint32_t native_abi;
+} pack_options_t;
+
+/* Writes the package the manifest `lm` describes, from the options `o` (the
+ * --manifest form of main()). Returns 0, or 1 on the failures main() lists. */
+static int pack_manifest(const linker_manifest_t* lm, const pack_options_t* o) {
+    const char* manifest_path = o->manifest_path;
+    const char* in_path = o->in_path;
+    const char* out_path = o->out_path;
+    const char* const* compiled_arg = o->compiled_arg;
+    const uint16_t* compiled_kind = o->compiled_kind;
+    const uint32_t compiled_count = o->compiled_count;
+    const char* sign_seed_path = o->sign_seed_path;
+    const char* sign_rsa_path = o->sign_rsa_path;
+    const uint32_t hostcall_abi = o->hostcall_abi;
+    const uint32_t native_abi = o->native_abi;
+    uint32_t flags = 0;
+    if (strcmp(lm->kind, "driver") == 0)
+        flags |= WASMOS_APP_FLAG_DRIVER;
+    else if (strcmp(lm->kind, "service") == 0)
+        flags |= WASMOS_APP_FLAG_SERVICE;
+    else if (strcmp(lm->kind, "app") == 0)
+        flags |= WASMOS_APP_FLAG_APP;
+    else if (strcmp(lm->kind, "library") == 0)
+        flags |= WASMOS_APP_FLAG_LIBRARY;
+    else {
+        fprintf(stderr,
+                "%s: unknown package kind \"%s\" (driver, service, app or library)\n",
+                manifest_path,
+                lm->kind);
+        return 1;
+    }
+    if ((flags & WASMOS_APP_FLAG_LIBRARY) != 0u &&
+        (lm->native || lm->storage_bootstrap || lm->wants_tty || lm->wants_gui ||
+         lm->cap_count != 0u || lm->region_count != 0u)) {
+        fprintf(stderr,
+                "%s: a library requests nothing of a spawner: no capabilities, regions, "
+                "native, storage_bootstrap, wants_tty or wants_gui "
+                "(docs/architecture/41-dynamic-libraries.md)\n",
+                manifest_path);
+        return 1;
+    }
+    if (lm->native)
+        flags |= WASMOS_APP_FLAG_NATIVE;
+    if (native_abi != 0u && !lm->native) {
+        fprintf(stderr,
+                "%s: --native-abi tags a native payload; the package is not native\n",
+                manifest_path);
+        return 1;
+    }
+    if (lm->storage_bootstrap)
+        flags |= WASMOS_APP_FLAG_STORAGE_BOOTSTRAP;
+    if (lm->wants_tty)
+        flags |= WASMOS_APP_FLAG_WANTS_TTY;
+    if (lm->wants_gui)
+        flags |= WASMOS_APP_FLAG_WANTS_GUI;
+
+    const uint32_t cap_count = lm->cap_count;
+    for (uint32_t i = 0; i < cap_count; ++i) {
+        if (!capability_name_supported(lm->caps[i].name)) {
+            fprintf(stderr, "unknown capability '%s'\n", lm->caps[i].name);
+            return 1;
+        }
+    }
+
+    FILE* in = fopen(in_path, "rb");
+    if (!in) {
+        perror("open input");
+        return 1;
+    }
+    if (fseek(in, 0, SEEK_END) != 0) {
+        perror("seek input");
+        fclose(in);
+        return 1;
+    }
+    long in_size = ftell(in);
+    if (in_size < 0) {
+        perror("size input");
+        fclose(in);
+        return 1;
+    }
+    if (fseek(in, 0, SEEK_SET) != 0) {
+        perror("rewind input");
+        fclose(in);
+        return 1;
+    }
+    uint8_t* wasm = (uint8_t*)malloc((size_t)in_size);
+    if (!wasm) {
+        fclose(in);
+        return 1;
+    }
+    if (fread(wasm, 1, (size_t)in_size, in) != (size_t)in_size) {
+        perror("read input");
+        fclose(in);
+        free(wasm);
+        return 1;
+    }
+    fclose(in);
+
+    /* The WARP AOT binaries and a library's native payloads, one of each
+     * kind per architecture. */
+    uint8_t* compiled_data[WASMOS_APP_MAX_COMPILED] = {0};
+    wasmos_app_compiled_record_t compiled_rec[WASMOS_APP_MAX_COMPILED];
+    for (uint32_t i = 0; i < compiled_count; ++i) {
+        if (load_compiled(compiled_arg[i], compiled_kind[i], &compiled_rec[i], &compiled_data[i]) !=
+            0) {
+            free_compiled(compiled_data, compiled_count);
+            free(wasm);
+            return 1;
+        }
+        if (compiled_kind[i] == WASMOS_APP_COMPILED_KIND_NATIVE &&
+            (flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
+            fprintf(stderr,
+                    "--native: only a library package carries a native payload "
+                    "(docs/architecture/41-dynamic-libraries.md): %s\n",
+                    compiled_arg[i]);
+            free_compiled(compiled_data, compiled_count);
+            free(wasm);
+            return 1;
+        }
+        if (hostcall_abi != 0u && compiled_kind[i] == WASMOS_APP_COMPILED_KIND_AOT) {
+            compiled_rec[i].hostcall_abi = hostcall_abi;
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (compiled_rec[j].machine == compiled_rec[i].machine &&
+                compiled_rec[j].kind == compiled_rec[i].kind) {
+                fprintf(
+                    stderr, "two binaries of one kind for one architecture: %s\n", compiled_arg[i]);
+                free_compiled(compiled_data, compiled_count);
+                free(wasm);
+                return 1;
+            }
+        }
+    }
+
+    wap_assets_t assets;
+    if (wap_assets_build(manifest_path, &assets) != 0) {
+        free_compiled(compiled_data, compiled_count);
+        free(wasm);
+        return 1;
+    }
+
+    FILE* outf = fopen(out_path, "wb");
+    if (!outf) {
+        perror("open output");
+        wap_assets_free(&assets);
+        free_compiled(compiled_data, compiled_count);
+        free(wasm);
+        return 1;
+    }
+
+    /* Zero-initialised so a header field added later cannot reach the package
+     * as stack garbage on a path that forgets to assign it. */
+    wasmos_app_header_t hdr = {0};
+    memcpy(hdr.magic, WASMOS_APP_MAGIC, 8);
+    hdr.version = WASMOS_APP_VERSION;
+    hdr.header_size = sizeof(hdr);
+    hdr.flags = flags;
+    hdr.name_len = (uint32_t)strlen(lm->name);
+    hdr.entry_len = (uint32_t)strlen(lm->entry);
+    hdr.wasm_size = (uint32_t)in_size;
+    hdr.dep_count = lm->dep_count;
+    hdr.cap_count = cap_count;
+    hdr.mem_hint_count = 2;
+    hdr.compiled_count = compiled_count;
+    subsystem_tag_copy(hdr.subsystem_tag, lm->subsystem);
+    hdr.region_count = lm->region_count;
+    hdr.asset_count = assets.count;
+    hdr.asset_size = assets.size;
+    hdr.native_abi = native_abi;
+    if (assets.count != 0u) {
+        /* Where the mem hints end: every section before the asset table. */
+        uint32_t at = (uint32_t)sizeof(hdr) + hdr.name_len + hdr.entry_len;
+        for (uint32_t i = 0; i < lm->dep_count; ++i) {
+            at += (uint32_t)sizeof(wasmos_app_dep_record_t) + (uint32_t)strlen(lm->deps[i].name);
+        }
+        for (uint32_t i = 0; i < cap_count; ++i) {
+            at += (uint32_t)sizeof(wasmos_cap_request_t) + (uint32_t)strlen(lm->caps[i].name);
+        }
+        at += lm->region_count * (uint32_t)sizeof(wasmos_app_region_t);
+        at += hdr.mem_hint_count * (uint32_t)sizeof(wasmos_mem_hint_t);
+        hdr.asset_offset = at;
+    }
+    hdr.signature_size = sign_seed_path ? SIG_RECORD_ED25519_LEN : 0u;
+    if (sign_rsa_path) {
+        int rsa_len = rsa_signature_len(sign_rsa_path);
+        if (rsa_len < 0) {
+            fclose(outf);
+            (void)remove(out_path);
+            wap_assets_free(&assets);
+            free_compiled(compiled_data, compiled_count);
+            free(wasm);
+            return 1;
+        }
+        hdr.signature_size = WASMOS_APP_SIG_HEAD_LEN + (uint32_t)rsa_len;
+    }
+
+    wasmos_mem_hint_t stack_hint = {WASMOS_APP_MEM_HINT_STACK, lm->stack_pages, 0};
+    wasmos_mem_hint_t heap_hint = {WASMOS_APP_MEM_HINT_HEAP, lm->heap_pages, 0};
+
+    int ok = 1;
+    ok &= fwrite(&hdr, sizeof(hdr), 1, outf) == 1;
+    ok &= fwrite(lm->name, 1, hdr.name_len, outf) == hdr.name_len;
+    ok &= fwrite(lm->entry, 1, hdr.entry_len, outf) == hdr.entry_len;
+    for (uint32_t i = 0; i < lm->dep_count; ++i) {
+        wasmos_app_dep_record_t rec;
+        rec.strength = lm->deps[i].strength;
+        rec.kind = lm->deps[i].kind;
+        rec.name_len = (uint16_t)strlen(lm->deps[i].name);
+        ok &= fwrite(&rec, sizeof(rec), 1, outf) == 1;
+        ok &= fwrite(lm->deps[i].name, 1, rec.name_len, outf) == rec.name_len;
+    }
+    for (uint32_t i = 0; i < cap_count; ++i) {
+        wasmos_cap_request_t rec;
+        rec.name_len = (uint32_t)strlen(lm->caps[i].name);
+        rec.flags = lm->caps[i].flags;
+        ok &= fwrite(&rec, sizeof(rec), 1, outf) == 1;
+        ok &= fwrite(lm->caps[i].name, 1, rec.name_len, outf) == rec.name_len;
+    }
+    for (uint32_t i = 0; i < lm->region_count; ++i) {
+        wasmos_app_region_t region_entry;
+        region_entry.kind = lm->regions[i].kind;
+        region_entry.bar_index = lm->regions[i].bar_index;
+        region_entry.first = lm->regions[i].first;
+        region_entry.last = lm->regions[i].last;
+        ok &= fwrite(&region_entry, sizeof(region_entry), 1, outf) == 1;
+    }
+    ok &= fwrite(&stack_hint, sizeof(stack_hint), 1, outf) == 1;
+    ok &= fwrite(&heap_hint, sizeof(heap_hint), 1, outf) == 1;
+    if (assets.count != 0u) {
+        ok &= ftell(outf) == (long)hdr.asset_offset;
+        ok &= fwrite(assets.bytes, 1, assets.size, outf) == assets.size;
+    }
+    wap_assets_free(&assets);
+    ok &= fwrite(wasm, 1, (size_t)in_size, outf) == (size_t)in_size;
+    for (uint32_t i = 0; i < compiled_count; ++i) {
+        ok &= fwrite(&compiled_rec[i], sizeof(compiled_rec[i]), 1, outf) == 1;
+    }
+    for (uint32_t i = 0; i < compiled_count; ++i) {
+        ok &= fwrite(compiled_data[i], 1, compiled_rec[i].size, outf) == compiled_rec[i].size;
+    }
+
+    free_compiled(compiled_data, compiled_count);
+    free(wasm);
+    ok &= fclose(outf) == 0;
+    if (ok && sign_seed_path && sign_package(out_path, sign_seed_path) != 0) {
+        ok = 0;
+    }
+    if (ok && sign_rsa_path && rsa_sign_package(out_path, sign_rsa_path, der_key_id) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
+        (void)remove(out_path);
+    }
+    return ok ? 0 : 1;
+}
+
 /* Pack one payload into a .wap package, check dependencies, or convert an
  * icon. The command lines besides the key tools (--pubkey-c, --pubkey-pem,
  * --genkey-rsa, --rsa-pubkey-pem) and --print-app-manifest:
@@ -1147,250 +1447,24 @@ int main(int argc, char** argv) {
         linker_manifest_t lm;
         if (parse_linker_manifest(manifest_path, &lm) != 0) {
             fprintf(stderr, "failed to parse linker manifest: %s\n", manifest_path);
+            manifest_release(&lm);
             return 1;
         }
-        uint32_t flags = 0;
-        if (strcmp(lm.kind, "driver") == 0)
-            flags |= WASMOS_APP_FLAG_DRIVER;
-        else if (strcmp(lm.kind, "service") == 0)
-            flags |= WASMOS_APP_FLAG_SERVICE;
-        else if (strcmp(lm.kind, "app") == 0)
-            flags |= WASMOS_APP_FLAG_APP;
-        else if (strcmp(lm.kind, "library") == 0)
-            flags |= WASMOS_APP_FLAG_LIBRARY;
-        else {
-            fprintf(stderr,
-                    "%s: unknown package kind \"%s\" (driver, service, app or library)\n",
-                    manifest_path,
-                    lm.kind);
-            return 1;
-        }
-        if ((flags & WASMOS_APP_FLAG_LIBRARY) != 0u &&
-            (lm.native || lm.storage_bootstrap || lm.wants_tty || lm.wants_gui ||
-             lm.cap_count != 0u || lm.region_count != 0u)) {
-            fprintf(stderr,
-                    "%s: a library requests nothing of a spawner: no capabilities, regions, "
-                    "native, storage_bootstrap, wants_tty or wants_gui "
-                    "(docs/architecture/41-dynamic-libraries.md)\n",
-                    manifest_path);
-            return 1;
-        }
-        if (lm.native)
-            flags |= WASMOS_APP_FLAG_NATIVE;
-        if (native_abi != 0u && !lm.native) {
-            fprintf(stderr,
-                    "%s: --native-abi tags a native payload; the package is not native\n",
-                    manifest_path);
-            return 1;
-        }
-        if (lm.storage_bootstrap)
-            flags |= WASMOS_APP_FLAG_STORAGE_BOOTSTRAP;
-        if (lm.wants_tty)
-            flags |= WASMOS_APP_FLAG_WANTS_TTY;
-        if (lm.wants_gui)
-            flags |= WASMOS_APP_FLAG_WANTS_GUI;
-
-        uint32_t cap_count = lm.cap_count;
-        const char* cap_names[8];
-        wasmos_cap_request_t caps[8];
-        for (uint32_t i = 0; i < cap_count; ++i) {
-            if (!capability_name_supported(lm.caps[i].name)) {
-                fprintf(stderr, "unknown capability '%s'\n", lm.caps[i].name);
-                return 1;
-            }
-            cap_names[i] = lm.caps[i].name;
-            caps[i].name_len = (uint32_t)strlen(lm.caps[i].name);
-            caps[i].flags = lm.caps[i].flags;
-        }
-
-        FILE* in = fopen(in_path, "rb");
-        if (!in) {
-            perror("open input");
-            return 1;
-        }
-        if (fseek(in, 0, SEEK_END) != 0) {
-            perror("seek input");
-            fclose(in);
-            return 1;
-        }
-        long in_size = ftell(in);
-        if (in_size < 0) {
-            perror("size input");
-            fclose(in);
-            return 1;
-        }
-        if (fseek(in, 0, SEEK_SET) != 0) {
-            perror("rewind input");
-            fclose(in);
-            return 1;
-        }
-        uint8_t* wasm = (uint8_t*)malloc((size_t)in_size);
-        if (!wasm) {
-            fclose(in);
-            return 1;
-        }
-        if (fread(wasm, 1, (size_t)in_size, in) != (size_t)in_size) {
-            perror("read input");
-            fclose(in);
-            free(wasm);
-            return 1;
-        }
-        fclose(in);
-
-        /* The WARP AOT binaries and a library's native payloads, one of each
-         * kind per architecture. */
-        uint8_t* compiled_data[WASMOS_APP_MAX_COMPILED] = {0};
-        wasmos_app_compiled_record_t compiled_rec[WASMOS_APP_MAX_COMPILED];
-        for (uint32_t i = 0; i < compiled_count; ++i) {
-            if (load_compiled(
-                    compiled_arg[i], compiled_kind[i], &compiled_rec[i], &compiled_data[i]) != 0) {
-                free_compiled(compiled_data, compiled_count);
-                free(wasm);
-                return 1;
-            }
-            if (compiled_kind[i] == WASMOS_APP_COMPILED_KIND_NATIVE &&
-                (flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
-                fprintf(stderr,
-                        "--native: only a library package carries a native payload "
-                        "(docs/architecture/41-dynamic-libraries.md): %s\n",
-                        compiled_arg[i]);
-                free_compiled(compiled_data, compiled_count);
-                free(wasm);
-                return 1;
-            }
-            if (hostcall_abi != 0u && compiled_kind[i] == WASMOS_APP_COMPILED_KIND_AOT) {
-                compiled_rec[i].hostcall_abi = hostcall_abi;
-            }
-            for (uint32_t j = 0; j < i; ++j) {
-                if (compiled_rec[j].machine == compiled_rec[i].machine &&
-                    compiled_rec[j].kind == compiled_rec[i].kind) {
-                    fprintf(stderr,
-                            "two binaries of one kind for one architecture: %s\n",
-                            compiled_arg[i]);
-                    free_compiled(compiled_data, compiled_count);
-                    free(wasm);
-                    return 1;
-                }
-            }
-        }
-
-        wap_assets_t assets;
-        if (wap_assets_build(manifest_path, &assets) != 0) {
-            free_compiled(compiled_data, compiled_count);
-            free(wasm);
-            return 1;
-        }
-
-        FILE* outf = fopen(out_path, "wb");
-        if (!outf) {
-            perror("open output");
-            wap_assets_free(&assets);
-            free_compiled(compiled_data, compiled_count);
-            free(wasm);
-            return 1;
-        }
-
-        /* Zero-initialised so a header field added later cannot reach the package
-         * as stack garbage on a path that forgets to assign it. */
-        wasmos_app_header_t hdr = {0};
-        memcpy(hdr.magic, WASMOS_APP_MAGIC, 8);
-        hdr.version = WASMOS_APP_VERSION;
-        hdr.header_size = sizeof(hdr);
-        hdr.flags = flags;
-        hdr.name_len = (uint32_t)strlen(lm.name);
-        hdr.entry_len = (uint32_t)strlen(lm.entry);
-        hdr.wasm_size = (uint32_t)in_size;
-        hdr.dep_count = lm.dep_count;
-        hdr.cap_count = cap_count;
-        hdr.mem_hint_count = 2;
-        hdr.compiled_count = compiled_count;
-        subsystem_tag_copy(hdr.subsystem_tag, lm.subsystem);
-        hdr.region_count = lm.region_count;
-        hdr.asset_count = assets.count;
-        hdr.asset_size = assets.size;
-        hdr.native_abi = native_abi;
-        if (assets.count != 0u) {
-            /* Where the mem hints end: every section before the asset table. */
-            uint32_t at = (uint32_t)sizeof(hdr) + hdr.name_len + hdr.entry_len;
-            for (uint32_t i = 0; i < lm.dep_count; ++i) {
-                at += (uint32_t)sizeof(wasmos_app_dep_record_t) + (uint32_t)strlen(lm.deps[i].name);
-            }
-            for (uint32_t i = 0; i < cap_count; ++i) {
-                at += (uint32_t)sizeof(wasmos_cap_request_t) + caps[i].name_len;
-            }
-            at += lm.region_count * (uint32_t)sizeof(wasmos_app_region_t);
-            at += hdr.mem_hint_count * (uint32_t)sizeof(wasmos_mem_hint_t);
-            hdr.asset_offset = at;
-        }
-        hdr.signature_size = sign_seed_path ? SIG_RECORD_ED25519_LEN : 0u;
-        if (sign_rsa_path) {
-            int rsa_len = rsa_signature_len(sign_rsa_path);
-            if (rsa_len < 0) {
-                fclose(outf);
-                (void)remove(out_path);
-                wap_assets_free(&assets);
-                free_compiled(compiled_data, compiled_count);
-                free(wasm);
-                return 1;
-            }
-            hdr.signature_size = WASMOS_APP_SIG_HEAD_LEN + (uint32_t)rsa_len;
-        }
-
-        wasmos_mem_hint_t stack_hint = {WASMOS_APP_MEM_HINT_STACK, lm.stack_pages, 0};
-        wasmos_mem_hint_t heap_hint = {WASMOS_APP_MEM_HINT_HEAP, lm.heap_pages, 0};
-
-        int ok = 1;
-        ok &= fwrite(&hdr, sizeof(hdr), 1, outf) == 1;
-        ok &= fwrite(lm.name, 1, hdr.name_len, outf) == hdr.name_len;
-        ok &= fwrite(lm.entry, 1, hdr.entry_len, outf) == hdr.entry_len;
-        for (uint32_t i = 0; i < lm.dep_count; ++i) {
-            wasmos_app_dep_record_t rec;
-            rec.strength = lm.deps[i].strength;
-            rec.kind = lm.deps[i].kind;
-            rec.name_len = (uint16_t)strlen(lm.deps[i].name);
-            ok &= fwrite(&rec, sizeof(rec), 1, outf) == 1;
-            ok &= fwrite(lm.deps[i].name, 1, rec.name_len, outf) == rec.name_len;
-        }
-        for (uint32_t i = 0; i < cap_count; ++i) {
-            ok &= fwrite(&caps[i], sizeof(caps[i]), 1, outf) == 1;
-            ok &= fwrite(cap_names[i], 1, caps[i].name_len, outf) == caps[i].name_len;
-        }
-        for (uint32_t i = 0; i < lm.region_count; ++i) {
-            wasmos_app_region_t region_entry;
-            region_entry.kind = lm.regions[i].kind;
-            region_entry.bar_index = lm.regions[i].bar_index;
-            region_entry.first = lm.regions[i].first;
-            region_entry.last = lm.regions[i].last;
-            ok &= fwrite(&region_entry, sizeof(region_entry), 1, outf) == 1;
-        }
-        ok &= fwrite(&stack_hint, sizeof(stack_hint), 1, outf) == 1;
-        ok &= fwrite(&heap_hint, sizeof(heap_hint), 1, outf) == 1;
-        if (assets.count != 0u) {
-            ok &= ftell(outf) == (long)hdr.asset_offset;
-            ok &= fwrite(assets.bytes, 1, assets.size, outf) == assets.size;
-        }
-        wap_assets_free(&assets);
-        ok &= fwrite(wasm, 1, (size_t)in_size, outf) == (size_t)in_size;
-        for (uint32_t i = 0; i < compiled_count; ++i) {
-            ok &= fwrite(&compiled_rec[i], sizeof(compiled_rec[i]), 1, outf) == 1;
-        }
-        for (uint32_t i = 0; i < compiled_count; ++i) {
-            ok &= fwrite(compiled_data[i], 1, compiled_rec[i].size, outf) == compiled_rec[i].size;
-        }
-
-        free_compiled(compiled_data, compiled_count);
-        free(wasm);
-        ok &= fclose(outf) == 0;
-        if (ok && sign_seed_path && sign_package(out_path, sign_seed_path) != 0) {
-            ok = 0;
-        }
-        if (ok && sign_rsa_path && rsa_sign_package(out_path, sign_rsa_path, der_key_id) != 0) {
-            ok = 0;
-        }
-        if (!ok) {
-            (void)remove(out_path);
-        }
-        return ok ? 0 : 1;
+        const pack_options_t options = {
+            .manifest_path = manifest_path,
+            .in_path = in_path,
+            .out_path = out_path,
+            .compiled_arg = compiled_arg,
+            .compiled_kind = compiled_kind,
+            .compiled_count = compiled_count,
+            .sign_seed_path = sign_seed_path,
+            .sign_rsa_path = sign_rsa_path,
+            .hostcall_abi = hostcall_abi,
+            .native_abi = native_abi,
+        };
+        const int rc = pack_manifest(&lm, &options);
+        manifest_release(&lm);
+        return rc;
     }
     if (argc < 9) {
         fprintf(stderr,
@@ -1424,9 +1498,6 @@ int main(int argc, char** argv) {
     uint32_t heap_pages = 0;
     uint32_t flags = 0;
     uint32_t cap_count = 0;
-    const uint32_t cap_max = 8;
-    const char* cap_names[8];
-    wasmos_cap_request_t caps[8];
     if (parse_u32(argv[5], &stack_pages) != 0 || parse_u32(argv[6], &heap_pages) != 0) {
         fprintf(stderr, "invalid stack/heap page value\n");
         return 1;
@@ -1439,15 +1510,14 @@ int main(int argc, char** argv) {
         fprintf(stderr, "invalid cap_count value\n");
         return 1;
     }
-    int min_tail = (int)(9u + (cap_count * 2u));
-    if (argc < min_tail) {
+    /* Every capability is a <cap_name> <cap_flags> pair after the ninth
+     * argument; the count is checked against the pairs given before it is
+     * used, so it bounds nothing but the arguments. */
+    if (cap_count > (uint32_t)(argc - 9) / 2u) {
         fprintf(stderr, "invalid capability argument layout\n");
         return 1;
     }
-    if (cap_count > cap_max) {
-        fprintf(stderr, "cap_count exceeds max supported entries (%u)\n", cap_max);
-        return 1;
-    }
+    const int min_tail = (int)(9u + (cap_count * 2u));
     for (uint32_t i = 0; i < cap_count; ++i) {
         const char* cap_name = argv[9 + (i * 2u)];
         uint32_t cap_flags = 0;
@@ -1464,9 +1534,6 @@ int main(int argc, char** argv) {
             fprintf(stderr, "unsupported capability flags for '%s' at index %u\n", cap_name, i);
             return 1;
         }
-        cap_names[i] = cap_name;
-        caps[i].name_len = (uint32_t)strlen(cap_name);
-        caps[i].flags = cap_flags;
     }
     /* The positional form takes no trailing options: everything past the
      * capability pairs would have to be a flag, and none remain. */
@@ -1547,8 +1614,10 @@ int main(int argc, char** argv) {
     ok &= fwrite(name, 1, hdr.name_len, out) == hdr.name_len;
     ok &= fwrite(entry, 1, hdr.entry_len, out) == hdr.entry_len;
     for (uint32_t i = 0; i < cap_count; ++i) {
-        ok &= fwrite(&caps[i], sizeof(caps[i]), 1, out) == 1;
-        ok &= fwrite(cap_names[i], 1, caps[i].name_len, out) == caps[i].name_len;
+        const char* cap_name = argv[9 + (i * 2u)];
+        wasmos_cap_request_t rec = {(uint32_t)strlen(cap_name), 0u};
+        ok &= fwrite(&rec, sizeof(rec), 1, out) == 1;
+        ok &= fwrite(cap_name, 1, rec.name_len, out) == rec.name_len;
     }
     ok &= fwrite(&stack_hint, sizeof(stack_hint), 1, out) == 1;
     ok &= fwrite(&heap_hint, sizeof(heap_hint), 1, out) == 1;

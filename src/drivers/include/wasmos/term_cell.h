@@ -43,7 +43,9 @@
  *
  * Wide characters. A character two columns wide fills two cells: the left one
  * holds the code point and WASMOS_TERM_ATTR_WIDE_LEFT, the right one code
- * point 0, the same colours and WASMOS_TERM_ATTR_WIDE_RIGHT. */
+ * point 0, the same colours and WASMOS_TERM_ATTR_WIDE_RIGHT. One that lands in
+ * the last column, with no column for its right half, is a blank cell (code
+ * point 0, neither bit) in its colours, so no renderer draws past the grid. */
 
 #include <stdint.h>
 

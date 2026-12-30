@@ -244,6 +244,27 @@ static void test_a_wide_character_fills_two_cells(void) {
     wasmos_term_close(t);
 }
 
+static void test_a_wide_character_in_the_last_column_is_a_blank(void) {
+    wasmos_term_t* t = open_term(0, NULL);
+    if (!t) {
+        return;
+    }
+    /* Regression: #1222 -- the cell came out WIDE_LEFT with no right half,
+     * and the graphical terminal drew the glyph past the grid.
+     * libtsm writes a two-column character at the cursor even in the last
+     * column, where its right half has no column: it comes out as one blank
+     * cell in its colours, so no renderer draws past the grid. */
+    feed(t, "\x1b[1;10H\x1b[33;44m\xe4\xb8\xad");
+    draw(t, 0);
+    const wasmos_term_cell_t* edge = at(0, COLS - 1u);
+    CHECK(edge->ch == 0u, "the last column draws no glyph");
+    CHECK((edge->attr & (WASMOS_TERM_ATTR_WIDE_LEFT | WASMOS_TERM_ATTR_WIDE_RIGHT)) == 0u,
+          "and is no half of a wide pair");
+    CHECK(edge->fg == PAL(3) && edge->bg == PAL(4), "in the character's colours");
+    CHECK(at(1, 0)->attr == 0u && at(1, 0)->ch == 0u, "nothing spills onto the next row");
+    wasmos_term_close(t);
+}
+
 static void test_the_cursor_is_reported_not_drawn(void) {
     wasmos_term_t* t = open_term(0, NULL);
     if (!t) {
@@ -396,6 +417,7 @@ int main(void) {
     test_truecolour_is_direct_rgb();
     test_attributes_are_bits_and_leave_the_colours();
     test_a_wide_character_fills_two_cells();
+    test_a_wide_character_in_the_last_column_is_a_blank();
     test_the_cursor_is_reported_not_drawn();
     test_scrollback_views();
     test_resize();

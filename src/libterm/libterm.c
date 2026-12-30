@@ -199,6 +199,14 @@ static int term_draw_cb(struct tsm_screen* screen, uint64_t id, const uint32_t* 
         }
         len = 0u;
     }
+    /* libtsm writes a two-column character at the cursor even in the last
+     * column (screen_write), where its right half has no column; it is drawn
+     * as a blank in its colours (wasmos/term_cell.h, "Wide characters"), so
+     * no renderer draws past the grid. */
+    if (width >= 2u && posx + 1u >= draw->cols) {
+        width = 1u;
+        len = 0u;
+    }
     /* A combined symbol shows its base character: the renderers draw one
      * code point per cell. libtsm reports a blank as len 0. */
     cell->ch = len > 0u ? ch[0] : 0u;

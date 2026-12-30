@@ -187,7 +187,7 @@ destination besides the ESP. `wasmos_image` formats the tree with
 (`src/tools/mkfs_wfs/main.c`). The tree holds build outputs whose sizes are
 unknown when the manifest runs, so the size is computed when the image is
 built, by `games_image`'s formula: the tree's size plus a tenth plus 16 MiB,
-at least 32 MiB (a 58 MiB aarch64 tree gives an 88 MiB image).
+at least 32 MiB (a 66 MiB aarch64 tree gives an 88 MiB image).
 
 The image attaches over virtio-blk on both architectures at slot `0x19`
 (`SYSTEM_VIRTIO_BLK_ADDR`, `scripts/qemu_test_framework.py`;

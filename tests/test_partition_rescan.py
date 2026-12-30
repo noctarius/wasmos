@@ -61,6 +61,15 @@ DISK_SLOT = 5
 DISK_ID = f"block:virtio-blk:{DISK_SLOT << 3}"
 PUBLISHED = f"[virtio-blk] published id={DISK_ID} "
 
+# Case 7's strangers, one fsc_probe epflood each, and the directories that stop
+# them: each removes its own once it has stopped, so a rerun in one session
+# starts clean.
+FLOOD_TAGS = ("a", "b")
+FLOOD_STOP = "/home/user/pmflood"
+# Retirements case 7 runs while they flood, one mount check each: an answer
+# lost to the flood is likely, not certain, for any one of them.
+FLOOD_ROUNDS = 3
+
 
 def _config_with_gpt_disk(disk_path: str):
     """A default config with the GPT image attached as a virtio-blk device.
@@ -320,6 +329,91 @@ class PartitionRescanTest(unittest.TestCase):
             "the rescan answered before the added partition's registration had "
             "taken\n"
             f"--- output ---\n{out.decode('utf-8', 'replace')}\n",
+        )
+
+    @requires_package("examples/fsc_probe.wap")
+    def test_7_a_lost_mount_check_answer_holds_no_change(self) -> None:
+        """A mount check fs-manager's answer never reaches ends all the same.
+
+        Regression: #1242 -- fs-manager answers the partition manager's
+        QUERY_MOUNTS with one send, lost when the endpoint it answers on is
+        full, and the partition manager waited at the mount check with no
+        deadline. Any process can keep that endpoint full, since a send needs
+        no permission and endpoint ids are small numbers: the change then
+        never ended, the rescan that scheduled it was never answered, and
+        every later change of any partition queued behind it for good.
+
+        FLOOD_TAGS stranger processes (fsc_probe epflood) keep full every
+        endpoint of the partition manager's that it drains, other than its
+        service endpoint, while its partition is restored and retired
+        FLOOD_ROUNDS times. Every rescan has to be
+        answered, the partition retired or refused, and once the strangers
+        stop the next rescan retires it, so nothing stayed queued behind a
+        check.
+        """
+        assert self.session is not None
+        probe = "/boot/examples/fsc_probe.wap"
+        before = {
+            tag: self.session.syslog_tail(1 << 20).count(
+                f"[fsc] epflood tag={tag} running"
+            )
+            for tag in FLOOD_TAGS
+        }
+        for tag in FLOOD_TAGS:
+            self._run(
+                f"svc submit pmf{tag} {probe} restart=never -- "
+                f"epflood partition {tag} {FLOOD_STOP}{tag}",
+                [f"svc: pmf{tag} accepted".encode()],
+            )
+        for tag in FLOOD_TAGS:
+            needle = f"[fsc] epflood tag={tag} running"
+            if not self.session.syslog_wait_count(needle, before[tag] + 1, 120):
+                self.fail(
+                    f"flood {tag} never kept its endpoints full\n"
+                    f"--- log ---\n{self.session.syslog_tail(8192)}\n"
+                )
+        outcomes = []
+        for _ in range(FLOOD_ROUNDS):
+            with open(self.disk_path, "r+b") as handle:
+                handle.write(build_image(IMAGE_MIB, VOLUME_LABEL, []))
+            self._run(
+                f"partprobe {self.disk_id}",
+                [b"[partprobe] " + self.disk_id.encode() + b" rescanned; 1 partitions"],
+            )
+            self._run(f"mkfs.wfs {self.disk_id}", [b"[mkfs.wfs] done"])
+            out = self._run(
+                f"partprobe {self.disk_id}",
+                [b"[partprobe] " + self.disk_id.encode() + b" rescanned;"],
+                timeout_s=120,
+            )
+            outcomes.append(
+                "refused" if b"could not be reconciled" in out else "retired"
+            )
+        print(f"[test] flooded rescans: {' '.join(outcomes)}")
+        for tag in FLOOD_TAGS:
+            self._run(f"mkdir {FLOOD_STOP}{tag}", [])
+        for tag in FLOOD_TAGS:
+            needle = f"[fsc] epflood tag={tag} done"
+            if not self.session.syslog_wait_count(needle, 1, 120):
+                self.fail(f"flood {tag} never stopped")
+            self._run(f"svc retract pmf{tag}", [])
+        out = self._run(
+            f"partprobe {self.disk_id}",
+            [b"[partprobe] " + self.disk_id.encode() + b" rescanned; 0 partitions"],
+        )
+        self.assertNotIn(
+            b"could not be reconciled",
+            out,
+            "with nothing flooding the partition manager the retirement was "
+            "still refused\n"
+            f"--- output ---\n{out.decode('utf-8', 'replace')}\n",
+        )
+        blk = self._run("blkinfo", [b"[blkinfo] providers="])
+        self.assertNotIn(
+            self.partition_id.encode(),
+            blk,
+            "the partition is still registered after the unflooded rescan\n"
+            f"--- output ---\n{blk.decode('utf-8', 'replace')}\n",
         )
 
 

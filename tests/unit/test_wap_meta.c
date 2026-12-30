@@ -499,8 +499,8 @@ static uint32_t build_many_caps_pkg(uint32_t cap_count, uint32_t count) {
     return off;
 }
 
-/* The record count follows the header: forty records, more than any fixed
- * table the reader once kept, all read into the mask; a count past the
+/* The record count follows the header: forty records, more than any
+ * fixed-size table, all read into the mask; a count past the
  * records present asks for more bytes (the workbench reads on until the file
  * ends), even one no package could hold. */
 static int test_the_record_count_follows_the_header(void) {

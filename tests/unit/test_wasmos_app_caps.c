@@ -21,8 +21,8 @@
 
 extern int stubs_app_wasm_start_rc;
 
-/* Twelve distinct capability names, past the eight records a package was once
- * limited to. */
+/* Twelve distinct capability names: twelve records, more than any fixed-size
+ * table of eight. */
 static const char* const k_caps[] = {
     "ipc.basic",
     "console.owner",

@@ -193,8 +193,8 @@ def _cap_records(wap: bytes) -> list:
     return out
 
 
-# Twelve distinct capability names: more records than a package carried when
-# the packer and the kernel kept a table of eight.
+# Twelve distinct capability names: twelve records, more than any fixed-size
+# table of eight.
 _TWELVE_CAPS = [
     "ipc.basic",
     "console.owner",

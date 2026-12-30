@@ -231,7 +231,10 @@ choice
       The layout the vt decodes keys with, read from /boot/system/keymaps
       once the filesystem is up; until then, and if the file cannot be
       read, the vt's built-in US layout decodes. Every layout file is
-      installed whichever is chosen.
+      installed whichever is chosen. The choices are the layouts of
+      scripts/buildgen/keymap_layouts.py, symbol
+      WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>]; the files are generated from
+      XKB by scripts/gen_keymaps.py.
 
 config WASMOS_KEYMAP_US
     bool "US (QWERTY)"

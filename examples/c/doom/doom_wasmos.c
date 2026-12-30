@@ -1031,9 +1031,9 @@ static void on_gfx_event(void* user, const gfx_event_record_t* ev) {
     (void)user;
     switch (ev->event_type) {
     case GFX_EVENT_KEY: {
-        /* arg1 = character | scancode << 8, arg2 = flags (bit0 down, bit1
-         * extended); gfx_ipc.h. */
-        uint32_t scancode = ((uint32_t)ev->arg1 >> 8) & 0xFFu;
+        /* arg2 = flags (bit0 down, bit1 extended), arg3 = scancode;
+         * gfx_ipc.h. */
+        uint32_t scancode = (uint32_t)ev->arg3 & 0xFFu;
         int pressed = (ev->arg2 & 1) != 0;
         int extended = (ev->arg2 & 2) != 0;
         unsigned char key = doom_key_from_scancode(scancode, extended);

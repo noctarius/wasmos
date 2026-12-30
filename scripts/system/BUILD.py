@@ -663,6 +663,13 @@ def esp(b, initfs_img):
         *(fonts(b) if b.cfg.WASMOS_SVC_FONTSVC else []),
         *soundfont(b),
         ("startup.nsh", root / "scripts/startup.nsh"),
+        # The licence of the text console's bitmap font, derived from Terminus
+        # Font (scripts/gen_console_font.py): the kernel's panic screen always
+        # carries its ASCII glyphs, the FBTEXT drivers all of them.
+        (
+            "system/licenses/OFL-console-font.txt",
+            root / "src/drivers/gpu/framebuffer/OFL-console-font.txt",
+        ),
         *b.exports.get("esp.files", []),
     ]
     if b.cfg.WASMOS_SVC_APPREG:

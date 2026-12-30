@@ -943,8 +943,10 @@ pub const VT_IPC_RESP: i32 = 0x780;
 /// it with VT_IPC_READ_REQ.  Fire-and-forget (request_id 0), arg0=slot.
 pub const VT_IPC_INPUT_NOTIFY: i32 = 0x781;
 /// vt -> compositor (the vt-0 key sink): a decoded key event for the focused
-/// window.  Fire-and-forget.  arg0=ascii/keysym (0 if none), arg1=scancode,
-/// arg2=flags (bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr).
+/// window.  Fire-and-forget.  arg0=the Unicode code point the active keymap
+/// types, Shift and AltGr applied and Ctrl not (0 if none), arg1=set-1
+/// scancode, arg2=flags (bit0=down, bit1=extended, bit2=shift, bit3=ctrl,
+/// bit4=altgr).
 pub const VT_IPC_KEY_FORWARD: i32 = 0x782;
 /// vt -> compositor (the vt-0 key sink): the visible slot changed.  The
 /// compositor owns the framebuffer only while vt-0 is visible; on this notify
@@ -1408,7 +1410,7 @@ pub const GFX_IPC_EVENTS_PENDING: i32 = 0x21C;
 /// transfer buffer the CLIENT owns and has lent the compositor with
 /// WRITE: arg0 = buffer_id, arg1 = byte offset, arg2 = byte size,
 /// arg3 reserved (0). The compositor writes gfx_event_record_t
-/// records (gfx_ipc.h, 16 bytes each) and replies arg1 = records
+/// records (gfx_ipc.h, 20 bytes each) and replies arg1 = records
 /// written, arg2 = records still queued; while any are, the client
 /// fetches again without waiting for GFX_IPC_EVENTS_PENDING. A buffer
 /// the caller's process did not lend with WRITE is refused

@@ -1030,9 +1030,14 @@ static void on_gfx_event(void* user, const gfx_event_record_t* ev) {
     const int32_t a2 = ev->arg1;
     const int32_t a3 = ev->arg2;
     if (type == GFX_EVENT_KEY) {
+        /* arg1 = code point, arg2 = flags, arg3 = scancode (gfx_ipc.h). */
         char kmsg[96];
-        int kn =
-            snprintf(kmsg, sizeof(kmsg), "[test] gfx smoke event key sc=%d flags=%d\n", a2, a3);
+        int kn = snprintf(kmsg,
+                          sizeof(kmsg),
+                          "[test] gfx smoke event key cp=%d sc=%d flags=%d\n",
+                          ev->arg1,
+                          ev->arg3,
+                          ev->arg2);
         if (kn > 0)
             (void)putsn(kmsg, (size_t)kn);
     } else if (type == GFX_EVENT_FOCUS_GAINED) {

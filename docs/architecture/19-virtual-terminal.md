@@ -781,15 +781,51 @@ The console slot's shell is the supervised unit `cli@tty1`, submitted last by
 
 ### Keyboard Scancode Handling
 
-**Shipped (phase 3):** the VT is the single system keyboard decoder. It uses a
-3-layer keymap (`g_km_plain` / `g_km_shift` / `g_km_altgr`, each `[58]`, PS/2
-Set-1 indices 0–57) plus Ctrl/Shift/AltGr modifier tracking, produced as a
-canonical key event. The built-in default is US QWERTY. Once `fs.vfs` registers,
-`vt_keymap_read_start()` reads the layout file the build selected
-(`VT_KEYMAP_PATH`, from the Kconfig "Keyboard layout" choice; at most 4096 bytes)
-from `/boot/system/keymaps/` with `FS_IPC_READ_PATH_REQ`, and `vt_parse_keymap()`
-replaces the built-in with it; any failure keeps the built-in. CapsLock is not
-tracked; AltGr is (`g_altgr_down`).
+The VT is the single system keyboard decoder (`src/services/vt/vt_keymap.c`,
+host-tested in `tests/unit/test_vt_keymap.c`). A layout (`vt_keymap_t`) is four
+layers -- plain, Shift, AltGr, Shift+AltGr, XKB's levels 1-4 -- of 128 entries
+indexed by the PS/2 set-1 make code without the `0xE0` prefix, so the ISO key
+`0x56` and F11/F12 are in range; each entry is a Unicode code point, 0 for none.
+With AltGr held the AltGr layers decide where they have a character (Shift
+picking Shift+AltGr's) and otherwise the key types as without AltGr. The
+built-in layout is US. Once `fs.vfs` registers, `vt_keymap_load` reads the
+layout file the build selected (`VT_KEYMAP_PATH`, from the Kconfig "Keyboard
+layout" choice; at most 4096 bytes) from `/boot/system/keymaps/` with
+`FS_IPC_READ_PATH_REQ`; `vt_keymap_replace()` parses it into an empty layout
+of its own and makes that the active one when it has a row, so a key the file
+has no row for types nothing (the generator leaves out keys that type nothing
+in any level), and any failure keeps the built-in. CapsLock is not tracked; AltGr is
+(`g_altgr_down`).
+
+#### Keymap files
+
+A layout file (`scripts/system/keymaps/<layout>[-<variant>].kmap`) is text: `#`
+comments, a `name` line and one row per key,
+
+    <scancode> <plain> <shift> <altgr> [<shift+altgr>]
+
+every value hex with a `0x` prefix and every character a code point (`0x20ac`
+for the euro sign). A row whose scancode is above `0x7F` or whose character is
+not a Unicode scalar value is skipped.
+
+The files are generated, not written: `scripts/gen_keymaps.py` (run with the
+repository's `.venv/bin/python`, like the `gen_abi_*` scripts) resolves each
+layout of `scripts/buildgen/keymap_layouts.py` from the XKB data of pinned
+xkeyboard-config and xorgproto releases, downloaded into `.cache/keymaps` and
+checked against their SHA-256. It builds a layout as XKB's rules do, `pc` then
+`layout(variant)`, following includes and merging keys a level at a time; maps
+each keysym to its code point through `keysymdef.h` (Return as U+000A, the line
+terminator; a keysym without a code point, such as a dead key, as 0, so a
+`nodeadkeys` variant keeps XKB's spacing characters); and turns evdev keycodes
+into set-1 scancodes (keycode less 8 for Linux keycodes 1-88, plus `KEY_RO` and
+`KEY_YEN`). The generated files carry their provenance and the data's MIT/X11
+licence notice, with `COPYING.xkeyboard-config` beside them, and are checked in,
+so a build needs no network; `gen_keymaps.py --check` regenerates and reports a
+stale file. Adding a layout is an entry in `keymap_layouts.py` (whose names give
+the file `<layout>[-<variant>].kmap` and the Kconfig symbol
+`WASMOS_KEYMAP_<LAYOUT>[_<VARIANT>]`), a config of that name in the Kconfig
+"Keyboard layout" choice, and a run of the generator. Every layout file is
+installed whichever is chosen.
 
 #### Modifier Tracking
 
@@ -843,21 +879,47 @@ For `vt-0` the canonical key event (including extended keys) is forwarded to the
 compositor via `VT_IPC_KEY_FORWARD`; `GFX_EVENT_KEY` carries the character, the
 scancode, the modifiers and up/down, so GUI apps get arrow and function keys.
 
-The compositor packs both halves into one `GFX_EVENT_KEY` code — low byte the
-decoded character (0 for keys without one), high byte the raw scancode — so the
-code is not a codepoint. Clients mask before use; `libui` exposes `ui_key_char()`
-and `ui_key_scancode()` for this.
+`VT_IPC_KEY_FORWARD` carries the full code point (arg0) beside the scancode
+(arg1) and the flags (arg2); the compositor's `GFX_EVENT_KEY` carries them as
+arg1, arg3 and arg2 (doc 20, "Event Types"). The character is decoded without
+regard to Ctrl, so Ctrl+C arrives as `c` with the Ctrl flag.
+
+#### Characters on a text slot
+
+A key's character enters the slot's input as UTF-8 (`vt_input_handle_code_point`),
+so a program reads `ö` as `0xC3 0xB6` and `€` as `0xE2 0x82 0xAC`. The two
+extended keys that type a character, keypad Enter and keypad `/`, type `\n` and
+`/`. Echo and program output are UTF-8 too: libterm decodes them into cells of
+code points, and the text console draws each from its bitmap faces, a
+character it has no glyph for as a box (doc 20, "Cell Rendering").
 
 #### Ctrl Chord Mapping
 
-| Chord  | Scancode | Byte sent  |
-|--------|----------|------------|
-| Ctrl+U | 0x16     | 0x15 (NAK) |
-| Ctrl+C | 0x2E     | 0x03 (ETX) |
-| Ctrl+P | 0x19     | 0x10 (DLE) |
-| Ctrl+N | 0x31     | 0x0E (SO)  |
+Ctrl+key types the control character of the key's plain-layer character when
+that is a letter or one of `@ [ \ ] ^ _` (its low five bits, as a Linux console
+does; `vt_keymap_control`); any other key types its character as without Ctrl.
+Following the plain layer keeps every chord on the key labelled with its letter
+in every layout (Ctrl+Z on the German Z key, 0x1A). For example:
+
+| Chord  | US scancode | Byte sent  |
+|--------|-------------|------------|
+| Ctrl+C | 0x2E        | 0x03 (ETX) |
+| Ctrl+N | 0x31        | 0x0E (SO)  |
+| Ctrl+P | 0x19        | 0x10 (DLE) |
+| Ctrl+U | 0x16        | 0x15 (NAK) |
+| Ctrl+W | 0x11        | 0x17 (ETB) |
+| Ctrl+[ | 0x1A        | 0x1B (ESC) |
 
 vt-0 receives no text-queue keyboard input; keys route to the compositor.
+
+The graphical terminal (`src/utils/terminal/keys.zig`, `controlKey`) applies
+the same rule to the character its key event carries, the one the vt decoded
+with the modifiers held. That is the plain-layer character for a letter with or
+without Shift, and for any other key without Shift and AltGr, so the terminal
+treats `@ [ \ ] ^ _` as a chord only without either. The event does not carry
+the plain-layer character itself, which leaves one difference: Ctrl+AltGr on a
+letter key (AltGr+Q is `@` on German) sends the AltGr character in the
+terminal, where a text slot sends the letter's control character.
 
 ---
 
@@ -870,18 +932,37 @@ through three hooks: echo into the slot, waking the slot's reader when the
 input queue goes from empty to non-empty, and `committed`, which receives every
 byte committed for the slot's readers whether or not the slot's queue had room.
 When `input_canonical = 1` it
-processes each byte before it enters the input queue:
+processes each byte before it enters the input queue. The line is UTF-8 and is
+edited a character at a time:
 
-| Input           | Action                                               |
-|-----------------|------------------------------------------------------|
-| `\r` or `\n`    | Flush `input_line` + `\n` to queue; store in history |
-| `\b` or `0x7F`  | Delete last char from line buffer; echo `\b \b`      |
-| `0x03` (Ctrl+C) | Clear line buffer; push `0x03` to queue; echo `^C\n` |
-| `0x15` (Ctrl+U) | Clear line buffer, echo `\b \b` per byte; reset nav |
-| `0x10` (Ctrl+P) | Navigate to older history entry                      |
-| `0x0E` (Ctrl+N) | Navigate to newer history entry                      |
-| `< 0x20`        | Ignored (other control bytes)                        |
-| printable       | Append to `input_line` (max 127 bytes); echo if set  |
+| Input           | Action                                                     |
+|-----------------|------------------------------------------------------------|
+| `\r` or `\n`    | Flush `input_line` + `\n` to queue; store in history       |
+| `\b` or `0x7F`  | Delete the last character (all its bytes); erase its columns |
+| `0x17` (Ctrl+W) | Delete the last word and the blanks after it; erase them   |
+| `0x15` (Ctrl+U) | Delete the line; erase its columns; reset nav              |
+| `0x03` (Ctrl+C) | Clear line buffer; push `0x03` to queue; echo `^C\n`       |
+| `0x10` (Ctrl+P) | Navigate to older history entry (replacing the line)       |
+| `0x0E` (Ctrl+N) | Navigate to newer history entry (replacing the line)       |
+| `\t`            | Append, as any character                                   |
+| `< 0x20`        | Ignored (other control bytes)                              |
+| other           | Append to `input_line` (max 127 bytes); echo if set        |
+
+Erasing echoes `\b \b` once per column the deleted text took on the screen
+(`src/shared/termline.h`): one for most characters, two for a wide one, none for
+a combining mark, and for a tab the columns to its tab stop, recomputed from
+the column the line began at, as Linux n_tty does. That column is the slot's
+cursor column when the line's first byte is echoed: every byte written to the
+slot passes `vt_ldisc_output`, which follows the cursor column (`\r`, `\n`,
+`\b`, tabs, escape sequences skipped, UTF-8 widths). A word is n_tty's: word
+characters are letters, digits, `_` and everything above U+007F. A character
+that would not fit the line is refused whole, never cut into a partial UTF-8
+sequence. Rows a long line wraps onto are not followed (#1199).
+
+The shell keeps its slot raw and edits its command line itself with the same
+rules (`src/services/cli/cli_line.c`, host-tested in
+`tests/unit/test_cli_line.c`): its line starts at the prompt's width, and it
+takes Up/Down (`ESC [ A`, `ESC [ B`) for history.
 
 History ring: 8 entries × 128 bytes per slot. `input_history_head` advances on
 each commit. Navigation index -1 means the live (uncommitted) line; navigating
@@ -1226,9 +1307,10 @@ slowly (`tests/test_pty_stream.py`).
 | 7     | libterm.wlp (libtsm) as every slot's terminal emulator; the vt's own parser and cell code retired; ONLCR; whole-grid repaint per output batch (#834 step 1) | Shipped  |
 | 8     | Pseudo slots as byte streams into a master-owned ring with doorbells; the slot's window size and `VT_IPC_GET_WINSIZE_REQ`; the graphical terminal on libterm; the grid protocol retired (#834 step 2) | Shipped  |
 
-Keymap layouts are data files (`us-qwerty.kmap`, `de-nodeadkeys.kmap` in
-`scripts/system/keymaps/`, installed under `/boot/system/keymaps/`).  The VT holds
-the only scancode decoder in the system; no other component carries a keymap.
+Keymap layouts are data files generated from XKB (`us.kmap`,
+`de-nodeadkeys.kmap` in `scripts/system/keymaps/`, installed under
+`/boot/system/keymaps/`; "Keymap files").  The VT holds the only scancode
+decoder in the system; no other component carries a keymap.
 
 ### Deferred
 
@@ -1237,10 +1319,12 @@ the only scancode decoder in the system; no other component carries a keymap.
 - A wake for a repaint whose blit could not be sent (#1220).
 - Dim and strike text: libtsm drops SGR 2 and 9, though the cell bits and
   both renderers draw them (#1218).
-- Bold and italic glyph faces: the renderers have a regular face only and
-  select a face per glyph style, falling back to it (doc 20, "Cell
-  Rendering").
+- An italic glyph face, and a bold face in the graphical terminal: the
+  text console has regular and bold faces, the graphical terminal a
+  regular face only; both select a face per glyph style and fall back (doc
+  20, "Cell Rendering").
 - Telling a slot's reader that its window size changed (#425); the query
   exists.
 - A remote-shell master on pseudo slots (#436).
-- Switching the keyboard layout at run time, and a dedicated `keymapd` service.
+- Every XKB layout as a Kconfig option, a boot-time keymap configuration file,
+  and switching the layout at run time (#1232).

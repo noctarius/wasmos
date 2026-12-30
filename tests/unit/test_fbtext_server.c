@@ -9,7 +9,8 @@
  * Grid blit: a blit reads no further than the buffer the vt lent, and draws
  * each cell's pixels as wasmos/term_cell.h ("Drawing") specifies -- direct,
  * palette and default colours, bold as the bright palette colour, inverse,
- * dim, underline and strike, and every glyph style in the regular face.
+ * dim, underline and strike, and each glyph from the console font: the bold
+ * face for bold, any code point it covers, a box for one it does not.
  *
  * fbtext_serve runs against a scripted driver API: ipc_recv hands it the
  * script's messages, then reports an empty queue for a number of loop passes,
@@ -561,7 +562,7 @@ static int test_bold_is_the_bright_palette_colour(void) {
         {'A', WASMOS_TERM_COLOR_DEFAULT, PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
     };
     serve_cells(cells, 4);
-    const uint8_t* a = fbtext_glyph('A', WASMOS_TERM_STYLE_REGULAR);
+    const uint8_t* a = fbtext_glyph('A', WASMOS_TERM_STYLE_BOLD);
     /* Red 1 becomes light red 9 in the foreground only. */
     if (!cell_is(0, a, 0xFF5555u, 0xAA0000u)) {
         return __LINE__;
@@ -626,24 +627,93 @@ static int test_underline_and_strike_cross_the_cell(void) {
     return cell_is(4, under, 0x00AA00u, 0x0000AAu) ? 0 : __LINE__;
 }
 
-static int test_every_style_draws_the_regular_glyph(void) {
-    const uint8_t* regular = fbtext_glyph('A', WASMOS_TERM_STYLE_REGULAR);
-    for (uint32_t style = 0; style < WASMOS_TERM_STYLE_COUNT; style++) {
-        if (memcmp(fbtext_glyph('A', style), regular, 16) != 0) {
-            return __LINE__;
-        }
-    }
+/* Glyphs of the console font (font_console16.h, derived from Terminus Font
+ * 4.49.1's ter-u16n and ter-u16b), copied from those BDF faces so the cases
+ * do not read the table under test. */
+static const uint8_t g_regular_o_umlaut[16] = {
+    0x00, 0x00, 0x24, 0x24, 0x00, 0x3c, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3c, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_regular_zhe[16] = {
+    0x00, 0x00, 0x92, 0x92, 0x92, 0x54, 0x38, 0x54, 0x92, 0x92, 0x92, 0x92, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_regular_euro[16] = {
+    0x00, 0x00, 0x00, 0x1c, 0x22, 0x40, 0xf8, 0x40, 0xf8, 0x40, 0x22, 0x1c, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_regular_a[16] = {
+    0x00, 0x00, 0x3c, 0x42, 0x42, 0x42, 0x42, 0x7e, 0x42, 0x42, 0x42, 0x42, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_bold_a[16] = {
+    0x00, 0x00, 0x7c, 0xc6, 0xc6, 0xc6, 0xc6, 0xfe, 0xc6, 0xc6, 0xc6, 0xc6, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_bold_o_umlaut[16] = {
+    0x00, 0x00, 0x6c, 0x6c, 0x00, 0x7c, 0xc6, 0xc6, 0xc6, 0xc6, 0xc6, 0x7c, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_regular_box[16] = {
+    0x00, 0x00, 0x7e, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7e, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t g_bold_box[16] = {
+    0x00, 0x00, 0xfe, 0xc6, 0xc6, 0xc6, 0xc6, 0xc6, 0xc6, 0xc6, 0xc6, 0xfe, 0x00, 0x00, 0x00, 0x00};
+
+/* Regression: #1231 -- the console font held printable ASCII only, so every
+ * other code point -- the ö a German keyboard types, Cyrillic, the euro
+ * sign -- was drawn as a space. */
+static int test_latin1_cyrillic_and_the_euro_sign_have_glyphs(void) {
     const fbtext_blit_cell_t cells[] = {
-        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_ITALIC, 0},
-        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_ITALIC | WASMOS_TERM_ATTR_BOLD, 0},
-        {0x4E2Du, PAL(7), PAL(0), 0, 0},
+        {0x00F6u, PAL(7), PAL(0), 0, 0},
+        {0x0416u, PAL(7), PAL(0), 0, 0},
+        {0x20ACu, PAL(7), PAL(0), 0, 0},
+        {'A', PAL(7), PAL(0), 0, 0},
     };
-    serve_cells(cells, 3);
-    if (!cell_is(0, regular, 0xAAAAAAu, 0x000000u) || !cell_is(1, regular, 0xFFFFFFu, 0x000000u)) {
+    serve_cells(cells, 4);
+    if (!cell_is(0, g_regular_o_umlaut, 0xAAAAAAu, 0x000000u)) {
         return __LINE__;
     }
-    /* A code point no face holds is a space. */
-    return cell_is(2, g_no_pixels, 0xAAAAAAu, 0x000000u) ? 0 : __LINE__;
+    if (!cell_is(1, g_regular_zhe, 0xAAAAAAu, 0x000000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(2, g_regular_euro, 0xAAAAAAu, 0x000000u)) {
+        return __LINE__;
+    }
+    return cell_is(3, g_regular_a, 0xAAAAAAu, 0x000000u) ? 0 : __LINE__;
+}
+
+/* Bold text is drawn in the bold face and, for a palette colour, in its
+ * bright variant (wasmos/term_cell.h, "Drawing"); italic has no face of its
+ * own and draws the regular or the bold glyph. */
+static int test_bold_draws_the_bold_face(void) {
+    const fbtext_blit_cell_t cells[] = {
+        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
+        {0x00F6u, PAL(7), PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
+        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_ITALIC, 0},
+        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_ITALIC | WASMOS_TERM_ATTR_BOLD, 0},
+    };
+    serve_cells(cells, 4);
+    if (!cell_is(0, g_bold_a, 0xFFFFFFu, 0x000000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(1, g_bold_o_umlaut, 0xFFFFFFu, 0x000000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(2, g_regular_a, 0xAAAAAAu, 0x000000u)) {
+        return __LINE__;
+    }
+    return cell_is(3, g_bold_a, 0xFFFFFFu, 0x000000u) ? 0 : __LINE__;
+}
+
+/* A code point no face has a glyph for is drawn as the face's U+FFFD box, so
+ * it shows rather than vanishing; an empty cell (code point 0) and control
+ * characters are blank. */
+static int test_a_code_point_without_a_glyph_is_a_box(void) {
+    const fbtext_blit_cell_t cells[] = {
+        {0x4E2Du, PAL(7), PAL(0), 0, 0},
+        {0x1F600u, PAL(7), PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
+        {0, PAL(7), PAL(0), 0, 0},
+        {0x07u, PAL(7), PAL(0), 0, 0},
+    };
+    serve_cells(cells, 4);
+    if (!cell_is(0, g_regular_box, 0xAAAAAAu, 0x000000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(1, g_bold_box, 0xFFFFFFu, 0x000000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(2, g_no_pixels, 0xAAAAAAu, 0x000000u)) {
+        return __LINE__;
+    }
+    return cell_is(3, g_no_pixels, 0xAAAAAAu, 0x000000u) ? 0 : __LINE__;
 }
 
 int main(void) {
@@ -662,7 +732,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_bold_is_the_bright_palette_colour),
         WASMOS_TEST_CASE(test_inverse_swaps_and_dim_fades_the_glyph),
         WASMOS_TEST_CASE(test_underline_and_strike_cross_the_cell),
-        WASMOS_TEST_CASE(test_every_style_draws_the_regular_glyph),
+        WASMOS_TEST_CASE(test_latin1_cyrillic_and_the_euro_sign_have_glyphs),
+        WASMOS_TEST_CASE(test_bold_draws_the_bold_face),
+        WASMOS_TEST_CASE(test_a_code_point_without_a_glyph_is_a_box),
     };
     int rc = wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     free(g_fb_pixels);

@@ -5,7 +5,7 @@ const SVC_IPC_LOOKUP_REQ: i32 = 0x221;
 const SVC_IPC_LOOKUP_RESP: i32 = 0x2a1;
 
 const GFX_IPC_ABI_MAGIC: i32 = 0x47465850;
-const GFX_IPC_ABI_VERSION: i32 = 1;
+const GFX_IPC_ABI_VERSION: i32 = 2;
 const GFX_IPC_CREATE_WINDOW: i32 = 0x0200;
 const GFX_IPC_GET_SURFACE_SPEC: i32 = 0x0210;
 const GFX_IPC_ATTACH_SURFACE: i32 = 0x0211;
@@ -30,8 +30,9 @@ const TITLE_BYTES_MAX: i32 = 127;
 const BUFFER_GRANT_READ: i32 = 0x1;
 // The compositor writes fetched events into the event buffer.
 const BUFFER_GRANT_WRITE: i32 = 0x2;
-// gfx_event_record_t (gfx_ipc.h): window_id, event_type, arg1, arg2.
-const EVENT_RECORD_BYTES: i32 = 16;
+// gfx_event_record_t (gfx_ipc.h): window_id, event_type, arg1, arg2, arg3.
+const EVENT_RECORD_WORDS: i32 = 5;
+const EVENT_RECORD_BYTES: i32 = EVENT_RECORD_WORDS * 4;
 const EVENT_BATCH: i32 = 32;
 
 
@@ -422,7 +423,7 @@ export class Context {
             count = EVENT_BATCH;
         }
         // Copied out before the next fetch can rewrite the buffer.
-        const records = new StaticArray<i32>(EVENT_BATCH * 4);
+        const records = new StaticArray<i32>(EVENT_BATCH * EVENT_RECORD_WORDS);
         if (
             count > 0 &&
             xfer_buffer_read(
@@ -439,7 +440,13 @@ export class Context {
         }
         let handled = 0;
         for (let i = 0; i < count; i++) {
-            if (this.applyEvent(records[i * 4 + 1], records[i * 4 + 2], records[i * 4 + 3])) {
+            if (
+                this.applyEvent(
+                    records[i * EVENT_RECORD_WORDS + 1],
+                    records[i * EVENT_RECORD_WORDS + 2],
+                    records[i * EVENT_RECORD_WORDS + 3],
+                )
+            ) {
                 handled++;
             }
         }

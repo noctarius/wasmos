@@ -24,7 +24,7 @@
 #define FBTEXT_MAX_ROWS 64
 
 /* The rows of a cell UNDERLINE and STRIKE are drawn on: those of the font's
- * '_' and '-' (font_8x16.h), so a line joins the glyphs beside it. */
+ * '_' and '-' (font_console16.h), so a line joins the glyphs beside it. */
 #define FBTEXT_UNDERLINE_ROW 13
 #define FBTEXT_STRIKE_ROW 7
 
@@ -34,8 +34,10 @@
 #define FBTEXT_DEFAULT_BG_RGB 0x00000000u /* black */
 
 /* One cell of the grid: the text cell every renderer draws
- * (wasmos/term_cell.h), the type the vt's blit grid holds. The built-in font
- * covers 0x20-0x7E only; render.c draws any other code point as a space. */
+ * (wasmos/term_cell.h), the type the vt's blit grid holds. Its code point is
+ * drawn from the console font, 8x16 faces derived from Terminus Font
+ * (font_console16.h, about 1350 code points: Latin, Greek, Cyrillic, box
+ * drawing, symbols). */
 typedef wasmos_term_cell_t fbtext_cell_t;
 
 typedef struct {
@@ -84,17 +86,14 @@ void fbtext_render_init(fbtext_state_t* s, uint32_t* fb, uint32_t stride, uint32
 /* Blit one cell from the grid to the framebuffer, its colours and attributes
  * drawn as wasmos/term_cell.h ("Drawing") specifies against the state's
  * theme, its glyph from fbtext_glyph. A col/row outside the grid is ignored
- * rather than being an error, as is any call while suppress_render is set. A
- * cell whose codepoint no face holds is drawn as a SPACE -- note
- * fbtext_put_char instead substitutes '?' when it stores such a codepoint, so
- * the two disagree only for cells written by some other path. */
+ * rather than being an error, as is any call while suppress_render is set. */
 void fbtext_render_cell(fbtext_state_t* s, uint16_t col, uint16_t row);
 /* The FONT_H rows (one byte each, bit 7 the leftmost pixel) of the glyph of
- * `ch` in glyph style `style` (WASMOS_TERM_STYLE_*): from the style's face
- * when render.c has one that holds `ch`, else from the regular face, else the
- * regular face's space. Only a regular face exists, so every style draws the
- * regular glyph; a bold or italic face is one entry in render.c's face table
- * and changes neither the cell nor any protocol. */
+ * `ch` in glyph style `style` (WASMOS_TERM_STYLE_*), from the style's face:
+ * the regular face for REGULAR and ITALIC, the bold face for BOLD and
+ * BOLD_ITALIC (render.c's face table; there is no italic face). A code point
+ * the font has no glyph for is the face's U+FFFD box, so it shows; a control
+ * character or 0 is the space. Never 0. */
 const uint8_t* fbtext_glyph(uint32_t ch, uint32_t style);
 /* Repaint every cell. Cost is the whole grid, so it is the batch-flush partner
  * of suppress_render, not something to call per update. Honours suppress_render
@@ -114,9 +113,9 @@ void fbtext_scroll_up(fbtext_state_t* s, uint16_t n);
  *
  * Interprets four control codes and nothing else: CR homes the column, LF starts
  * a new line, BS erases the cell to its left (stopping at column 0), and TAB
- * fills spaces to the next 8-column stop, clamped to the last column. Any other
- * codepoint outside the font's 0x20-0x7E range is stored as '?', so the
- * substitution is visible in the grid rather than only on screen. */
+ * fills spaces to the next 8-column stop, clamped to the last column. `ch` is a
+ * byte of the driver's early log, not a decoded code point: any byte outside
+ * printable ASCII (0x20-0x7E) is stored as '?'. */
 void fbtext_put_char(fbtext_state_t* s, uint32_t ch);
 
 #endif /* FBTEXT_INTERNAL_H */

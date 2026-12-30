@@ -1,8 +1,8 @@
 """Keys reach the gfx window that has the focus.
 
 gfx_smoke, which sysinit starts beside the shell, opens three raw windows,
-echoes every key event they get ("[test] gfx smoke event key sc=<code>
-flags=<flags>") and reports each of them gaining the focus ("[test] gfx smoke
+echoes every key event they get ("[test] gfx smoke event key cp=<code point>
+sc=<scancode> flags=<flags>") and reports each of them gaining the focus ("[test] gfx smoke
 window N focused"), and where the third one's content is ("[test] gfx smoke
 window 3 at X Y").
 
@@ -41,7 +41,7 @@ from qemu_test_framework import (
 
 LOCATED = re.compile(rb"\[test\] gfx smoke window 3 at (-?\d+) (-?\d+)\r?\n")
 FOCUSED = b"[test] gfx smoke window 3 focused"
-KEY = re.compile(rb"\[test\] gfx smoke event key sc=(\d+) flags=(\d+)\r?\n")
+KEY = re.compile(rb"\[test\] gfx smoke event key cp=(\d+) sc=(\d+) flags=(\d+)\r?\n")
 # gfx_compositor CHROME_TITLE_H is 24 and the content starts below it and the
 # 1-pixel border: the title bar's middle row is 12 pixels above the content.
 TITLE_ABOVE = 12
@@ -112,6 +112,14 @@ class GfxKeyboardTest(unittest.TestCase):
             self.session.expect_from(mark, KEY, timeout_s=KEY_TIMEOUT_S),
             "a key typed with window 3 focused never reached gfx_smoke\n"
             f"--- tail ---\n{self.session.tail()}\n",
+        )
+        # GFX_EVENT_KEY: arg1 the code point, arg3 the scancode, the press
+        # first (flags bit0).
+        m = KEY.search(bytes(self.session.buf), mark)
+        self.assertEqual(
+            (int(m.group(1)), int(m.group(2)), int(m.group(3)) & 1),
+            (ord("a"), 0x1E, 1),
+            f"the press of A arrived as {m.group(0)!r}",
         )
 
 

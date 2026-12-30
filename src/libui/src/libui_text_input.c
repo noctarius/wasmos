@@ -41,9 +41,10 @@ void ui_text_input_handle_key(ui_context_t* ctx, ui_component_t* c, uint32_t key
     if (!td)
         return;
 
-    /* The event code packs scancode:character; only the character edits text.
-     * Keys without a character (arrows, function keys) decode to 0 and are
-     * ignored here rather than inserted as a bogus codepoint. */
+    /* The key code carries the scancode beside the character; only the
+     * character edits text. Keys without a character (arrows, function keys)
+     * decode to 0 and are ignored here rather than inserted as a bogus
+     * codepoint. */
     const uint32_t ch = ui_key_char(key);
 
     if (ch == 13u || ch == 10u) {

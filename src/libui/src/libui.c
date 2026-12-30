@@ -273,11 +273,17 @@ void ui_fill_round_rect_clip(uint8_t* base, int32_t bw, int32_t bh, int32_t x, i
 }
 
 uint32_t ui_key_char(uint32_t key) {
-    return key & 0xFFu;
+    return key & 0x00FFFFFFu;
 }
 
 uint32_t ui_key_scancode(uint32_t key) {
-    return (key >> 8) & 0xFFu;
+    return key >> 24;
+}
+
+uint32_t ui_key_pack(uint32_t code_point, uint32_t scancode) {
+    /* A value above U+10FFFF is no character. */
+    const uint32_t cp = code_point <= 0x10FFFFu ? code_point : 0u;
+    return cp | ((scancode & 0xFFu) << 24);
 }
 
 int32_t ui_utf8_encode(uint32_t cp, uint8_t out[4]) {
@@ -2792,7 +2798,7 @@ int32_t ui_loop_handle_event(ui_context_t* ctx, const gfx_event_record_t* ev) {
     }
 
     if (ev->event_type == GFX_EVENT_KEY) {
-        const uint32_t key = (uint32_t)ev->arg1;
+        const uint32_t key = ui_key_pack((uint32_t)ev->arg1, (uint32_t)ev->arg3);
         const uint32_t flags = (uint32_t)ev->arg2;
         const int32_t key_down = ((flags & 1u) != 0u);
         if (!key_down)

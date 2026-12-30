@@ -616,13 +616,14 @@ comptime {
 }
 
 /// One window event as GFX_IPC_FETCH_EVENTS delivers it (gfx_event_record_t,
-/// gfx_ipc.h): the window it is for, a GFX_EVENT_* type and the two payload
-/// words that type defines.
+/// gfx_ipc.h, 20 bytes): the window it is for, a GFX_EVENT_* type and the
+/// payload words that type defines.
 pub const GfxEvent = extern struct {
     window_id: i32,
     event_type: i32,
     arg1: i32,
     arg2: i32,
+    arg3: i32,
 };
 
 pub const GfxEventFn = *const fn (?*anyopaque, *const GfxEvent) callconv(.c) void;

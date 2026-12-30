@@ -15,7 +15,7 @@
 #define FB_IPC_ABI_VERSION 1u
 
 #define GFX_IPC_ABI_MAGIC 0x47465850u /* GFXP */
-#define GFX_IPC_ABI_VERSION 1u
+#define GFX_IPC_ABI_VERSION 2u
 
 /* Framebuffer-driver opcode block (0x0100..), reserved for the display-device
  * protocol between the compositor and a framebuffer/scanout driver. Nothing in
@@ -195,11 +195,11 @@ enum {
     GFX_EVENT_NONE = 0,
     GFX_EVENT_FOCUS_GAINED = 1,
     GFX_EVENT_FOCUS_LOST = 2,
-    /* arg1=packed key code: low byte = the character the vt decoded with the
-     * active keymap (0 when the key has none, e.g. arrows/function keys),
-     * high byte = raw set-1 scancode.  Consumers must mask; the packed value
-     * is not a codepoint.  arg2=flags: bit0=down, bit1=extended, bit2=shift,
-     * bit3=ctrl, bit4=altgr. */
+    /* arg1=the Unicode code point the vt decoded with the active keymap,
+     * Shift and AltGr applied and Ctrl not (0 when the key types none, e.g.
+     * arrows, function keys, modifiers); arg2=flags: bit0=down,
+     * bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr; arg3=the raw set-1
+     * scancode, without the 0xE0 prefix bit1 stands for. */
     GFX_EVENT_KEY = 3,
     /* arg1=window_id, arg2=gfx_pointer_event_pack(x, y, buttons)
      * where x/y are content-local coordinates and buttons is the low 8-bit
@@ -227,15 +227,17 @@ enum {
     GFX_EVENT_SPACES = 9
 };
 
-/* One queued window event as GFX_IPC_FETCH_EVENTS writes it, 16 bytes,
- * records packed back to back; arg1/arg2 are the payload words the event
- * type defines (enum above). Signed like wasmos_ipc_message_t's argument
- * words; packed payloads are read through the unpack helpers below. */
+/* One queued window event as GFX_IPC_FETCH_EVENTS writes it, 20 bytes,
+ * records packed back to back; arg1..arg3 are the payload words the event
+ * type defines (enum above), 0 where it defines none. Signed like
+ * wasmos_ipc_message_t's argument words; packed payloads are read through
+ * the unpack helpers below. */
 typedef struct {
     int32_t window_id;  /* the window the event is for */
     int32_t event_type; /* GFX_EVENT_* */
     int32_t arg1;
     int32_t arg2;
+    int32_t arg3;
 } gfx_event_record_t;
 
 /* Which button a GFX_EVENT_POINTER_GESTURE is about; 0 is reserved for "no

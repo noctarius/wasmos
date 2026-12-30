@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "termline.h"
 #include "wasmos/libterm.h"
 
 /* One character cell of a slot's rendered grid: libterm's cell
@@ -16,8 +17,8 @@ typedef wasmos_term_cell_t vt_cell_t;
  * slot's libterm terminal (`term`, wasmos/libterm.h); `cells` and the cursor
  * fields are what it last drew (vt_slot_sync in vt_slots.h).
  * input_q is a circular byte queue of decoded input bytes (keyboard characters
- * and serial RX), drained by the slot's registered reader.
- * input_line/input_history hold canonical-mode line editing state. */
+ * as UTF-8, serial RX), drained by the slot's registered reader.
+ * input_line/input_history hold canonical-mode line editing state, UTF-8. */
 typedef struct {
     /* Number of the slot that holds this tty (vt_slots.h); set when the slot is
      * allocated and never changed. */
@@ -40,8 +41,13 @@ typedef struct {
     uint8_t input_history_count;
     uint8_t input_history_head; /* ring-buffer head index */
     int8_t input_history_nav;   /* -1 = not navigating; >=0 = history offset */
-    uint8_t input_q[256];       /* raw input ring buffer */
-    uint8_t input_line[128];    /* current canonical line being edited */
+    uint8_t input_utf8_skip;    /* continuation bytes of a refused character still to drop */
+    uint16_t input_line_col;    /* column the canonical line started at (vt_ldisc.h) */
+    /* The column the slot's output has reached: every byte written to the slot,
+     * echo included, passes through vt_ldisc_output. */
+    termline_tracker_t output;
+    uint8_t input_q[256];    /* raw input ring buffer */
+    uint8_t input_line[128]; /* current canonical line being edited */
     uint8_t input_history[8][128];
     uint8_t input_history_len[8];
     /* The slot's terminal: NULL for the GUI slot, which shows no text, and for

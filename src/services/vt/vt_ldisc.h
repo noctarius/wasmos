@@ -7,12 +7,21 @@
  * input queue the slot's reader drains with VT_IPC_READ_REQ, the canonical
  * line being edited, and an 8-entry history.
  *
- * Canonical mode edits a line (Backspace/DEL, Ctrl+U clears, Ctrl+P/Ctrl+N walk
- * the history, Ctrl+C discards the line and queues 0x03) and queues it with a
- * trailing '\n' on Enter; other control bytes are ignored and a full line
- * takes no more. Raw mode queues every byte. Echo, in either mode, writes what
- * the user sees back to the slot; an erased character is echoed as "\b \b"
- * (ECHOE). A full queue drops the byte.
+ * Canonical mode edits a line (Backspace/DEL erases a character, Ctrl+W a
+ * word, Ctrl+U the line, Ctrl+P/Ctrl+N walk the history, Ctrl+C discards the
+ * line and queues 0x03) and queues it with a trailing '\n' on Enter; other
+ * control bytes but Tab are ignored and a full line takes no more, nor the
+ * first bytes of a character it has no room for. Raw mode queues every byte.
+ * Echo, in either mode, writes what the user sees back to the slot. A full
+ * queue drops the byte.
+ *
+ * The line is UTF-8 and is edited a character at a time. An erased character
+ * is echoed as "\b \b" per column it took (ECHOE): one, two for a wide
+ * character, none for a combining mark, and for a tab the columns to its tab
+ * stop, recomputed from the column the line started at, as Linux n_tty does
+ * (termline.h). That start column is where the slot's output stood when the
+ * line's first character was echoed, which is why every byte written to the
+ * slot, echo included, has to reach vt_ldisc_output.
  *
  * docs/architecture/19-virtual-terminal.md, "Line Discipline". */
 #ifndef WASMOS_VT_LDISC_H
@@ -39,6 +48,11 @@ typedef struct {
     void (*committed)(void* user, vt_tty_t* tty, uint8_t ch);
     void* user;
 } vt_ldisc_t;
+
+/* Report `len` bytes written to the slot -- a program's output or the
+ * discipline's own echo -- so the discipline knows the column its next line
+ * starts at. */
+void vt_ldisc_output(vt_tty_t* tty, const uint8_t* bytes, uint32_t len);
 
 /* Feed one input byte through the discipline. */
 void vt_ldisc_input(const vt_ldisc_t* ld, vt_tty_t* tty, uint8_t ch);

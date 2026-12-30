@@ -327,6 +327,109 @@ static void test_the_same_width_keeps_the_open_line(void) {
     CHECK(strcmp(s.buf, "\r\x1b[K[x] y\n/ wamos> ls") == 0, "the prompt is repainted");
 }
 
+static void reset_sink(sink_t* s) {
+    s->len = 0;
+    s->buf[0] = '\0';
+}
+
+/* Regression: #1236 -- the open line was counted one column per byte, so 46
+ * euro signs (138 bytes, 46 columns) at 80 columns counted as a wrapped line,
+ * and a log line erased from the row above (CSI 1 A, CSI J), wiping it. */
+static void test_utf8_output_is_counted_in_columns(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 80);
+    char euros[46 * 3 + 1];
+    for (int i = 0; i < 46; ++i) {
+        memcpy(&euros[i * 3], "\xE2\x82\xAC", 3);
+    }
+    euros[46 * 3] = '\0';
+    writer(&mux, &s, euros);
+    reset_sink(&s);
+    klog(&mux, &s, "[x] y\n");
+    char want[16 + sizeof(euros)];
+    snprintf(want, sizeof(want), "\r\x1b[K[x] y\n%s", euros);
+    CHECK(strcmp(s.buf, want) == 0, "a one-row line of euro signs is erased on its own row");
+}
+
+/* The shell erases a two-byte character with one "\b \b": the column it
+ * took is blank afterwards, and no byte of the character is repainted. */
+static void test_an_erased_utf8_character_is_not_repainted(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 80);
+    writer(&mux, &s, "> ");
+    writer(&mux, &s, "\xC3\xB6");
+    writer(&mux, &s, "\b \b");
+    reset_sink(&s);
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf, "\r\x1b[K[x] y\n> ") == 0, "only the prompt is repainted");
+    type(&mux, &s, "x");
+    reset_sink(&s);
+    klog(&mux, &s, "[x] z\n");
+    CHECK(strcmp(s.buf, "\r\x1b[K[x] z\n> x") == 0, "the character typed after it replaces it");
+}
+
+/* A character whose bytes arrive in separate writes is one column. */
+static void test_a_character_split_across_writes_is_one_column(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 80);
+    writer(&mux, &s, "> \xE2");
+    writer(&mux, &s, "\x82");
+    writer(&mux,
+           &s,
+           "\xAC"
+           "a\b");
+    reset_sink(&s);
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf,
+                 "\r\x1b[K[x] y\n> \xE2\x82\xAC"
+                 "a\x1b[1D") == 0,
+          "the euro sign is repainted whole and the cursor goes back one column");
+}
+
+/* A wide character takes two columns: the cursor arithmetic counts both, and
+ * the shell's two-column erase removes it. */
+static void test_a_wide_character_takes_two_columns(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 80);
+    writer(&mux,
+           &s,
+           "> \xE4\xB8\xAD"
+           "a\b\b\b");
+    reset_sink(&s);
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf,
+                 "\r\x1b[K[x] y\n> \xE4\xB8\xAD"
+                 "a\x1b[3D") == 0,
+          "the cursor returns three columns, to the wide character's first");
+
+    vt_outmux_init(&mux);
+    vt_outmux_set_cols(&mux, 80);
+    writer(&mux, &s, "> \xE4\xB8\xAD");
+    writer(&mux, &s, "\b\b  \b\b");
+    reset_sink(&s);
+    klog(&mux, &s, "[x] z\n");
+    CHECK(strcmp(s.buf, "\r\x1b[K[x] z\n> ") == 0, "the erased wide character is not repainted");
+}
+
+/* A malformed sequence is not modeled: the next log line goes below it. */
+static void test_a_malformed_sequence_is_not_repainted(void) {
+    vt_outmux_t mux;
+    sink_t s = {0};
+    vt_outmux_init(&mux);
+    writer(&mux, &s, "> \xC3x");
+    reset_sink(&s);
+    klog(&mux, &s, "[x] y\n");
+    CHECK(strcmp(s.buf, "\n[x] y\n") == 0, "the log line starts on a fresh line");
+}
+
 int main(void) {
     test_a_log_line_does_not_split_a_typed_command();
     test_a_log_line_on_an_idle_prompt_repaints_the_prompt();
@@ -344,6 +447,11 @@ int main(void) {
     test_an_open_line_across_a_width_change_is_left_standing();
     test_a_one_row_open_line_survives_a_width_change();
     test_the_same_width_keeps_the_open_line();
+    test_utf8_output_is_counted_in_columns();
+    test_an_erased_utf8_character_is_not_repainted();
+    test_a_character_split_across_writes_is_one_column();
+    test_a_wide_character_takes_two_columns();
+    test_a_malformed_sequence_is_not_repainted();
     if (g_failures != 0) {
         printf("test_vt_outmux: %d failure(s)\n", g_failures);
         return 1;

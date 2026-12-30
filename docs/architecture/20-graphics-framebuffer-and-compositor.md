@@ -64,7 +64,7 @@ FB_IPC_ABI_MAGIC   = 0x46424950u   /* 'FBIP' */
 FB_IPC_ABI_VERSION = 1u
 
 GFX_IPC_ABI_MAGIC   = 0x47465850u  /* 'GFXP' */
-GFX_IPC_ABI_VERSION = 1u
+GFX_IPC_ABI_VERSION = 2u
 ```
 
 Validation helper (`gfx_ipc.h`):
@@ -171,18 +171,31 @@ A renderer draws a cell in this order:
 4. The glyph is drawn in the foreground on the background; `UNDERLINE` and
    `STRIKE` draw a line across the whole cell in the foreground -- the
    underline just below the baseline, the strike through the middle of the
-   lower case (the rows of `_` and `-` in the FBTEXT server's 8x16 font).
+   lower case (the rows of `_` and `-` in the FBTEXT server's faces).
 5. `BLINK` is drawn steady.
 
 **Faces.** A glyph is chosen by its code point and its style,
 `wasmos_term_cell_style(attr)`: regular, bold, italic or bold italic, from the
-`BOLD` and `ITALIC` bits. Each renderer holds one face per style and falls
-back to the regular face for a style it has none for -- `render.c`'s
-`g_faces[]` (a face is a code-point range of 8x16 bitmaps, `fbtext_glyph`),
-the graphical terminal's `STYLE_FONTS` (a font id per style). Both have only a
-regular face, so bold shows as the bright colour and italic as upright text;
-a bold or italic face is one table entry. A code point no face holds draws as
-a space.
+`BOLD` and `ITALIC` bits. Each renderer holds one face per style and draws a
+style it has none for in the face of that style without italic -- bold italic
+as bold, italic as regular. The FBTEXT renderer's faces are 8x16 bitmaps
+derived from Terminus Font 4.49.1 (`font_console16.h`: ter-u16n and ter-u16b
+converted to C tables, SIL OFL 1.1; a Modified Version that does not carry the
+font's Reserved Font Name): about 1350 code points -- Latin with its
+extensions, Greek, Cyrillic, box drawing, block elements and common symbols --
+in a regular and a bold face, `render.c`'s `g_faces[]`. Both faces share one
+sorted code-point table that `fbtext_glyph` binary-searches; a code point the
+font has no glyph for is drawn as the face's U+FFFD box, a control character or
+an empty cell as a space. An italic face is one more table and one `g_faces[]`
+entry; it changes neither the cell nor any protocol.
+`scripts/gen_console_font.py` generates the headers from the release's BDF
+files (downloaded, sha256-checked, not vendored; `--check` compares the
+checked-in files), the kernel's panic screen keeps printable ASCII of the
+regular face (`font_8x16.h`), and the licence -- the release's copyright and
+OFL text -- is installed as `/boot/system/licenses/OFL-console-font.txt`.
+The graphical terminal's `STYLE_FONTS` holds a font id per style; it has only
+a regular face, so bold shows there as the bright colour and italic as upright
+text.
 
 #### Display Presenter
 
@@ -388,7 +401,7 @@ transfer buffer it owns and has lent the compositor with WRITE
 (docs/architecture/12-dma-transfers.md); a buffer not lent by the caller's
 process with WRITE is refused `GFX.PERMISSION`, a size below one record
 `GFX.INVALID`. The compositor writes as many of the caller's queued events as
-fit, oldest first, as `gfx_event_record_t` (`gfx_ipc.h`, 16 bytes):
+fit, oldest first, as `gfx_event_record_t` (`gfx_ipc.h`, 20 bytes):
 
 ```c
 typedef struct {
@@ -396,6 +409,7 @@ typedef struct {
     int32_t event_type; /* GFX_EVENT_* */
     int32_t arg1;       /* first payload word ("Event Types") */
     int32_t arg2;       /* second payload word */
+    int32_t arg3;       /* third payload word, 0 where the type has none */
 } gfx_event_record_t;
 ```
 
@@ -412,7 +426,7 @@ and every press and release stays its own event. A destroyed window's queued
 events go with it.
 
 One endpoint may own several windows: every record names its window in
-`window_id` -- `GFX_EVENT_KEY` too, whose `arg1`/`arg2` are the key -- so a
+`window_id` -- `GFX_EVENT_KEY` too, whose `arg1`..`arg3` are the key -- so a
 client with several windows on one endpoint and one loop routes by it
 (`examples/c/gfx_smoke`). A click on a window's close button drops only that
 window's queued events, not the endpoint's.
@@ -423,8 +437,9 @@ window's queued events, not the endpoint's.
 GFX_EVENT_NONE          = 0
 GFX_EVENT_FOCUS_GAINED  = 1
 GFX_EVENT_FOCUS_LOST    = 2
-GFX_EVENT_KEY           = 3   // arg1=packed: low byte=character (0 if none), high byte=scancode
+GFX_EVENT_KEY           = 3   // arg1=Unicode code point the keymap types (0 if none)
                               // arg2: bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr
+                              // arg3=set-1 scancode (without the 0xE0 prefix bit1 stands for)
                               // Ctrl/Shift/AltGr arrive as keys of their own too (character 0)
 GFX_EVENT_POINTER       = 4   // arg1=window_id, arg2=packed local x/y/buttons
 GFX_EVENT_CLOSE_REQUEST = 5   // arg1=window_id
@@ -1611,7 +1626,8 @@ canvas -- press, release, click, double click, drag -- with canvas-relative
 coordinates, before libui's own handling of it. Keyboard focus goes to any kind
 that takes keys (CANVAS, TEXT_INPUT, DROPDOWN), on a click or through
 `ui_component_focus(ctx, id)` (0 clears it); a focused canvas's `key` callback
-receives each pressed key, packed as the compositor sent it. A click on a kind
+receives each pressed key as libui's key code (the code point in bits 0..23,
+the scancode in bits 24..31; `ui_key_char`, `ui_key_scancode`). A click on a kind
 that takes no keys clears focus, unless the window named a default with
 `ui_component_set_default_focus(ctx, id)`: that component takes focus instead,
 so a window with one keyboard target (the terminal's grid) keeps the keyboard
@@ -1714,7 +1730,7 @@ as a gfx client and a libterm host.
   editing keys through the terminal (`wasmos_term_key`), which encodes them
   as the program's modes ask (`ESC O A` for Up under DECCKM, the xterm
   modified forms with Shift or Ctrl); Ctrl+key as its control byte; anything
-  else as the decoded character. They join the terminal's own answers to the
+  else as the decoded character in UTF-8. They join the terminal's own answers to the
   program (device attributes, cursor reports) in one queue fed to the slot
   with `VT_PTY_INPUT`, one request in flight, from the moment the stream is
   attached. The answers are master input like typed keys and pass through

@@ -14,7 +14,9 @@ uint32_t wasmos_app_driver_cap_flags(const wasmos_app_desc_t* desc);
 
 /* The DMA budget, in 4 KiB pages, the package's dma.buffer capability record
  * declares (its flags); 0 for a package without one or a NULL descriptor.  When
- * the package declares dma.buffer more than once, the last record's budget. */
+ * the package declares dma.buffer more than once, the first record's budget --
+ * the one capability_grant_name grants (docs/architecture/10-capability-and-policy.md,
+ * "Granting Capabilities"). */
 uint32_t wasmos_app_dma_budget_pages(const wasmos_app_desc_t* desc);
 
 /* Whether every capability record of `desc` can be granted to it, as admitted with

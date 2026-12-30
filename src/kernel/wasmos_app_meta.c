@@ -49,7 +49,6 @@ uint32_t wasmos_app_driver_cap_flags(const wasmos_app_desc_t* desc) {
 }
 
 uint32_t wasmos_app_dma_budget_pages(const wasmos_app_desc_t* desc) {
-    uint32_t pages = 0;
     if (!desc) {
         return 0;
     }
@@ -57,10 +56,10 @@ uint32_t wasmos_app_dma_budget_pages(const wasmos_app_desc_t* desc) {
     wasmos_app_cap_request_t cap;
     while (wasmos_app_cap_next(desc, &at, &cap)) {
         if (str_eq_bytes(cap.name, cap.name_len, "dma.buffer")) {
-            pages = cap.flags;
+            return cap.flags; /* the first record wins, as capability_grant_name */
         }
     }
-    return pages;
+    return 0;
 }
 
 int wasmos_app_caps_grant_check(const wasmos_app_desc_t* desc, uint32_t trust,

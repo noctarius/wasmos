@@ -468,6 +468,24 @@ static int test_keymap_set_is_granted_by_name(void) {
     return 0;
 }
 
+/* A package that declares dma.buffer twice is granted the first record's
+ * budget: the later grant leaves the window and budget the first installed. A
+ * spawn profile that declares no DMA window keeps them, and the budget is then
+ * in force. wasmos_app_dma_budget_pages reports the same record
+ * (test_wasmos_app_meta.c). Regression: #1250 */
+static int test_the_first_dma_buffer_record_sets_the_budget(void) {
+    capability_init();
+    static const char dma[] = "dma.buffer";
+    if (capability_grant_name(0x5656u, (const uint8_t*)dma, sizeof(dma) - 1u, 4u) != 0 ||
+        capability_grant_name(0x5656u, (const uint8_t*)dma, sizeof(dma) - 1u, 16u) != 0 ||
+        capability_set_spawn_profile(0x5656u, 0u, 0u, 0, 0u, 0, 0u, 0u, 0u, 0) != 0) {
+        return __LINE__;
+    }
+    const uint32_t budget = capability_dma_max_bytes(0x5656u);
+    capability_release_context(0x5656u);
+    return budget == 4u * 4096u ? 0 : __LINE__;
+}
+
 /* What a requester is taken to hold: its grants, every kind for the kernel's
  * context, nothing for a context never granted anything. */
 static int test_the_requester_mask_is_what_the_context_holds(void) {
@@ -638,6 +656,7 @@ static int test_a_manifest_name_is_decided_like_its_kind(void) {
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_manifest_name_is_decided_like_its_kind),
+        WASMOS_TEST_CASE(test_the_first_dma_buffer_record_sets_the_budget),
         WASMOS_TEST_CASE(test_a_spawner_limit_caps_what_a_manifest_may_name),
         WASMOS_TEST_CASE(test_acpi_opregion_reaches_ports_outside_the_deny_list),
         WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_the_kernels_hardware),

@@ -606,7 +606,8 @@ typedef struct __attribute__((packed)) {
     uint32_t region_count;
     wasmos_region_desc_t regions[WASMOS_MODULE_META_MAX_REGIONS];
     /* The DMA pinning budget the package declares, in pages (the flags of its
-     * dma.buffer capability); 0 when it requests no DMA. A spawn profile that
+     * first dma.buffer capability record, the one the kernel grants); 0 when it
+     * requests no DMA. A spawn profile that
      * grants DMA carries this as its max_bytes, so the driver keeps the budget
      * its manifest asked for. */
     uint32_t dma_budget_pages;

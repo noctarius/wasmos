@@ -162,6 +162,22 @@ static int test_the_dma_budget_reads_the_twelfth_record(void) {
     return wasmos_app_dma_budget_pages(&desc) == 11u ? 0 : __LINE__;
 }
 
+/* The DMA budget the process manager reports for a package that declares
+ * dma.buffer twice is the one the kernel grants: the first record's
+ * (capability_grant_name applies the first and leaves later records' alone;
+ * test_capability.c). Regression: #1250 -- the process manager reported the
+ * last record's budget, so the device manager's spawn profile carried a budget
+ * the manifest-time grant never gave. */
+static int test_the_reported_dma_budget_is_the_granted_first_record(void) {
+    static const char* const names[] = {"ipc.basic", "dma.buffer", "io.port", "dma.buffer"};
+    static const uint32_t flags[] = {0u, 4u, 0u, 16u};
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_blob, build(names, flags, 4u), &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_dma_budget_pages(&desc) == 4u ? 0 : __LINE__;
+}
+
 /* A requester that holds every kind but spawn.grant cannot give the eleventh
  * record; one that holds every kind can give all twelve. */
 static int test_the_grant_check_reaches_past_eight_records(void) {
@@ -207,6 +223,7 @@ int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_the_devmgr_mask_reads_the_twelfth_record),
         WASMOS_TEST_CASE(test_the_dma_budget_reads_the_twelfth_record),
+        WASMOS_TEST_CASE(test_the_reported_dma_budget_is_the_granted_first_record),
         WASMOS_TEST_CASE(test_the_grant_check_reaches_past_eight_records),
         WASMOS_TEST_CASE(test_the_limit_check_reaches_past_eight_records),
     };

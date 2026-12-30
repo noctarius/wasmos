@@ -93,7 +93,8 @@ int capability_kind_from_name(const uint8_t* name, uint32_t name_len, capability
  * absent, and ORs the bit in, so grants accumulate. `flags` is used only by
  * "dma.buffer", where it is the pinning budget IN PAGES and additionally
  * installs the platform-wide low-2-GiB DMA window (a spawn profile is what
- * narrows that). Returns 0 on success, -1 for a NULL/empty or unrecognised
+ * narrows that) -- only while the context has no DMA window, so of several
+ * dma.buffer grants the first one's budget holds. Returns 0 on success, -1 for a NULL/empty or unrecognised
  * name, or when the record cannot be allocated. */
 int capability_grant_name(uint32_t context_id, const uint8_t* name, uint32_t name_len,
                           uint32_t flags);

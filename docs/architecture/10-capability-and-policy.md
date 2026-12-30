@@ -211,7 +211,11 @@ record when its process is reaped.
 - Maps the name string to a mask bit.
 - ORs the bit into `ctx->mask` and sets `ctx->configured = 1`.
 - For `dma.buffer`, `flags` is the budget in 4 KiB pages. If no window is declared
-  yet, the grant opens one window, [0, 2 GiB), in both directions. Other names
+  yet, the grant opens one window, [0, 2 GiB), in both directions, and sets the
+  budget. A package that declares `dma.buffer` more than once therefore gets the
+  first record's budget; the process manager reports the same one
+  (`wasmos_module_meta_desc_t.dma_budget_pages`, `wasmos_app_dma_budget_pages`),
+  so the spawn profile the device manager builds from it agrees. Other names
   ignore `flags`.
 - Fails (returns -1) for unknown capability names.
 

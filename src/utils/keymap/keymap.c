@@ -38,7 +38,14 @@
 
 /* One READ_PATH of /sys/tty/keymap, or one READDIR chunk. */
 #define KEYMAP_CHUNK 4096u
-/* The configuration file --save writes: a comment and the layout line. */
+/* The configuration file --save writes: a comment and the layout line. It is
+ * truncated and written in place. A temporary file renamed over it would make
+ * the replacement atomic, and fs-fat's RENAME replaces an existing
+ * destination, but QEMU's fat:rw: backend (vvfat), which every QEMU run's
+ * /boot is, aborts on that replacing rename; TODO(#1239): the configuration's
+ * move to the system volume (WFS) is where the save becomes a rename. Until
+ * then a write that fails part-way leaves a truncated file, which the vt reads
+ * as naming no layout or as malformed and answers with the default. */
 #define KEYMAP_CONFIG_MAX 256u
 
 static wasmos_wasm_runtime_t g_runtime;

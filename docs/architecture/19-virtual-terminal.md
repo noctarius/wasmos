@@ -811,14 +811,16 @@ configuration `/boot/system/keyboard` (doc 42): `#` comment lines, then
 
     layout <name>
 
-A configuration that is missing, names no layout, cannot be parsed or names an
-invalid one selects the build's default layout (Kconfig "Default keyboard
+A configuration that is missing, empty, names no layout, cannot be parsed or
+names an invalid one selects the build's default layout (Kconfig "Default keyboard
 layout", `-DVT_KEYMAP_DEFAULT`), and so does a named layout that is not
 installed. A malformed layout keeps the built-in US layout, as does a default
 whose file cannot be read. Every outcome is logged (`[vt] keymap ...`). A
 selection fs-manager's end interrupts is made again, from the configuration,
 from the next filesystem; one made is not made again. The build ships a
-configuration naming no layout.
+configuration naming no layout (`scripts/system/keyboard`), and restaging the
+ESP (`stage_esp.py`, every build of the ESP) installs that copy again over a
+saved one.
 
 **Switching.** `VT_IPC_SET_KEYMAP_REQ` names a layout in a
 `vt_keymap_request_t` (`wasmos/keymap.h`) -- `{version, name_len}` and the
@@ -835,7 +837,11 @@ arg0 = the rows applied, or ERROR `vt.KEYMAP_NOT_INSTALLED`,
 `vt.KEYMAP_MALFORMED`, `PEER_GONE` when fs-manager ends first, or the read's
 code. A failed switch keeps the layout in use. The `keymap` utility
 (`src/utils/keymap/`) is its client: `keymap`, `keymap list`, and `keymap set
-<name> [--save]`, whose `--save` writes the boot configuration.
+<name> [--save]`, whose `--save` truncates and writes the boot configuration
+in place: a rename over it would be atomic, but QEMU's `fat:rw:` backend
+aborts on fs-fat's replacing rename, so the rename waits for the
+configuration's move to the system volume (#1239). A write that fails
+part-way leaves a file the vt reads as naming no layout.
 
 A switch replaces the layout, not the keyboard state: the modifiers held stay
 held and apply to the new layout, and a key held across the switch releases

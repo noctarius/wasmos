@@ -39,7 +39,8 @@ def build(b):
     )
     # The boot configuration (wasmos/keymap.h, VT_KEYMAP_CONFIG_PATH): shipped
     # naming no layout, so the default below applies until `keymap set --save`
-    # writes one. It is installed as a file so the save overwrites it in place.
+    # replaces it, and so the file and its format are where a user edits them.
+    # Restaging the ESP installs this copy again.
     install(b, "system/keyboard", b.root / "scripts/system/keyboard")
     # The "Default keyboard layout" choice; a configuration with no layout
     # switched on has none, and the vt then decodes with its built-in US.

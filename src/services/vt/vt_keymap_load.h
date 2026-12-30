@@ -7,8 +7,8 @@
  *
  * Boot selection, once fs.vfs is reported (vt_keymap_load_start): the
  * configuration file (VT_KEYMAP_CONFIG_PATH, vt_keymap_config_parse) names
- * the layout. A configuration that is missing, cannot be read, names no
- * layout, cannot be parsed or names an invalid one selects the build's
+ * the layout. A configuration that is missing, cannot be read, is empty,
+ * names no layout, cannot be parsed or names an invalid one selects the build's
  * default layout (`fallback`), and so does a named layout whose file cannot be
  * read (not installed). The layout file read is handed to `apply`; one that
  * applies no row, or is longer than VT_KEYMAP_MAX, is malformed, and the

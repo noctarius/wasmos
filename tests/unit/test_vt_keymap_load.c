@@ -173,6 +173,9 @@ static void test_the_default_follows_a_configuration_without_a_layout(void) {
     } cases[] = {
         {WASMOS_ERR_FS_NOT_FOUND, NULL, "a missing configuration"},
         {0, "# only comments\n\n", "a configuration naming no layout"},
+        {0, "", "an empty configuration"},
+        /* fs-manager's answer to READ_PATH of an empty file (#1241). */
+        {WASMOS_ERR_FS_RANGE, NULL, "an empty configuration read as fs.RANGE"},
         {0, "language de\n", "a configuration that is not a layout line"},
         {0, "layout ../../x\n", "a configuration naming an invalid layout"},
     };

@@ -812,8 +812,7 @@ pub const FSMGR_IPC_MOUNT_WAIT_RESP: i32 = 0x4A5;
 /// arg0 = 0, arg1 = bytes written, arg2 = records, arg3 = cursor to continue from (0 = done).
 pub const FSMGR_IPC_LIST_OPEN_RESP: i32 = 0x4A6;
 
-// fbtext (0x600..0x6FF)
-pub const FBTEXT_IPC_CELL_WRITE_REQ: i32 = 0x600;
+// fbtext (0x601..0x6FF)
 pub const FBTEXT_IPC_CURSOR_SET_REQ: i32 = 0x601;
 pub const FBTEXT_IPC_SCROLL_REQ: i32 = 0x602;
 pub const FBTEXT_IPC_CLEAR_REQ: i32 = 0x603;
@@ -832,14 +831,19 @@ pub const FBTEXT_IPC_QUERY_CAPS_REQ: i32 = 0x607;
 pub const FBTEXT_IPC_QUERY_MODES_REQ: i32 = 0x608;
 /// req: arg0=w arg1=h
 pub const FBTEXT_IPC_SET_RESOLUTION_REQ: i32 = 0x609;
-/// Bulk grid blit: instead of one CELL_WRITE per cell (a per-cell IPC loop
-/// that storms the driver's queue and wedges tty switching under SMP), the VT
-/// shares a cell-grid xfer-buffer and repaints the whole visible grid with a
-/// single IPC. ATTACH (once) hands the driver a borrowed grid buffer to map;
-/// BLIT_GRID (per repaint) tells it to render cols*rows fbtext_blit_cell_t
-/// entries from that buffer.
+/// Bulk grid blit, the only way cells reach the driver: the VT owns a
+/// cell-grid transfer buffer of fbtext_blit_cell_t (wasmos/term_cell.h,
+/// 16 bytes a cell), lends it the driver READ and repaints the whole
+/// visible grid with one IPC. ATTACH (once per driver bound):
+/// arg0=buffer_id arg1=borrow_id arg2=cols arg3=rows. The driver maps the
+/// buffer and reads no further into it than the size the kernel reports
+/// for the borrow; a buffer it cannot map is refused
+/// (WASMOS_ERR_GFX_INVALID when the request asks for an answer).
 pub const FBTEXT_IPC_BLIT_ATTACH_REQ: i32 = 0x60A;
-/// arg0=cols arg1=rows (from the attached buffer)
+/// arg0=cols arg1=rows: render cols*rows cells of the attached buffer,
+/// row stride cols, each clamped to the driver's geometry. A grid larger
+/// than the lent buffer is refused whole (WASMOS_ERR_GFX_INVALID when the
+/// request asks for an answer).
 pub const FBTEXT_IPC_BLIT_GRID_REQ: i32 = 0x60B;
 /// driver -> the endpoint that attached the blit grid (the vt): a
 /// SET_RESOLUTION changed the text geometry.  arg0=cols arg1=rows, as a
@@ -887,19 +891,15 @@ pub const VT_IPC_BIND_SERIAL_REQ: i32 = 0x708;
 /// Allocate a pseudo slot owned by the sender.  No arguments.  RESP
 /// arg0=the slot number (32-bit, carried as the argument word's bits).
 pub const VT_PTY_OPEN_REQ: i32 = 0x709;
-/// Lend the slot its grid buffer: arg0=slot, arg1=buffer_id of a buffer the
-/// master owns and has lent the vt READ|WRITE.  The buffer starts with a
-/// vt_pty_grid_header_t whose cols/rows the master has set; the vt re-lays
-/// the slot to that geometry.  Re-attach with a new buffer to resize.  RESP
-/// arg0=slot.
+/// Retired.  A pseudo slot's master no longer reads a cell grid from the
+/// vt: the slot's output reaches it as bytes (VT_PTY_STREAM_REQ) and the
+/// master runs its own terminal.  The vt answers it with
+/// WASMOS_ERR_VT_UNSUPPORTED_REQUEST; the value stays reserved rather than
+/// being reused.
 pub const VT_PTY_ATTACH_REQ: i32 = 0x70A;
-/// Copy the slot's view, cursor and a new generation into its attached
-/// grid buffer and clear its dirty state: arg0=slot, arg1=view (lines
-/// back from the live screen, 0 for the screen itself; capped at the
-/// lines the slot's history keeps).  The top `view` rows are history
-/// lines, oldest first; the live screen's top rows follow, and the
-/// cursor is hidden once it falls below the view.  RESP arg0=the
-/// generation written, arg1=the view applied.
+/// Retired with VT_PTY_ATTACH_REQ: the vt keeps no grid for a pseudo slot.
+/// The vt answers it with WASMOS_ERR_VT_UNSUPPORTED_REQUEST; the value
+/// stays reserved rather than being reused.
 pub const VT_PTY_FETCH_REQ: i32 = 0x70B;
 /// Feed bytes into the slot's line discipline, as serial input would be:
 /// a vt_pty_input_t descriptor followed by its bytes, arg0=buffer_id,
@@ -910,6 +910,31 @@ pub const VT_PTY_INPUT_REQ: i32 = 0x70C;
 /// writer and frees it.  A master's end is handled the same way.  RESP
 /// arg0=slot.
 pub const VT_PTY_CLOSE_REQ: i32 = 0x70D;
+/// Attach the slot's output stream: a vt_pty_stream_t descriptor,
+/// arg0=buffer_id, arg1=byte offset, arg2=size, in a buffer the master
+/// owns and has lent the vt READ.  The descriptor names the slot, a
+/// second transfer buffer the master owns and has lent the vt READ|WRITE
+/// holding a wasmos_ringbuf (wasmos/ringbuf.h) the master initialised as
+/// its consumer, and the master's notification endpoint, granted to the
+/// vt (ipc_notify_grant).  The vt maps the ring and produces the slot's
+/// output into it as bytes, unparsed, ringing the endpoint after every
+/// batch it writes.  RESP arg0=the vt's notification endpoint, granted to
+/// the master, which the master rings after it has drained the ring and
+/// wasmos_ringbuf_space_waiter reported a wait for room.  Attaching again
+/// replaces the earlier ring.
+pub const VT_PTY_STREAM_REQ: i32 = 0x70E;
+/// Set the slot's window size, the geometry VT_IPC_GET_WINSIZE_REQ answers
+/// its programs with: a vt_pty_winsize_t descriptor, arg0=buffer_id,
+/// arg1=byte offset, arg2=size, in a buffer the master owns and has lent
+/// the vt READ.  A size of 0 or past VT_PTY_MAX_COLS x VT_PTY_MAX_ROWS
+/// answers WASMOS_ERR_VT_PTY_BAD_WINSIZE.  RESP arg0=slot.
+pub const VT_PTY_WINSIZE_REQ: i32 = 0x70F;
+/// The window size of the sender's controlling slot (process_t.ctty): the
+/// text geometry of a fixed slot, the size its master set for a pseudo
+/// slot.  No arguments.  RESP arg0=columns, arg1=rows; ERROR
+/// WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender without a controlling
+/// slot the vt holds, or one whose controlling slot is the GUI slot.
+pub const VT_IPC_GET_WINSIZE_REQ: i32 = 0x710;
 pub const VT_IPC_RESP: i32 = 0x780;
 /// vt -> a slot's registered reader: input is available on your slot; drain
 /// it with VT_IPC_READ_REQ.  Fire-and-forget (request_id 0), arg0=slot.
@@ -932,9 +957,9 @@ pub const VT_IPC_VIS_NOTIFY: i32 = 0x783;
 /// Without this doorbell an idle vt drains only on the next unrelated
 /// message, which strands klog on screen while the system is quiet.
 pub const VT_IPC_KLOG_NOTIFY: i32 = 0x784;
-/// vt -> a pseudo slot's master: the slot's grid changed since the last
-/// VT_PTY_FETCH_REQ.  Fire-and-forget, arg0=slot.  Edge-triggered: sent once,
-/// then not again until the master has fetched.
+/// Retired with VT_PTY_FETCH_REQ: a pseudo slot's master learns of output
+/// from its stream's doorbell (VT_PTY_STREAM_REQ).  The vt no longer
+/// sends it; the value stays reserved rather than being reused.
 pub const VT_PTY_DIRTY: i32 = 0x785;
 /// compositor -> vt: answers VT_IPC_VIS_NOTIFY 0.  The compositor has
 /// stopped drawing, and every frame it composed before reaching the notify

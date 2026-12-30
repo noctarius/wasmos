@@ -1,0 +1,18 @@
+version = 1
+
+[package]
+name = "pty-stream-probe"
+entry = "wasmos_main"
+kind = "app"
+# The child runs on the pseudo slot its master names (the spawn's tty).
+wants_tty = true
+native = false
+aot = "all"
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

@@ -15,10 +15,20 @@ heap_pages = 256
 # Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
 # Zig declares its own initial memory from the binary's live data, and the
 # overlay mapper places the window's framebuffer ABOVE it, so the declared
-# minimum leaves room for that mapping.
+# minimum leaves room for that mapping. The maximum holds the terminal's
+# screen and scrollback (libterm keeps about 28 bytes a cell, 1000 lines of
+# up to 160 columns), allocated from libc.wlp's heap.
 [link]
+# Above this module's shadow stack and below its data: the libraries' data and
+# 64 KiB shadow stacks (libc.wlp, libterm.wlp).
+library_region = 327680
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 16777216
+
+# The emulator (src/libterm), and the C library and service runtime it and
+# this module share (docs/architecture/41-dynamic-libraries.md).
+[libraries]
+needed = ["libc.wlp", "libterm.wlp"]
 
 [[capabilities]]
 name = "ipc.basic"

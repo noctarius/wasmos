@@ -4,12 +4,14 @@
  * A terminal opens blank at its geometry and refuses a geometry of 0 or past
  * WASMOS_TERM_MAX_COLS x WASMOS_TERM_MAX_ROWS. Text lands in cells at the
  * cursor; line feed only moves down; the wrap at the last column is deferred
- * until the next character. SGR colours come out as indices of the
- * renderers' CGA-order palette: the eight ANSI colours, their bright forms
- * (SGR 90-97, or bold on a base colour), the defaults 15 on 0, and a
- * 256-colour or truecolour SGR as the nearest of the 16. Inverse video swaps
- * the colours; bold, underline, italic and blink are attr bits. The cursor is
- * reported apart from the cells, hidden when the program hides it.
+ * until the next character. SGR colours come out as tagged colour words
+ * (wasmos/term_cell.h): the 16 ANSI colours (SGR 30-37, 90-97, and 38;5 below
+ * 16) as palette colours in ANSI order, SGR 39/49 as the default tag, the
+ * 256-colour cube and grey ramp (38;5 16..255) as xterm's RGB, truecolour
+ * (38;2) as its RGB. Bold, italic, underline, blink and inverse are attr bits
+ * that leave the colours as set; a two-column character is a WIDE_LEFT /
+ * WIDE_RIGHT pair. The cursor is reported apart from the cells, hidden when
+ * the program hides it.
  *
  * Lines scrolled off the top are kept up to the scrollback limit; a draw of
  * view N shows the N newest of them above the screen and the cursor N rows
@@ -93,13 +95,13 @@ static void test_a_terminal_opens_blank_at_its_geometry(void) {
     CHECK(draw(t, 0) == 0u, "view 0");
     int blank = 1;
     for (uint32_t i = 0; i < COLS * ROWS; ++i) {
-        if (g_cells[i].ch != 0u || g_cells[i].fg != WASMOS_TERM_DEFAULT_FG ||
-            g_cells[i].bg != WASMOS_TERM_DEFAULT_BG || g_cells[i].attr != 0u ||
+        if (g_cells[i].ch != 0u || g_cells[i].fg != WASMOS_TERM_COLOR_DEFAULT ||
+            g_cells[i].bg != WASMOS_TERM_COLOR_DEFAULT || g_cells[i].attr != 0u ||
             g_cells[i].pad != 0u) {
             blank = 0;
         }
     }
-    CHECK(blank, "every cell drawn, blank, white on black");
+    CHECK(blank, "every cell drawn, blank, in the default colours");
     CHECK(g_cursor.col == 0u && g_cursor.row == 0u && g_cursor.visible == 1u, "cursor home");
     wasmos_term_close(t);
     wasmos_term_close(NULL);
@@ -136,55 +138,109 @@ static void test_text_line_feed_and_the_deferred_wrap(void) {
     wasmos_term_close(t);
 }
 
-static void test_colours_map_to_the_cga_palette(void) {
+#define PAL(i) (WASMOS_TERM_COLOR_PALETTE | (uint32_t)(i))
+#define RGB(rgb) (WASMOS_TERM_COLOR_RGB | (uint32_t)(rgb))
+
+static void test_ansi_colours_are_palette_colours_in_ansi_order(void) {
     wasmos_term_t* t = open_term(0, NULL);
     if (!t) {
         return;
     }
-    /* Red (ANSI 1) is palette 4, blue (ANSI 4) palette 1, yellow (3) 6,
-     * cyan (6) 3; bright forms 8 above. */
-    feed(t, "\x1b[31;44mR\x1b[34;41mB\x1b[33;46mY\x1b[91;104mr\x1b[1;32mg\x1b[0mn");
+    feed(t, "\x1b[31;44mR\x1b[33;46mY\x1b[91;104mr\x1b[1;32mg\x1b[0mn");
     draw(t, 0);
-    CHECK(at(0, 0)->fg == 4u && at(0, 0)->bg == 1u, "red on blue");
-    CHECK(at(0, 1)->fg == 1u && at(0, 1)->bg == 4u, "blue on red");
-    CHECK(at(0, 2)->fg == 6u && at(0, 2)->bg == 3u, "yellow on cyan");
-    CHECK(at(0, 3)->fg == 12u && at(0, 3)->bg == 9u, "bright red on bright blue");
-    CHECK(at(0, 4)->fg == 10u && (at(0, 4)->attr & WASMOS_TERM_ATTR_BOLD),
-          "bold brightens a base colour");
-    CHECK(at(0, 5)->fg == WASMOS_TERM_DEFAULT_FG && at(0, 5)->bg == WASMOS_TERM_DEFAULT_BG &&
-              at(0, 5)->attr == 0u,
-          "SGR 0 restores the defaults");
-    /* 256-colour cube 196 is pure red, nearer red (AA0000, 12) than light red
-     * (FF5555); truecolour dark green is nearest green (2). */
-    feed(t, "\x1b[38;5;196mx\x1b[38;2;0;160;0my\x1b[48;5;21mz");
+    CHECK(at(0, 0)->fg == PAL(1) && at(0, 0)->bg == PAL(4), "red on blue");
+    CHECK(at(0, 1)->fg == PAL(3) && at(0, 1)->bg == PAL(6), "yellow on cyan");
+    CHECK(at(0, 2)->fg == PAL(9) && at(0, 2)->bg == PAL(12), "bright red on bright blue");
+    CHECK(at(0, 3)->fg == PAL(2) && at(0, 3)->attr == WASMOS_TERM_ATTR_BOLD,
+          "bold keeps the base colour; the renderer brightens it");
+    CHECK(at(0, 4)->fg == WASMOS_TERM_COLOR_DEFAULT && at(0, 4)->bg == WASMOS_TERM_COLOR_DEFAULT &&
+              at(0, 4)->attr == 0u,
+          "SGR 0 restores the default tags");
+    feed(t, "\x1b[38;5;5;48;5;14mi\x1b[39;49md");
     draw(t, 0);
-    CHECK(at(0, 6)->fg == 4u, "256-colour red is red");
-    CHECK(at(0, 7)->fg == 2u, "truecolour green is green");
-    CHECK(at(0, 8)->bg == 1u, "256-colour blue background is blue");
+    CHECK(at(0, 5)->fg == PAL(5) && at(0, 5)->bg == PAL(14),
+          "a 256-colour index below 16 stays a palette colour");
+    CHECK(at(0, 6)->fg == WASMOS_TERM_COLOR_DEFAULT && at(0, 6)->bg == WASMOS_TERM_COLOR_DEFAULT,
+          "SGR 39 and 49 are the default tags");
     wasmos_term_close(t);
-
-    CHECK(wasmos_term_palette_index(1, 0, 0, 0) == 4u, "ANSI red");
-    CHECK(wasmos_term_palette_index(16, 0, 0, 0) == WASMOS_TERM_DEFAULT_FG, "default foreground");
-    CHECK(wasmos_term_palette_index(17, 0, 0, 0) == WASMOS_TERM_DEFAULT_BG, "default background");
-    CHECK(wasmos_term_palette_index(-1, 0xAA, 0x55, 0x00) == 6u, "an exact RGB is its index");
-    CHECK(wasmos_term_palette_index(-1, 0xF0, 0xF0, 0xF0) == 15u, "near white is white");
 }
 
-static void test_inverse_and_attributes(void) {
+static void test_256_colours_resolve_to_the_xterm_cube_and_greys(void) {
     wasmos_term_t* t = open_term(0, NULL);
     if (!t) {
         return;
     }
-    feed(t, "\x1b[7mi\x1b[27;4mu\x1b[24;3mt\x1b[23;5mb\x1b[0;31;7mx");
+    /* Cube index 16 + 36r + 6g + b, levels 0, 95, 135, 175, 215, 255:
+     * 196 = (5,0,0), 21 = (0,0,5), 108 = (2,3,2), 16 = black, 231 = white.
+     * Greys 232 + n are 8 + 10n: 232 = 8, 244 = 128, 255 = 238. */
+    feed(t, "\x1b[38;5;196ma\x1b[38;5;108mb\x1b[48;5;21mc\x1b[0;38;5;16;48;5;231md");
+    feed(t, "\x1b[0;38;5;232me\x1b[38;5;244mf\x1b[48;5;255mg");
     draw(t, 0);
-    CHECK(at(0, 0)->fg == WASMOS_TERM_DEFAULT_BG && at(0, 0)->bg == WASMOS_TERM_DEFAULT_FG,
-          "inverse swaps the colours");
-    CHECK(at(0, 0)->attr == 0u, "inverse is no attr bit");
+    CHECK(at(0, 0)->fg == RGB(0xFF0000u), "196 is (255, 0, 0)");
+    CHECK(at(0, 1)->fg == RGB(0x87AF87u), "108 is (135, 175, 135)");
+    CHECK(at(0, 2)->bg == RGB(0x0000FFu), "21 as a background is (0, 0, 255)");
+    CHECK(at(0, 3)->fg == RGB(0x000000u) && at(0, 3)->bg == RGB(0xFFFFFFu),
+          "16 and 231 are the cube's corners, direct black and white");
+    CHECK(at(0, 4)->fg == RGB(0x080808u), "232 is grey 8");
+    CHECK(at(0, 5)->fg == RGB(0x808080u), "244 is grey 128");
+    CHECK(at(0, 6)->bg == RGB(0xEEEEEEu), "255 is grey 238");
+    wasmos_term_close(t);
+}
+
+static void test_truecolour_is_direct_rgb(void) {
+    wasmos_term_t* t = open_term(0, NULL);
+    if (!t) {
+        return;
+    }
+    feed(t, "\x1b[38;2;18;52;86;48;2;250;128;1mx\x1b[1;38;2;1;2;3my");
+    draw(t, 0);
+    CHECK(at(0, 0)->fg == RGB(0x123456u) && at(0, 0)->bg == RGB(0xFA8001u),
+          "38;2 and 48;2 are their colours");
+    CHECK(at(0, 1)->fg == RGB(0x010203u) && (at(0, 1)->attr & WASMOS_TERM_ATTR_BOLD),
+          "bold leaves a direct colour as it is");
+    wasmos_term_close(t);
+}
+
+static void test_attributes_are_bits_and_leave_the_colours(void) {
+    wasmos_term_t* t = open_term(0, NULL);
+    if (!t) {
+        return;
+    }
+    feed(t, "\x1b[7mi\x1b[27;4mu\x1b[24;3mt\x1b[23;5mb\x1b[0;31;7mx\x1b[0;4m \x1b[0m");
+    draw(t, 0);
+    CHECK(at(0, 0)->fg == WASMOS_TERM_COLOR_DEFAULT && at(0, 0)->bg == WASMOS_TERM_COLOR_DEFAULT &&
+              at(0, 0)->attr == WASMOS_TERM_ATTR_INVERSE,
+          "inverse is a bit; the renderer swaps");
     CHECK(at(0, 1)->attr == WASMOS_TERM_ATTR_UNDERLINE, "underline");
     CHECK(at(0, 2)->attr == WASMOS_TERM_ATTR_ITALIC, "italic");
     CHECK(at(0, 3)->attr == WASMOS_TERM_ATTR_BLINK, "blink");
-    CHECK(at(0, 4)->fg == WASMOS_TERM_DEFAULT_BG && at(0, 4)->bg == 4u,
-          "inverse red: red background");
+    CHECK(at(0, 4)->fg == PAL(1) && at(0, 4)->bg == WASMOS_TERM_COLOR_DEFAULT &&
+              at(0, 4)->attr == WASMOS_TERM_ATTR_INVERSE,
+          "inverse red keeps red in the foreground");
+    CHECK(at(0, 5)->ch == ' ' && at(0, 5)->attr == WASMOS_TERM_ATTR_UNDERLINE,
+          "an underlined space is a space, so its underline shows");
+    CHECK(wasmos_term_cell_style(WASMOS_TERM_ATTR_BOLD | WASMOS_TERM_ATTR_ITALIC) ==
+                  WASMOS_TERM_STYLE_BOLD_ITALIC &&
+              wasmos_term_cell_style(WASMOS_TERM_ATTR_UNDERLINE) == WASMOS_TERM_STYLE_REGULAR,
+          "the glyph style comes from bold and italic only");
+    wasmos_term_close(t);
+}
+
+static void test_a_wide_character_fills_two_cells(void) {
+    wasmos_term_t* t = open_term(0, NULL);
+    if (!t) {
+        return;
+    }
+    /* U+4E2D is two columns wide; its right half lands on the 'z'. */
+    feed(t, "xyz\r\x1b[C\x1b[31;42m\xe4\xb8\xad\x1b[0mq");
+    draw(t, 0);
+    CHECK(at(0, 1)->ch == 0x4E2Du && at(0, 1)->attr == WASMOS_TERM_ATTR_WIDE_LEFT,
+          "the left half holds the character");
+    CHECK(at(0, 2)->ch == 0u && at(0, 2)->attr == WASMOS_TERM_ATTR_WIDE_RIGHT &&
+              at(0, 2)->fg == PAL(1) && at(0, 2)->bg == PAL(2),
+          "the right half is blank in the character's colours");
+    CHECK(at(0, 3)->ch == 'q' && at(0, 3)->attr == 0u, "the next character follows it");
+    CHECK(g_cursor.col == 4u, "the cursor moved two columns for it");
     wasmos_term_close(t);
 }
 
@@ -196,7 +252,7 @@ static void test_the_cursor_is_reported_not_drawn(void) {
     feed(t, "\x1b[2;3H");
     draw(t, 0);
     CHECK(g_cursor.row == 1u && g_cursor.col == 2u && g_cursor.visible == 1u, "where it is");
-    CHECK(at(1, 2)->fg == WASMOS_TERM_DEFAULT_FG && at(1, 2)->bg == WASMOS_TERM_DEFAULT_BG,
+    CHECK(at(1, 2)->attr == 0u && at(1, 2)->fg == WASMOS_TERM_COLOR_DEFAULT,
           "its cell is not inverted");
     feed(t, "\x1b[?25l");
     draw(t, 0);
@@ -335,8 +391,11 @@ static void test_keys_follow_the_modes(void) {
 int main(void) {
     test_a_terminal_opens_blank_at_its_geometry();
     test_text_line_feed_and_the_deferred_wrap();
-    test_colours_map_to_the_cga_palette();
-    test_inverse_and_attributes();
+    test_ansi_colours_are_palette_colours_in_ansi_order();
+    test_256_colours_resolve_to_the_xterm_cube_and_greys();
+    test_truecolour_is_direct_rgb();
+    test_attributes_are_bits_and_leave_the_colours();
+    test_a_wide_character_fills_two_cells();
     test_the_cursor_is_reported_not_drawn();
     test_scrollback_views();
     test_resize();

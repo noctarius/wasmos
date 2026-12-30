@@ -58,9 +58,10 @@ typedef struct {
 
 void vt_outmux_init(vt_outmux_t* mux);
 
-/* Terminal width in columns, for an open line that wraps; 0 means unknown. A
- * different width leaves the open line unmodeled, as the terminal does not
- * reflow it: the next log line is emitted below it. */
+/* Terminal width in columns, for an open line that wraps; 0 means unknown. The
+ * terminal does not reflow an open line, so a different width leaves it
+ * unmodeled -- the next log line is emitted below it -- unless the line is on
+ * one row at both widths, where its layout is unchanged. */
 void vt_outmux_set_cols(vt_outmux_t* mux, uint16_t cols);
 
 /* Writer output: passed to the sink in order, and tracked as the open line

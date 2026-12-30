@@ -12,8 +12,11 @@
 #define VT_SLOTS_CHUNK 4u
 
 /* A cell of a grid nothing has drawn: empty, in the default colours. */
-static const vt_cell_t g_blank_cell = {
-    .ch = 0u, .fg = WASMOS_TERM_DEFAULT_FG, .bg = WASMOS_TERM_DEFAULT_BG, .attr = 0u, .pad = 0u};
+static const vt_cell_t g_blank_cell = {.ch = 0u,
+                                       .fg = WASMOS_TERM_COLOR_DEFAULT,
+                                       .bg = WASMOS_TERM_COLOR_DEFAULT,
+                                       .attr = 0u,
+                                       .pad = 0u};
 
 static void vt_cells_blank(vt_cell_t* cells, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
@@ -72,21 +75,27 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
         return NULL;
     }
     slot->number = slot->header.id - 1u;
-    vt_cell_t* cells = (vt_cell_t*)malloc(VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
+    vt_cell_t* cells = NULL;
     wasmos_term_t* term = NULL;
+    int ok = 1;
+    if (kind != VT_SLOT_PSEUDO) {
+        cells = (vt_cell_t*)malloc(VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
+        ok = cells != NULL;
+    }
     /* The terminal's answers name the slot by number, which stays valid for
      * the slot's life and is never handed out again. */
-    if (cells && kind != VT_SLOT_GUI &&
+    if (ok && kind == VT_SLOT_TEXT &&
         wasmos_term_open(&term,
                          VT_COLS_DEFAULT,
                          VT_ROWS_DEFAULT,
-                         kind == VT_SLOT_PSEUDO ? VT_PTY_HISTORY_LINES : 0u,
+                         0u,
                          slots->reply,
                          (void*)(uintptr_t)slot->number) != WASMOS_OK) {
         free(cells);
         cells = NULL;
+        ok = 0;
     }
-    if (!cells) {
+    if (!ok) {
         (void)idtable_free(&slots->table, slot->header.id);
         if (out_status) {
             *out_status = WASMOS_NOMEM;
@@ -101,8 +110,10 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     slot->reader_ep = -1;
     slot->writer_ep = -1;
     slot->cli_spawned = 0;
-    slot->pty_grid_buffer = -1;
-    slot->pty_master_ep = -1;
+    slot->pty_owner_pid = 0;
+    vt_stream_init(&slot->stream);
+    slot->pty_ring_borrow = -1;
+    slot->pty_doorbell = -1;
     vt_slot_reset(slot);
     if (out_status) {
         *out_status = WASMOS_OK;
@@ -111,8 +122,9 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
 }
 
 int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id,
-                  wasmos_term_reply_fn reply) {
+                  wasmos_term_reply_fn reply, const vt_pty_xfer_t* xfer) {
     slots->reply = reply;
+    slots->xfer = xfer;
     /* No per-owner quota: the fixed slots belong to the vt for its lifetime. */
     int status = idtable_init(&slots->table, (uint32_t)sizeof(vt_slot_t), VT_SLOTS_CHUNK, 0u);
     if (status != WASMOS_OK) {
@@ -135,13 +147,26 @@ int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_contex
     return WASMOS_OK;
 }
 
+/* Release what a slot holds beyond its table entry. */
+static void vt_slot_release(vt_slots_t* slots, vt_slot_t* slot) {
+    free(slot->tty.cells);
+    slot->tty.cells = NULL;
+    wasmos_term_close(slot->tty.term);
+    slot->tty.term = NULL;
+    if (slot->kind == VT_SLOT_PSEUDO) {
+        vt_stream_destroy(&slot->stream);
+        if (slot->pty_ring_borrow >= 0 && slots->xfer && slots->xfer->unmap) {
+            slots->xfer->unmap(slots->xfer->user, slot->pty_ring_borrow);
+        }
+        slot->pty_ring_borrow = -1;
+        slot->pty_doorbell = -1;
+    }
+}
+
 void vt_slots_destroy(vt_slots_t* slots) {
     list_iter_t it;
     for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
-        free(slot->tty.cells);
-        slot->tty.cells = NULL;
-        wasmos_term_close(slot->tty.term);
-        slot->tty.term = NULL;
+        vt_slot_release(slots, slot);
     }
     idtable_destroy(&slots->table);
 }
@@ -160,10 +185,7 @@ int vt_slots_free(vt_slots_t* slots, uint32_t number) {
     if (!slot) {
         return WASMOS_NOENT;
     }
-    free(slot->tty.cells);
-    slot->tty.cells = NULL;
-    wasmos_term_close(slot->tty.term);
-    slot->tty.term = NULL;
+    vt_slot_release(slots, slot);
     return idtable_free(&slots->table, slot->header.id);
 }
 
@@ -385,64 +407,9 @@ void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, 
     }
 }
 
-int vt_pty_grid_check(const vt_pty_grid_header_t* hdr, uint32_t* out_bytes) {
-    if (!hdr || hdr->magic != VT_PTY_GRID_MAGIC || hdr->version != VT_PTY_GRID_VERSION ||
-        hdr->header_size < (uint32_t)sizeof(vt_pty_grid_header_t) || hdr->cols == 0 ||
-        hdr->rows == 0 || hdr->cols > VT_MAX_COLS || hdr->rows > VT_MAX_ROWS) {
-        return WASMOS_ERR_VT_PTY_BAD_GRID;
-    }
-    uint64_t bytes = (uint64_t)hdr->header_size +
-                     (uint64_t)hdr->cols * hdr->rows * (uint64_t)sizeof(vt_pty_cell_t);
-    if (bytes > (uint64_t)INT32_MAX) {
-        return WASMOS_ERR_VT_PTY_BAD_GRID;
-    }
-    if (out_bytes) {
-        *out_bytes = (uint32_t)bytes;
-    }
-    return WASMOS_OK;
-}
-
-int vt_slot_pty_attach(vt_slot_t* slot, int32_t buffer, int32_t master_ep,
-                       const vt_pty_grid_header_t* hdr) {
-    if (!slot || vt_pty_grid_check(hdr, NULL) != WASMOS_OK ||
-        vt_slot_regrid(slot, hdr->cols, hdr->rows) != WASMOS_OK) {
-        return WASMOS_ERR_VT_PTY_BAD_GRID;
-    }
-    slot->pty_grid_buffer = buffer;
-    slot->pty_master_ep = master_ep;
-    slot->pty_header_size = hdr->header_size;
-    slot->pty_dirty_sent = 0;
-    return WASMOS_OK;
-}
-
-int vt_slot_pty_touch(vt_slot_t* slot) {
-    if (!slot || slot->pty_grid_buffer < 0 || slot->pty_dirty_sent) {
-        return 0;
-    }
-    slot->pty_dirty_sent = 1;
-    return 1;
-}
-
-void vt_slot_pty_dirty_lost(vt_slot_t* slot) {
-    slot->pty_dirty_sent = 0;
-}
-
-uint32_t vt_slot_pty_fetched(vt_slot_t* slot) {
-    slot->pty_generation++;
-    slot->pty_dirty_sent = 0;
-    return slot->pty_generation;
-}
-
-void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr) {
-    hdr->cursor_col = slot->tty.cursor_col;
-    hdr->cursor_row = slot->tty.cursor_row;
-    hdr->flags = slot->tty.cursor_visible ? VT_PTY_GRID_CURSOR_VISIBLE : 0u;
-    hdr->generation = slot->pty_generation;
-}
-
-int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
-                       uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
-                       uint32_t* out_taken) {
+int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, uint32_t requester_context_id,
+                       int32_t buffer, int32_t offset, int32_t size, uint32_t* out_taken) {
+    const vt_pty_xfer_t* xfer = slots->xfer;
     *out_taken = 0;
     int status = vt_pty_input_check(offset, size, NULL);
     if (status != WASMOS_OK) {
@@ -477,77 +444,159 @@ int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfe
     return WASMOS_OK;
 }
 
-int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
-                        int32_t slot_word, int32_t buffer, int32_t master_ep) {
-    int status = WASMOS_OK;
-    vt_slot_t* slot = vt_slots_pty_lookup(slots, slot_word, requester_context_id, &status);
-    if (!slot) {
-        return status;
-    }
-    /* Fetches write the grid, so it is lent READ|WRITE or not at all; a grid
-     * refused here leaves the slot's working one in place. */
-    if (xfer->lent_by(xfer->user,
-                      buffer,
-                      requester_context_id,
-                      WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) != 0) {
-        return WASMOS_ERR_VT_PTY_NOT_LENT;
-    }
-    vt_pty_grid_header_t hdr;
-    uint32_t bytes = 0;
-    uint8_t last = 0;
-    if (xfer->read(xfer->user, buffer, &hdr, (uint32_t)sizeof(hdr), 0) != 0 ||
-        vt_pty_grid_check(&hdr, &bytes) != WASMOS_OK ||
-        xfer->read(xfer->user, buffer, &last, 1u, (int32_t)bytes - 1) != 0) {
-        return WASMOS_ERR_VT_PTY_BAD_GRID;
-    }
-    return vt_slot_pty_attach(slot, buffer, master_ep, &hdr);
+int vt_pty_desc_check(int32_t offset, int32_t size, uint32_t need) {
+    return offset >= 0 && (int64_t)size >= (int64_t)need &&
+           (int64_t)offset + (int64_t)size <= INT32_MAX;
 }
 
-int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
-                       int32_t slot_word, uint32_t view, uint32_t* out_generation,
-                       uint32_t* out_view) {
-    int status = WASMOS_OK;
-    vt_slot_t* slot = vt_slots_pty_lookup(slots, slot_word, requester_context_id, &status);
+int vt_pty_ring_object_fits(uint32_t object_bytes, uint32_t ring_bytes) {
+    const uint64_t page = VT_PTY_PAGE_BYTES;
+    const uint64_t most = ((uint64_t)ring_bytes + page - 1u) / page * page;
+    return object_bytes >= ring_bytes && (uint64_t)object_bytes <= most;
+}
+
+/* The slot other than `except` whose stream is mapped through `borrow`, or
+ * NULL. A borrower holds one borrow per buffer, so this is the slot whose ring
+ * lives in that buffer. */
+static vt_slot_t* vt_slots_ring_holder(vt_slots_t* slots, int32_t borrow, const vt_slot_t* except) {
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (slot != except && slot->kind == VT_SLOT_PSEUDO && slot->pty_ring_borrow == borrow) {
+            return slot;
+        }
+    }
+    return NULL;
+}
+
+/* Read the request descriptor of `need` bytes at `offset` of `buffer`, which
+ * `requester_context_id` lent the vt READ. Returns WASMOS_OK,
+ * WASMOS_ERR_VT_PTY_NOT_LENT, or `malformed` for a descriptor that does not
+ * fit the size it was sent with or cannot be read. */
+static int vt_pty_desc_read(const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                            int32_t buffer, int32_t offset, int32_t size, void* dst, uint32_t need,
+                            int malformed) {
+    if (!vt_pty_desc_check(offset, size, need)) {
+        return malformed;
+    }
+    if (xfer->lent_by(xfer->user, buffer, requester_context_id, WASMOS_BUFFER_GRANT_READ) != 0) {
+        return WASMOS_ERR_VT_PTY_NOT_LENT;
+    }
+    if (xfer->read(xfer->user, buffer, dst, need, offset) != 0) {
+        return malformed;
+    }
+    return WASMOS_OK;
+}
+
+int vt_slots_pty_stream(vt_slots_t* slots, uint32_t requester_context_id, int32_t buffer,
+                        int32_t offset, int32_t size) {
+    const vt_pty_xfer_t* xfer = slots->xfer;
+    vt_pty_stream_t desc;
+    int status = vt_pty_desc_read(xfer,
+                                  requester_context_id,
+                                  buffer,
+                                  offset,
+                                  size,
+                                  &desc,
+                                  (uint32_t)sizeof(desc),
+                                  WASMOS_ERR_VT_PTY_BAD_STREAM);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    vt_slot_t* slot = vt_slots_pty_lookup(slots, (int32_t)desc.slot, requester_context_id, &status);
     if (!slot) {
         return status;
     }
-    if (slot->pty_grid_buffer < 0) {
-        return WASMOS_ERR_VT_PTY_NOT_ATTACHED;
+    uint32_t bell_owner = 0;
+    if (desc.version != VT_PTY_STREAM_VERSION || desc.ring_bytes < VT_PTY_RING_MIN_BYTES ||
+        desc.ring_bytes > VT_PTY_RING_MAX_BYTES || desc.doorbell < 0 ||
+        xfer->owner(xfer->user, desc.doorbell, &bell_owner) != 0 ||
+        bell_owner != requester_context_id) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
-    if (xfer->lent_by(
-            xfer->user, slot->pty_grid_buffer, requester_context_id, WASMOS_BUFFER_GRANT_WRITE) !=
+    void* base = NULL;
+    int32_t borrow = -1;
+    if (xfer->map(
+            xfer->user, desc.ring_buffer, requester_context_id, desc.ring_bytes, &base, &borrow) !=
         0) {
-        return WASMOS_ERR_VT_PTY_NOT_LENT;
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
-    /* The view is drawn into the slot's grid and cursor, which a pseudo slot
-     * uses for nothing else; a view other than the live screen leaves them
-     * dirty. */
-    wasmos_term_cursor_t cursor = {0u, 0u, 0u};
-    view = wasmos_term_draw(slot->tty.term, view, slot->tty.cells, &cursor);
-    slot->tty.cursor_col = cursor.col;
-    slot->tty.cursor_row = cursor.row;
-    slot->tty.cursor_visible = cursor.visible;
-    slot->dirty = view != 0u;
-    uint32_t generation = vt_slot_pty_fetched(slot);
-    vt_pty_grid_header_t hdr;
-    vt_slot_pty_fill_header(slot, &hdr);
-    /* The grid's row stride is its width, so the rows are contiguous in the
-     * buffer's layout. */
-    const uint32_t cells = (uint32_t)slot->tty.cols * slot->tty.rows;
-    const uint32_t vt_fields = (uint32_t)offsetof(vt_pty_grid_header_t, cursor_col);
-    if (xfer->write(xfer->user,
-                    slot->pty_grid_buffer,
-                    slot->tty.cells,
-                    cells * (uint32_t)sizeof(vt_cell_t),
-                    (int32_t)slot->pty_header_size) != 0 ||
-        xfer->write(xfer->user,
-                    slot->pty_grid_buffer,
-                    (const uint8_t*)&hdr + vt_fields,
-                    (uint32_t)sizeof(hdr) - vt_fields,
-                    (int32_t)vt_fields) != 0) {
-        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    /* A borrower holds one borrow per buffer and mapping it again returns its
+     * window, so a ring another slot streams into names that slot's borrow:
+     * refused, and the window stays mapped for it. */
+    if (vt_slots_ring_holder(slots, borrow, slot)) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
     }
-    *out_generation = generation;
-    *out_view = view;
+    vt_stream_t probe;
+    vt_stream_init(&probe);
+    if (vt_stream_attach(&probe, base, desc.ring_bytes) != 0 ||
+        xfer->notify(xfer->user, desc.doorbell) != 0) {
+        /* The slot's own ring, named again, stays mapped for its stream. */
+        if (!vt_slots_ring_holder(slots, borrow, NULL)) {
+            xfer->unmap(xfer->user, borrow);
+        }
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
+    }
+    if (slot->pty_ring_borrow >= 0 && slot->pty_ring_borrow != borrow) {
+        xfer->unmap(xfer->user, slot->pty_ring_borrow);
+    }
+    (void)vt_stream_attach(&slot->stream, base, desc.ring_bytes);
+    slot->pty_ring_borrow = borrow;
+    slot->pty_doorbell = desc.doorbell;
+    if (vt_stream_flush(&slot->stream) != 0u) {
+        (void)xfer->notify(xfer->user, slot->pty_doorbell);
+    }
     return WASMOS_OK;
+}
+
+int vt_slots_pty_winsize(vt_slots_t* slots, uint32_t requester_context_id, int32_t buffer,
+                         int32_t offset, int32_t size, uint32_t* out_slot) {
+    vt_pty_winsize_t desc;
+    int status = vt_pty_desc_read(slots->xfer,
+                                  requester_context_id,
+                                  buffer,
+                                  offset,
+                                  size,
+                                  &desc,
+                                  (uint32_t)sizeof(desc),
+                                  WASMOS_ERR_VT_PTY_BAD_WINSIZE);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    vt_slot_t* slot = vt_slots_pty_lookup(slots, (int32_t)desc.slot, requester_context_id, &status);
+    if (!slot) {
+        return status;
+    }
+    if (desc.cols == 0u || desc.rows == 0u || desc.cols > VT_PTY_MAX_COLS ||
+        desc.rows > VT_PTY_MAX_ROWS) {
+        return WASMOS_ERR_VT_PTY_BAD_WINSIZE;
+    }
+    slot->tty.cols = desc.cols;
+    slot->tty.rows = desc.rows;
+    *out_slot = slot->number;
+    return WASMOS_OK;
+}
+
+int vt_slot_winsize(const vt_slot_t* slot, uint16_t* out_cols, uint16_t* out_rows) {
+    if (slot->kind == VT_SLOT_GUI) {
+        return WASMOS_ERR_VT_NO_TTY_FOR_SOURCE;
+    }
+    *out_cols = slot->tty.cols;
+    *out_rows = slot->tty.rows;
+    return WASMOS_OK;
+}
+
+void vt_slots_pty_output(vt_slots_t* slots, vt_slot_t* slot, const uint8_t* bytes, uint32_t len) {
+    if (vt_stream_output(&slot->stream, bytes, len) != 0u && slot->pty_doorbell >= 0) {
+        (void)slots->xfer->notify(slots->xfer->user, slot->pty_doorbell);
+    }
+}
+
+void vt_slots_pty_space(vt_slots_t* slots) {
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (slot->kind == VT_SLOT_PSEUDO && vt_stream_flush(&slot->stream) != 0u &&
+            slot->pty_doorbell >= 0) {
+            (void)slots->xfer->notify(slots->xfer->user, slot->pty_doorbell);
+        }
+    }
 }

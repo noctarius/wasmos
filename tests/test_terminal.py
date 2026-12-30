@@ -13,6 +13,10 @@ instead:
 - `ps` on the serial console, which lists every process with its parent. The
   shell is a process; so is whatever the shell starts for a command typed into
   the window, with the shell as its parent.
+- /sys/tty on the serial console (docs/architecture/40-sysfs.md, "`tty/`"):
+  vt registers the pseudo slot's directory when the terminal opens it -- kind
+  `pseudo`, the window's geometry, the shell as its reader and the terminal as
+  its owner -- and removes it when the session ends.
 
 Keys are typed with the monitor's `sendkey`: the keyboard reaches the vt, the
 vt forwards it to the compositor while the GUI slot is visible, and the
@@ -71,6 +75,12 @@ def ps_row(pid: int, name: str) -> "re.Pattern[bytes]":
 def ps_child(ppid: int, name: str) -> "re.Pattern[bytes]":
     """A `ps` table row for a process named `name` whose parent is `ppid`."""
     return re.compile(rb"(?m)^\s*\d+\s+%d\s.*\s%s\r?$" % (ppid, name.encode()))
+
+
+def ps_pid_of(listing: bytes, name: str) -> int:
+    """The pid of the first `ps` row named `name`, 0 when there is none."""
+    match = re.search(rb"(?m)^\s*(\d+)\s+\d+\s.*\s%s\r?$" % name.encode(), listing)
+    return int(match.group(1)) if match else 0
 
 
 def sendkey_names(text: str) -> list:
@@ -159,6 +169,24 @@ class TerminalTest(unittest.TestCase):
             f"ps shows no shell with pid {self.shell_pid}\n--- tail ---\n{self.session.tail()}\n",
         )
 
+    def _console(self, cmd: str) -> bytes:
+        """What `cmd` on the serial console printed before the next prompt,
+        without the log lines ("[name] ...") that share the console."""
+        start = self.session.send_command(cmd, timeout_s=20)
+        self.assertTrue(
+            self.session.expect_from(start, b"wamos> ", timeout_s=20),
+            f"no prompt after {cmd!r}\n--- tail ---\n{self.session.tail()}\n",
+        )
+        out = bytes(self.session.buf[start:])
+        cut = out.index(b"wamos> ")
+        line_start = out.rfind(b"\n", 0, cut)
+        out = out[: line_start + 1 if line_start >= 0 else 0].replace(b"\r\n", b"\n")
+        lines = out.split(b"\n")
+        return b"\n".join(ln for ln in lines if ln and not ln.startswith(b"[")).strip()
+
+    def _slot_dir(self) -> str:
+        return f"/sys/tty/{int(SESSION.search(self.session_output).group(1))}"
+
     def test_a_command_typed_into_the_window_runs_in_its_shell(self):
         """`spawn linmem_hold` typed into the window starts it as the shell's
         child. linmem_hold blocks for good and opens no window, so the
@@ -214,6 +242,29 @@ class TerminalTest(unittest.TestCase):
             f"Shift+Page Down did not return to the live screen\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
+
+    def test_sys_tty_describes_the_pseudo_slot(self):
+        """/sys/tty/<n> for the session's slot: kind pseudo, a geometry, the
+        shell's pid as its reader, and the terminal's pid as its owner."""
+        self._require_session()
+        slot = self._slot_dir()
+        number = slot.rsplit("/", 1)[1].encode()
+        self._console("cd /sys/tty")
+        listed = self._console("ls")
+        self._console("cd /")
+        self.assertIn(number, [t.rstrip(b"/") for t in listed.split()], listed)
+        self.assertEqual(self._console(f"cat {slot}/kind"), b"pseudo")
+        self.assertRegex(self._console(f"cat {slot}/cols"), rb"^[1-9][0-9]*$")
+        self.assertRegex(self._console(f"cat {slot}/rows"), rb"^[1-9][0-9]*$")
+        self.assertRegex(
+            self._console(f"cat {slot}/mode"), rb"^(cooked|raw), echo (on|off)$"
+        )
+        self.assertEqual(
+            self._console(f"cat {slot}/shell"), str(self.shell_pid).encode()
+        )
+        terminal = ps_pid_of(self._console("ps"), "terminal")
+        self.assertGreater(terminal, 0, "ps lists no terminal")
+        self.assertEqual(self._console(f"cat {slot}/owner"), str(terminal).encode())
 
     def test_the_wheel_moves_the_view(self):
         """The mouse wheel over the window views earlier output: a notch up
@@ -277,6 +328,29 @@ class TerminalTest(unittest.TestCase):
         self.assertIsNone(
             ps_row(self.shell_pid, "cli").search(bytes(self.session.buf[listed:])),
             f"the shell (pid {self.shell_pid}) is still listed\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+        # The slot closed with the session, and vt unregistered its directory:
+        # /sys/tty no longer lists it. A leaf of a closed slot reads "node
+        # gone" whether or not the directory is unregistered, so only the
+        # listing shows the unregister.
+        slot = self._slot_dir()
+        number = slot.rsplit("/", 1)[1].encode()
+        gone = False
+        listed = b""
+        for _ in range(20):
+            self._console("cd /sys/tty")
+            listed = self._console("ls")
+            self._console("cd /")
+            names = [t.rstrip(b"/") for t in listed.split()]
+            if b"visible" in names and number not in names:
+                gone = True
+                break
+            self.session._pump(0.5)
+        self.assertTrue(
+            gone,
+            f"/sys/tty still lists {slot} after the session ended: {listed!r}\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
 

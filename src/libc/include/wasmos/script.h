@@ -123,7 +123,8 @@ typedef int (*wasmos_script_echo_resolve_var_fn)(void* user, const char* name, i
                                                  char* out, int32_t out_len);
 
 /* Expand ${VAR} references, quotes and backslash escapes in expr, consuming
- * leading -n/-e/-E flags (-n clears *out_newline, -e enables escape decoding).
+ * leading -n/-e/-E flags (-n clears *out_newline, -e decodes \n \t \r \a \b
+ * \f \v and \e, ESC; any other backslash yields the character after it).
  * Returns 0 on success, WASMOS_ERR_SCRIPT_BAD_ARGS for a NULL expr, out or
  * out_newline or an out_len of 0 or less, or WASMOS_ERR_SCRIPT_EXPAND for an
  * unterminated quote or an out[] too small for the result. */

@@ -9,8 +9,9 @@
  * one -- not even after the id counter wraps. A slot is found by the endpoint
  * of its reader or writer, and a walk survives freeing the slot it is on.
  *
- * Every slot but the GUI slot owns a terminal (wasmos/libterm.h), and its grid
- * and cursor are that terminal's screen as last drawn (vt_slot_sync).
+ * Every text slot owns a terminal (wasmos/libterm.h), and its grid and cursor
+ * are that terminal's screen as last drawn (vt_slot_sync). A pseudo slot has
+ * neither: its master runs the terminal.
  *
  * vt-0 is the GUI slot and vt-1..vt-3 are text slots. A pseudo slot, which its
  * master renders, is refused as the visible slot and as the serial-bound
@@ -22,7 +23,9 @@
  * cursor's, scrolling the top ones off only as far as the cursor's row needs;
  * it blanks what is new, clamps its cursor and leaves every other slot alone; a geometry of 0 or
  * beyond the grid's capacity is refused without a change. A framebuffer geometry change re-lays the
- * GUI and text slots and leaves a pseudo slot at its master's geometry.
+ * GUI and text slots and leaves a pseudo slot at the window size its master
+ * set, which only its owner sets, within 1..VT_PTY_MAX_COLS x
+ * 1..VT_PTY_MAX_ROWS.
  *
  * Slot numbers cross IPC as the bits of a signed argument word, so a slot
  * whose number has bit 31 set arrives negative and must still be found.
@@ -46,28 +49,28 @@
  * VT_PTY_INPUT_MAX bytes, or not at all: one whose bytes cannot all be read
  * types nothing.
  *
- * A grid buffer is attached only with a header of the right magic and
- * version, a header_size that holds the header, and a geometry within the
- * grid's capacity; attaching re-lays the slot to that geometry, and attaching
- * again re-lays it again. Output to an attached slot asks for exactly one
- * VT_PTY_DIRTY until the master fetches; a slot with no grid asks for none.
- * Every fetch advances the generation and fills in the cursor, its
- * visibility and the generation.
- *
- * A pseudo slot's terminal keeps VT_PTY_HISTORY_LINES of scrollback and a
- * text slot's keeps none. A fetch draws a view of it: view 0 is the screen,
- * view N shows the N newest scrollback lines above the screen's top rows and
- * the cursor N rows lower, and a view past the scrollback stops at its oldest
- * line. A reset empties it.
+ * A pseudo slot's output stream is attached only from a descriptor of the
+ * right version naming a ring of VT_PTY_RING_MIN_BYTES..VT_PTY_RING_MAX_BYTES
+ * that its owner lent READ|WRITE, that holds an initialised ring, and whose
+ * doorbell the vt can ring; a refused attach leaves the earlier stream, and
+ * re-attaching or closing unmaps the ring the slot held. Output reaches the
+ * ring as the program wrote it with "\n" as "\r\n", and every write that
+ * reached the ring rings the master's doorbell. Output written before a ring
+ * is attached, or while the ring is full, waits in order and moves on when
+ * the ring is attached or the master reports room, so a burst many times the
+ * ring's size arrives whole. Past VT_PTY_BACKLOG_MAX waiting bytes output is
+ * dropped: the ring's overflow flag is raised and a line naming the bytes
+ * lost takes their place.
  *
  * The vt holds a grant on every master's buffers, so it acts on a buffer only
  * when the requesting master lent it with the rights the request uses: one
- * master cannot attach, fetch into or type from another's buffer, and a grid
- * lent without WRITE is refused at attach, leaving the working grid.
+ * master cannot attach another's ring, set its window size from another's
+ * buffer, or type from another's buffer.
  *
  * vt_slots.c is linked with the shared idtable and list (src/shared) and
  * libterm (src/libterm over libs/libtsm) over the host heap.
  */
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,10 +90,145 @@ static int g_failures;
     } while (0)
 
 #define VT_TEST_OWNER 7u
+#define VT_TEST_MASTER 21u
+#define VT_TEST_OTHER 22u
+
+/* A master's transfer buffers as the vt sees them through vt_pty_xfer_t. A
+ * buffer was lent to the vt by `lender` with `rights`, and answers the reads
+ * and writes those rights allow within its size. */
+#define FAKE_BUFFERS 3
+#define FAKE_BUFFER_BYTES 65536u
+
+typedef struct {
+    /* Aligned as a transfer buffer's window is, for the ring header. */
+    uint8_t bytes[FAKE_BUFFER_BYTES] __attribute__((aligned(64)));
+    uint32_t size;
+    uint32_t lender;
+    uint32_t rights;
+} fake_buffer_t;
+
+static fake_buffer_t g_fake[FAKE_BUFFERS];
+
+static fake_buffer_t* fake_get(int32_t buffer) {
+    if (buffer < 1 || buffer > FAKE_BUFFERS || g_fake[buffer - 1].size == 0u) {
+        return NULL;
+    }
+    return &g_fake[buffer - 1];
+}
+
+static int fake_read(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset) {
+    (void)user;
+    fake_buffer_t* b = fake_get(buffer);
+    if (!b || !(b->rights & WASMOS_BUFFER_GRANT_READ) || offset < 0 ||
+        (uint64_t)offset + len > b->size) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    memcpy(dst, b->bytes + offset, len);
+    return 0;
+}
+
+static int fake_lent_by(void* user, int32_t buffer, uint32_t lender, uint32_t rights) {
+    (void)user;
+    fake_buffer_t* b = fake_get(buffer);
+    if (!b) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    if (b->lender != lender) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_LENDER;
+    }
+    return (b->rights & rights) == rights ? 0 : WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS;
+}
+
+/* A ring buffer maps where its bytes are, under borrow FAKE_BORROW_BASE +
+ * buffer, when its lender lent it READ|WRITE and it holds `bytes`. */
+#define FAKE_BORROW_BASE 100
+
+static int fake_map(void* user, int32_t buffer, uint32_t lender, uint32_t bytes, void** out_base,
+                    int32_t* out_borrow) {
+    const uint32_t rw = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    int rc = fake_lent_by(user, buffer, lender, rw);
+    if (rc != 0) {
+        return rc;
+    }
+    fake_buffer_t* b = fake_get(buffer);
+    if (!vt_pty_ring_object_fits(b->size, bytes)) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
+    }
+    *out_base = b->bytes;
+    *out_borrow = FAKE_BORROW_BASE + buffer;
+    return 0;
+}
+
+/* Every unmap and every ring, in order; the endpoint FAKE_DEAD_BELL refuses
+ * its rings. */
+#define FAKE_DEAD_BELL 666
+
+typedef struct {
+    int32_t unmapped[8];
+    uint32_t unmaps;
+    int32_t rung[64];
+    uint32_t rings;
+} fake_log_t;
+
+static fake_log_t g_log;
+
+static void fake_unmap(void* user, int32_t borrow) {
+    (void)user;
+    if (g_log.unmaps < 8u) {
+        g_log.unmapped[g_log.unmaps] = borrow;
+    }
+    g_log.unmaps++;
+}
+
+static int fake_notify(void* user, int32_t endpoint) {
+    (void)user;
+    if (endpoint == FAKE_DEAD_BELL) {
+        return WASMOS_DENIED;
+    }
+    if (g_log.rings < 64u) {
+        g_log.rung[g_log.rings] = endpoint;
+    }
+    g_log.rings++;
+    return 0;
+}
+
+/* Every endpoint is VT_TEST_MASTER's but FAKE_OTHERS_BELL, which is
+ * VT_TEST_OTHER's, and FAKE_VT_BELL, the vt's own. */
+#define FAKE_OTHERS_BELL 50
+#define FAKE_VT_BELL 60
+
+static int fake_owner(void* user, int32_t endpoint, uint32_t* out_context) {
+    (void)user;
+    *out_context = endpoint == FAKE_OTHERS_BELL ? VT_TEST_OTHER
+                   : endpoint == FAKE_VT_BELL   ? VT_TEST_OWNER
+                                                : VT_TEST_MASTER;
+    return 0;
+}
+
+static const vt_pty_xfer_t g_fake_xfer = {
+    .read = fake_read,
+    .lent_by = fake_lent_by,
+    .map = fake_map,
+    .unmap = fake_unmap,
+    .notify = fake_notify,
+    .owner = fake_owner,
+    .user = NULL,
+};
+
+static fake_buffer_t* fake_reset(int32_t buffer, uint32_t size) {
+    fake_buffer_t* b = &g_fake[buffer - 1];
+    memset(b, 0, sizeof(*b));
+    b->size = size;
+    b->lender = VT_TEST_MASTER;
+    b->rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    return b;
+}
 
 static void init_fixed(vt_slots_t* slots) {
     memset(slots, 0, sizeof(*slots));
-    CHECK(vt_slots_init(slots, VT_FIXED_SLOTS, VT_TEST_OWNER, NULL) == WASMOS_OK, "init");
+    memset(&g_log, 0, sizeof(g_log));
+    CHECK(vt_slots_init(slots, VT_FIXED_SLOTS, VT_TEST_OWNER, NULL, &g_fake_xfer) == WASMOS_OK,
+          "init");
 }
 
 /* Output for `slot` as a program writes it: into its terminal, then drawn. */
@@ -157,12 +295,13 @@ static void test_a_slot_starts_reset(void) {
             int blank = 1;
             for (uint32_t i = 0; i < VT_SLOT_CELLS; ++i) {
                 const vt_cell_t* c = &slot->tty.cells[i];
-                if (c->ch != 0 || c->fg != 15 || c->bg != 0 || c->attr != 0) {
+                if (c->ch != 0 || c->fg != WASMOS_TERM_COLOR_DEFAULT ||
+                    c->bg != WASMOS_TERM_COLOR_DEFAULT || c->attr != 0) {
                     blank = 0;
                     break;
                 }
             }
-            CHECK(blank, "every cell blank white-on-black");
+            CHECK(blank, "every cell blank in the default colours");
         }
     }
     vt_slots_destroy(&slots);
@@ -182,10 +321,10 @@ static void test_reset_clears_state_but_keeps_grid_and_registration(void) {
         CHECK(cells[0].ch == 'x' && slot->tty.cursor_row == 9, "written");
         vt_slot_reset(slot);
         CHECK(slot->tty.cells == cells, "grid kept");
-        CHECK(cells[0].ch == 0 && cells[0].fg == 15, "grid blanked");
+        CHECK(cells[0].ch == 0 && cells[0].fg == WASMOS_TERM_COLOR_DEFAULT, "grid blanked");
         CHECK(slot->tty.cursor_row == 0, "cursor home");
         term_write(slot, "y");
-        CHECK(cells[0].ch == 'y' && cells[0].fg == WASMOS_TERM_DEFAULT_FG,
+        CHECK(cells[0].ch == 'y' && cells[0].fg == WASMOS_TERM_COLOR_DEFAULT,
               "the terminal's colours reset");
         CHECK(slot->tty.input_q_head == slot->tty.input_q_tail, "queue emptied");
         CHECK(slot->reader_ep == 11 && slot->writer_ep == 12, "registration kept");
@@ -456,8 +595,10 @@ static void test_a_framebuffer_change_leaves_a_pseudo_slot_alone(void) {
     init_fixed(&slots);
     vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
     if (pseudo) {
-        CHECK(vt_slot_regrid(pseudo, 60, 20) == WASMOS_OK, "master's geometry");
-        put_text(pseudo, 0, "session");
+        CHECK(pseudo->tty.cells == NULL && pseudo->tty.term == NULL,
+              "a pseudo slot has no grid and no terminal");
+        pseudo->tty.cols = 60u;
+        pseudo->tty.rows = 20u;
     }
     CHECK(vt_slots_follow_framebuffer(&slots, 128, 48) == WASMOS_OK, "follow");
     for (uint32_t n = 0; n < VT_FIXED_SLOTS; ++n) {
@@ -466,7 +607,6 @@ static void test_a_framebuffer_change_leaves_a_pseudo_slot_alone(void) {
     }
     if (pseudo) {
         CHECK(pseudo->tty.cols == 60 && pseudo->tty.rows == 20, "pseudo slot keeps its geometry");
-        CHECK(row_starts_with(pseudo, 0, "session"), "pseudo slot's grid untouched");
     }
     CHECK(vt_slots_follow_framebuffer(&slots, 0, 48) == WASMOS_INVAL, "bad geometry refused");
     vt_slot_t* text = vt_slots_get(&slots, 1);
@@ -488,9 +628,6 @@ static void test_an_ipc_word_names_any_32_bit_slot(void) {
     CHECK(vt_slots_from_ipc(&slots, -1) == NULL, "a word naming no live slot");
     vt_slots_destroy(&slots);
 }
-
-#define VT_TEST_MASTER 21u
-#define VT_TEST_OTHER 22u
 
 typedef struct {
     int32_t endpoints[8];
@@ -832,73 +969,6 @@ static void test_pseudo_input_goes_through_the_line_discipline(void) {
     vt_slots_destroy(&slots);
 }
 
-/* A master's transfer buffers as the vt sees them through vt_pty_xfer_t. A
- * buffer was lent to the vt by `lender` with `rights`, and answers the reads
- * and writes those rights allow within its size. */
-#define FAKE_BUFFERS 3
-#define FAKE_BUFFER_BYTES 65536u
-
-typedef struct {
-    uint8_t bytes[FAKE_BUFFER_BYTES];
-    uint32_t size;
-    uint32_t lender;
-    uint32_t rights;
-} fake_buffer_t;
-
-static fake_buffer_t g_fake[FAKE_BUFFERS];
-
-static fake_buffer_t* fake_get(int32_t buffer) {
-    if (buffer < 1 || buffer > FAKE_BUFFERS || g_fake[buffer - 1].size == 0u) {
-        return NULL;
-    }
-    return &g_fake[buffer - 1];
-}
-
-static int fake_read(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset) {
-    (void)user;
-    fake_buffer_t* b = fake_get(buffer);
-    if (!b || !(b->rights & WASMOS_BUFFER_GRANT_READ) || offset < 0 ||
-        (uint64_t)offset + len > b->size) {
-        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    }
-    memcpy(dst, b->bytes + offset, len);
-    return 0;
-}
-
-static int fake_write(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset) {
-    (void)user;
-    fake_buffer_t* b = fake_get(buffer);
-    if (!b || !(b->rights & WASMOS_BUFFER_GRANT_WRITE) || offset < 0 ||
-        (uint64_t)offset + len > b->size) {
-        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    }
-    memcpy(b->bytes + offset, src, len);
-    return 0;
-}
-
-static int fake_lent_by(void* user, int32_t buffer, uint32_t lender, uint32_t rights) {
-    (void)user;
-    fake_buffer_t* b = fake_get(buffer);
-    if (!b) {
-        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    }
-    if (b->lender != lender) {
-        return WASMOS_ERR_XFER_BUFFER_NOT_LENDER;
-    }
-    return (b->rights & rights) == rights ? 0 : WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS;
-}
-
-static const vt_pty_xfer_t g_fake_xfer = {fake_read, fake_write, fake_lent_by, NULL};
-
-static fake_buffer_t* fake_reset(int32_t buffer, uint32_t size) {
-    fake_buffer_t* b = &g_fake[buffer - 1];
-    memset(b, 0, sizeof(*b));
-    b->size = size;
-    b->lender = VT_TEST_MASTER;
-    b->rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
-    return b;
-}
-
 /* Put an input descriptor for `slot` with `len` bytes of `fill` at offset 0
  * of `buffer`; returns the size to send it with. */
 static int32_t fake_put_input(int32_t buffer, uint32_t slot, uint32_t len, uint8_t fill) {
@@ -940,82 +1010,89 @@ static void test_a_request_whose_read_fails_feeds_nothing(void) {
     /* The buffer ends 100 bytes into the 200 the descriptor announces. */
     g_fake[0].size = (uint32_t)sizeof(vt_pty_input_t) + 100u;
     uint32_t taken = 99u;
-    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_MASTER, 1, 0, size, &taken) ==
+    CHECK(vt_slots_pty_input(&slots, &ld, VT_TEST_MASTER, 1, 0, size, &taken) ==
               WASMOS_ERR_VT_PTY_BAD_INPUT,
           "a failed read refuses the request");
     CHECK(taken == 0u, "and takes nothing");
     CHECK(queued_bytes(slot) == 0u, "no byte reached the slot");
 
     size = fake_put_input(1, slot->number, 200u, (uint8_t)'b');
-    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_MASTER, 1, 0, size, &taken) ==
-                  WASMOS_OK &&
+    CHECK(vt_slots_pty_input(&slots, &ld, VT_TEST_MASTER, 1, 0, size, &taken) == WASMOS_OK &&
               taken == 200u,
           "a readable request is taken whole");
     CHECK(queued_bytes(slot) == 200u, "and fed");
 
     size = fake_put_input(1, slot->number, VT_PTY_INPUT_MAX + 50u, (uint8_t)'c');
-    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_MASTER, 1, 0, size, &taken) ==
-                  WASMOS_OK &&
+    CHECK(vt_slots_pty_input(&slots, &ld, VT_TEST_MASTER, 1, 0, size, &taken) == WASMOS_OK &&
               taken == VT_PTY_INPUT_MAX,
           "a longer one is taken up to the bound");
     vt_slots_destroy(&slots);
 }
 
-static vt_pty_grid_header_t grid_header(uint16_t cols, uint16_t rows) {
-    vt_pty_grid_header_t h;
-    memset(&h, 0, sizeof(h));
-    h.magic = VT_PTY_GRID_MAGIC;
-    h.version = VT_PTY_GRID_VERSION;
-    h.header_size = (uint32_t)sizeof(h);
-    h.cols = cols;
-    h.rows = rows;
-    return h;
-}
-
-static void test_a_grid_header_is_checked(void) {
-    uint32_t bytes = 0;
-    vt_pty_grid_header_t h = grid_header(80, 24);
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK, "valid");
-    CHECK(bytes == (uint32_t)sizeof(h) + 80u * 24u * (uint32_t)sizeof(vt_pty_cell_t),
-          "bytes the grid needs");
-    h.header_size = 64u;
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK && bytes == 64u + 80u * 24u * 8u,
-          "a larger header moves the cells");
-    h = grid_header(80, 24);
-    h.magic = 0;
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "magic");
-    h = grid_header(80, 24);
-    h.version = VT_PTY_GRID_VERSION + 1u;
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "version");
-    h = grid_header(80, 24);
-    h.header_size = (uint32_t)sizeof(h) - 1u;
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "header_size too small");
-    h = grid_header(80, 24);
-    h.header_size = 0xFFFFFFF0u;
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID,
-          "a header_size the buffer calls cannot address");
-    h = grid_header(0, 24);
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "no columns");
-    h = grid_header(80, 0);
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "no rows");
-    h = grid_header((uint16_t)(VT_MAX_COLS + 1u), 24);
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "too wide");
-    h = grid_header(80, (uint16_t)(VT_MAX_ROWS + 1u));
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "too tall");
-    h = grid_header((uint16_t)VT_MAX_COLS, (uint16_t)VT_MAX_ROWS);
-    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK, "the largest grid");
-}
-
-/* Put a grid header for `cols` x `rows` in `buffer`, lent by `lender` with
- * `rights`, sized exactly for the grid. */
-static void fake_put_grid(int32_t buffer, uint32_t lender, uint32_t rights, uint16_t cols,
-                          uint16_t rows) {
-    vt_pty_grid_header_t h = grid_header(cols, rows);
-    fake_buffer_t* b = fake_reset(
-        buffer, (uint32_t)sizeof(h) + (uint32_t)cols * rows * (uint32_t)sizeof(vt_pty_cell_t));
+/* Initialise a ring of `capacity` data bytes in `buffer`, lent READ|WRITE by
+ * `lender`, as its consumer does; `consumer` is the consumer's handle. */
+static void fake_put_ring(int32_t buffer, uint32_t lender, uint32_t capacity,
+                          wasmos_ringbuf_t* consumer) {
+    fake_buffer_t* b = fake_reset(buffer, wasmos_ringbuf_bytes_for(capacity));
     b->lender = lender;
-    b->rights = rights;
-    memcpy(b->bytes, &h, sizeof(h));
+    CHECK(wasmos_ringbuf_init(consumer, b->bytes, b->size, capacity) == 0, "ring init");
+}
+
+/* Put a stream descriptor for `slot` at offset 0 of `buffer`, naming ring
+ * buffer `ring` of `capacity` data bytes and `doorbell`; returns the size to
+ * send it with. */
+static int32_t fake_put_stream(int32_t buffer, uint32_t slot, int32_t ring, uint32_t capacity,
+                               int32_t doorbell) {
+    fake_buffer_t* b = fake_reset(buffer, 4096u);
+    vt_pty_stream_t desc = {
+        VT_PTY_STREAM_VERSION, slot, ring, wasmos_ringbuf_bytes_for(capacity), doorbell};
+    memcpy(b->bytes, &desc, sizeof(desc));
+    return (int32_t)sizeof(desc);
+}
+
+/* Change one field of the stream descriptor in `buffer`. */
+static void fake_patch_stream(int32_t buffer, size_t field, uint32_t value) {
+    memcpy(g_fake[buffer - 1].bytes + field, &value, sizeof(value));
+}
+
+static int32_t fake_put_winsize(int32_t buffer, uint32_t slot, uint16_t cols, uint16_t rows) {
+    fake_buffer_t* b = fake_reset(buffer, 4096u);
+    vt_pty_winsize_t desc = {slot, cols, rows};
+    memcpy(b->bytes, &desc, sizeof(desc));
+    return (int32_t)sizeof(desc);
+}
+
+/* Read everything waiting in `consumer` into `out` (at most `cap` bytes),
+ * answering a wait for room as a master does: by ringing the vt, which flushes
+ * the backlogs. Returns the bytes read. */
+static uint32_t drain_ring(vt_slots_t* slots, wasmos_ringbuf_t* consumer, uint8_t* out,
+                           uint32_t cap) {
+    uint32_t total = 0u;
+    for (;;) {
+        uint32_t n = wasmos_ringbuf_read(consumer, out + total, cap - total);
+        total += n;
+        if (n == 0u) {
+            if (!wasmos_ringbuf_space_waiter(consumer)) {
+                return total;
+            }
+            vt_slots_pty_space(slots);
+        }
+    }
+}
+
+/* Open a pseudo slot for VT_TEST_MASTER with a ring of `capacity` in buffer 2
+ * attached through a descriptor in buffer 1, doorbell 40. */
+static vt_slot_t* open_streamed(vt_slots_t* slots, uint32_t capacity, wasmos_ringbuf_t* consumer) {
+    init_fixed(slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        return NULL;
+    }
+    fake_put_ring(2, VT_TEST_MASTER, capacity, consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, capacity, 40);
+    CHECK(vt_slots_pty_stream(slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "attach");
+    return slot;
 }
 
 static void test_a_master_cannot_use_another_masters_buffer(void) {
@@ -1033,46 +1110,127 @@ static void test_a_master_cannot_use_another_masters_buffer(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    fake_put_grid(1, VT_TEST_MASTER, rw, 100, 30);
-    fake_put_grid(2, VT_TEST_OTHER, rw, 60, 20);
-    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_OTHER, (int32_t)b->number, 1, 41) ==
-              WASMOS_ERR_VT_PTY_NOT_LENT,
-          "B cannot attach A's grid");
-    CHECK(b->pty_grid_buffer < 0 && b->tty.cols == VT_COLS_DEFAULT, "B's slot is unchanged");
-    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_OTHER, (int32_t)b->number, 2, 41) ==
-              WASMOS_OK,
+    /* A's ring in buffer 2; B's descriptors in buffer 1, naming B's doorbell. */
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, b->number, 2, 1024u, FAKE_OTHERS_BELL);
+    g_fake[0].lender = VT_TEST_OTHER;
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_OTHER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "B cannot attach A's ring");
+    CHECK(b->pty_ring_borrow < 0 && !b->stream.attached, "B's slot has no stream");
+    g_fake[1].lender = VT_TEST_OTHER;
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_OTHER, 1, 0, size) == WASMOS_OK,
           "B attaches its own");
-    /* The grant B attached under is gone and the buffer is now another
-     * master's: a fetch would write into a grid B did not lend. */
-    g_fake[1].lender = VT_TEST_MASTER;
-    uint32_t generation = 0;
-    uint32_t view = 0;
-    CHECK(vt_slots_pty_fetch(
-              &slots, &g_fake_xfer, VT_TEST_OTHER, (int32_t)b->number, 0u, &generation, &view) ==
+    size = fake_put_winsize(1, b->number, 100u, 30u);
+    g_fake[0].lender = VT_TEST_MASTER;
+    uint32_t number = 0;
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_OTHER, 1, 0, size, &number) ==
               WASMOS_ERR_VT_PTY_NOT_LENT,
-          "B cannot fetch into a grid it no longer lends");
+          "B cannot set its size from A's buffer");
+    CHECK(b->tty.cols == VT_COLS_DEFAULT, "B's size is unchanged");
+    (void)rw;
 
-    int32_t size = fake_put_input(3, b->number, 4u, (uint8_t)'x');
+    size = fake_put_input(3, b->number, 4u, (uint8_t)'x');
     g_fake[2].lender = VT_TEST_MASTER;
     vt_ldisc_t ld = {NULL, NULL, NULL, NULL};
     uint32_t taken = 99u;
-    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_OTHER, 3, 0, size, &taken) ==
+    CHECK(vt_slots_pty_input(&slots, &ld, VT_TEST_OTHER, 3, 0, size, &taken) ==
               WASMOS_ERR_VT_PTY_NOT_LENT,
           "B cannot type from A's input buffer");
     CHECK(taken == 0u && queued_bytes(b) == 0u, "nothing reached B's slot");
     g_fake[2].lender = VT_TEST_OTHER;
-    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_OTHER, 3, 0, size, &taken) ==
-                  WASMOS_OK &&
+    CHECK(vt_slots_pty_input(&slots, &ld, VT_TEST_OTHER, 3, 0, size, &taken) == WASMOS_OK &&
               taken == 4u,
           "B types from its own");
     vt_slots_destroy(&slots);
 }
 
-static void test_a_grid_lent_read_only_is_refused(void) {
-    /* Regression: #405. Attach read the header and the last byte, so a grid
-     * lent READ-only passed: the slot was re-laid and its working grid
-     * replaced, and then every FETCH failed for want of WRITE. */
-    const uint32_t rw = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+static void test_a_stream_is_attached_from_a_valid_descriptor_only(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* other = vt_slots_open_pseudo(&slots, VT_TEST_OTHER, NULL);
+    CHECK(slot != NULL && other != NULL, "open");
+    if (!slot || !other) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    CHECK(!slot->stream.attached && slot->pty_ring_borrow < 0, "no stream at open");
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, 40);
+    const int bad = WASMOS_ERR_VT_PTY_BAD_STREAM;
+
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size - 1) == bad, "short descriptor");
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, -4, size) == bad, "negative offset");
+    g_fake[0].lender = VT_TEST_OTHER;
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_NOT_LENT,
+          "descriptor buffer lent by another");
+    g_fake[0].lender = VT_TEST_MASTER;
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, slot), other->number);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_NOT_OWNER,
+          "another master's slot");
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, slot), slot->number);
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, version), VT_PTY_STREAM_VERSION + 1u);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad, "unknown version");
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, version), VT_PTY_STREAM_VERSION);
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, ring_bytes), VT_PTY_RING_MIN_BYTES - 1u);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad, "ring too small");
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, ring_bytes), VT_PTY_RING_MAX_BYTES + 1u);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad, "ring too large");
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, ring_bytes), wasmos_ringbuf_bytes_for(2048u));
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad,
+          "a ring larger than its buffer");
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, ring_bytes), wasmos_ringbuf_bytes_for(1024u));
+    g_fake[1].rights = WASMOS_BUFFER_GRANT_READ;
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad, "ring lent READ only");
+    g_fake[1].rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    g_fake[1].lender = VT_TEST_OTHER;
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad, "another master's ring");
+    g_fake[1].lender = VT_TEST_MASTER;
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, doorbell), FAKE_DEAD_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad,
+          "a doorbell the vt cannot ring");
+    CHECK(g_log.unmaps == 1u && g_log.unmapped[0] == FAKE_BORROW_BASE + 2,
+          "the ring mapped for it is unmapped again");
+    fake_patch_stream(1, offsetof(vt_pty_stream_t, doorbell), 40u);
+    memset(g_fake[1].bytes, 0, 64u);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == bad, "no ring in the buffer");
+    CHECK(!slot->stream.attached && slot->pty_ring_borrow < 0, "every refusal leaves no stream");
+    CHECK(g_log.rings == 0u, "and rings nothing");
+
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "a valid one");
+    CHECK(slot->stream.attached && slot->pty_ring_borrow == FAKE_BORROW_BASE + 2 &&
+              slot->pty_doorbell == 40,
+          "is the slot's stream");
+    CHECK(g_log.rings == 1u && g_log.rung[0] == 40, "its doorbell rung once, proving the grant");
+    vt_slots_destroy(&slots);
+}
+
+static void test_output_reaches_the_ring_as_bytes(void) {
+    vt_slots_t slots;
+    wasmos_ringbuf_t consumer;
+    vt_slot_t* slot = open_streamed(&slots, 1024u, &consumer);
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    uint32_t rings = g_log.rings;
+    const char* out = "ls\nok\n\x1b[31mred\x1b[0m";
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)out, (uint32_t)strlen(out));
+    char got[64] = {0};
+    uint32_t n = wasmos_ringbuf_read(&consumer, got, sizeof(got) - 1u);
+    CHECK(n == strlen("ls\r\nok\r\n\x1b[31mred\x1b[0m") &&
+              strcmp(got, "ls\r\nok\r\n\x1b[31mred\x1b[0m") == 0,
+          "unparsed, each newline as CR LF");
+    CHECK(g_log.rings == rings + 1u && g_log.rung[rings] == 40, "the master's doorbell rang");
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"", 0u);
+    CHECK(g_log.rings == rings + 1u, "nothing written, nothing rung");
+    vt_slots_destroy(&slots);
+}
+
+static void test_output_before_the_ring_waits_for_it(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
@@ -1081,27 +1239,178 @@ static void test_a_grid_lent_read_only_is_refused(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    fake_put_grid(1, VT_TEST_MASTER, rw, 100, 30);
-    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 1, 40) ==
-              WASMOS_OK,
-          "a working grid");
-    fake_put_grid(2, VT_TEST_MASTER, WASMOS_BUFFER_GRANT_READ, 60, 20);
-    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 2, 40) ==
-              WASMOS_ERR_VT_PTY_NOT_LENT,
-          "a grid lent READ only is refused");
-    CHECK(slot->pty_grid_buffer == 1 && slot->tty.cols == 100u && slot->tty.rows == 30u,
-          "the working grid stays");
-    uint32_t generation = 0;
-    uint32_t view = 0;
-    CHECK(
-        vt_slots_pty_fetch(
-            &slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 0u, &generation, &view) ==
-            WASMOS_OK,
-        "and fetches still land in it");
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"early\n", 6u);
+    CHECK(g_log.rings == 0u && vt_stream_pending(&slot->stream) == 7u, "kept, nobody rung");
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, 40);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "attach");
+    char got[16] = {0};
+    CHECK(wasmos_ringbuf_read(&consumer, got, sizeof(got) - 1u) == 7u &&
+              strcmp(got, "early\r\n") == 0,
+          "it reaches the ring once attached");
+    CHECK(g_log.rings == 2u, "the proof ring, then the ring for the bytes");
     vt_slots_destroy(&slots);
 }
 
-static void test_attaching_re_lays_the_slot(void) {
+static void test_a_burst_through_a_full_ring_arrives_whole(void) {
+    /* 200 KiB through a 1 KiB ring whose master drains only every fourth
+     * write: the ring fills again and again, and every byte still arrives,
+     * in order. */
+    enum { BURST = 200u * 1024u, STEP = 1000u };
+    static uint8_t got[BURST];
+    vt_slots_t slots;
+    wasmos_ringbuf_t consumer;
+    vt_slot_t* slot = open_streamed(&slots, 1024u, &consumer);
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    uint8_t chunk[STEP];
+    uint32_t sent = 0u;
+    uint32_t received = 0u;
+    uint32_t most_waiting = 0u;
+    for (uint32_t step = 0; sent < BURST; ++step) {
+        uint32_t n = BURST - sent < STEP ? BURST - sent : STEP;
+        for (uint32_t i = 0; i < n; ++i) {
+            chunk[i] = (uint8_t)('a' + (sent + i) % 26u);
+        }
+        vt_slots_pty_output(&slots, slot, chunk, n);
+        sent += n;
+        uint32_t waiting = vt_stream_pending(&slot->stream);
+        most_waiting = waiting > most_waiting ? waiting : most_waiting;
+        if (step % 4u == 3u) {
+            received += drain_ring(&slots, &consumer, got + received, BURST - received);
+        }
+    }
+    received += drain_ring(&slots, &consumer, got + received, BURST - received);
+    CHECK(most_waiting > 1024u, "the ring was full and output waited");
+    CHECK(received == BURST, "every byte arrived");
+    int in_order = 1;
+    for (uint32_t i = 0; i < received; ++i) {
+        if (got[i] != (uint8_t)('a' + i % 26u)) {
+            in_order = 0;
+            break;
+        }
+    }
+    CHECK(in_order, "in order");
+    CHECK(!(wasmos_ringbuf_flags(&consumer) & WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED),
+          "nothing dropped");
+    vt_slots_destroy(&slots);
+}
+
+static void test_output_past_the_backlog_is_dropped_and_reported(void) {
+    enum { RING = 1024u, LOST = 5000u };
+    static uint8_t got[VT_PTY_BACKLOG_MAX + 4096u];
+    static uint8_t burst[RING + VT_PTY_BACKLOG_MAX + LOST];
+    vt_slots_t slots;
+    wasmos_ringbuf_t consumer;
+    vt_slot_t* slot = open_streamed(&slots, RING, &consumer);
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    memset(burst, 'x', sizeof(burst));
+    vt_slots_pty_output(&slots, slot, burst, (uint32_t)sizeof(burst));
+    CHECK(wasmos_ringbuf_flags(&consumer) & WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED,
+          "the overflow flag is raised");
+    CHECK(vt_stream_pending(&slot->stream) == VT_PTY_BACKLOG_MAX, "the backlog is full");
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"late", 4u);
+    CHECK(vt_stream_pending(&slot->stream) == VT_PTY_BACKLOG_MAX,
+          "output after a loss is lost too, until it is reported");
+    uint32_t n = drain_ring(&slots, &consumer, got, (uint32_t)sizeof(got));
+    const char* report = "\r\n[vt: 5004 bytes of output dropped]\r\n";
+    uint32_t report_len = (uint32_t)strlen(report);
+    CHECK(n == RING + VT_PTY_BACKLOG_MAX + report_len, "what fit, then the report");
+    CHECK(n >= report_len && memcmp(got + n - report_len, report, report_len) == 0,
+          "the report names every byte lost");
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"after\n", 6u);
+    char tail[16] = {0};
+    CHECK(wasmos_ringbuf_read(&consumer, tail, sizeof(tail) - 1u) == 7u &&
+              strcmp(tail, "after\r\n") == 0,
+          "output flows again once reported");
+    vt_slots_destroy(&slots);
+}
+
+static void test_reattaching_and_closing_unmap_the_ring(void) {
+    vt_slots_t slots;
+    wasmos_ringbuf_t consumer;
+    vt_slot_t* slot = open_streamed(&slots, 1024u, &consumer);
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, 40);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK &&
+              g_log.unmaps == 0u,
+          "the same ring again keeps its window");
+    wasmos_ringbuf_t second;
+    fake_put_ring(3, VT_TEST_MASTER, 2048u, &second);
+    size = fake_put_stream(1, slot->number, 3, 2048u, 41);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "a new ring");
+    CHECK(g_log.unmaps == 1u && g_log.unmapped[0] == FAKE_BORROW_BASE + 2, "the old one unmapped");
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"x", 1u);
+    CHECK(wasmos_ringbuf_used(&second) == 1u && wasmos_ringbuf_used(&consumer) == 0u,
+          "output goes to the new ring");
+    CHECK(g_log.rung[g_log.rings - 1u] == 41, "and rings its doorbell");
+    vt_slots_close_pseudo(&slots, slot, NULL);
+    CHECK(g_log.unmaps == 2u && g_log.unmapped[1] == FAKE_BORROW_BASE + 3,
+          "closing unmaps the ring");
+    vt_slots_destroy(&slots);
+}
+
+/* A borrower holds one borrow per buffer, so two slots naming one ring would
+ * share its borrow and window, and the first to let go would unmap the window
+ * the other still writes into. One ring serves one stream: a second slot
+ * naming it is refused and the window stays with the first, through every
+ * refusal and the second slot's close. */
+static void test_a_ring_serves_one_stream_only(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* a = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* b = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(a != NULL && b != NULL, "open");
+    if (!a || !b) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    wasmos_ringbuf_t ring_a;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &ring_a);
+    int32_t size = fake_put_stream(1, a->number, 2, 1024u, 40);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "A attaches");
+    size = fake_put_stream(1, b->number, 2, 1024u, 41);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "B naming A's ring is refused");
+    CHECK(!b->stream.attached && b->pty_ring_borrow < 0, "B has no stream");
+    size = fake_put_stream(1, a->number, 2, 1024u, FAKE_DEAD_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "A again with a doorbell the vt cannot ring");
+    CHECK(g_log.unmaps == 0u, "no refusal unmaps the window A holds");
+    vt_slots_close_pseudo(&slots, b, NULL);
+    CHECK(g_log.unmaps == 0u, "nor does closing B");
+    vt_slots_pty_output(&slots, a, (const uint8_t*)"a", 1u);
+    CHECK(wasmos_ringbuf_used(&ring_a) == 1u, "A's output still reaches its ring");
+
+    b = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    wasmos_ringbuf_t ring_b;
+    fake_put_ring(3, VT_TEST_MASTER, 1024u, &ring_b);
+    size = fake_put_stream(1, b ? b->number : 0u, 3, 1024u, 41);
+    CHECK(b && vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK,
+          "B attaches a ring of its own");
+    vt_slots_close_pseudo(&slots, a, NULL);
+    CHECK(g_log.unmaps == 1u && g_log.unmapped[0] == FAKE_BORROW_BASE + 2,
+          "closing A unmaps A's ring only");
+    if (b) {
+        vt_slots_pty_output(&slots, b, (const uint8_t*)"b", 1u);
+    }
+    CHECK(wasmos_ringbuf_used(&ring_b) == 1u, "B's output reaches B's ring");
+    vt_slots_destroy(&slots);
+    CHECK(g_log.unmaps == 2u && g_log.unmapped[1] == FAKE_BORROW_BASE + 3, "and B's at the end");
+}
+
+/* The doorbell the vt rings for a slot is the master's own: an endpoint of
+ * another master or of the vt itself is refused before anything is mapped. */
+static void test_a_streams_doorbell_is_the_masters_own(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
@@ -1110,26 +1419,40 @@ static void test_attaching_re_lays_the_slot(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    CHECK(slot->pty_grid_buffer < 0, "no grid at open");
-    CHECK(vt_slot_pty_touch(slot) == 0, "nothing to tell before a grid is attached");
-    vt_pty_grid_header_t h = grid_header(100, 30);
-    CHECK(vt_slot_pty_attach(slot, 12, 40, &h) == WASMOS_OK, "attach");
-    CHECK(slot->tty.cols == 100u && slot->tty.rows == 30u, "laid out to the header");
-    CHECK(slot->pty_grid_buffer == 12 && slot->pty_master_ep == 40, "recorded");
-    CHECK(slot->pty_header_size == (uint32_t)sizeof(h), "where the cells go");
-    h = grid_header(60, 20);
-    h.header_size = 32u;
-    CHECK(vt_slot_pty_attach(slot, 13, 41, &h) == WASMOS_OK, "re-attach");
-    CHECK(slot->tty.cols == 60u && slot->tty.rows == 20u, "laid out again");
-    CHECK(slot->pty_grid_buffer == 13 && slot->pty_master_ep == 41, "the new buffer");
-    CHECK(slot->pty_header_size == 32u, "its header size");
-    h = grid_header(0, 20);
-    CHECK(vt_slot_pty_attach(slot, 14, 41, &h) == WASMOS_ERR_VT_PTY_BAD_GRID, "a bad header");
-    CHECK(slot->pty_grid_buffer == 13 && slot->tty.cols == 60u, "changes nothing");
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, FAKE_OTHERS_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "another master's endpoint");
+    size = fake_put_stream(1, slot->number, 2, 1024u, FAKE_VT_BELL);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_ERR_VT_PTY_BAD_STREAM,
+          "the vt's own endpoint");
+    CHECK(!slot->stream.attached && g_log.rings == 0u && g_log.unmaps == 0u,
+          "no stream, nothing rung");
     vt_slots_destroy(&slots);
 }
 
-static void test_output_asks_for_one_dirty_until_the_fetch(void) {
+/* A ring's buffer holds the ring and at most the rest of its last page: the
+ * vt maps the whole object, and its window is never given back to the heap,
+ * so a small ring in a large buffer would take the vt's memory. */
+static void test_a_rings_buffer_holds_the_ring_and_no_more(void) {
+    const uint32_t small = wasmos_ringbuf_bytes_for(1024u);
+    CHECK(vt_pty_ring_object_fits(VT_PTY_PAGE_BYTES * 1u, small), "one page for a small ring");
+    CHECK(vt_pty_ring_object_fits(VT_PTY_PAGE_BYTES, VT_PTY_PAGE_BYTES), "an exact page");
+    CHECK(vt_pty_ring_object_fits(2u * VT_PTY_PAGE_BYTES, VT_PTY_PAGE_BYTES + 1u),
+          "the rest of the last page");
+    CHECK(!vt_pty_ring_object_fits(small - 1u, small), "a buffer shorter than its ring");
+    CHECK(!vt_pty_ring_object_fits(2u * VT_PTY_PAGE_BYTES, small), "a page past the ring");
+    CHECK(!vt_pty_ring_object_fits(16u * 1024u * 1024u, small), "a small ring in 16 MiB");
+    const uint32_t max_object =
+        (VT_PTY_RING_MAX_BYTES + VT_PTY_PAGE_BYTES - 1u) & ~(VT_PTY_PAGE_BYTES - 1u);
+    CHECK(vt_pty_ring_object_fits(max_object, VT_PTY_RING_MAX_BYTES), "the largest ring");
+}
+
+/* Output lost before a ring is attached still raises the ring's overflow flag,
+ * when the ring arrives. */
+static void test_a_loss_before_the_ring_raises_its_flag_at_attach(void) {
+    static uint8_t burst[VT_PTY_BACKLOG_MAX + 10u];
     vt_slots_t slots;
     init_fixed(&slots);
     vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
@@ -1138,164 +1461,90 @@ static void test_output_asks_for_one_dirty_until_the_fetch(void) {
         vt_slots_destroy(&slots);
         return;
     }
-    vt_pty_grid_header_t h = grid_header(80, 25);
-    (void)vt_slot_pty_attach(slot, 12, 40, &h);
-    uint32_t dirties = 0;
-    for (int i = 0; i < 50; ++i) {
-        dirties += (uint32_t)vt_slot_pty_touch(slot);
-    }
-    CHECK(dirties == 1u, "fifty writes, one DIRTY");
-    CHECK(vt_slot_pty_fetched(slot) == 1u, "the first fetch is generation 1");
-    CHECK(vt_slot_pty_touch(slot) == 1 && vt_slot_pty_touch(slot) == 0,
-          "after a fetch the next write asks again, once");
-    CHECK(vt_slot_pty_fetched(slot) == 2u, "generations increase");
-    CHECK(vt_slot_pty_fetched(slot) == 3u, "even with nothing new");
-    /* A DIRTY that could not be sent is asked for again by the next write. */
-    CHECK(vt_slot_pty_touch(slot) == 1, "asked");
-    vt_slot_pty_dirty_lost(slot);
-    CHECK(vt_slot_pty_touch(slot) == 1, "asked again after a lost DIRTY");
-    /* Re-attaching starts a new edge: the master fetches after its reply. */
-    (void)vt_slot_pty_attach(slot, 13, 40, &h);
-    CHECK(vt_slot_pty_touch(slot) == 1, "a fresh edge after re-attach");
+    memset(burst, 'x', sizeof(burst));
+    vt_slots_pty_output(&slots, slot, burst, (uint32_t)sizeof(burst));
+    wasmos_ringbuf_t consumer;
+    fake_put_ring(2, VT_TEST_MASTER, 1024u, &consumer);
+    int32_t size = fake_put_stream(1, slot->number, 2, 1024u, 40);
+    CHECK(vt_slots_pty_stream(&slots, VT_TEST_MASTER, 1, 0, size) == WASMOS_OK, "attach");
+    CHECK(wasmos_ringbuf_flags(&consumer) & WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED,
+          "the overflow flag is raised");
     vt_slots_destroy(&slots);
 }
 
-static void test_a_fetch_fills_cursor_and_generation(void) {
+/* The report counts the bytes the program wrote, not the CR the vt would
+ * have added before each of its newlines. */
+static void test_the_drop_report_counts_the_programs_bytes(void) {
+    enum { RING = 1024u };
+    static uint8_t got[VT_PTY_BACKLOG_MAX + 4096u];
+    static uint8_t fill[RING + VT_PTY_BACKLOG_MAX];
     vt_slots_t slots;
-    init_fixed(&slots);
-    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
-    CHECK(slot != NULL, "open");
+    wasmos_ringbuf_t consumer;
+    vt_slot_t* slot = open_streamed(&slots, RING, &consumer);
     if (!slot) {
         vt_slots_destroy(&slots);
         return;
     }
-    vt_pty_grid_header_t h = grid_header(80, 25);
-    (void)vt_slot_pty_attach(slot, 12, 40, &h);
-    term_write(slot, "\x1b[4;8H");
-    uint32_t generation = vt_slot_pty_fetched(slot);
-    vt_pty_grid_header_t out = grid_header(80, 25);
-    vt_slot_pty_fill_header(slot, &out);
-    CHECK(out.cursor_col == 7u && out.cursor_row == 3u, "cursor");
-    CHECK(out.flags == VT_PTY_GRID_CURSOR_VISIBLE, "visible");
-    CHECK(out.generation == generation, "generation");
-    CHECK(out.magic == VT_PTY_GRID_MAGIC && out.cols == 80u && out.rows == 25u,
-          "the master's fields are left alone");
-    term_write(slot, "\x1b[?25l");
-    vt_slot_pty_fill_header(slot, &out);
-    CHECK(out.flags == 0u, "hidden");
+    memset(fill, 'x', sizeof(fill));
+    vt_slots_pty_output(&slots, slot, fill, (uint32_t)sizeof(fill));
+    vt_slots_pty_output(&slots, slot, (const uint8_t*)"ab\ncd\n", 6u);
+    uint32_t n = drain_ring(&slots, &consumer, got, (uint32_t)sizeof(got));
+    const char* report = "\r\n[vt: 6 bytes of output dropped]\r\n";
+    uint32_t report_len = (uint32_t)strlen(report);
+    CHECK(n == sizeof(fill) + report_len && memcmp(got + n - report_len, report, report_len) == 0,
+          "six bytes written, six reported");
     vt_slots_destroy(&slots);
 }
 
-/* A line of `n` copies of `ch` ended by CR LF, as the vt feeds a program's
- * "\n" (ONLCR). */
-static void put_line(vt_slot_t* slot, char ch, uint32_t n) {
-    char line[64];
-    memset(line, ch, n);
-    line[n] = '\r';
-    line[n + 1u] = '\n';
-    line[n + 2u] = '\0';
-    term_write(slot, line);
-}
-
-static void test_only_a_pseudo_slot_keeps_scrollback(void) {
+static void test_the_window_size_is_set_by_its_owner_within_bounds(void) {
     vt_slots_t slots;
     init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* other = vt_slots_open_pseudo(&slots, VT_TEST_OTHER, NULL);
+    CHECK(slot != NULL && other != NULL, "open");
+    if (!slot || !other) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    CHECK(slot->tty.cols == VT_COLS_DEFAULT && slot->tty.rows == VT_ROWS_DEFAULT,
+          "the default until the master sets one");
+    uint32_t number = 0;
+    int32_t size = fake_put_winsize(1, slot->number, 100u, 30u);
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) == WASMOS_OK &&
+              number == slot->number,
+          "set");
+    uint16_t cols = 0;
+    uint16_t rows = 0;
+    CHECK(vt_slot_winsize(slot, &cols, &rows) == WASMOS_OK && cols == 100u && rows == 30u,
+          "the slot's size");
     vt_slot_t* text = vt_slots_get(&slots, 1u);
-    vt_slot_t* pty = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
-    static vt_cell_t cells[VT_COLS_DEFAULT * VT_ROWS_DEFAULT];
-    wasmos_term_cursor_t cursor;
-    if (text && pty) {
-        for (uint32_t i = 0; i < VT_ROWS_DEFAULT + 3u; ++i) {
-            put_line(text, 't', 4);
-            put_line(pty, 'p', 4);
-        }
-        CHECK(wasmos_term_scrollback(text->tty.term) == 0u, "a text slot keeps none");
-        CHECK(wasmos_term_draw(text->tty.term, 3u, cells, &cursor) == 0u, "so shows no view");
-        CHECK(wasmos_term_scrollback(pty->tty.term) == 4u, "a pseudo slot keeps what scrolled off");
-        for (uint32_t i = 0; i < VT_PTY_HISTORY_LINES + 10u; ++i) {
-            put_line(pty, 'q', 4);
-        }
-        CHECK(wasmos_term_scrollback(pty->tty.term) == VT_PTY_HISTORY_LINES,
-              "up to VT_PTY_HISTORY_LINES");
-        vt_slot_reset(pty);
-        CHECK(wasmos_term_scrollback(pty->tty.term) == 0u, "a reset empties it");
-    }
-    vt_slots_destroy(&slots);
-}
-
-/* The character of view row `row`, column `col` in a fetched grid of `cols`. */
-static uint32_t fetched_ch(int32_t buffer, uint16_t cols, uint32_t row, uint32_t col) {
-    vt_pty_cell_t cell;
-    memcpy(&cell,
-           g_fake[buffer - 1].bytes + sizeof(vt_pty_grid_header_t) +
-               (row * cols + col) * sizeof(vt_pty_cell_t),
-           sizeof(cell));
-    return cell.ch;
-}
-
-static vt_pty_grid_header_t fetched_header(int32_t buffer) {
-    vt_pty_grid_header_t h;
-    memcpy(&h, g_fake[buffer - 1].bytes, sizeof(h));
-    return h;
-}
-
-static void test_a_view_shows_history_above_the_screen(void) {
-    const uint32_t rw = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
-    vt_slots_t slots;
-    init_fixed(&slots);
-    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
-    CHECK(slot != NULL, "open");
-    if (!slot) {
-        vt_slots_destroy(&slots);
-        return;
-    }
-    fake_put_grid(1, VT_TEST_MASTER, rw, 10, 4);
-    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 1, 40) ==
-              WASMOS_OK,
-          "attach 10x4");
-    /* Three lines scroll off -- 'p' as wide as the slot, then 'q' and 'r'
-     * shorter -- and the screen holds A..D with the cursor on row 1. */
-    put_line(slot, 'p', 10);
-    put_line(slot, 'q', 3);
-    put_line(slot, 'r', 9);
-    term_write(slot, "AAAAAAAAAA\r\nBBBBBBBBBB\r\nCCCCCCCCCC\r\nDDDDDDDDDD\x1b[2;3H");
-
-    uint32_t generation = 0;
-    uint32_t view = 99u;
-    CHECK(
-        vt_slots_pty_fetch(
-            &slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 0u, &generation, &view) ==
-                WASMOS_OK &&
-            view == 0u,
-        "view 0");
-    CHECK(fetched_ch(1, 10, 0, 0) == 'A' && fetched_ch(1, 10, 3, 9) == 'D', "is the screen");
-    CHECK(fetched_header(1).cursor_row == 1u, "with the cursor where it is");
-
-    CHECK(
-        vt_slots_pty_fetch(
-            &slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 2u, &generation, &view) ==
-                WASMOS_OK &&
-            view == 2u,
-        "view 2");
-    CHECK(fetched_ch(1, 10, 0, 0) == 'q' && fetched_ch(1, 10, 0, 3) == 0u,
-          "row 0: two lines back, blank past its width");
-    CHECK(fetched_ch(1, 10, 1, 8) == 'r', "row 1: the newest history line");
-    CHECK(fetched_ch(1, 10, 2, 0) == 'A' && fetched_ch(1, 10, 3, 0) == 'B',
-          "then the screen's top rows");
-    vt_pty_grid_header_t h = fetched_header(1);
-    CHECK(h.cursor_row == 3u && (h.flags & VT_PTY_GRID_CURSOR_VISIBLE), "the cursor moved down");
-
-    CHECK(
-        vt_slots_pty_fetch(
-            &slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 99u, &generation, &view) ==
-                WASMOS_OK &&
-            view == 3u,
-        "a view past the history stops at its oldest line");
-    CHECK(fetched_ch(1, 10, 0, 9) == 'p' && fetched_ch(1, 10, 1, 0) == 'q' &&
-              fetched_ch(1, 10, 2, 0) == 'r' && fetched_ch(1, 10, 3, 0) == 'A',
-          "the oldest line first");
-    CHECK(!(fetched_header(1).flags & VT_PTY_GRID_CURSOR_VISIBLE),
-          "the cursor fell below the view");
+    CHECK(text && vt_slot_winsize(text, &cols, &rows) == WASMOS_OK && cols == text->tty.cols &&
+              rows == text->tty.rows,
+          "a text slot's is its geometry");
+    CHECK(vt_slot_winsize(vt_slots_get(&slots, 0u), &cols, &rows) ==
+              WASMOS_ERR_VT_NO_TTY_FOR_SOURCE,
+          "the GUI slot has none");
+    const int bad = WASMOS_ERR_VT_PTY_BAD_WINSIZE;
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size - 1, &number) == bad,
+          "short descriptor");
+    size = fake_put_winsize(1, slot->number, 0u, 30u);
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) == bad, "no columns");
+    size = fake_put_winsize(1, slot->number, 100u, 0u);
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) == bad, "no rows");
+    size = fake_put_winsize(1, slot->number, (uint16_t)(VT_PTY_MAX_COLS + 1u), 30u);
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) == bad, "too wide");
+    size = fake_put_winsize(1, slot->number, 100u, (uint16_t)(VT_PTY_MAX_ROWS + 1u));
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) == bad, "too tall");
+    size = fake_put_winsize(1, other->number, 50u, 20u);
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) ==
+              WASMOS_ERR_VT_PTY_NOT_OWNER,
+          "another master's slot");
+    CHECK(slot->tty.cols == 100u && slot->tty.rows == 30u && other->tty.cols == VT_COLS_DEFAULT,
+          "every refusal changes nothing");
+    size = fake_put_winsize(1, slot->number, (uint16_t)VT_PTY_MAX_COLS, (uint16_t)VT_PTY_MAX_ROWS);
+    CHECK(vt_slots_pty_winsize(&slots, VT_TEST_MASTER, 1, 0, size, &number) == WASMOS_OK &&
+              slot->tty.cols == VT_PTY_MAX_COLS && slot->tty.rows == VT_PTY_MAX_ROWS,
+          "the largest size");
     vt_slots_destroy(&slots);
 }
 
@@ -1331,14 +1580,19 @@ int main(void) {
     test_an_input_descriptor_must_fit_its_size();
     test_pseudo_input_goes_through_the_line_discipline();
     test_a_request_whose_read_fails_feeds_nothing();
-    test_a_grid_header_is_checked();
-    test_attaching_re_lays_the_slot();
     test_a_master_cannot_use_another_masters_buffer();
-    test_a_grid_lent_read_only_is_refused();
-    test_output_asks_for_one_dirty_until_the_fetch();
-    test_a_fetch_fills_cursor_and_generation();
-    test_only_a_pseudo_slot_keeps_scrollback();
-    test_a_view_shows_history_above_the_screen();
+    test_a_stream_is_attached_from_a_valid_descriptor_only();
+    test_output_reaches_the_ring_as_bytes();
+    test_output_before_the_ring_waits_for_it();
+    test_a_burst_through_a_full_ring_arrives_whole();
+    test_output_past_the_backlog_is_dropped_and_reported();
+    test_reattaching_and_closing_unmap_the_ring();
+    test_a_ring_serves_one_stream_only();
+    test_a_streams_doorbell_is_the_masters_own();
+    test_a_rings_buffer_holds_the_ring_and_no_more();
+    test_a_loss_before_the_ring_raises_its_flag_at_attach();
+    test_the_drop_report_counts_the_programs_bytes();
+    test_the_window_size_is_set_by_its_owner_within_bounds();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

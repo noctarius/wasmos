@@ -1299,21 +1299,25 @@ wasmos_async_main():               /* root coroutine; ELF entry async_initialize
   create the public, control, and driver-reply endpoints
   notify_ready()                   /* before registration: device-manager
                                       starts bootstrap services synchronously */
-  watch all three endpoints with one select set
+  create the fs channel's client core      /* hangups via the control loop */
+  watch the three endpoints, the TX doorbell and the fs channel's doorbell
+    with one select set
   loop:
     drain every pending message from the public endpoint
     poll the control and driver-reply event loops (budget 8 each)
+    poll the fs channel's client core
     advance: registration as 'net.stack', entropy seeding, interface
              discovery and binding, interface config, CA trust store
+             (READ_PATH requests on the fs channel)
     sys_check_timeouts()           /* lwIP timers: ARP, TCP retransmit, etc. */
     log a DHCP timeout; start due RX polls
     yield to the service pump
 ```
 
 The pump's idle hook (`net_stack_idle`) blocks on the select set when no
-coroutine is ready. The wait is bounded by `sys_timeouts_sleeptime()` and by the
-RX poll interval of three scheduler ticks (12 ms), so lwIP's timers run without
-a separate timer service.
+coroutine is ready. The wait is bounded by `sys_timeouts_sleeptime()`, by the
+fs channel's next deadline and by the RX poll interval of three scheduler ticks
+(12 ms), so lwIP's timers run without a separate timer service.
 
 ---
 

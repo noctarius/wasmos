@@ -16,7 +16,8 @@
 //! that plays no music should not pay it. OPENs that arrive while it loads are
 //! answered when it has.
 //!
-//! Every request is answered without waiting. The file-system reads, the class
+//! Every request is answered without waiting. The SoundFont is read through
+//! the libsys fs layer on the loop's fs channel, by the root task. The class
 //! lookup and the audio-service requests are sent from this endpoint, which
 //! also takes client requests, so their answers are matched by sender and
 //! request id here -- the rule a loop intent also applies (#554) -- and a
@@ -41,7 +42,8 @@ const RING_CAPACITY: u32 = 32768;
 /// Frames a song keeps queued ahead of the card: the whole ring, so a service
 /// scheduled late under emulation still has frames in it.
 const FILL_FRAMES: u32 = RING_CAPACITY / 4;
-/// One file-system read: 1 MiB, inside a transfer buffer's 16 MiB limit.
+/// One file-system read asks for 1 MiB, inside the 2 MiB the fs layer moves
+/// per READ (WASMOS_SYS_FS_IO_MAX); it may answer fewer bytes.
 const FS_CHUNK: u32 = 1 << 20;
 /// A song file larger than one transfer buffer cannot be lent in one.
 const MAX_SONG_BYTES: i32 = 16 << 20;
@@ -402,16 +404,18 @@ fn onAudioAnswer(msg: *const co.IpcMessage) void {
 const FontState = enum { unloaded, loading, ready };
 var g_font: FontState = .unloaded;
 
-/// The font file read: STAT for its size, OPEN, READs of FS_CHUNK into one
-/// buffer lent to fs-manager once for the whole loop
-/// (docs/architecture/18-filesystem-stack.md, "Transfer-Buffer Borrow
-/// Semantics"), CLOSE.
-const FsStep = enum { none, stat, open, read, close };
-var g_fs_step: FsStep = .none;
-var g_fs_id: i32 = 0;
-var g_fs_endpoint: i32 = -1;
-var g_fs_bid: i32 = -1;
-var g_fs_borrow: i32 = -1;
+/// The font file read, run by the root task: STAT for its size, OPEN, READs
+/// of at most FS_CHUNK straight into the font's memory, CLOSE. Each is a
+/// request of the libsys fs layer on this loop's fs channel
+/// (docs/architecture/33-completion-ports.md, "Callbacks and cancel"),
+/// awaited as a future; a request waits on the channel for room rather than
+/// failing, and one fs-manager can no longer answer (it ended, or the channel
+/// closed) rejects with the code it ended with.
+const FsStep = enum { idle, stat, open, read, close };
+var g_fs_step: FsStep = .idle;
+var g_fs_req: co.FsRequest = .{};
+/// The step's future, awaited by the root task; null between steps.
+var g_fs_wait: ?*co.Future = null;
 var g_fs_fd: i32 = -1;
 var g_font_data: ?[*]u8 = null;
 var g_font_size: u32 = 0;
@@ -427,43 +431,11 @@ const PendingOpen = struct {
 };
 var g_pending: ?*PendingOpen = null;
 
-// TODO(#1062): the font's requests reach fs-manager as plain IPC, not on an fs
-// channel. driver.send yields and sends again while fs-manager's queue is
-// full, up to IPC_SEND_RETRY_LIMIT (4096) tries, and then the load fails
-// ("stat", "read"); fs-manager also refuses a request past its cap on this
-// context's plain-IPC requests in flight (WASMOS_ERR_FS_CLIENT_INFLIGHT). Under
-// load the font fails to load where a channel request would wait.
-fn fsRequest(step: FsStep, msg_type: i32, a0: i32, a1: i32, a2: i32, a3: i32) bool {
-    const id = nextRequestId();
-    if (driver.send(g_fs_endpoint, endpoint(), msg_type, id, a0, a1, a2, a3) != 0) return false;
-    g_fs_step = step;
-    g_fs_id = id;
-    return true;
-}
-
+/// Ask the root task for the font: it is parked on g_wake_future while no
+/// load runs.
 fn startFontLoad() void {
     g_font = .loading;
-    g_fs_endpoint = host.fs_endpoint();
-    if (g_fs_endpoint < 0) return fontFailed("no file system");
-    g_fs_bid = driver.bufferAcquire(FS_CHUNK) orelse return fontFailed("buffer acquire");
-    g_fs_borrow = driver.bufferBorrow(g_fs_endpoint, g_fs_bid, driver.BUFFER_GRANT_READ | driver.BUFFER_GRANT_WRITE) orelse
-        return fontFailed("buffer lend");
-    if (!fsPathRequest(.stat, op.FS_IPC_STAT_REQ)) return fontFailed("stat");
-}
-
-/// A path request on the font. fs-manager rewrites the path in the buffer to
-/// the routed backend's own (docs/architecture/18-filesystem-stack.md), so it
-/// is written afresh for every request.
-fn fsPathRequest(step: FsStep, msg_type: i32) bool {
-    const path = FONT_PATH ++ "\x00";
-    return driver.bufferWrite(g_fs_bid, path, 0) and
-        fsRequest(step, msg_type, FONT_PATH.len, 0, g_fs_bid, g_fs_borrow);
-}
-
-fn releaseFsBuffer() void {
-    if (g_fs_bid > 0) driver.bufferRelease(g_fs_bid);
-    g_fs_bid = -1;
-    g_fs_borrow = -1;
+    _ = g_wake_promise.resolve(0);
 }
 
 fn freeFontData() void {
@@ -471,61 +443,82 @@ fn freeFontData() void {
     g_font_data = null;
 }
 
-fn fontFailed(what: []const u8) void {
+/// End the load without the font. An open file is closed by a request
+/// nothing awaits, on a record of its own freed by its callback.
+fn fontFailed(what: []const u8, code: i32) void {
     var line = driver.Line{};
-    _ = line.str("[midi] no SoundFont: ").str(what);
+    _ = line.str("[midi] no SoundFont: ").str(what).str(" code=0x").hex(@as(u32, @bitCast(code)), 8);
     line.end();
-    if (g_fs_fd >= 0) _ = driver.send(g_fs_endpoint, endpoint(), op.FS_IPC_CLOSE_REQ, nextRequestId(), g_fs_fd, 0, 0, 0);
+    if (g_fs_fd >= 0) closeDetached(g_fs_fd);
     g_fs_fd = -1;
-    g_fs_step = .none;
-    releaseFsBuffer();
+    g_fs_step = .idle;
     freeFontData();
     g_font = .unloaded;
     settlePending();
 }
 
-fn readNext() void {
-    const want = @min(FS_CHUNK, g_font_size - g_font_read);
-    if (!fsRequest(.read, op.FS_IPC_READ_REQ, g_fs_fd, @intCast(want), g_fs_bid, g_fs_borrow)) fontFailed("read");
+fn closeDetached(fd: i32) void {
+    const r = allocator.create(co.FsRequest) catch return;
+    r.* = .{};
+    const req = driver.FsFdReq{ .fd = @bitCast(fd), .arg1 = 0, .arg2 = 0, .reserved = 0 };
+    if (r.sendCb(loop(), host.fs_endpoint(), op.FS_IPC_CLOSE_REQ, std.mem.asBytes(&req), null, onDetachedClosed, r) != 0) allocator.destroy(r);
 }
 
-fn onFs(msg: *const co.IpcMessage) void {
-    if (g_fs_step == .none or msg.source != g_fs_endpoint or msg.request_id != g_fs_id) return;
-    const step = g_fs_step;
-    g_fs_step = .none;
-    if (step == .close) return;
-    if (msg.type != op.FS_IPC_RESP) {
-        logCode(switch (step) {
-            .stat => "font stat refused",
-            .open => "font open refused",
-            else => "font read refused",
-        }, msg.arg0);
-        return fontFailed(FONT_PATH);
-    }
+fn onDetachedClosed(user: ?*anyopaque, req: *co.FsRequest, code: i32) callconv(.c) void {
+    _ = req;
+    _ = code;
+    allocator.destroy(@as(*co.FsRequest, @ptrCast(@alignCast(user.?))));
+}
+
+/// Await `f` and go on in `next`; a request the layer refused to take fails
+/// the load at once.
+fn fsWait(f: ?*co.Future, next: FsStep, what: []const u8) void {
+    g_fs_wait = f orelse return fontFailed(what, status.WASMOS_AGAIN);
+    g_fs_step = next;
+}
+
+fn readNext() void {
+    const want = @min(FS_CHUNK, g_font_size - g_font_read);
+    fsWait(co.fsReadStart(&g_fs_req, g_fs_fd, g_font_data.?[g_font_read .. g_font_read + want]), .read, "read not sent");
+}
+
+/// One step of the load, its request's future settled: `rc` is fsFinish's
+/// (the reply's arg0, or the code the request ended with).
+fn fsStep(step: FsStep, rc: i32) void {
+    g_fs_step = .idle;
     switch (step) {
+        .idle => {},
         .stat => {
-            if (msg.arg0 <= 12) return fontFailed("empty file");
-            g_font_size = @intCast(msg.arg0);
-            g_font_data = @ptrCast(midi_malloc(g_font_size) orelse return fontFailed("out of memory"));
+            if (rc < 0) return fontFailed("stat " ++ FONT_PATH, rc);
+            if (rc <= 12) return fontFailed("empty file", status.WASMOS_ERR_MIDI_NO_SOUNDFONT);
+            g_font_size = @intCast(rc);
+            g_font_data = @ptrCast(midi_malloc(g_font_size) orelse return fontFailed("out of memory", status.WASMOS_NOMEM));
             g_font_read = 0;
-            if (!fsPathRequest(.open, op.FS_IPC_OPEN_REQ)) fontFailed("open");
+            fsWait(co.fsOpenStart(&g_fs_req, FONT_PATH, 0), .open, "open not sent");
         },
         .open => {
-            g_fs_fd = msg.arg0;
+            if (rc < 0) return fontFailed("open " ++ FONT_PATH, rc);
+            g_fs_fd = rc;
             readNext();
         },
         .read => {
-            if (msg.arg0 <= 0) return fontFailed("short file");
-            const n: u32 = @min(@as(u32, @intCast(msg.arg0)), g_font_size - g_font_read);
-            if (!driver.bufferReadBytes(g_fs_bid, g_font_data.?[g_font_read .. g_font_read + n], 0)) return fontFailed("buffer read");
-            g_font_read += n;
+            if (rc < 0) return fontFailed("read " ++ FONT_PATH, rc);
+            if (rc == 0) return fontFailed("short file", status.WASMOS_ERR_MIDI_NO_SOUNDFONT);
+            g_font_read += @min(@as(u32, @intCast(rc)), g_font_size - g_font_read);
             if (g_font_read < g_font_size) return readNext();
-            _ = fsRequest(.close, op.FS_IPC_CLOSE_REQ, g_fs_fd, 0, 0, 0);
+            // The font is read whatever the CLOSE's fate; a CLOSE the layer
+            // will not take on this record goes on one of its own.
+            const fd = g_fs_fd;
             g_fs_fd = -1;
-            releaseFsBuffer();
-            loadFont();
+            if (co.fsCloseStart(&g_fs_req, fd)) |f| {
+                g_fs_wait = f;
+                g_fs_step = .close;
+            } else {
+                closeDetached(fd);
+                loadFont();
+            }
         },
-        else => {},
+        .close => loadFont(),
     }
 }
 
@@ -722,11 +715,6 @@ fn handleClose(msg: *const co.IpcMessage) void {
 /// A peer ended: `arg0` names its endpoint. Its songs close; if it was the
 /// audio service, every stream is gone and its songs stop.
 fn handleHangup(msg: *const co.IpcMessage) void {
-    if (g_font == .loading and g_fs_endpoint >= 0 and msg.arg0 == g_fs_endpoint) {
-        // The file system ended mid-load: its answer will never come.
-        g_fs_fd = -1;
-        fontFailed("the file system ended");
-    }
     var it = g_songs;
     while (it) |s| {
         it = s.next;
@@ -776,7 +764,6 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.MIDI_IPC_CLOSE_REQ => handleClose(msg),
         op.MIDI_IPC_SEEK_REQ => handleSeek(msg),
         op.MIDI_IPC_POSITION_REQ => handlePosition(msg),
-        op.FS_IPC_RESP, op.FS_IPC_ERROR => onFs(msg),
         op.AUDIO_IPC_RESP, op.AUDIO_IPC_ERROR => onAudioAnswer(msg),
         op.SVC_IPC_LOOKUP_CLASS_RESP, op.SVC_IPC_ERROR => onLookup(msg),
         op.WASMOS_IPC_HANGUP => handleHangup(msg),
@@ -789,13 +776,41 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 var g_wake_future: co.Future = .{};
 var g_wake_promise: co.Promise = .{};
 
-/// Every step runs in `onMessage` and `onSpace`; the root task only parks.
+/// Client requests run in `onMessage` and `onSpace`. The root task reads the
+/// SoundFont: parked on g_wake_future until `startFontLoad` resolves it, then
+/// through the load's steps, each awaiting its request's future, and parked
+/// again once the load ends either way. It never completes, which would end
+/// the service's loop.
 fn rootTask(user: ?*anyopaque, out_value: *usize) callconv(.c) i32 {
     _ = user;
     _ = out_value;
-    g_wake_future.init(&g_wake_promise);
-    _ = g_wake_future.awaitValue();
-    return co.TaskResult.yielded;
+    while (true) {
+        if (g_fs_wait) |f| {
+            switch (f.awaitValue()) {
+                .pending => return co.TaskResult.yielded,
+                // Refused only for a future of another runtime, never this
+                // loop's: the load ends rather than waiting on it.
+                .invalid => {
+                    g_fs_wait = null;
+                    fontFailed("await refused", status.WASMOS_INVAL);
+                    continue;
+                },
+                .ready, .failed => {},
+            }
+            g_fs_wait = null;
+            fsStep(g_fs_step, co.fsFinish(&g_fs_req));
+            continue;
+        }
+        if (g_font == .loading and g_fs_step == .idle) {
+            fsWait(co.fsStatStart(&g_fs_req, FONT_PATH, 0), .stat, "stat not sent");
+            continue;
+        }
+        g_wake_future.init(&g_wake_promise);
+        switch (g_wake_future.awaitValue()) {
+            .pending => return co.TaskResult.yielded,
+            else => if (g_font != .loading) return co.TaskResult.yielded,
+        }
+    }
 }
 
 fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callconv(.c) void {

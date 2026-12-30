@@ -1,8 +1,15 @@
-/* Host unit test for the FBTEXT server's geometry notify
- * (src/drivers/gpu/framebuffer/fbtext_server.c): after a mode change the
- * driver tells the endpoint that attached the blit grid (the vt) the new text
- * grid with FBTEXT_IPC_GEOMETRY_CHANGED, and the vt re-lays its slots out for
- * it (docs/architecture/20, "Runtime Mode Setting").
+/* Host unit test for the FBTEXT server (src/drivers/gpu/framebuffer/
+ * fbtext_server.c and render.c).
+ *
+ * Geometry notify: after a mode change the driver tells the endpoint that
+ * attached the blit grid (the vt) the new text grid with
+ * FBTEXT_IPC_GEOMETRY_CHANGED, and the vt re-lays its slots out for it
+ * (docs/architecture/20, "Runtime Mode Setting").
+ *
+ * Grid blit: a blit reads no further than the buffer the vt lent, and draws
+ * each cell's pixels as wasmos/term_cell.h ("Drawing") specifies -- direct,
+ * palette and default colours, bold as the bright palette colour, inverse,
+ * dim, underline and strike, and every glyph style in the regular face.
  *
  * fbtext_serve runs against a scripted driver API: ipc_recv hands it the
  * script's messages, then reports an empty queue for a number of loop passes,
@@ -48,7 +55,10 @@ static int g_refuse_geometry;
 static int g_refuse_rc;
 
 static uint32_t* g_fb_pixels;
-static uint8_t g_grid[FBTEXT_MAX_ROWS * FBTEXT_MAX_COLS * 4];
+/* The vt's grid buffer as the driver maps it, and the size the kernel reports
+ * the vt lent (xfer_buffer_borrowed_size). */
+static fbtext_blit_cell_t g_grid[FBTEXT_MAX_ROWS * FBTEXT_MAX_COLS];
+static uint32_t g_grid_lent = (uint32_t)sizeof(g_grid);
 
 /* Console writes that were not exactly one '\n'-terminated line, and how many
  * writes there were. */
@@ -95,6 +105,11 @@ static void* mock_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, ui
     (void)buffer_id;
     (void)borrow_id;
     return g_grid;
+}
+
+static uint32_t mock_xfer_buffer_borrowed_size(uint32_t borrow_id) {
+    (void)borrow_id;
+    return g_grid_lent;
 }
 
 static int mock_xfer_buffer_borrow(uint32_t grantee_endpoint, uint32_t buffer_id, uint32_t flags) {
@@ -197,6 +212,7 @@ static wasmos_driver_api_t make_api(void) {
     api.framebuffer_set_geometry = mock_framebuffer_set_geometry;
     api.xfer_buffer_acquire = mock_xfer_buffer_acquire;
     api.xfer_buffer_map_borrowed = mock_xfer_buffer_map_borrowed;
+    api.xfer_buffer_borrowed_size = mock_xfer_buffer_borrowed_size;
     api.xfer_buffer_borrow = mock_xfer_buffer_borrow;
     api.xfer_buffer_release = mock_xfer_buffer_release;
     api.ipc_create_endpoint = mock_ipc_create_endpoint;
@@ -309,12 +325,219 @@ static int test_every_log_line_is_one_console_write(void) {
     return (g_console_writes > 0 && g_console_torn == 0) ? 0 : __LINE__;
 }
 
+/* The boot grid: 1280x800 in 8x16 cells. */
+#define BOOT_COLS (BOOT_W / 8u)
+#define BOOT_ROWS (BOOT_H / 16u)
+
+/* Every cell of the vt's grid holds `ch` in the default colours. */
+static void grid_fill(uint32_t ch) {
+    memset(g_grid, 0, sizeof(g_grid));
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(g_grid) / sizeof(g_grid[0])); i++) {
+        g_grid[i].ch = ch;
+    }
+}
+
+/* The vt attaches its grid, lent at `lent` bytes, and blits the whole boot
+ * grid from it. */
+static void serve_blit(uint32_t lent) {
+    g_script_len = 0;
+    g_script_pos = 0;
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_ATTACH_REQ, VT_EP, 0, 11, 12);
+    g_script[g_script_len++] = message(FBTEXT_IPC_BLIT_GRID_REQ, VT_EP, 0, BOOT_COLS, BOOT_ROWS);
+    g_empty_polls = 1;
+    g_sent_len = 0;
+    g_refuse_geometry = 0;
+    g_grid_lent = lent;
+    wasmos_driver_api_t api = make_api();
+    (void)fbtext_serve(&api, &g_backend);
+    g_grid_lent = (uint32_t)sizeof(g_grid);
+}
+
+/* Pixels of the framebuffer that are not the black the server cleared it to. */
+static uint32_t inked_pixels(void) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < BOOT_W * BOOT_H; i++) {
+        n += g_fb_pixels[i] != 0u;
+    }
+    return n;
+}
+
+static int test_a_blit_inside_the_lent_grid_is_drawn(void) {
+    grid_fill('#');
+    serve_blit(BOOT_COLS * BOOT_ROWS * (uint32_t)sizeof(fbtext_blit_cell_t));
+    return inked_pixels() > 0u ? 0 : __LINE__;
+}
+
+/* Regression: #555 -- BLIT_GRID bounded the grid by the screen, not by what
+ * the vt lent: a grid buffer shorter than cols x rows cells was read past its
+ * mapping, which faults the driver (a ring-0 fault for a native service). A
+ * blit that does not fit what was lent draws nothing. */
+static int test_a_blit_past_the_lent_grid_draws_nothing(void) {
+    grid_fill('#');
+    serve_blit(BOOT_COLS * (uint32_t)sizeof(fbtext_blit_cell_t));
+    return inked_pixels() == 0u ? 0 : __LINE__;
+}
+
+#define PAL(i) (WASMOS_TERM_COLOR_PALETTE | (uint32_t)(i))
+#define RGB(rgb) (WASMOS_TERM_COLOR_RGB | (uint32_t)(rgb))
+
+/* The first `n` cells of the boot grid's top row, the rest blank, blitted. */
+static void serve_cells(const fbtext_blit_cell_t* cells, uint32_t n) {
+    grid_fill(0);
+    memcpy(g_grid, cells, n * sizeof(cells[0]));
+    serve_blit(BOOT_COLS * BOOT_ROWS * (uint32_t)sizeof(fbtext_blit_cell_t));
+}
+
+/* The pixel at (x, y) of top-row cell `col`, 0x00RRGGBB. */
+static uint32_t px(uint32_t col, uint32_t x, uint32_t y) {
+    return g_fb_pixels[y * BOOT_W + col * 8u + x];
+}
+
+/* Whether every pixel of top-row cell `col` is `ink` where `mask` (FONT_H
+ * rows, bit 7 leftmost) is set and `paper` where it is clear. */
+static int cell_is(uint32_t col, const uint8_t* mask, uint32_t ink, uint32_t paper) {
+    for (uint32_t y = 0; y < 16u; y++) {
+        for (uint32_t x = 0; x < 8u; x++) {
+            uint32_t want = (mask[y] & (0x80u >> x)) ? ink : paper;
+            if (px(col, x, y) != want) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static const uint8_t g_no_pixels[16] = {0};
+
+static int test_direct_palette_and_default_colours_are_drawn(void) {
+    const fbtext_blit_cell_t cells[] = {
+        {'A', RGB(0x123456u), RGB(0x654321u), 0, 0},
+        {'A', PAL(1), PAL(4), 0, 0},
+        {'A', WASMOS_TERM_COLOR_DEFAULT, WASMOS_TERM_COLOR_DEFAULT, 0, 0},
+        {'A', 0x7F000001u, 0x7F000001u, 0, 0},
+    };
+    serve_cells(cells, 4);
+    const uint8_t* a = fbtext_glyph('A', WASMOS_TERM_STYLE_REGULAR);
+    if (!cell_is(0, a, 0x123456u, 0x654321u)) {
+        return __LINE__;
+    }
+    /* ANSI order: palette 1 is red, 4 is blue. */
+    if (!cell_is(1, a, 0xAA0000u, 0x0000AAu)) {
+        return __LINE__;
+    }
+    if (!cell_is(2, a, FBTEXT_DEFAULT_FG_RGB, FBTEXT_DEFAULT_BG_RGB)) {
+        return __LINE__;
+    }
+    /* An unknown tag is drawn as the field's default. */
+    return cell_is(3, a, FBTEXT_DEFAULT_FG_RGB, FBTEXT_DEFAULT_BG_RGB) ? 0 : __LINE__;
+}
+
+static int test_bold_is_the_bright_palette_colour(void) {
+    const fbtext_blit_cell_t cells[] = {
+        {'A', PAL(1), PAL(1), WASMOS_TERM_ATTR_BOLD, 0},
+        {'A', PAL(9), PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
+        {'A', RGB(0x112233u), PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
+        {'A', WASMOS_TERM_COLOR_DEFAULT, PAL(0), WASMOS_TERM_ATTR_BOLD, 0},
+    };
+    serve_cells(cells, 4);
+    const uint8_t* a = fbtext_glyph('A', WASMOS_TERM_STYLE_REGULAR);
+    /* Red 1 becomes light red 9 in the foreground only. */
+    if (!cell_is(0, a, 0xFF5555u, 0xAA0000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(1, a, 0xFF5555u, 0x000000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(2, a, 0x112233u, 0x000000u)) {
+        return __LINE__;
+    }
+    return cell_is(3, a, FBTEXT_DEFAULT_FG_RGB, 0x000000u) ? 0 : __LINE__;
+}
+
+static int test_inverse_swaps_and_dim_fades_the_glyph(void) {
+    const fbtext_blit_cell_t cells[] = {
+        {'A', PAL(1), PAL(4), WASMOS_TERM_ATTR_INVERSE, 0},
+        {'A', RGB(0xFFFFFFu), RGB(0x000000u), WASMOS_TERM_ATTR_DIM, 0},
+        {'A', RGB(0x204060u), RGB(0xA0C0E0u), WASMOS_TERM_ATTR_DIM | WASMOS_TERM_ATTR_INVERSE, 0},
+        {'A', PAL(2), PAL(0), WASMOS_TERM_ATTR_BLINK, 0},
+    };
+    serve_cells(cells, 4);
+    const uint8_t* a = fbtext_glyph('A', WASMOS_TERM_STYLE_REGULAR);
+    if (!cell_is(0, a, 0x0000AAu, 0xAA0000u)) {
+        return __LINE__;
+    }
+    if (!cell_is(1, a, 0x7F7F7Fu, 0x000000u)) {
+        return __LINE__;
+    }
+    /* Inverse first: the glyph is the background colour, faded towards the
+     * foreground colour now behind it. */
+    if (!cell_is(2, a, 0x6080A0u, 0x204060u)) {
+        return __LINE__;
+    }
+    /* Blink is drawn steady. */
+    return cell_is(3, a, 0x00AA00u, 0x000000u) ? 0 : __LINE__;
+}
+
+static int test_underline_and_strike_cross_the_cell(void) {
+    const fbtext_blit_cell_t cells[] = {
+        {' ', RGB(0x00FF00u), PAL(0), WASMOS_TERM_ATTR_UNDERLINE, 0},
+        {' ', RGB(0x00FF00u), PAL(0), WASMOS_TERM_ATTR_STRIKE, 0},
+        {'_', RGB(0x00FF00u), PAL(0), 0, 0},
+        {'-', RGB(0x00FF00u), PAL(0), 0, 0},
+        {' ', PAL(4), PAL(2), WASMOS_TERM_ATTR_UNDERLINE | WASMOS_TERM_ATTR_INVERSE, 0},
+    };
+    serve_cells(cells, 5);
+    uint8_t under[16] = {0};
+    uint8_t strike[16] = {0};
+    under[FBTEXT_UNDERLINE_ROW] = 0xFFu;
+    strike[FBTEXT_STRIKE_ROW] = 0xFFu;
+    if (!cell_is(0, under, 0x00FF00u, 0x000000u) || !cell_is(1, strike, 0x00FF00u, 0x000000u)) {
+        return __LINE__;
+    }
+    /* The lines sit on the rows of the font's own '_' and '-'. */
+    for (uint32_t x = 1; x < 7u; x++) {
+        if (px(2, x, FBTEXT_UNDERLINE_ROW) != 0x00FF00u ||
+            px(3, x, FBTEXT_STRIKE_ROW) != 0x00FF00u) {
+            return __LINE__;
+        }
+    }
+    /* A decoration is drawn in the glyph colour, after inverse. */
+    return cell_is(4, under, 0x00AA00u, 0x0000AAu) ? 0 : __LINE__;
+}
+
+static int test_every_style_draws_the_regular_glyph(void) {
+    const uint8_t* regular = fbtext_glyph('A', WASMOS_TERM_STYLE_REGULAR);
+    for (uint32_t style = 0; style < WASMOS_TERM_STYLE_COUNT; style++) {
+        if (memcmp(fbtext_glyph('A', style), regular, 16) != 0) {
+            return __LINE__;
+        }
+    }
+    const fbtext_blit_cell_t cells[] = {
+        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_ITALIC, 0},
+        {'A', PAL(7), PAL(0), WASMOS_TERM_ATTR_ITALIC | WASMOS_TERM_ATTR_BOLD, 0},
+        {0x4E2Du, PAL(7), PAL(0), 0, 0},
+    };
+    serve_cells(cells, 3);
+    if (!cell_is(0, regular, 0xAAAAAAu, 0x000000u) || !cell_is(1, regular, 0xFFFFFFu, 0x000000u)) {
+        return __LINE__;
+    }
+    /* A code point no face holds is a space. */
+    return cell_is(2, g_no_pixels, 0xAAAAAAu, 0x000000u) ? 0 : __LINE__;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_every_log_line_is_one_console_write),
         WASMOS_TEST_CASE(test_the_vt_is_told_the_new_grid_once),
         WASMOS_TEST_CASE(test_a_notify_the_vt_queue_refused_is_delivered_later),
         WASMOS_TEST_CASE(test_a_notify_to_a_gone_vt_is_dropped),
+        WASMOS_TEST_CASE(test_a_blit_inside_the_lent_grid_is_drawn),
+        WASMOS_TEST_CASE(test_a_blit_past_the_lent_grid_draws_nothing),
+        WASMOS_TEST_CASE(test_direct_palette_and_default_colours_are_drawn),
+        WASMOS_TEST_CASE(test_bold_is_the_bright_palette_colour),
+        WASMOS_TEST_CASE(test_inverse_swaps_and_dim_fades_the_glyph),
+        WASMOS_TEST_CASE(test_underline_and_strike_cross_the_cell),
+        WASMOS_TEST_CASE(test_every_style_draws_the_regular_glyph),
     };
     int rc = wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     free(g_fb_pixels);

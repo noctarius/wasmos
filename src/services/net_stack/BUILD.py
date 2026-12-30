@@ -132,8 +132,10 @@ def build(b):
             f"-I{libsys / 'include'}",
         ],
     )
+    # The event loop and the channel library of net-stack's fs channel, built
+    # for the native runtime.
     objs += cc(
-        libsys_sources.event_loop(root),
+        [*libsys_sources.event_loop(root), *libsys_sources.native_chan(root)],
         BASE
         + [
             f"-I{root / 'src/drivers/include'}",

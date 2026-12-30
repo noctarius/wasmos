@@ -518,6 +518,11 @@ pub const IpcFuture = extern struct {
     }
 };
 
+/// A callback-form request's end (wasmos_sys_wasm_fs_done_fn): its `user`,
+/// the request (idle when this runs, so it may be sent again or freed) and 0
+/// or the packed code it ended with.
+pub const FsDoneFn = *const fn (?*anyopaque, *FsRequest, i32) callconv(.c) void;
+
 /// One request of the libsys fs layer (`wasmos_sys_wasm_fs_request_t`,
 /// wasmos/libsys.h "The libsys fs layer"): sent on the fs channel of its event
 /// loop, its future resolves once the request completes with status 0, with
@@ -558,6 +563,26 @@ pub const FsRequest = extern struct {
         const dst_ptr: ?*anyopaque = if (dst) |d| @ptrCast(d.ptr) else null;
         const dst_len: u32 = if (dst) |d| @intCast(d.len) else 0;
         return wasmos_sys_wasm_fs_request_send(loop, self, fs_endpoint, opcode, payload.ptr, @intCast(payload.len), dst_ptr, dst_len);
+    }
+    /// The callback form of `send` (wasmos_sys_wasm_fs_request_send_cb), for a
+    /// loop with no coroutine runtime: `done` runs once with the request's end
+    /// (0, its reply words in `reply()`, or the packed code it ended with),
+    /// from a later poll of `loop` or from the request's `cancel`, never
+    /// inside this call; the record is idle when it runs. Returns 0 once the
+    /// request is taken, else the code the layer refused it with, and `done`
+    /// does not run then (wasmos/libsys.h, "The libsys fs layer").
+    pub fn sendCb(self: *FsRequest, loop: *EventLoop, fs_endpoint: i32, opcode: u32, payload: []const u8, dst: ?[]u8, done: FsDoneFn, user: ?*anyopaque) i32 {
+        const dst_ptr: ?*anyopaque = if (dst) |d| @ptrCast(d.ptr) else null;
+        const dst_len: u32 = if (dst) |d| @intCast(d.len) else 0;
+        return wasmos_sys_wasm_fs_request_send_cb(loop, self, fs_endpoint, opcode, payload.ptr, @intCast(payload.len), dst_ptr, dst_len, done, user);
+    }
+    /// `sendCb` of a path request (OPEN, STAT, READ_PATH, ...): the
+    /// wasmos_fs_path_req_t of `flags` and the NUL-terminated `path` are built
+    /// and copied before the call returns (wasmos_sys_wasm_fs_path_send_cb).
+    pub fn pathSendCb(self: *FsRequest, loop: *EventLoop, fs_endpoint: i32, opcode: u32, path: [*:0]const u8, flags: i32, dst: ?[]u8, done: FsDoneFn, user: ?*anyopaque) i32 {
+        const dst_ptr: ?*anyopaque = if (dst) |d| @ptrCast(d.ptr) else null;
+        const dst_len: u32 = if (dst) |d| @intCast(d.len) else 0;
+        return wasmos_sys_wasm_fs_path_send_cb(loop, self, fs_endpoint, opcode, path, flags, dst_ptr, dst_len, done, user);
     }
     /// The reply words once the future resolved; zeroed before.
     pub fn reply(self: *const FsRequest) *const IpcMessage {
@@ -677,6 +702,8 @@ extern fn wasmos_sys_wasm_fs_request_send(*EventLoop, *FsRequest, i32, u32, ?*co
 extern fn wasmos_sys_wasm_fs_request_reply(*const FsRequest) *const IpcMessage;
 extern fn wasmos_sys_wasm_fs_request_result(*const FsRequest, ?*IpcMessage) i32;
 extern fn wasmos_sys_wasm_fs_request_cancel(*FsRequest) void;
+extern fn wasmos_sys_wasm_fs_request_send_cb(*EventLoop, *FsRequest, i32, u32, ?*const anyopaque, u32, ?*anyopaque, u32, FsDoneFn, ?*anyopaque) i32;
+extern fn wasmos_sys_wasm_fs_path_send_cb(*EventLoop, *FsRequest, i32, u32, [*:0]const u8, i32, ?*anyopaque, u32, FsDoneFn, ?*anyopaque) i32;
 
 // ============================================================================
 // Typed asynchronous filesystem operations and the C-owned application wrapper.
@@ -972,6 +999,12 @@ pub fn fsReadStart(op: *FsRequest, fd: i32, dst: []u8) ?*Future {
 
 pub fn fsCloseStart(op: *FsRequest, fd: i32) ?*Future {
     return wasmos_sys_wasm_fs_close_async(wasmos_sys_wasm_async_event_loop() orelse return null, op, host.fs_endpoint(), fd);
+}
+
+/// STAT of `path` (`flags` 0 or FS_PATH_NOFOLLOW): `fsFinish` returns the
+/// size, and `op.reply().arg1` holds the mode.
+pub fn fsStatStart(op: *FsRequest, path: [*:0]const u8, flags: i32) ?*Future {
+    return wasmos_sys_wasm_fs_stat_async(wasmos_sys_wasm_async_event_loop() orelse return null, op, host.fs_endpoint(), path, flags);
 }
 
 pub fn fsFinish(op: *FsRequest) i32 {

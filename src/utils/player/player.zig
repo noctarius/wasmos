@@ -22,9 +22,10 @@
 //! Space plays or pauses, S stops, N and P go to the next and previous track,
 //! Left and Right seek 5 s, + and - change the volume, O adds a file.
 //!
-//! Every request -- fs-manager, the audio and midi services, the file
-//! chooser -- is an intent on the window's own loop, sent from the window's
-//! endpoint; its answer runs the next step. Nothing blocks. The services are
+//! Every request to the audio and midi services and the file chooser is an
+//! intent on the window's own loop, sent from the window's endpoint; the file
+//! is read through the libsys fs layer on that loop's fs channel, in its
+//! callback form. Each answer runs the next step. Nothing blocks. The services are
 //! found by name (watchService), so a service started later, or again, is
 //! picked up. What the player does is printed ("player: ...") for tests.
 const std = @import("std");
@@ -95,9 +96,6 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 
 /// Request ids of this app's own intents come from the loop; a reply finds
 /// its continuation by id, so nothing here matches answers by hand.
-// TODO(#1062): this request goes to fs-manager as plain IPC, which fs-manager
-// serves only up to its client cap and refuses with WASMOS_FULL when its
-// queue is full; it moves to the fs channel in PR 4.
 fn intent(dest: i32, msg_type: i32, args: [4]i32, on_reply: co.MessageFn, user: ?*anyopaque) bool {
     return g_ui.eventLoop().intentSend(dest, g_ui.eventEndpoint(), msg_type, args, on_reply, user, null) == 0;
 }
@@ -159,24 +157,45 @@ const PATH_MAX: usize = 256;
 
 var g_file: std.ArrayListUnmanaged(u8) = .empty;
 var g_fd: i32 = -1;
-var g_load_bid: i32 = -1;
-var g_load_grant: i32 = -1;
-/// Bumped whenever a load is abandoned, so a late answer to it is ignored.
+/// The load's request on the window loop's fs channel (the libsys fs layer,
+/// doc 33 "Callbacks and cancel"): OPEN, then each READ straight into g_file.
+/// One request at a time; it and its destination stay the load's until its
+/// callback has run.
+var g_load_req: co.FsRequest = .{};
+/// Bumped whenever a load is abandoned, so the callback of a request it
+/// cancels changes nothing.
 var g_load_gen: usize = 0;
 
-fn loadRelease() void {
-    if (g_load_bid > 0) driver.bufferRelease(g_load_bid);
-    g_load_bid = -1;
-    g_load_grant = -1;
+/// End the load in flight: its request is cancelled, which runs its callback
+/// before returning (a no-op for the stale generation), so g_file is the
+/// player's again.
+fn loadCancel() void {
+    g_load_gen +%= 1;
+    g_load_req.cancel();
 }
 
 fn genOf(user: ?*anyopaque) usize {
     return @intFromPtr(user);
 }
 
+/// A CLOSE nobody waits for, on a record of its own that lives until its
+/// callback frees it.
+fn closeFd(fd: i32) void {
+    const r = alloc.create(co.FsRequest) catch return;
+    r.* = .{};
+    const req = driver.FsFdReq{ .fd = @bitCast(fd), .arg1 = 0, .arg2 = 0, .reserved = 0 };
+    if (r.sendCb(g_ui.eventLoop(), fs_endpoint(), op.FS_IPC_CLOSE_REQ, std.mem.asBytes(&req), null, onClosed, r) != 0) alloc.destroy(r);
+}
+
+fn onClosed(user: ?*anyopaque, req: *co.FsRequest, code: i32) callconv(.c) void {
+    _ = req;
+    _ = code;
+    alloc.destroy(@as(*co.FsRequest, @ptrCast(@alignCast(user.?))));
+}
+
 fn loadFailed(what: []const u8, code: i32) void {
-    loadRelease();
-    if (g_fd >= 0) _ = intent(fs_endpoint(), op.FS_IPC_CLOSE_REQ, .{ g_fd, 0, 0, 0 }, onIgnored, null);
+    loadCancel();
+    if (g_fd >= 0) closeFd(g_fd);
     g_fd = -1;
     say("cannot read {s}: {s} ({d})", .{ trackName(), what, code });
     g_state = .stopped;
@@ -192,57 +211,51 @@ fn onIgnored(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 /// Read the current track whole into g_file, then start it.
 fn loadStart() void {
     const path = g_tracks.items[@intCast(g_current)].path;
-    g_load_gen +%= 1;
+    loadCancel();
     g_file.clearRetainingCapacity();
-    loadRelease();
     if (path.len >= PATH_MAX) return loadFailed("path too long", status.WASMOS_ERR_FS_PATH_TOO_LONG);
-    // One buffer for the whole load: the path for OPEN, then each chunk READ
-    // writes, lent READ|WRITE once.
-    g_load_bid = driver.bufferAcquire(LOAD_CHUNK) orelse return loadFailed("no buffer", status.WASMOS_NOMEM);
-    g_load_grant = driver.bufferBorrow(fs_endpoint(), g_load_bid, driver.BUFFER_GRANT_READ | driver.BUFFER_GRANT_WRITE) orelse
-        return loadFailed("cannot lend the buffer", status.WASMOS_DENIED);
-    if (!driver.bufferWrite(g_load_bid, path, 0)) return loadFailed("cannot write the path", status.WASMOS_INVAL);
+    var path_z: [PATH_MAX:0]u8 = @splat(0);
+    @memcpy(path_z[0..path.len], path);
     g_state = .loading;
     refresh();
-    if (!intent(fs_endpoint(), op.FS_IPC_OPEN_REQ, .{ @intCast(path.len), 0, g_load_bid, g_load_grant }, onOpened, @ptrFromInt(g_load_gen)))
-        return loadFailed("open not sent", status.WASMOS_AGAIN);
+    const rc = g_load_req.pathSendCb(g_ui.eventLoop(), fs_endpoint(), op.FS_IPC_OPEN_REQ, &path_z, 0, null, onOpened, @ptrFromInt(g_load_gen));
+    if (rc != 0) return loadFailed("open not sent", rc);
 }
 
-fn onOpened(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
+fn onOpened(user: ?*anyopaque, req: *co.FsRequest, code: i32) callconv(.c) void {
     if (genOf(user) != g_load_gen) return;
-    if (msg.type != op.FS_IPC_RESP or msg.arg0 < 0) return loadFailed("open", if (msg.arg0 < 0) msg.arg0 else status.WASMOS_ERR_FS_BACKEND_IPC);
-    g_fd = msg.arg0;
+    if (code != 0) return loadFailed("open", code);
+    g_fd = req.reply().arg0;
     if (g_deferred != .none) return abandonLoad();
     readNext();
 }
 
 /// The load is no longer wanted: close the file, then do what was asked.
 fn abandonLoad() void {
-    loadRelease();
-    if (g_fd >= 0) _ = intent(fs_endpoint(), op.FS_IPC_CLOSE_REQ, .{ g_fd, 0, 0, 0 }, onIgnored, null);
+    loadCancel();
+    if (g_fd >= 0) closeFd(g_fd);
     g_fd = -1;
     g_state = .stopped;
     _ = runDeferred();
 }
 
 fn readNext() void {
-    if (!intent(fs_endpoint(), op.FS_IPC_READ_REQ, .{ g_fd, @intCast(LOAD_CHUNK), g_load_bid, g_load_grant }, onRead, @ptrFromInt(g_load_gen)))
-        return loadFailed("read not sent", status.WASMOS_AGAIN);
+    g_file.ensureUnusedCapacity(alloc, LOAD_CHUNK) catch return loadFailed("out of memory", status.WASMOS_NOMEM);
+    const req = driver.FsFdReq{ .fd = @bitCast(g_fd), .arg1 = 0, .arg2 = 0, .reserved = 0 };
+    const rc = g_load_req.sendCb(g_ui.eventLoop(), fs_endpoint(), op.FS_IPC_READ_REQ, std.mem.asBytes(&req), g_file.unusedCapacitySlice()[0..LOAD_CHUNK], onRead, @ptrFromInt(g_load_gen));
+    if (rc != 0) return loadFailed("read not sent", rc);
 }
 
-fn onRead(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
+fn onRead(user: ?*anyopaque, req: *co.FsRequest, code: i32) callconv(.c) void {
     if (genOf(user) != g_load_gen) return;
-    if (msg.type != op.FS_IPC_RESP or msg.arg0 < 0) return loadFailed("read", if (msg.arg0 < 0) msg.arg0 else status.WASMOS_ERR_FS_BACKEND_IPC);
+    if (code != 0) return loadFailed("read", code);
     if (g_deferred != .none) return abandonLoad();
-    const n: usize = @intCast(msg.arg0);
+    const n: usize = @intCast(@min(@max(req.reply().arg0, 0), @as(i32, @intCast(LOAD_CHUNK))));
     if (n > 0) {
-        g_file.ensureUnusedCapacity(alloc, n) catch return loadFailed("out of memory", status.WASMOS_NOMEM);
-        if (!driver.bufferReadBytes(g_load_bid, g_file.unusedCapacitySlice()[0..n], 0)) return loadFailed("read back", status.WASMOS_INVAL);
         g_file.items.len += n;
         return readNext();
     }
-    loadRelease();
-    _ = intent(fs_endpoint(), op.FS_IPC_CLOSE_REQ, .{ g_fd, 0, 0, 0 }, onIgnored, null);
+    closeFd(g_fd);
     g_fd = -1;
     begin();
 }
@@ -501,8 +514,7 @@ fn trackEnded() void {
 fn teardown() void {
     g_midi_waiting = false;
     g_play_gen +%= 1;
-    g_load_gen +%= 1;
-    loadRelease();
+    loadCancel();
     if (g_kind == .pcm or g_kind == .decoded) {
         g_renderer.remove(&g_stream);
         // The service reads the ring until CLOSE is answered: the buffers go

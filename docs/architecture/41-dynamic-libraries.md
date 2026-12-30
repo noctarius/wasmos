@@ -12,7 +12,8 @@
 > `libbz2.wlp`, `liblzma.wlp` and `libcompress.wlp` with bindings in every
 > language,
 > `libtls.wlp`'s crypto API and TLS client (Native-Backed Libraries), and
-> `libterm.wlp`, the terminal emulator, with a C binding (the vt loads it).
+> `libterm.wlp`, the terminal emulator, with C and Zig bindings (the vt and
+> the graphical terminal load it).
 > Proposals: `pkg install` of a library into `/user/lib` and the app
 > registry's `library` kind (Naming and Search), and a per-library
 > shadow-stack size and library assets (Library Packages).
@@ -70,9 +71,10 @@ architecture like any package, so a consumer pays no JIT cost for it.
   switches on, so a program that names it gets those methods and no others;
   nothing is loaded optionally. The terminal emulator (libtsm and its glue,
   `wasmos/libterm.h`) ships as `libterm.wlp` and only so: libtsm's hash table
-  is LGPL-2.1-or-later, so no static archive of it exists and a consumer links
-  `-lterm` as a `-pie` module (the vt, doc 19). It has no Kconfig switch,
-  since the vt needs it.
+  is LGPL-2.1-or-later, so no static archive of it exists: a C consumer links
+  `-lterm` as a `-pie` module (the vt, doc 19), and any other names it in its
+  manifest (the graphical terminal, doc 20). It has no Kconfig switch, since
+  the vt needs it.
   `libc.wlp` needs no other
   library: everything it calls, its file layer's event loop and request
   futures included, it defines itself, so any link set that holds it loads.
@@ -291,9 +293,13 @@ it. A consumer that is not C or C++, or a C or C++ program linked without
 `-pie`, has a **fixed-layout main module**:
 
 - it is linked without `-pie`, with the library's functions left as `env`
-  imports (`--unresolved-symbols=import-dynamic`, or Zig's linker, which
-  imports an undefined function and refuses undefined data) or declared as
-  imports in the language's own syntax;
+  imports (`--unresolved-symbols=import-dynamic`) or declared as imports in
+  the language's own syntax. `wasmos-zig` links such a module with
+  `--import-symbols`, so the functions its C sources call are imported too;
+  `wasm-ld`, which Zig links with, then resolves undefined data to address 0
+  instead of refusing it, so the driver first links the module's C objects
+  alone with only their functions imported (`--import-undefined`) and refuses
+  the module when data is left undefined;
 - it reaches a library's data only through the library's functions: code that
   is not position-independent addresses data at link-time addresses, which no
   library has;
@@ -368,8 +374,9 @@ zstd's own API (`zstd.h`), and so are `libbz2.wlp` (`wasmos/libbz2.h`,
 exports liblzma's (`lzma.h`). `libcompress.wlp` (`wasmos/libcompress.h`,
 `libcompress.zig`, `mod libcompress;`, and the Go and AssemblyScript files of
 the same name) exports its own API only, not minizip-ng's. `libterm.wlp`
-(`wasmos/libterm.h`) has the C binding only (TODO #834: the other
-languages'), and exports its own API and libtsm's (`libtsm.h`, not staged).
+(`wasmos/libterm.h`) is bound as `libterm.zig`, staged for every Zig module
+(TODO(#1207): no Rust, Go or AssemblyScript binding), and exports its own API
+and libtsm's (`libtsm.h`, not staged).
 A library region holds each library's data and its 64 KiB shadow stack:
 `libc.wlp`, `libcbor.wlp` and `libvg.wlp` together take about 244 KiB, and the
 `dylink_*` examples reserve 384 KiB. A region holds the whole link set, the

@@ -10,6 +10,12 @@
  *   3. libui_zig_* wrappers that expose libui as plain C functions with
  *      opaque context pointers so libui.zig needs no translated header.
  *
+ * Built with WASMOS_LIBUI_SHIM_LIBC_WLP, for a fixed-layout main module whose
+ * link set loads libc.wlp (docs/architecture/41-dynamic-libraries.md), it
+ * provides only 3: libc.wlp is the link set's one allocator and supplies the
+ * string functions, and a malloc defined here would take every library's
+ * allocations onto the arena.
+ *
  * Include-path ordering requirement (enforced by scripts/sdk/wasmos-zig):
  *   -I src/libc/zig/compat   ← intercepts <stdlib.h> / <string.h>
  *   -I src/libui/include     ← wasmos/libui.h
@@ -20,6 +26,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+
+#if !defined(WASMOS_LIBUI_SHIM_LIBC_WLP)
 
 /* -------------------------------------------------------------------------
  * Heap allocator (malloc / free / realloc / calloc)
@@ -216,6 +224,8 @@ long int strtol(const char* s, char** end, int base) {
     return neg ? -v : v;
 }
 
+#endif /* !WASMOS_LIBUI_SHIM_LIBC_WLP */
+
 /* -------------------------------------------------------------------------
  * String primitives (no recursion risk — manual loops, no libc calls)
  *
@@ -230,7 +240,7 @@ long int strtol(const char* s, char** end, int base) {
  * copies Zig's compiler_rt exports for the host link.
  * ------------------------------------------------------------------------- */
 
-#if defined(__wasm__)
+#if defined(__wasm__) && !defined(WASMOS_LIBUI_SHIM_LIBC_WLP)
 
 void* memset(void* s, int c, size_t n) {
     /* Word-optimized (8 bytes/store, 32-byte unrolled stride); no libc calls or
@@ -430,7 +440,7 @@ char* strstr(const char* haystack, const char* needle) {
     return 0;
 }
 
-#endif /* __wasm__ */
+#endif /* __wasm__ && !WASMOS_LIBUI_SHIM_LIBC_WLP */
 
 /* -------------------------------------------------------------------------
  * libui's declarations. wasmos/api.h hostcall declarations use
@@ -440,7 +450,13 @@ char* strstr(const char* haystack, const char* needle) {
 
 /* The text run cache keeps its masks on this shim's heap; a quarter of the
  * arena leaves the rest to the context, its components and their strings. */
+#if defined(WASMOS_LIBUI_SHIM_LIBC_WLP)
+/* libc.wlp's heap grows with the module's memory: libui's own default
+ * (UI_TEXT_CACHE_BYTES). */
+#define LIBUI_SHIM_TEXT_CACHE_BYTES 0
+#else
 #define LIBUI_SHIM_TEXT_CACHE_BYTES ((int32_t)(ARENA_SIZE / 4u))
+#endif
 
 #include "wasmos/libui.h"
 

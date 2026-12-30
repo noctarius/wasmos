@@ -1,5 +1,6 @@
 /* vt_main.c - virtual terminal service: owns the slot table (vt_slots.h),
- * each text and pseudo slot a libterm terminal (wasmos/libterm.h, libterm.wlp);
+ * each text slot a libterm terminal (wasmos/libterm.h, libterm.wlp) and each
+ * pseudo slot an output stream its master consumes (vt_stream.h);
  * decodes every keyboard event
  * for the system (the single keymap decoder); and renders the visible slot
  * through the "fb" framebuffer driver.  Slot vt-0 belongs to the gfx
@@ -25,9 +26,10 @@
  *                          non-blocking poll, not a wait).  The first caller
  *                          claims the slot's reader role.
  *   VT_IPC_SET_ATTR_REQ    arg0=fg, arg1=bg, arg2=attr (low byte of each); a
- *                          colour above 15 is ignored, and of attr only bit 0
- *                          (bold) is honoured, which draws colours 0-7 in
- *                          their bright variants.  RESP arg0=0.
+ *                          colour is a palette index 0..15 in ANSI order
+ *                          (wasmos/term_cell.h), one above 15 is ignored, and
+ *                          of attr only bit 0 (bold) is honoured, which draws
+ *                          colours 0-7 in their bright variants.  RESP arg0=0.
  *   VT_IPC_SWITCH_TTY      arg0=slot.  RESP arg0=the new switch generation,
  *                          arg1=the now-visible slot.
  *   VT_IPC_GET_ACTIVE_TTY  RESP arg0=switch generation, arg1=visible slot.
@@ -37,6 +39,13 @@
  *   VT_IPC_BIND_SERIAL_REQ arg0=slot (>= 1).  Moves the serial console to that
  *                          slot, independently of the visible one.  RESP
  *                          arg0=the bound slot.
+ *   VT_IPC_GET_WINSIZE_REQ no arguments.  RESP arg0=columns, arg1=rows of the
+ *                          sender's controlling slot (vt_slot_winsize);
+ *                          ERROR WASMOS_ERR_VT_NO_TTY_FOR_SOURCE for a sender
+ *                          with no controlling slot the vt holds, or one on
+ *                          the GUI slot.
+ *   VT_PTY_*               a pseudo slot's master protocol (vt_slots.h,
+ *                          wasmos/vt_pty.h).
  *
  * Every failure answers VT_IPC_ERROR with arg0 set to a packed vt-domain code
  * from abi/errors.yaml, including an unrecognised opcode
@@ -58,6 +67,7 @@
 #include "vt_ldisc.h"
 #include "vt_slots.h"
 #include "vt_keymap_load.h"
+#include "vt_sysfs.h"
 #include "vt_ttydev.h"
 #include "wasmos/libterm.h"
 
@@ -98,13 +108,13 @@ static wasmos_sys_svc_watch_t g_watch_fb;
 static wasmos_sys_svc_watch_t g_watch_kbd;
 static wasmos_sys_svc_watch_t g_watch_sin;
 static wasmos_sys_svc_watch_t g_watch_fs;
-/* /dev/tty (docs/architecture/40-sysfs.md, "`tty`"): vt owns the sysfs STREAM
- * devices/char/tty through the libsys owner helper, on an endpoint of its own
- * (the helper's loop serves nothing but the owner). g_vt_ep's select set also
+/* sysfs (docs/architecture/40-sysfs.md, "`tty`" and "`tty/`"): vt owns the
+ * STREAM devices/char/tty (/dev/tty) and the slot table's subtree tty/
+ * (vt_sysfs.h) through the libsys owner helper, on an endpoint of its own (the
+ * helper's loop serves nothing but the owner). g_vt_ep's select set also
  * watches g_sysfs_ep, so the main loop's park wakes for it and the owner loop
  * is drained after every poll. */
 #define VT_SYSFS_LOOP_REQ_BASE 0x7D000000
-#define VT_TTY_TOKEN 1u
 static int32_t g_sysfs_ep = -1;
 static wasmos_sys_event_loop_t g_sysfs_loop;
 static wasmos_sys_sysfs_owner_t g_sysfs_owner;
@@ -143,26 +153,32 @@ static int32_t g_klog_ring_ready = 0;
 static uint8_t g_serial_out[512];
 static uint32_t g_serial_out_len = 0;
 
-/* Bulk grid blit: a shared xfer-buffer holding the visible slot's cell grid,
- * granted READ to the framebuffer driver.  A tty switch repaints the whole
- * screen with a single FBTEXT_IPC_BLIT_GRID_REQ; one cell-write IPC per cell
- * storms the driver's queue and wedges switching under SMP.  Sized for the
- * maximum grid so it survives any geometry. */
+/* Bulk grid blit: a transfer buffer the vt owns holding the visible slot's
+ * cell grid, granted READ to the framebuffer driver.  Every repaint copies the
+ * slot's grid into it and sends one FBTEXT_IPC_BLIT_GRID_REQ: it is the only
+ * way cells reach the driver, since a cell (two colour words and its
+ * attributes, wasmos/term_cell.h) does not fit four argument words and one IPC
+ * per cell storms the driver's queue.  Sized for the maximum grid
+ * (VT_BLIT_MAX_CELLS cells of 16 bytes, 160 KiB) so it survives any geometry;
+ * it is mapped into the vt's linear memory as a window. */
 #define VT_BLIT_MAX_CELLS ((uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS)
 static fbtext_blit_cell_t* g_blit_grid = 0; /* VT-side mapped write pointer */
 static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
+/* A repaint of the visible text slot could not be sent (no grid attached, or
+ * the driver's queue stayed full); vt_render_active repaints again. */
+static uint8_t g_repaint_owed = 0;
 _Static_assert(VT_FIXED_SLOTS == VT_CONSOLE_FIXED_SLOTS,
                "the kernel's pin check counts the same fixed slots as the vt");
-_Static_assert(sizeof(fbtext_blit_cell_t) == sizeof(vt_cell_t),
-               "blit cell must match vt_cell_t so the grid copies without conversion");
-/* A fetch copies the slot's cells into the master's grid as they are. */
-_Static_assert(sizeof(vt_pty_cell_t) == sizeof(vt_cell_t) &&
-                   offsetof(vt_pty_cell_t, ch) == offsetof(vt_cell_t, ch) &&
-                   offsetof(vt_pty_cell_t, fg) == offsetof(vt_cell_t, fg) &&
-                   offsetof(vt_pty_cell_t, bg) == offsetof(vt_cell_t, bg) &&
-                   offsetof(vt_pty_cell_t, attr) == offsetof(vt_cell_t, attr),
-               "a pseudo slot's grid cell must match vt_cell_t field for field");
+_Static_assert(VT_SLOT_CELLS <= VT_BLIT_MAX_CELLS,
+               "the blit grid holds any slot's grid, so a repaint copies it whole");
+
+/* The vt's own notification endpoint for its pseudo slots' streams, granted to
+ * every master that attaches one (VT_PTY_STREAM_REQ): a master rings it once
+ * it has drained a ring whose space wait the vt armed, and the loop answers
+ * by flushing every pseudo slot's backlog (vt_slots_pty_space). -1 when it
+ * could not be created, in which case VT_PTY_STREAM_REQ is refused. */
+static int32_t g_pty_bell = -1;
 
 /* Emit a 32-bit debug_mark tag encoding event (8 bits) and two 12-bit values.
  * Compiled out when WASMOS_TRACE == 0. */
@@ -176,17 +192,6 @@ static void vt_trace_mark(uint8_t event, uint16_t a, uint16_t b) {
     (void)a;
     (void)b;
 #endif
-}
-
-static uint32_t vt_pack_cell_colors(const vt_cell_t* cell) {
-    if (!cell) {
-        return 0u;
-    }
-    return ((uint32_t)(cell->fg & 0x0Fu) << 8) | (uint32_t)(cell->bg & 0x0Fu);
-}
-
-static uint32_t vt_cell_index(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    return (uint32_t)row * tty->cols + (uint32_t)col;
 }
 
 /* The tty of slot `number`, or NULL when no such slot exists. */
@@ -215,6 +220,44 @@ static void vt_notify_reader(uint32_t tty_index) {
     }
 }
 
+/* The pid of the process that owns `endpoint`, or 0 when it is not a live
+ * endpoint: ipc_endpoint_next from the id below it names that endpoint if it
+ * lives (abi/hostcalls.yaml). */
+static uint32_t vt_pid_of_endpoint(void* user, int32_t endpoint) {
+    wasmos_ipc_endpoint_info_t info;
+    (void)user;
+    if (endpoint <= 0 || wasmos_ipc_endpoint_next(endpoint - 1, 0, &info) != 0 ||
+        info.id != (uint32_t)endpoint) {
+        return 0u;
+    }
+    return info.owner_pid;
+}
+
+/* sysfs's add, as vt_sysfs.c queues its nodes. */
+static int32_t vt_sysfs_queue(void* user, uint64_t parent_token, uint64_t token, uint8_t kind,
+                              const char* name) {
+    return wasmos_sys_sysfs_owner_add(
+        (wasmos_sys_sysfs_owner_t*)user, parent_token, token, kind, name, 0);
+}
+
+/* A pseudo slot opened: register its directory. While no sysfs is known the
+ * helper drops it, and the next replay registers it from the table. */
+static void vt_sysfs_publish_slot(const vt_slot_t* slot) {
+    if (g_sysfs_ep >= 0) {
+        (void)vt_sysfs_add_slot(slot, vt_sysfs_queue, &g_sysfs_owner);
+        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
+    }
+}
+
+/* A pseudo slot closed: remove its directory and everything in it. */
+static void vt_sysfs_retire_slot(uint32_t number) {
+    if (g_sysfs_ep >= 0) {
+        (void)wasmos_sys_sysfs_owner_unregister(&g_sysfs_owner,
+                                                vt_sysfs_slot_token(number, VT_SYSFS_SLOT_DIR));
+        wasmos_sys_sysfs_owner_flush(&g_sysfs_owner);
+    }
+}
+
 /* Hang up a shell whose pseudo slot was closed (vt_slots_close_pseudo): one
  * last VT_IPC_INPUT_NOTIFY makes it read, and the read of a slot that no
  * longer exists fails with WASMOS_ERR_VT_BAD_TTY_ID, on which it exits. Slot
@@ -231,6 +274,7 @@ static void vt_pty_forget(uint32_t number, void* user) {
     (void)wasmos_console_pty_owner_set((int32_t)number, 0);
     /* A /dev/tty descriptor on the slot reads end of file from now on. */
     vt_ttydev_hangup_slot(&g_ttydevs, number);
+    vt_sysfs_retire_slot(number);
 }
 
 /* What every close of a pseudo slot does beyond freeing it. */
@@ -257,9 +301,12 @@ static vt_peer_t vt_peer_of(int32_t endpoint) {
     return peer;
 }
 
+/* A framebuffer request whose loss costs nothing lasting (a cursor move): a
+ * full driver queue is retried for up to VT_FB_SEND_RETRIES yields. Returns 0,
+ * the send's error, or WASMOS_NOENT when no framebuffer is bound. */
 static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {
     if (g_fb_ep < 0 || g_vt_ep < 0) {
-        return -1;
+        return WASMOS_NOENT;
     }
     uint32_t tries = 0;
     for (;;) {
@@ -281,20 +328,24 @@ static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, i
     }
 }
 
+/* A framebuffer request the screen depends on (a clear, a grid blit, the
+ * overlay lock, the blit attach): a full driver queue is retried for up to
+ * VT_FB_SWITCH_CTRL_RETRIES yields.  Returns 0, the send's error, or
+ * WASMOS_NOENT when no framebuffer is bound. */
 static int vt_fb_send_switch(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
                              int32_t arg3) {
     if (g_fb_ep < 0 || g_vt_ep < 0) {
-        return -1;
+        return WASMOS_NOENT;
     }
     uint32_t tries = 0;
-    uint32_t max_tries =
-        (type == FBTEXT_IPC_CELL_WRITE_REQ) ? VT_FB_SWITCH_CELL_RETRIES : VT_FB_SWITCH_CTRL_RETRIES;
     for (;;) {
         int32_t rc = wasmos_ipc_send(g_fb_ep, g_vt_ep, (int32_t)type, 0, arg0, arg1, arg2, arg3);
         if (rc == 0) {
             return 0;
         }
-        if (rc != IPC_ERR_FULL || ++tries >= max_tries) {
+        /* TODO(#1062): a full queue (IPC_ERR_FULL) has no event for room, so
+         * the vt yields up to VT_FB_SWITCH_CTRL_RETRIES times on one request. */
+        if (rc != IPC_ERR_FULL || ++tries >= VT_FB_SWITCH_CTRL_RETRIES) {
             return rc;
         }
         (void)wasmos_sched_yield();
@@ -342,28 +393,6 @@ static void vt_fb_set_cursor(const vt_tty_t* tty) {
     }
     (void)vt_fb_send(
         FBTEXT_IPC_CURSOR_SET_REQ, (int32_t)tty->cursor_col, (int32_t)tty->cursor_row, 0, 0);
-}
-
-static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
-        return;
-    }
-    uint32_t idx = vt_cell_index(tty, row, col);
-    const vt_cell_t* cell = &tty->cells[idx];
-    uint32_t packed = vt_pack_cell_colors(cell);
-    (void)vt_fb_send(
-        FBTEXT_IPC_CELL_WRITE_REQ, (int32_t)col, (int32_t)row, (int32_t)cell->ch, (int32_t)packed);
-}
-
-static int32_t vt_render_cell_switch(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
-        return -1;
-    }
-    uint32_t idx = vt_cell_index(tty, row, col);
-    const vt_cell_t* cell = &tty->cells[idx];
-    uint32_t packed = vt_pack_cell_colors(cell);
-    return vt_fb_send_switch(
-        FBTEXT_IPC_CELL_WRITE_REQ, (int32_t)col, (int32_t)row, (int32_t)cell->ch, (int32_t)packed);
 }
 
 static void vt_serial_flush(void) {
@@ -419,15 +448,6 @@ static void vt_slot_sink(void* user, uint8_t byte) {
     vt_slot_t* slot = (vt_slot_t*)user;
     vt_feed_byte(slot, byte);
     slot->dirty = 1;
-    if (slot->kind == VT_SLOT_PSEUDO && vt_slot_pty_touch(slot)) {
-        /* One edge per fetch (vt_slot_pty_touch); one the master's queue
-         * refuses is asked for again by the next byte. */
-        if (wasmos_ipc_send(
-                slot->pty_master_ep, g_vt_ep, VT_PTY_DIRTY, 0, (int32_t)slot->number, 0, 0, 0) !=
-            0) {
-            vt_slot_pty_dirty_lost(slot);
-        }
-    }
     if (slot->number == g_serial_tty && g_klog_ring_ready) {
         g_serial_out[g_serial_out_len++] = byte;
         if (g_serial_out_len == (uint32_t)sizeof(g_serial_out)) {
@@ -436,11 +456,17 @@ static void vt_slot_sink(void* user, uint8_t byte) {
     }
 }
 
-/* Writer output for a text slot: a console write of a process on that slot, or
- * the VT's own echo of typed input. */
+/* Writer output for a slot: a console write of a process on that slot, or the
+ * VT's own echo of typed input. A pseudo slot's goes to its master's stream as
+ * it is (vt_slots_pty_output); a text slot's through its merge into its
+ * terminal. */
 static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
     vt_slot_t* slot = number == 0 ? 0 : vt_slots_get(&g_slots, number);
     if (!slot) {
+        return;
+    }
+    if (slot->kind == VT_SLOT_PSEUDO) {
+        vt_slots_pty_output(&g_slots, slot, bytes, len);
         return;
     }
     vt_outmux_set_cols(&slot->outmux, slot->tty.cols);
@@ -448,27 +474,20 @@ static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
     vt_feed_flush();
 }
 
-/* A cell that matches the framebuffer's cleared state (a blank space on the
- * default background) does not need replaying after an FBTEXT_IPC_CLEAR_REQ.
- * Skipping these collapses the per-cell replay of a mostly-empty slot (e.g. a
- * CLI with a prompt) from rows*cols cell writes to just the non-blank ones;
- * replaying a full grid into the framebuffer's depth-limited queue otherwise
- * spins vt_fb_send_switch's per-cell retry for tens of seconds. */
-static int vt_cell_is_blank(const vt_cell_t* cell) {
-    return (cell->ch == (uint32_t)' ' || cell->ch == 0u) && cell->bg == 0u;
-}
+static void vt_blit_init(void);
 
 /* Repaint tty_index onto the framebuffer, drawing its terminal first when
  * output reached it since its last draw (vt_slot_sync).  The terminal reports
- * no scroll or damage events, so a repaint is always the whole grid: with the
- * shared blit grid attached a single FBTEXT_IPC_BLIT_GRID_REQ; otherwise
- * per-cell writes that skip blank cells of a cleared framebuffer.  reliable=1
- * (the tty-switch path, which has cleared the framebuffer itself) sends
- * through vt_fb_send_switch, which retries up to VT_FB_SWITCH_CELL_RETRIES and
- * yields between rows; reliable=0 clears and sends best-effort.  Cells dropped
- * under sustained backpressure are tolerated in both paths.  Returns 0, or -1
- * for an invalid slot or an unallocated grid. */
-static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
+ * no scroll or damage events, so a repaint is always the whole grid: copied
+ * into the blit buffer and sent as one FBTEXT_IPC_BLIT_GRID_REQ
+ * (vt_fb_send_switch).  A framebuffer without the grid attached is attached
+ * first (vt_blit_init).  A repaint that cannot be sent -- the attach failed,
+ * or the driver's queue stayed full through every retry -- sets
+ * g_repaint_owed, and vt_render_active repaints again after the loop's next
+ * wake: a blit carries the whole grid, so a later one replaces the lost one
+ * and only time is lost.  A slot switch is not failed for it.  Returns 0, or
+ * -1 for an invalid slot or an unallocated grid. */
+static int32_t vt_replay_tty(uint32_t tty_index) {
     vt_slot_t* slot = vt_slots_get(&g_slots, tty_index);
     if (!slot || !slot->tty.cells) {
         return -1;
@@ -477,71 +496,40 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
         vt_slot_sync(slot);
     }
     vt_tty_t* tty = &slot->tty;
-
-    /* Fast path: copy the whole grid into the shared blit buffer and repaint it
-     * with a single IPC.  No per-cell loop, no yield, no queue storm. */
-    if (g_blit_ready && g_blit_grid) {
-        uint32_t cells = (uint32_t)tty->rows * (uint32_t)tty->cols;
-        if (cells > VT_BLIT_MAX_CELLS) {
-            cells = VT_BLIT_MAX_CELLS;
-        }
-        memcpy(g_blit_grid, tty->cells, cells * (uint32_t)sizeof(fbtext_blit_cell_t));
-        (void)vt_fb_send_switch(
-            FBTEXT_IPC_BLIT_GRID_REQ, (int32_t)tty->cols, (int32_t)tty->rows, 0, 0);
-        vt_fb_set_cursor(tty);
+    g_repaint_owed = 0;
+    if (g_fb_ep < 0) {
+        return 0; /* the next framebuffer bind repaints (vt_on_geometry) */
+    }
+    if (!g_blit_ready) {
+        vt_blit_init();
+    }
+    if (!g_blit_ready || !g_blit_grid) {
+        g_repaint_owed = 1;
         return 0;
     }
-
-    /* TODO(#1200): the per-batch repaint (reliable=0) clears the framebuffer
-     * and rewrites every non-blank cell, so without the blit grid the console
-     * flickers on every batch of output and costs a write per non-blank cell
-     * instead of one per changed cell. */
-    uint32_t dropped_cells = 0;
-    if (!reliable) {
-        (void)vt_fb_send(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0);
+    uint32_t cells = (uint32_t)tty->rows * (uint32_t)tty->cols;
+    memcpy(g_blit_grid, tty->cells, cells * (uint32_t)sizeof(fbtext_blit_cell_t));
+    if (vt_fb_send_switch(FBTEXT_IPC_BLIT_GRID_REQ, (int32_t)tty->cols, (int32_t)tty->rows, 0, 0) !=
+        0) {
+        g_repaint_owed = 1;
+        return 0;
     }
-
-    for (uint16_t row = 0; row < tty->rows; ++row) {
-        for (uint16_t col = 0; col < tty->cols; ++col) {
-            /* The framebuffer was just cleared to blanks; only paint the cells
-             * that differ from that cleared state. */
-            if (vt_cell_is_blank(&tty->cells[vt_cell_index(tty, row, col)])) {
-                continue;
-            }
-            if (reliable) {
-                if (vt_render_cell_switch(tty, row, col) != 0) {
-                    dropped_cells++;
-                }
-            } else {
-                vt_render_cell(tty, row, col);
-            }
-        }
-        if (reliable) {
-            /* Give the framebuffer service an explicit scheduling window
-             * between replay rows to reduce queue saturation bursts. */
-            (void)wasmos_sched_yield();
-        }
-    }
-
-    /* FIXME: replay currently remains best-effort under sustained framebuffer
-     * backpressure; dropped cell updates are tolerated to avoid switch abort
-     * loops and user-visible tty switch failures during stress. */
-    (void)dropped_cells;
     vt_fb_set_cursor(tty);
     return 0;
 }
 
 /* Repaint the visible text slot when output has reached it since its last
- * draw. Runs once a batch of output is in -- after a console-ring drain and
- * after every message the loop handles -- so a burst of output costs one
- * repaint, not one per byte. Never during a switch, whose replay repaints, and
- * never for vt-0, which the compositor draws. */
+ * draw, or when its last repaint could not be sent (g_repaint_owed). Runs once
+ * a batch of output is in -- after a console-ring drain and after every
+ * message the loop handles -- so a burst of output costs one repaint, not one
+ * per byte. Never during a switch, whose replay repaints, and never for vt-0,
+ * which the compositor draws. */
 static void vt_render_active(void) {
     vt_slot_t* slot = vt_slots_get(&g_slots, g_active_tty);
-    if (!slot || !slot->dirty || g_active_tty == 0u || g_switch_barrier) {
+    if (!slot || !(slot->dirty || g_repaint_owed) || g_active_tty == 0u || g_switch_barrier) {
         return;
     }
-    (void)vt_replay_tty(g_active_tty, 0);
+    (void)vt_replay_tty(g_active_tty);
 }
 
 static void vt_init_ttys(void) {
@@ -597,11 +585,9 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
     }
 
     /* Leaving vt-0 for a text slot: the gfx overlay is locked (the compositor
-     * owned the framebuffer), so unlock it BEFORE the clear/replay below.  The
-     * framebuffer driver does not service cell writes while the overlay is
-     * locked, so replaying ~rows*cols cells into a locked surface backs up its
-     * IPC queue and spins vt_fb_send_switch's per-cell retry (up to
-     * VT_FB_SWITCH_CELL_RETRIES) — an ~80 s wedge that looks like a hang. */
+     * owned the framebuffer), so unlock it BEFORE the clear/replay below: the
+     * framebuffer driver draws nothing while the overlay is locked, so a
+     * repaint sent before the unlock would be lost. */
     if (prev_active == 0 && tty_index != 0) {
         /* Tell the compositor to stop drawing before the text slot is
          * repainted. The notify is queued behind whatever the compositor is
@@ -616,7 +602,7 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
         g_switch_barrier = 0;
         return WASMOS_ERR_VT_SWITCH_CLEAR;
     }
-    if (vt_replay_tty(tty_index, 1) != 0) {
+    if (vt_replay_tty(tty_index) != 0) {
         g_switch_barrier = 0;
         return WASMOS_ERR_VT_SWITCH_REPLAY;
     }
@@ -1074,8 +1060,8 @@ static void vt_drain_klog_ring(void) {
 /* Set up the shared cell-grid blit buffer: acquire an xfer-buffer, map it into
  * the VT's linear memory (write side), grant the framebuffer driver READ
  * access, and hand it the buffer/borrow ids so it can map and render from it.
- * Best-effort: on failure g_blit_ready stays 0 and vt_replay_tty falls back to
- * per-cell writes. */
+ * On failure g_blit_ready stays 0, nothing reaches the screen, and the next
+ * repaint (vt_replay_tty) tries again. */
 static void vt_blit_release(void) {
     g_blit_ready = 0;
     g_blit_grid = 0;
@@ -1209,7 +1195,7 @@ static void vt_fb_repaint(void) {
         return;
     }
     if (vt_fb_send_switch(FBTEXT_IPC_CLEAR_REQ, 0, 0, 0, 0) == 0) {
-        (void)vt_replay_tty(g_active_tty, 1);
+        (void)vt_replay_tty(g_active_tty);
     }
 }
 
@@ -1411,32 +1397,32 @@ static void vt_on_ready_ack(void* user, const wasmos_ipc_message_t* msg) {
     (void)msg;
 }
 
-/* ------------------------------------------------------------- /dev/tty */
+/* ------------------------------------------------- /dev/tty and /sys/tty */
 
-/* devices/char/tty is the vt's one node, and a STREAM: nothing renders. */
+/* The leaves of tty/, rendered from the slot table as they are read
+ * (vt_sysfs.h); devices/char/tty is a STREAM and renders nothing. */
 static int32_t vt_tty_on_render(void* user, uint64_t token, char* out, uint32_t cap) {
+    vt_sysfs_view_t view = {&g_slots, g_active_tty, g_serial_tty, vt_pid_of_endpoint, 0};
     (void)user;
-    (void)token;
-    (void)out;
-    (void)cap;
-    return WASMOS_ERR_SYSFS_NODE_GONE;
+    return vt_sysfs_render(&view, token, out, cap);
 }
 
-/* A sysfs appeared (or asked for the tree again): register the node. A
- * descriptor a sysfs other than this one opened went with that sysfs. */
+/* A sysfs appeared (or asked for the tree again): register /dev/tty and the
+ * slot table as it stands. A descriptor a sysfs other than this one opened
+ * went with that sysfs. */
 static void vt_tty_on_replay(void* user, wasmos_sys_sysfs_owner_t* owner) {
     (void)user;
     (void)vt_ttydev_forget_others(&g_ttydevs, owner->sysfs_endpoint);
     if (wasmos_sys_sysfs_owner_add(
-            owner, 0, VT_TTY_TOKEN, SYSFS_NODE_STREAM, "devices/char/tty", 0) != 0) {
+            owner, 0, VT_SYSFS_TOKEN_DEV_TTY, SYSFS_NODE_STREAM, "devices/char/tty", 0) != 0) {
         printf("[vt] cannot queue /sys/devices/char/tty\n");
     }
+    vt_sysfs_add_tree(&g_slots, vt_sysfs_queue, owner);
 }
 
 static void vt_tty_on_refused(void* user, int32_t status, int32_t index) {
     (void)user;
-    (void)index;
-    printf("[vt] sysfs refused /sys/devices/char/tty: %d\n", (int)status);
+    printf("[vt] sysfs did not apply a request: %d at entry %d\n", (int)status, (int)index);
 }
 
 /* Answer a request; returns whether the answer was sent. */
@@ -1538,7 +1524,7 @@ static void vt_tty_write(vt_ttydev_t* dev, const wasmos_sys_sysfs_stream_t* req)
 
 static void vt_tty_on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
     (void)user;
-    if (req->token != VT_TTY_TOKEN) {
+    if (req->token != VT_SYSFS_TOKEN_DEV_TTY) {
         (void)vt_tty_answer(req, WASMOS_ERR_SYSFS_NODE_GONE, 0);
         return;
     }
@@ -1580,12 +1566,12 @@ static void vt_tty_on_stream(void* user, const wasmos_sys_sysfs_stream_t* req) {
     vt_tty_hold_read(dev, req);
 }
 
-/* Start serving /dev/tty. A failure leaves /sys/devices/char/tty absent and
- * the terminal itself unaffected. */
+/* Start serving /dev/tty and /sys/tty. A failure leaves /sys/devices/char/tty
+ * and /sys/tty absent and the terminal itself unaffected. */
 static void vt_tty_init(int32_t proc_endpoint) {
     g_sysfs_ep = wasmos_ipc_create_endpoint();
     if (g_sysfs_ep < 0) {
-        printf("[vt] /dev/tty endpoint create failed; /dev/tty stays absent\n");
+        printf("[vt] sysfs endpoint create failed; /dev/tty and /sys/tty stay absent\n");
         return;
     }
     /* Parked on through g_loop's select set, so the owner loop's own is not
@@ -1607,7 +1593,7 @@ static void vt_tty_init(int32_t proc_endpoint) {
                                     0) != 0 ||
         wasmos_sys_sysfs_owner_serve_streams(&g_sysfs_owner, vt_tty_on_stream) != 0 ||
         g_loop.select_id <= 0 || wasmos_ipc_select_add(g_loop.select_id, g_sysfs_ep) != 0) {
-        printf("[vt] sysfs owner init failed; /dev/tty stays absent\n");
+        printf("[vt] sysfs owner init failed; /dev/tty and /sys/tty stay absent\n");
         g_sysfs_ep = -1;
     }
 }
@@ -1623,16 +1609,11 @@ static void vt_tty_poll(void) {
 
 /* ------------------------------------------------------- client traffic */
 
-/* The vt reads and writes a master's buffers as a grantee. */
+/* The vt reaches a master's buffers as a grantee and its doorbell as a grant
+ * holder (vt_pty_xfer_t). */
 static int vt_xfer_read(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset) {
     (void)user;
     return wasmos_xfer_buffer_read(buffer, dst, (int32_t)len, offset);
-}
-
-static int vt_xfer_write(void* user, int32_t buffer, const void* src, uint32_t len,
-                         int32_t offset) {
-    (void)user;
-    return wasmos_xfer_buffer_write(buffer, src, (int32_t)len, offset);
 }
 
 static int vt_xfer_lent_by(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights) {
@@ -1640,22 +1621,85 @@ static int vt_xfer_lent_by(void* user, int32_t buffer, uint32_t lender_context, 
     return wasmos_xfer_buffer_lent_by(buffer, (int32_t)lender_context, (int32_t)rights);
 }
 
-static const vt_pty_xfer_t g_pty_xfer = {vt_xfer_read, vt_xfer_write, vt_xfer_lent_by, 0};
+/* The borrow is the one the kernel says the lender granted
+ * (xfer_buffer_lent_borrow), never an id the master names, and its object
+ * must hold the bytes the descriptor states, and no more than their last page
+ * (vt_pty_ring_object_fits), before it is mapped: the window covers the whole
+ * object and the vt's memory never gets its range back
+ * (docs/architecture/12-dma-transfers.md). */
+static int vt_xfer_map(void* user, int32_t buffer, uint32_t lender_context, uint32_t bytes,
+                       void** out_base, int32_t* out_borrow) {
+    (void)user;
+    const int32_t rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    int32_t borrow = wasmos_xfer_buffer_lent_borrow(buffer, (int32_t)lender_context, rights);
+    if (borrow <= 0) {
+        return borrow < 0 ? borrow : WASMOS_ERR_VT_PTY_NOT_LENT;
+    }
+    int32_t size = wasmos_xfer_buffer_borrow_size(borrow);
+    if (size < 0) {
+        return size;
+    }
+    if (!vt_pty_ring_object_fits((uint32_t)size, bytes)) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
+    }
+    int32_t offset = wasmos_xfer_buffer_map_borrow(borrow, rights);
+    if (offset < 0) {
+        return offset;
+    }
+    *out_base = ptr_cast(void, (uint32_t)offset);
+    *out_borrow = borrow;
+    return 0;
+}
 
-/* The SGR colour parameter of palette index `index` (0..15, the renderers'
- * CGA order) for a foreground (base 30) or background (base 40): the palette
- * and ANSI orders differ in red/blue and yellow/cyan, and indices 8..15 are
- * the bright colours, 60 above. */
+static void vt_xfer_unmap(void* user, int32_t borrow) {
+    (void)user;
+    (void)wasmos_xfer_buffer_unmap_borrow(borrow);
+}
+
+static int vt_xfer_notify(void* user, int32_t endpoint) {
+    (void)user;
+    return wasmos_ipc_notify(endpoint);
+}
+
+static int vt_xfer_owner(void* user, int32_t endpoint, uint32_t* out_context) {
+    (void)user;
+    int32_t context = wasmos_ipc_endpoint_owner(endpoint);
+    if (context <= 0) {
+        return WASMOS_ERR_VT_PTY_BAD_STREAM;
+    }
+    *out_context = (uint32_t)context;
+    return 0;
+}
+
+static const vt_pty_xfer_t g_pty_xfer = {
+    .read = vt_xfer_read,
+    .lent_by = vt_xfer_lent_by,
+    .map = vt_xfer_map,
+    .unmap = vt_xfer_unmap,
+    .notify = vt_xfer_notify,
+    .owner = vt_xfer_owner,
+    .user = 0,
+};
+
+/* g_pty_bell rang: a master drained its ring. */
+static void vt_on_pty_bell(void* user) {
+    (void)user;
+    vt_slots_pty_space(&g_slots);
+}
+
+/* The SGR colour parameter of palette index `index` (0..15, the base-16
+ * palette in ANSI order, wasmos/term_cell.h) for a foreground (base 30) or
+ * background (base 40): indices 8..15 are the bright colours, 60 above. */
 static uint32_t vt_sgr_colour(uint8_t index, uint32_t base) {
-    static const uint8_t palette_to_ansi[8] = {0, 4, 2, 6, 1, 5, 3, 7};
-    return base + palette_to_ansi[index & 7u] + (index >= 8u ? 60u : 0u);
+    return base + (index & 7u) + (index >= 8u ? 60u : 0u);
 }
 
 /* VT_IPC_SET_ATTR_REQ: the colours and attributes the slot's next output is
  * drawn in, set as the program would set them, with an SGR fed to its
  * terminal: bold from attr bit 0 (WASMOS_TERM_ATTR_BOLD), a colour above 15
- * left as it is. The SGR goes to the terminal only, not to serial: it is the
- * slot's state, not output. */
+ * left as it is. A text slot's SGR goes to the terminal only, not to serial:
+ * it is the slot's state, not output. A pseudo slot's terminal is its
+ * master's, so the SGR goes into its stream. */
 static void vt_slot_set_attr(vt_slot_t* slot, uint8_t fg, uint8_t bg, uint8_t attr) {
     char sgr[24];
     int n = snprintf(sgr, sizeof(sgr), "\x1b[%u", (attr & WASMOS_TERM_ATTR_BOLD) ? 1u : 22u);
@@ -1666,6 +1710,10 @@ static void vt_slot_set_attr(vt_slot_t* slot, uint8_t fg, uint8_t bg, uint8_t at
         n += snprintf(sgr + n, sizeof(sgr) - (size_t)n, ";%u", (unsigned)vt_sgr_colour(bg, 40u));
     }
     n += snprintf(sgr + n, sizeof(sgr) - (size_t)n, "m");
+    if (slot->kind == VT_SLOT_PSEUDO) {
+        vt_slots_pty_output(&g_slots, slot, (const uint8_t*)sgr, (uint32_t)n);
+        return;
+    }
     vt_feed_flush();
     wasmos_term_input(slot->tty.term, (const uint8_t*)sgr, (uint32_t)n);
 }
@@ -1888,6 +1936,10 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
             break;
         }
+        /* Registered before any path below can close it again, so every
+         * close is matched by the unregister vt_pty_forget queues. */
+        slot->pty_owner_pid = vt_pid_of_endpoint(0, msg.source);
+        vt_sysfs_publish_slot(slot);
         /* The kernel learns the owner before the master does, so the master's
          * first spawn pinned to the slot is accepted (pty_registry.h). A slot
          * the kernel cannot record could never get a shell. */
@@ -1907,55 +1959,13 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         break;
     }
 
-    case VT_PTY_ATTACH_REQ: {
-        if (msg.source < 0 || msg.request_id == 0) {
-            break;
-        }
-        int status = vt_slots_pty_attach(
-            &g_slots, &g_pty_xfer, vt_context_of(msg.source), msg.arg0, msg.arg1, msg.source);
-        (void)vt_ipc_reply_retry(msg.source,
-                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
-                                 msg.request_id,
-                                 status == WASMOS_OK ? msg.arg0 : status,
-                                 0);
-        break;
-    }
-
-    case VT_PTY_FETCH_REQ: {
-        if (msg.source < 0 || msg.request_id == 0) {
-            break;
-        }
-        uint32_t generation = 0;
-        uint32_t view = 0;
-        /* A negative view word is a view of 0 lines back, not a huge one. */
-        int status = vt_slots_pty_fetch(&g_slots,
-                                        &g_pty_xfer,
-                                        vt_context_of(msg.source),
-                                        msg.arg0,
-                                        msg.arg1 > 0 ? (uint32_t)msg.arg1 : 0u,
-                                        &generation,
-                                        &view);
-        (void)vt_ipc_reply_retry(msg.source,
-                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
-                                 msg.request_id,
-                                 status == WASMOS_OK ? (int32_t)generation : status,
-                                 status == WASMOS_OK ? (int32_t)view : 0);
-        break;
-    }
-
     case VT_PTY_INPUT_REQ: {
         if (msg.source < 0 || msg.request_id == 0) {
             break;
         }
         uint32_t taken = 0;
-        int status = vt_slots_pty_input(&g_slots,
-                                        &g_ldisc,
-                                        &g_pty_xfer,
-                                        vt_context_of(msg.source),
-                                        msg.arg0,
-                                        msg.arg1,
-                                        msg.arg2,
-                                        &taken);
+        int status = vt_slots_pty_input(
+            &g_slots, &g_ldisc, vt_context_of(msg.source), msg.arg0, msg.arg1, msg.arg2, &taken);
         if (status != WASMOS_OK) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
             break;
@@ -1977,6 +1987,64 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         }
         vt_slots_close_pseudo(&g_slots, slot, &g_pty_close);
         (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, msg.arg0, 0);
+        break;
+    }
+
+    case VT_PTY_STREAM_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        /* The master reports room by ringing the vt's bell, which it learns
+         * from this reply, so a vt without one refuses the stream. Only a
+         * master whose stream was attached is granted the bell, before the
+         * reply names it. A grant that fails then answers PTY_BAD_STREAM and
+         * the slot keeps the stream: its output waits in the backlog, which
+         * no ring of the master can flush, until the master streams again or
+         * closes the slot. */
+        int status = g_pty_bell >= 0
+                         ? vt_slots_pty_stream(
+                               &g_slots, vt_context_of(msg.source), msg.arg0, msg.arg1, msg.arg2)
+                         : WASMOS_ERR_VT_PTY_BAD_STREAM;
+        if (status == WASMOS_OK && wasmos_ipc_notify_grant(g_pty_bell, msg.source) != 0) {
+            status = WASMOS_ERR_VT_PTY_BAD_STREAM;
+        }
+        (void)vt_ipc_reply_retry(msg.source,
+                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
+                                 msg.request_id,
+                                 status == WASMOS_OK ? g_pty_bell : status,
+                                 0);
+        break;
+    }
+
+    case VT_PTY_WINSIZE_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        uint32_t number = 0;
+        int status = vt_slots_pty_winsize(
+            &g_slots, vt_context_of(msg.source), msg.arg0, msg.arg1, msg.arg2, &number);
+        (void)vt_ipc_reply_retry(msg.source,
+                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
+                                 msg.request_id,
+                                 status == WASMOS_OK ? (int32_t)number : status,
+                                 0);
+        break;
+    }
+
+    case VT_IPC_GET_WINSIZE_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        vt_peer_t peer = vt_peer_of(msg.source);
+        vt_slot_t* slot = peer.known ? vt_slots_get(&g_slots, peer.ctty) : 0;
+        uint16_t cols = 0;
+        uint16_t rows = 0;
+        int status = slot ? vt_slot_winsize(slot, &cols, &rows) : WASMOS_ERR_VT_NO_TTY_FOR_SOURCE;
+        (void)vt_ipc_reply_retry(msg.source,
+                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
+                                 msg.request_id,
+                                 status == WASMOS_OK ? (int32_t)cols : status,
+                                 (int32_t)rows);
         break;
     }
 
@@ -2023,7 +2091,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
 /* Service entry point.  Allocates the per-slot cell grids, registers "vt",
  * starts watching its peers, attaches the klog ring, signals readiness, then
  * serves IPC forever from the event loop.  Never returns except on an init
- * failure (-1).
+ * failure, whose packed code (abi/errors.yaml) is the vt's exit status.
  * g_switch_generation is a monotonic counter bumped on every TTY switch; writes
  * whose request_id carries a stale generation are dropped. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
@@ -2041,7 +2109,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     /* Grids first, at the default geometry: output can arrive before the
      * framebuffer reports its own. */
-    int32_t slots_rc = vt_slots_init(&g_slots, VT_FIXED_SLOTS, 0u, vt_term_reply);
+    int32_t slots_rc = vt_slots_init(&g_slots, VT_FIXED_SLOTS, 0u, vt_term_reply, &g_pty_xfer);
     if (slots_rc != WASMOS_OK) {
         printf("[vt] cannot allocate the slot table: %d\n", (int)slots_rc);
         return slots_rc;
@@ -2063,6 +2131,20 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_keymap_load_init(&g_keymap, &g_loop, VT_KEYMAP_PATH, vt_parse_keymap);
     vt_start_watch(&g_watch_fs, "fs.vfs", vt_on_fs_bound);
     vt_tty_init(proc_endpoint);
+
+    /* Without the bell the pseudo slots have no way to hear of room in a
+     * full ring, so VT_PTY_STREAM_REQ is refused; everything else works.
+     * TODO(#1217): no host call releases an endpoint, so a bell the loop
+     * cannot watch stays the vt's, unused and charged to its endpoint quota,
+     * until the vt ends. */
+    uint32_t bell = 0;
+    if (wasmos_ipc_notification_create(&bell) == 0) {
+        if (wasmos_sys_event_loop_add_doorbell(&g_loop, (int32_t)bell, vt_on_pty_bell, 0) == 0) {
+            g_pty_bell = (int32_t)bell;
+        } else {
+            printf("[vt] cannot watch the pseudo-slot doorbell\n");
+        }
+    }
 
     /* Bring up the VT-owned console ring (small, cheap overlay — see
      * vt_klog_ring_init).  The loop below drains it after every wake, and the

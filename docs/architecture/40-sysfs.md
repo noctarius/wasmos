@@ -7,8 +7,9 @@
 > the supervisor's `units/` and the process manager's `services/`, `class/`
 > and `proc/` (Implementation Order, steps 1-5) are implemented, as are owner
 > streams, the opener fs-manager names and vt's `tty` (step 6, but for
-> writable leaves). Of hotplug (step 7), block devices and volumes follow their
-> records; removal of PCI and ACPI devices and writable leaves are proposed.
+> writable leaves), and vt's slot table under `tty/`. Of hotplug (step 7),
+> block devices and volumes follow their records; removal of PCI and ACPI
+> devices and writable leaves are proposed.
 > The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
@@ -27,7 +28,7 @@ symbolic links), [Virtual Terminal](19-virtual-terminal.md),
 
 One pseudo-filesystem, mounted at `/sys`, presents the system's live state as
 directories and small text files: devices, supervised units, mounts, services,
-service classes and processes. `ls`, `cat`, scripts, the explorer and tests
+service classes, processes and terminal slots. `ls`, `cat`, scripts, the explorer and tests
 inspect the system through ordinary paths, without a dedicated utility and a
 dedicated query opcode per question. The same tree carries the handful of
 POSIX device nodes ported software expects (`null`, `zero`, `urandom`, `tty`),
@@ -35,8 +36,9 @@ which `/dev` reaches through a symbolic link.
 
 ### Scope and Non-Goals
 
-- **In scope:** six subtrees -- `devices/`, `units/`, `mounts/`, `services/`,
-  `class/`, `proc/` -- registered by the services that own the data; symbolic
+- **In scope:** the subtrees `devices/`, `units/`, `mounts/`, `services/`,
+  `class/`, `proc/`, `gfx/` and `tty/`, registered by the services that own
+  the data; symbolic
   links between them; the four device nodes; read access to all of it, and
   the writes `null` and `tty` take.
 - **Designed, not served in the first version:** writes to registered nodes
@@ -67,6 +69,7 @@ owner's own table; asking the owner is the only read that cannot be stale.
 | `devices/` | device-manager | its device records (PCI, ACPI, block, volume) |
 | `devices/char/null`, `zero`, `urandom` | sysfs itself | none (built in) |
 | `devices/char/tty` | vt | its slot table |
+| `tty/` | vt | its slot table, its visible and serial-bound slots |
 | `units/` | supervisor | its unit table |
 | `mounts/` | fs-manager | its mount table |
 | `services/`, `class/`, `proc/` | process manager | its name table, its class registry, its process table |
@@ -117,6 +120,11 @@ as does the test-only owner, `examples/c/sysfs_probe`.
     <pid>/                       name state runtime memory ipc
   gfx/                         gfx compositor:
     pointer                      the pointer's screen position, "x y"
+  tty/                         vt:
+    visible                      the visible slot's number
+    serial                       the serial-bound slot's number
+    <n>/                         kind cols rows mode shell (the GUI slot:
+                                 no cols rows), and for a pseudo slot owner
 ```
 
 `/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs by
@@ -179,6 +187,28 @@ directories, with each sysfs that appears.
   Setup"). A WARP process reads `3` from its first guest call on; a native
   service the ring-0 loader runs reads `0`. `ps` prints
   the same value (`process_stats_t.ring`) in its `ring` column.
+
+**vt's `tty/`.** vt's slot table ([Virtual Terminal](19-virtual-terminal.md),
+"Slot kinds"), rendered from the table at every read (`vt_sysfs.c`, host-tested
+in `tests/unit/test_vt_sysfs.c`). `visible` and `serial` are the numbers of the
+visible and the serial-bound slot. Each live slot, text and pseudo alike, is a
+directory named by its number, which is never given to another slot, as a pid
+names a process: `kind` is `gui`, `text` or `pseudo`; `cols` and `rows` its
+text geometry, for a pseudo slot the size its master set, and absent on the GUI
+slot, which has no text grid; `mode` its line
+discipline, `cooked` or `raw`, then `echo on` or `echo off`, as
+`cooked, echo on`; `shell` the pid of the process owning the slot's reader
+endpoint, `0` when it has none or that endpoint is gone (vt-0's reader is the
+compositor); and a pseudo slot's `owner` the pid of the master that opened it,
+taken from the source endpoint of its `VT_PTY_OPEN_REQ`. The nodes describe;
+none is a stream. A per-slot terminal (`/dev/tty1`, `/dev/pts/N`) is not
+served: sysfs relays no data path, and it has no permission model that would
+keep one session from reading another's keys. `devices/char/tty`, bound to the
+opener's controlling slot, is the only terminal stream. The fixed slots are
+registered with `tty/` whenever a sysfs appears; a pseudo slot's directory is
+registered when it opens and unregistered when it closes, by
+`VT_PTY_CLOSE_REQ` or its master's end. Each slot's directory attaches by its
+path, `tty/<n>`, so it is a REGISTER of its own.
 
 ---
 
@@ -290,6 +320,7 @@ table, mapping a path to the service name its owner registers under:
 | `mounts` | fs-manager | service name `fs.vfs` |
 | `services`, `class`, `proc` | process manager | the process-manager endpoint every process is given in its spawn-info |
 | `gfx` | gfx compositor | service name `gfx` |
+| `tty` | vt | service name `vt` |
 | `test` | the test-only owner | service name `sysfs.test` |
 
 The longest entry prefixing a path decides, as mount routing does: `vt` may

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import bzip2_sources
 import coroutines_sources
+import libsys_sources
 import libtsm_sources
 import mbedtls_modules
 import minizip_sources
@@ -282,7 +283,7 @@ LIBC_HEAP = ['-DWASMOS_LIBC_HEAP_TEST_SEAMS=1', '-Dmalloc=heap_malloc', '-Dfree=
 # (libterm.wlp is its only shipped form).
 LIBTSM_LIB = 'unit_libtsm.a'
 LIBTERM = ['-iquote', R('src/libterm/include'), '-iquote', R('src/libc/include'),
-           *libtsm_sources.include(ROOT)]
+           '-iquote', R('src/drivers/include'), *libtsm_sources.include(ROOT)]
 # libbzip2 in libbz2.wlp's configuration (scripts/buildgen/bzip2_sources.py),
 # compiled once by build() outside -Werror.
 BZIP2_LIB = 'unit_bzip2.a'
@@ -472,8 +473,10 @@ TESTS = [
     (RUN, 'test_cli_file_chan_asan', []),
     (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
     (RUN, 'test_vt_outmux', []),
-    (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
+    (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_stream.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
     (RUN, 'test_vt_slots', []),
+    (CC, 'test_vt_sysfs', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_sysfs.c'), R('src/services/vt/vt_sysfs.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_stream.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
+    (RUN, 'test_vt_sysfs', []),
     (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), *LIBTERM, R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
     # libterm.wlp's API over libtsm (wasmos/libterm.h): cells, colours, the
@@ -845,6 +848,13 @@ TESTS = [
     (RUN, 'test_libsys_chan_loop', []),
     (SAN, 'test_libsys_chan_loop_asan', ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), '-idirafter', R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_chan_loop.c'), R('tests/unit/chan_loop_host.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/libsys/wasm/chan_loop_wasm.c'), *LOOP_WASM, *CORO_WASM]),
     (RUN, 'test_libsys_chan_loop_asan', []),
+    # The channel library's native glue (chan_native.c): its kernel ops over a
+    # wasmos_driver_api_t table on chan_sim's kernel, and the loop form on the
+    # native event loop.
+    (CC, 'test_libsys_chan_native', [*C11, '-D_DEFAULT_SOURCE', "-I" + R('tests/unit'), "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan_native.c'), R('tests/unit/chan_sim.c'), R('tests/unit/stubs_native_libsys.c'), *map(str, libsys_sources.native_chan(ROOT)), *CORO_NATIVE, R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
+    (RUN, 'test_libsys_chan_native', []),
+    (SAN, 'test_libsys_chan_native_asan', ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan_native.c'), R('tests/unit/chan_sim.c'), R('tests/unit/stubs_native_libsys.c'), *map(str, libsys_sources.native_chan(ROOT)), *CORO_NATIVE, R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
+    (RUN, 'test_libsys_chan_native_asan', []),
     # What an fs backend believes, and from whom (doc 33): the trust unit over
     # the real channel library and chan_sim's kernel, with a scripted process
     # manager.
@@ -1063,16 +1073,20 @@ def zig_test(
     deps=(),
     module_flags=(),
     module_deps=None,
+    c_source_flags=(),
 ):
     """`zig test` for the host, as a run step. Zig compiles and runs in one
     command; its caches live in the build directory. Zig scopes -I flags by
     their position relative to -M, so `module_flags` follow the module
-    definitions. `module_deps` maps a module name to the modules it imports."""
+    definitions. `module_deps` maps a module name to the modules it imports.
+    `c_source_flags` are clang flags for the C sources alone (a `-cflags ...
+    --` block ahead of them), for flags `zig test` itself does not take."""
     target = ["-target", zig_host_target()] if platform.system() == "Darwin" else []
     argv = [
         b.tools["zig"],
         "test",
         *target,
+        *(["-cflags", *c_source_flags, "--"] if c_source_flags else []),
         *c_sources,
         *c_flags,
         "--cache-dir",
@@ -1161,7 +1175,7 @@ def build(b):
     host.archive(ZSTD_LIB, zstd_objs)
     built.append(ZSTD_LIB)
 
-    # libtsm for test_libterm and test_vt_slots (LIBTSM_LIB).
+    # libtsm for test_libterm, test_vt_slots and test_vt_sysfs (LIBTSM_LIB).
     libtsm_objs = host.compile(
         libtsm_sources.sources(ROOT),
         flags=[*libtsm_sources.include(ROOT), *libtsm_sources.defines(), "-w"],
@@ -1735,6 +1749,28 @@ def build(b):
                 {"human": ROOT / "src/utils/ps/human.zig"},
                 unit / "test_ps_human.zig",
                 deps=["human"],
+            )
+        )
+        # libterm.zig against libterm.c over libtsm (wasmos/libterm.h).
+        # wasmos/api.h is reached by -iquote, as test_libterm does, so
+        # libtsm's <assert.h> stays the host's.
+        steps.append(
+            zig_test(
+                b,
+                "libterm-zig",
+                {"libterm": libc / "zig/libterm.zig"},
+                unit / "test_libterm_zig.zig",
+                c_sources=[
+                    ROOT / "src/libterm/libterm.c",
+                    *libtsm_sources.sources(ROOT),
+                ],
+                c_source_flags=[
+                    "-w",
+                    *libtsm_sources.defines(),
+                    *LIBTERM,
+                ],
+                c_flags=[] if platform.system() == "Darwin" else ["-lc"],
+                deps=["libterm"],
             )
         )
         steps.append(

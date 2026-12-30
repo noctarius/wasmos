@@ -274,6 +274,9 @@ test "the longest row covering a path decides who may register there" {
     try std.testing.expect(store.entitledHolder("class").? == .process_manager);
     try std.testing.expectEqualStrings("gfx", store.entitledHolder("gfx/pointer").?.service);
     try std.testing.expect(store.entitledHolder("gfxx") == null);
+    try std.testing.expectEqualStrings("vt", store.entitledHolder("tty").?.service);
+    try std.testing.expectEqualStrings("vt", store.entitledHolder("tty/5/owner").?.service);
+    try std.testing.expect(store.entitledHolder("ttyS0") == null);
     // A row covers whole components only, and an uncovered path has no holder.
     try std.testing.expect(store.entitledHolder("unitsx") == null);
     try std.testing.expect(store.entitledHolder("version") == null);

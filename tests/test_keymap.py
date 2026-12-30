@@ -9,6 +9,10 @@ so the vt loads the build's default.
 - `keymap list` names every installed layout.
 - `keymap set` refuses a layout that is not installed (exit 1, the layout in
   use kept) and an invalid name or a malformed command line (exit 2).
+- keymap_noset, the same utility packed without keymap.set
+  (examples/c/keymap_fixtures), sends the request and the vt refuses it with
+  KEYMAP_NOT_AUTHORIZED -- the utility has no check of its own -- and the
+  layout stays.
 - `keymap set de-nodeadkeys` switches the vt: /sys/tty/keymap follows, and
   keys typed on the keyboard decode with the German layout -- QEMU's `sendkey`
   names US positions, and `semicolon` `apostrophe` type ö ä.
@@ -138,6 +142,13 @@ class KeymapTest(unittest.TestCase):
         self.assertEqual(self._status(), 2)
         self._run("keymap set us --keep")
         self.assertEqual(self._status(), 2)
+
+    def test_2a_the_vt_refuses_a_sender_without_keymap_set(self):
+        out = self._run("keymap_noset set " + GERMAN)
+        self.assertIn(b"the vt refused it", out)
+        self.assertIn(b"vt.KEYMAP_NOT_AUTHORIZED", out)
+        self.assertEqual(self._status(), 1)
+        self.assertEqual(self._active(), self.default, "the layout in use is kept")
 
     def test_2b_a_name_in_another_case_is_spelled_as_its_file(self):
         out = self._run("keymap set " + MIXED.lower())

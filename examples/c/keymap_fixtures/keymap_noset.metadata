@@ -1,0 +1,17 @@
+# The keymap utility's bytecode without keymap.set (tests/test_keymap.py): the
+# vt itself must refuse its VT_IPC_SET_KEYMAP_REQ with KEYMAP_NOT_AUTHORIZED.
+version = 1
+
+[package]
+name = "keymap-noset"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

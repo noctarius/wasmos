@@ -2194,9 +2194,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     vt_tty_init(proc_endpoint);
 
     /* Without the bell the pseudo slots have no way to hear of room in a
-     * full ring, so VT_PTY_STREAM_REQ is refused; everything else works. A
-     * notification endpoint has no release call, so one the loop cannot
-     * watch stays the vt's, unused, until the vt ends. */
+     * full ring, so VT_PTY_STREAM_REQ is refused; everything else works.
+     * TODO(#1217): no host call releases an endpoint, so a bell the loop
+     * cannot watch stays the vt's, unused and charged to its endpoint quota,
+     * until the vt ends. */
     uint32_t bell = 0;
     if (wasmos_ipc_notification_create(&bell) == 0) {
         if (wasmos_sys_event_loop_add_doorbell(&g_loop, (int32_t)bell, vt_on_pty_bell, 0) == 0) {

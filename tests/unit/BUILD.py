@@ -463,6 +463,8 @@ TESTS = [
     (RUN, 'test_cli_ls_order', []),
     (CC, 'test_cli_path', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/services/cli'), R('tests/unit/test_cli_path.c'), R('src/services/cli/cli_path.c')]),
     (RUN, 'test_cli_path', []),
+    (CC, 'test_cli_line', [*C11, "-I" + R('src/services/cli'), '-iquote', R('src/shared'), R('tests/unit/test_cli_line.c'), R('src/services/cli/cli_line.c'), R('src/shared/termline.c'), R('src/shared/termline_wcwidth.c')]),
+    (RUN, 'test_cli_line', []),
     (CC, 'test_cli_file', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file.c'), R('src/services/cli/cli_file.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_cli_file', []),
     # The shell's file jobs against a stub fs-manager that serves channels and

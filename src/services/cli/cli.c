@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "ctype.h"
 #include "cli_file.h"
+#include "cli_line.h"
 #include "cli_ls_order.h"
 #include "cli_path.h"
 #include "fcntl.h"
@@ -18,6 +19,7 @@
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 #include "cli_types.h"
+#include "termline.h"
 
 /*
  * The CLI is a small user-space shell used both for manual interaction and as a
@@ -71,8 +73,10 @@
  */
 
 static cli_phase_t g_phase = CLI_PHASE_INIT;
-static char g_line[128];
-static int32_t g_line_len = 0;
+/* The command line being typed, its history and the escape sequence in
+ * progress (cli_line.h); g_edit.text/g_edit.len are the line a command runs
+ * on. */
+static cli_line_t g_edit;
 /* The shell's one endpoint: every request is sent from it, and every reply, vt
  * push, service-name event and child lifecycle event arrives on it. */
 static int32_t g_endpoint = -1;
@@ -145,15 +149,6 @@ static char g_fs_result[WASMOS_SYS_FS_SLICE_MAX];
 /* `ls`: the sorted entry printed next; printing pauses at a symbolic link while
  * its target is asked for (PENDING_LS_LINK). */
 static uint32_t g_ls_print_at = 0;
-static char g_history[CLI_HISTORY_MAX][sizeof(g_line)];
-static uint8_t g_history_len[CLI_HISTORY_MAX];
-static uint8_t g_history_count = 0;
-static uint8_t g_history_head = 0;
-static int8_t g_history_nav = -1;
-static char g_history_scratch[sizeof(g_line)];
-static int32_t g_history_scratch_len = 0;
-static uint8_t g_history_have_scratch = 0;
-static uint8_t g_esc_state = 0;
 static cli_env_var_t* g_env = 0;
 static wasmos_script_state_t g_cli_script_state;
 
@@ -172,29 +167,29 @@ static char to_lower(char c) {
     return wasmos_sys_to_lower(c);
 }
 
-/* Case-insensitive exact match of g_line against s. */
+/* Case-insensitive exact match of the command line against s. */
 static int line_eq_ci(const char* s) {
     int32_t i = 0;
     if (!s) {
         return 0;
     }
     while (s[i]) {
-        if (i >= g_line_len || to_lower(g_line[i]) != to_lower(s[i])) {
+        if (i >= g_edit.len || to_lower(g_edit.text[i]) != to_lower(s[i])) {
             return 0;
         }
         i++;
     }
-    return i == g_line_len;
+    return i == g_edit.len;
 }
 
-/* Case-insensitive prefix match of g_line against s. */
+/* Case-insensitive prefix match of the command line against s. */
 static int line_starts_with_ci(const char* s) {
     int32_t i = 0;
     if (!s) {
         return 0;
     }
     while (s[i]) {
-        if (i >= g_line_len || to_lower(g_line[i]) != to_lower(s[i])) {
+        if (i >= g_edit.len || to_lower(g_edit.text[i]) != to_lower(s[i])) {
             return 0;
         }
         i++;
@@ -235,6 +230,7 @@ static int str_starts_with_ci(const char* s, const char* prefix) {
 }
 
 static void console_write(const char* s);
+static void cli_edit_write(void* user, const char* bytes, uint32_t len);
 
 static int str_find_char(const char* s, char ch) {
     int32_t i = 0;
@@ -787,7 +783,9 @@ static int32_t cli_vt_reply_code(const wasmos_ipc_message_t* reply) {
     return WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
 }
 
-static void console_prompt(void) {
+/* Write the prompt and return its width in columns, where the line typed
+ * after it starts (cli_line_begin). */
+static uint32_t console_prompt(void) {
     /* Build the full prompt in one buffer so it is emitted as a single
      * console_write call.  Multiple separate calls release the serial spinlock
      * between them; another process can log a '\n' in the gap, causing a
@@ -810,6 +808,7 @@ static void console_prompt(void) {
     }
     buf[pos] = '\0';
     console_write(buf);
+    return termline_columns(0, (const uint8_t*)buf, (uint32_t)pos);
 }
 
 static void console_write_num(const char* label, int32_t value) {
@@ -862,102 +861,6 @@ static void console_write_u32(uint32_t value) {
     }
     buf[pos] = '\0';
     console_write(buf);
-}
-
-static int cli_bytes_equal(const char* a, const char* b, int32_t len) {
-    if (!a || !b || len < 0) {
-        return 0;
-    }
-    for (int32_t i = 0; i < len; ++i) {
-        if (a[i] != b[i]) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static void cli_replace_line(const char* line, int32_t len) {
-    if (!line || len < 0) {
-        return;
-    }
-    if (len > (int32_t)(sizeof(g_line) - 1)) {
-        len = (int32_t)(sizeof(g_line) - 1);
-    }
-    while (g_line_len > 0) {
-        g_line_len--;
-        console_write("\b \b");
-    }
-    for (int32_t i = 0; i < len; ++i) {
-        g_line[i] = line[i];
-        char echo_buf[2] = {line[i], '\0'};
-        console_write(echo_buf);
-    }
-    g_line_len = len;
-}
-
-static void cli_history_store_current(void) {
-    if (g_line_len <= 0) {
-        return;
-    }
-    uint8_t newest = (uint8_t)((g_history_head + CLI_HISTORY_MAX - 1u) % CLI_HISTORY_MAX);
-    if (g_history_count > 0 && g_history_len[newest] == (uint8_t)g_line_len &&
-        cli_bytes_equal(g_history[newest], g_line, g_line_len)) {
-        return;
-    }
-    uint8_t slot = g_history_head;
-    for (int32_t i = 0; i < g_line_len; ++i) {
-        g_history[slot][i] = g_line[i];
-    }
-    g_history[slot][g_line_len] = '\0';
-    g_history_len[slot] = (uint8_t)g_line_len;
-    g_history_head = (uint8_t)((g_history_head + 1u) % CLI_HISTORY_MAX);
-    if (g_history_count < CLI_HISTORY_MAX) {
-        g_history_count++;
-    }
-}
-
-static void cli_history_reset_nav(void) {
-    g_history_nav = -1;
-    g_history_have_scratch = 0;
-    g_history_scratch_len = 0;
-}
-
-static void cli_history_nav(int older) {
-    if (g_history_count == 0) {
-        return;
-    }
-
-    if (older) {
-        if (g_history_nav < 0) {
-            g_history_scratch_len = g_line_len;
-            for (int32_t i = 0; i < g_line_len; ++i) {
-                g_history_scratch[i] = g_line[i];
-            }
-            g_history_scratch[g_line_len] = '\0';
-            g_history_have_scratch = 1;
-            g_history_nav = 0;
-        } else if (g_history_nav + 1 < (int8_t)g_history_count) {
-            g_history_nav++;
-        }
-    } else {
-        if (g_history_nav < 0) {
-            return;
-        }
-        if (g_history_nav == 0) {
-            if (g_history_have_scratch) {
-                cli_replace_line(g_history_scratch, g_history_scratch_len);
-            } else {
-                cli_replace_line("", 0);
-            }
-            cli_history_reset_nav();
-            return;
-        }
-        g_history_nav--;
-    }
-
-    uint8_t slot = (uint8_t)((g_history_head + CLI_HISTORY_MAX - 1u - (uint8_t)g_history_nav) %
-                             CLI_HISTORY_MAX);
-    cli_replace_line(g_history[slot], g_history_len[slot]);
 }
 
 static void cli_pack_name(const char* name, uint32_t out[4]) {
@@ -2107,12 +2010,12 @@ static int cli_ls_flush(void) {
     return cli_ls_print();
 }
 
-/* Run the line in g_line. Returns the phase the shell continues in:
+/* Run the command line (g_edit). Returns the phase the shell continues in:
  * CLI_PHASE_PROMPT for a command that ended here, CLI_PHASE_WAIT_IPC or
  * CLI_PHASE_SCRIPT for one whose reply, child or script is still in flight. */
 static cli_phase_t cli_handle_line(void) {
-    g_line[g_line_len] = '\0';
-    if (g_line_len == 0) {
+    g_edit.text[g_edit.len] = '\0';
+    if (g_edit.len == 0) {
         return CLI_PHASE_PROMPT;
     }
     if (line_eq_ci("help")) {
@@ -2147,13 +2050,13 @@ static cli_phase_t cli_handle_line(void) {
         }
         return CLI_PHASE_PROMPT;
     }
-    if (g_line_len > 7 && line_starts_with_ci("tty -s ")) {
+    if (g_edit.len > 7 && line_starts_with_ci("tty -s ")) {
         /* Retarget the serial console, not the screen. */
-        if (g_line[7] < '0' || g_line[7] > '3' || g_line[8] != '\0') {
+        if (g_edit.text[7] < '0' || g_edit.text[7] > '3' || g_edit.text[8] != '\0') {
             console_write("tty usage: tty -s <1-3>\n");
             return CLI_PHASE_PROMPT;
         }
-        int32_t tty = (int32_t)(g_line[7] - '0');
+        int32_t tty = (int32_t)(g_edit.text[7] - '0');
         if (g_vt_endpoint < 0) {
             console_write("tty bind unavailable\n");
             return CLI_PHASE_PROMPT;
@@ -2167,9 +2070,9 @@ static cli_phase_t cli_handle_line(void) {
         }
         return CLI_PHASE_WAIT_IPC;
     }
-    if (g_line_len > 4 && line_starts_with_ci("tty ")) {
-        int32_t tty = (int32_t)(g_line[4] - '0');
-        if (g_line[4] < '0' || g_line[4] > '3' || g_line[5] != '\0') {
+    if (g_edit.len > 4 && line_starts_with_ci("tty ")) {
+        int32_t tty = (int32_t)(g_edit.text[4] - '0');
+        if (g_edit.text[4] < '0' || g_edit.text[4] > '3' || g_edit.text[5] != '\0') {
             console_write("tty usage: tty <0-3>\n");
             return CLI_PHASE_PROMPT;
         }
@@ -2191,8 +2094,8 @@ static cli_phase_t cli_handle_line(void) {
         console_write("\n");
         return CLI_PHASE_PROMPT;
     }
-    if (g_line_len > 3 && line_starts_with_ci("cd ")) {
-        const char* path = &g_line[3];
+    if (g_edit.len > 3 && line_starts_with_ci("cd ")) {
+        const char* path = &g_edit.text[3];
         int physical = 0;
         /* `cd -P` moves to the path as fs-manager resolves it from the physical
          * directory and shows the result; `cd` and `cd -L` join it lexically
@@ -2200,7 +2103,7 @@ static cli_phase_t cli_handle_line(void) {
          * as typed rather than leaving where a link led. */
         if (line_starts_with_ci("cd -P ") || line_starts_with_ci("cd -L ")) {
             physical = line_starts_with_ci("cd -P ");
-            path = &g_line[6];
+            path = &g_edit.text[6];
         }
         while (*path == ' ') {
             path++;
@@ -2232,8 +2135,8 @@ static cli_phase_t cli_handle_line(void) {
         g_pending_kind = PENDING_CD;
         return CLI_PHASE_WAIT_IPC;
     }
-    if (g_line_len > 7 && line_starts_with_ci("script ")) {
-        const char* path = &g_line[7];
+    if (g_edit.len > 7 && line_starts_with_ci("script ")) {
+        const char* path = &g_edit.text[7];
         while (*path == ' ' || *path == '\t') {
             path++;
         }
@@ -2243,9 +2146,9 @@ static cli_phase_t cli_handle_line(void) {
         }
         return cli_script_start(path, 0);
     }
-    if ((g_line_len > 7 && line_starts_with_ci("source ")) ||
-        (g_line_len > 2 && g_line[0] == '.' && g_line[1] == ' ')) {
-        const char* path = line_starts_with_ci("source ") ? &g_line[7] : &g_line[2];
+    if ((g_edit.len > 7 && line_starts_with_ci("source ")) ||
+        (g_edit.len > 2 && g_edit.text[0] == '.' && g_edit.text[1] == ' ')) {
+        const char* path = line_starts_with_ci("source ") ? &g_edit.text[7] : &g_edit.text[2];
         while (*path == ' ' || *path == '\t') {
             path++;
         }
@@ -2255,20 +2158,20 @@ static cli_phase_t cli_handle_line(void) {
         }
         return cli_script_start(path, 1);
     }
-    if (g_line_len > 7 && line_starts_with_ci("export ")) {
-        if (cli_env_apply_export_line(&g_line[7]) != 0) {
+    if (g_edit.len > 7 && line_starts_with_ci("export ")) {
+        if (cli_env_apply_export_line(&g_edit.text[7]) != 0) {
             console_write("export usage: export VAR=<value>\n");
         }
         return CLI_PHASE_PROMPT;
     }
-    if (g_line_len > 4 && line_starts_with_ci("set ")) {
-        if (cli_env_set_local_line(&g_line[4]) != 0) {
+    if (g_edit.len > 4 && line_starts_with_ci("set ")) {
+        if (cli_env_set_local_line(&g_edit.text[4]) != 0) {
             console_write("set usage: set VAR=<value>\n");
         }
         return CLI_PHASE_PROMPT;
     }
-    if (g_line_len > 5 && line_starts_with_ci("echo ")) {
-        if (cli_echo_env_expr(&g_line[5]) != 0) {
+    if (g_edit.len > 5 && line_starts_with_ci("echo ")) {
+        if (cli_echo_env_expr(&g_edit.text[5]) != 0) {
             console_write("echo usage: echo [-n] [-e|-E] [--] [text|${VAR}...]\n");
         }
         return CLI_PHASE_PROMPT;
@@ -2305,12 +2208,12 @@ static cli_phase_t cli_handle_line(void) {
         g_pending_kind = PENDING_LIST;
         return CLI_PHASE_WAIT_IPC;
     }
-    if (g_line_len > 6 && line_starts_with_ci("spawn ")) {
-        return cli_spawn_line(&g_line[6], CLI_SPAWN_DETACHED, cli_spawn_cmd_done, "spawn") == 0
+    if (g_edit.len > 6 && line_starts_with_ci("spawn ")) {
+        return cli_spawn_line(&g_edit.text[6], CLI_SPAWN_DETACHED, cli_spawn_cmd_done, "spawn") == 0
                    ? CLI_PHASE_WAIT_IPC
                    : CLI_PHASE_PROMPT;
     }
-    return cli_spawn_line(g_line, CLI_SPAWN_FOREGROUND, cli_exec_done, "exec") == 0
+    return cli_spawn_line(g_edit.text, CLI_SPAWN_FOREGROUND, cli_exec_done, "exec") == 0
                ? CLI_PHASE_WAIT_IPC
                : CLI_PHASE_PROMPT;
 }
@@ -2443,6 +2346,7 @@ static void cli_on_vt_watch_failed(void* user, wasmos_sys_svc_watch_t* watch, in
 }
 
 static void cli_phase_init_step(int32_t proc_endpoint, int32_t home_tty_arg) {
+    cli_line_init(&g_edit, cli_edit_write, 0);
     cli_env_init_defaults();
     set_cwd_root();
     g_endpoint = wasmos_ipc_create_endpoint();
@@ -2653,57 +2557,30 @@ static void cli_phase_await_peers_step(void) {
 static void cli_phase_prompt_step(void) {
     /* The prompt goes to the shell's controlling slot whether or not that slot
      * is visible: the vt decides where a slot's output shows. */
-    console_prompt();
-    g_line_len = 0;
-    g_esc_state = 0;
-    cli_history_reset_nav();
+    cli_line_begin(&g_edit, console_prompt());
     g_read_due = 1;
     g_phase = CLI_PHASE_READ;
 }
 
-/* One character of input: line editing, history, and on Enter the command,
- * whose phase the shell continues in. */
-static void cli_input_char(char ch) {
-    if (g_esc_state == 1) {
-        g_esc_state = (ch == '[') ? 2 : 0;
-        return;
-    }
-    if (g_esc_state == 2) {
-        if (ch == 'A') {
-            cli_history_nav(1);
-        } else if (ch == 'B') {
-            cli_history_nav(0);
-        }
-        g_esc_state = 0;
-        return;
-    }
-    if ((uint8_t)ch == 0x1B) {
-        g_esc_state = 1;
-        return;
-    }
-    if (ch == '\r' || ch == '\n') {
-        console_write("\n");
-        cli_history_store_current();
-        cli_history_reset_nav();
+/* The editor's echo: to the shell's controlling slot, as console_write. */
+static void cli_edit_write(void* user, const char* bytes, uint32_t len) {
+    (void)user;
+    putsn(bytes, len);
+}
+
+/* One byte of input: line editing and history (cli_line.h), and on Enter the
+ * command, whose phase the shell continues in. */
+static void cli_input_char(uint8_t ch) {
+    switch (cli_line_input(&g_edit, ch)) {
+    case CLI_LINE_ENTER:
         g_phase = cli_handle_line();
-        return;
-    }
-    if (ch == '\b' || ch == 0x7F) {
-        if (g_line_len > 0) {
-            g_line_len--;
-            console_write("\b \b");
-        }
-        cli_history_reset_nav();
-        return;
-    }
-    g_line[g_line_len++] = ch;
-    cli_history_reset_nav();
-    char echo_buf[2] = {ch, '\0'};
-    console_write(echo_buf);
-    if (g_line_len >= (int32_t)(sizeof(g_line) - 1)) {
-        /* A line that fills the buffer is discarded. */
-        console_write("\n");
+        break;
+    case CLI_LINE_CANCELLED:
+    case CLI_LINE_FULL:
         g_phase = CLI_PHASE_PROMPT;
+        break;
+    default:
+        break;
     }
 }
 
@@ -2731,7 +2608,7 @@ static void cli_on_read_reply(const wasmos_ipc_message_t* reply) {
         return;
     }
     g_read_due = 1;
-    cli_input_char((char)(reply->arg1 & 0xFFu));
+    cli_input_char((uint8_t)(reply->arg1 & 0xFFu));
 }
 
 /* Send the read that is due. All input arrives through the vt, which queues

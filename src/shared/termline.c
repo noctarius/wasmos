@@ -103,6 +103,22 @@ uint32_t termline_utf8_decode(const uint8_t* s, uint32_t len, uint32_t* out_cp) 
     return need + 1u;
 }
 
+uint32_t termline_fit(const uint8_t* s, uint32_t len, uint32_t max) {
+    if (len <= max) {
+        return len;
+    }
+    uint32_t pos = 0;
+    while (pos < len) {
+        uint32_t cp = 0;
+        uint32_t n = termline_utf8_decode(s + pos, len - pos, &cp);
+        if (pos + n > max) {
+            break;
+        }
+        pos += n;
+    }
+    return pos;
+}
+
 uint32_t termline_char_start(const uint8_t* s, uint32_t len) {
     if (len == 0) {
         return 0;

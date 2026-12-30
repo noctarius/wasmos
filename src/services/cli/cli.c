@@ -793,10 +793,9 @@ static uint32_t console_prompt(void) {
     char buf[80];
     int32_t pos = 0;
     if (g_cwd[0]) {
-        int32_t cwd_len = wasmos_sys_strlen(g_cwd);
-        if (cwd_len > (int32_t)(sizeof(buf) - 9)) {
-            cwd_len = (int32_t)(sizeof(buf) - 9);
-        }
+        /* A cwd too long for the buffer is cut on a character boundary. */
+        int32_t cwd_len = (int32_t)termline_fit(
+            (const uint8_t*)g_cwd, (uint32_t)wasmos_sys_strlen(g_cwd), (uint32_t)(sizeof(buf) - 9));
         for (int32_t i = 0; i < cwd_len; ++i) {
             buf[pos++] = g_cwd[i];
         }

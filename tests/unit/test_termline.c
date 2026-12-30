@@ -116,6 +116,18 @@ static void test_tracker_counts_malformed_sequences_as_decode_does(void) {
     }
 }
 
+/* A line cut to fit a buffer is cut at a character boundary: no sequence is
+ * split, so the kept part decodes as it did in the whole line. */
+static void test_a_cut_keeps_whole_characters(void) {
+    const uint8_t* s = U8("/home/\xc3\xb6\xe2\x82\xac");
+    CHECK(termline_fit(s, 11, 20) == 11, "a line that fits is kept whole");
+    CHECK(termline_fit(s, 11, 7) == 6, "a cut inside o-umlaut keeps the bytes before it");
+    CHECK(termline_fit(s, 11, 8) == 8, "a cut after o-umlaut keeps it");
+    CHECK(termline_fit(s, 11, 10) == 8, "a cut inside the euro sign drops all of it");
+    CHECK(termline_fit(s, 11, 0) == 0, "nothing fits");
+    CHECK(termline_fit(U8("\x80\x80\x80"), 3, 2) == 2, "stray continuation bytes are characters");
+}
+
 int main(void) {
     test_encode();
     test_decode();
@@ -123,6 +135,7 @@ int main(void) {
     test_widths_and_columns();
     test_tracker();
     test_tracker_counts_malformed_sequences_as_decode_does();
+    test_a_cut_keeps_whole_characters();
     if (g_failures) {
         printf("test_termline: %d failure(s)\n", g_failures);
         return 1;

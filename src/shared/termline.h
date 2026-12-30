@@ -46,6 +46,11 @@ uint32_t termline_utf8_decode(const uint8_t* s, uint32_t len, uint32_t* out_cp);
  * length); 0 for an empty line. */
 uint32_t termline_char_start(const uint8_t* s, uint32_t len);
 
+/* The longest prefix of s[0..len), at most `max` bytes, that ends on a
+ * character boundary: a cut that would split a well-formed UTF-8 sequence
+ * drops that whole sequence. Returns len when len <= max. */
+uint32_t termline_fit(const uint8_t* s, uint32_t len, uint32_t max);
+
 /* Offset at which a word erase (Ctrl+W) of s[0..len) starts: the trailing run
  * of non-word characters is erased together with the word before it, a word
  * being letters, digits, '_' and every character outside ASCII (n_tty's

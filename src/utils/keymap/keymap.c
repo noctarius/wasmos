@@ -144,6 +144,19 @@ static void keymap_print_layouts(keymap_ctx_t* c, uint32_t len) {
     }
 }
 
+/* What the IPC future of c->ipc settled with: 0 once a reply resolved it, or
+ * the code it was rejected with -- a send the loop refused (the destination
+ * gone: PEER_GONE; or libsys's own refusal), or the peer's end while waiting.
+ * WASMOS_ERR_VT_KEYMAP_NO_REPLY when it never settled (no future was made). */
+static int32_t keymap_ipc_status(const keymap_ctx_t* c) {
+    int32_t status = 0;
+    uintptr_t value = 0;
+    if (!wasmos_future_poll(&c->ipc.future, &status, &value)) {
+        return WASMOS_ERR_VT_KEYMAP_NO_REPLY;
+    }
+    return status;
+}
+
 /* Ask the process manager for the vt's endpoint. */
 static wasmos_future_t* keymap_lookup_vt(keymap_ctx_t* c) {
     int32_t name[4];
@@ -301,6 +314,11 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
 
     case KEYMAP_PC_LOOKED_UP:
     looked_up:
+        n = keymap_ipc_status(c);
+        if (n < 0) {
+            c->failed = "cannot ask the process manager for the vt";
+            return n;
+        }
         reply = wasmos_sys_wasm_ipc_future_reply(&c->ipc);
         if (!reply || reply->type != SVC_IPC_LOOKUP_RESP || reply->arg0 < 0) {
             c->failed = "no vt service is running";
@@ -315,6 +333,11 @@ static int32_t keymap_task(void* user, uintptr_t* out_value) {
         KEYMAP_AWAIT(c, future, KEYMAP_PC_SWITCHED);
         /* fallthrough */
     case KEYMAP_PC_SWITCHED:
+        n = keymap_ipc_status(c);
+        if (n < 0) {
+            c->failed = "cannot send the request to the vt";
+            return n;
+        }
         reply = wasmos_sys_wasm_ipc_future_reply(&c->ipc);
         if (!reply || (reply->type != VT_IPC_RESP && reply->type != VT_IPC_ERROR)) {
             c->failed = "the vt did not answer";

@@ -40,6 +40,13 @@ sdkroot=$(cd "$bindir/.." && pwd)
 zigdir=$sdkroot/share/wasmos/zig
 manifest=$sdkroot/share/wasmos/default-manifest.toml
 
+# One argument as a single-quoted shell word: `eval "set -- $words"` turns a
+# list of such words back into the arguments they were, spaces and quotes
+# inside each one included.
+shell_word() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 manifest_get() {
     awk -v want_sec="[$1]" -v want_key="$2" '
         { sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
@@ -84,7 +91,7 @@ for arg in "$@"; do
     -o?*) output=${arg#-o} ;;
     -l?*) libs="$libs $sdkroot/sysroot/lib/$WASMOS_SDK_TARGET/lib${arg#-l}.a" ;;
     # -D<name>[=<value>]: a define for the C sources, as clang takes it.
-    -D?*) cdefs="$cdefs $arg" ;;
+    -D?*) cdefs="$cdefs $(shell_word "$arg")" ;;
     *.zig)
         if [ "$output" = PENDING ]; then
             output=$arg
@@ -226,12 +233,19 @@ for f in $extra; do
     *.c) extra_c="$extra_c $f" ;;
     esac
 done
+# The C flags block is `$cflags "$@" $cflags_end`: the include paths, the -D
+# defines given to this driver as the positional parameters, one argument
+# each, and the closing --. All three are empty without C sources.
+set --
 cflags=
+cflags_end=
 if [ -n "$extra_c" ]; then
     # compat BEFORE the sysroot, deliberately: those headers shadow <stdlib.h> and
     # <string.h> because a Zig app's malloc/memcpy come from its own shim rather
     # than from libc, and the sysroot's copies would declare libc's instead.
-    cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include$cdefs --"
+    cflags="-cflags -I$zigdir/compat -I$sdkroot/sysroot/include"
+    cflags_end=--
+    eval "set -- $cdefs"
 fi
 # zig build-exe hands wasm-ld its link inputs -- the -l<name> archives -- ahead
 # of the objects of the C files it compiles, so an archive member that defines
@@ -255,13 +269,15 @@ if { [ -n "$libs" ] || [ -n "$fixed_main" ]; } && [ -n "$extra_c" ]; then
             -mcpu generic+atomics \
             -O ReleaseSmall \
             -fstrip \
-            $cflags \
+            $cflags "$@" $cflags_end \
             "$f" \
             -femit-bin="$obj"
         objs="$objs $obj"
     done
     extra_c=$objs
+    set --
     cflags=
+    cflags_end=
     # A fixed-layout main module's C objects, linked alone with their
     # undefined functions imported: what is left undefined is data, which the
     # module's link would resolve to address 0. Data the module's Zig code
@@ -306,7 +322,7 @@ maxmem_flag=
     $maxmem_flag \
     $fixed_main \
     "$stage/$name.zig" \
-    $cflags \
+    $cflags "$@" $cflags_end \
     $extra_c \
     $libs
 

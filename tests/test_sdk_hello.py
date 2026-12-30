@@ -139,7 +139,15 @@ class SdkHelloTest(unittest.TestCase):
         where host calls that write to WASM memory fail SILENTLY. Running the
         module is the only way to know the driver got both right."""
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
-        self._cmd_expect("sdkzig", [b"Hello WASMOS from Zig via the SDK!"])
+        self._cmd_expect(
+            "sdkzig",
+            [
+                b"Hello WASMOS from Zig via the SDK!",
+                # helper.c's SDK_HELLO_GREETING, passed with its spaces as one
+                # -D argument through the driver's -cflags block.
+                b"sdkzig: C helper greeting=from the C helper",
+            ],
+        )
 
     @requires_package("apps/sdkas.wap")
     @requires_build_output(
@@ -166,9 +174,21 @@ class SdkHelloTest(unittest.TestCase):
         validate against. wasmos-rustc overrides it to the same small size the Zig
         driver uses and checks the resulting layout, and the binding is staged as a
         sibling module so a plain `mod wasmos;` resolves. Running the module is what
-        says both worked."""
+        says both worked.
+
+        Regression: #1208 -- the driver dropped -D, so the app's own C source,
+        helper.c, which needs -DSDK_HELLO_ANSWER=42 from scripts/sdk/BUILD.py,
+        did not build. The answer and greeting it prints are the defines'
+        values, compiled into the module; the greeting's spaces show each
+        define reached clang as one argument."""
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
-        self._cmd_expect("sdkrust", [b"Hello WASMOS from Rust via the SDK!"])
+        self._cmd_expect(
+            "sdkrust",
+            [
+                b"Hello WASMOS from Rust via the SDK!",
+                b"sdkrust: C helper answer=42 greeting=from the C helper",
+            ],
+        )
 
     @requires_package("apps/sdkgo.wap")
     @requires_build_output(

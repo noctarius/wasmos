@@ -33,6 +33,8 @@ LENDER_MS = 60000
 # Requests that write the named buffer, then requests that only read it.
 WRITING_OPS = ("mounts", "listopen", "chdir", "fdread")
 READING_OPS = ("mountwait", "mount", "umount", "fdwrite", "chanwrite")
+# A channel READ whose attached target is another client's buffer writes it.
+WRITING_OPS = WRITING_OPS + ("chanread",)
 # The plain-IPC FS_IPC_* requests among them: refused fs.NOT_AUTHORIZED.
 UNAUTHORIZED_OPS = ("chdir", "fdread", "fdwrite")
 
@@ -110,9 +112,10 @@ class FsmgrClientGrantTest(unittest.TestCase):
         )
 
     def test_a_requests_that_write_a_buffer_name_only_the_requesters_own(self):
-        """QUERY_MOUNTS, LIST_OPEN, CHDIR and an fd READ naming a buffer another
-        client lent fs-manager are refused -- CHDIR and the READ, plain-IPC
-        FS_IPC_* requests, as not authorized -- and that buffer is left whole.
+        """QUERY_MOUNTS, LIST_OPEN, CHDIR, a plain-IPC fd READ and a channel fd
+        READ naming a buffer another client lent fs-manager are refused --
+        CHDIR and the plain-IPC READ, FS_IPC_* requests, as not authorized --
+        and that buffer is left whole.
 
         Regression: #1172 -- QUERY_MOUNTS wrote the mount table, LIST_OPEN its
         listing and CHDIR the new working directory into whatever buffer the

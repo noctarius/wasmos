@@ -22,18 +22,30 @@
  *       mounts (QUERY_MOUNTS), listopen (LIST_OPEN), chdir (CHDIR), mountwait
  *       (MOUNT_WAIT), mount (MOUNT), umount (UNMOUNT), fdread (READ on an fd
  *       of its own, into <bid>), fdwrite (WRITE on an fd of its own, out of
- *       <bid>) -- each a plain-IPC request -- or chanwrite (WRITE on an fd of
- *       its own, on a completion channel of its own, out of <bid> as the
- *       record's data buffer). The fd ops open PROBE_READ_PATH or
- *       PROBE_WRITE_PATH first, through libc. fs-manager serves FS_IPC_* as
- *       plain IPC to the process manager alone, so chdir, fdread and fdwrite
- *       are refused before any buffer is looked at.
+ *       <bid>) -- each a plain-IPC request -- or, on a completion channel of
+ *       its own, chanwrite (WRITE on an fd of its own, out of <bid> as the
+ *       record's data buffer) or chanread (READ on an fd of its own into
+ *       PROBE_CHAN_READ_BYTES of <bid> as the record's attached result
+ *       target). A channel op prints "refused" for WASMOS_ERR_FS_NOT_LENT or
+ *       WASMOS_ERR_CHAN_NOT_LENT and "served status=<name>" for anything
+ *       else. The fd ops open PROBE_READ_PATH or PROBE_WRITE_PATH first,
+ *       through libc. fs-manager serves FS_IPC_* as plain IPC to the process
+ *       manager alone, so chdir, fdread and fdwrite are refused before any
+ *       buffer is looked at.
+ *
+ * chanread's client library cannot attach a buffer the probe does not own:
+ * attaching lends the buffer to the service, which the kernel refuses. The
+ * probe's channel client therefore runs over the WASM kernel ops with
+ * `borrow` and `unborrow` answering for <bid> without the kernel, so the
+ * record names <bid> as an attached target as a client writing its SQ
+ * without the library would.
  *
  * Regression: #1172 -- fs-manager wrote QUERY_MOUNTS, LIST_OPEN and CHDIR
  * answers into, and read MOUNT_WAIT, LIST_OPEN, CHDIR, MOUNT and UNMOUNT
  * requests out of, whatever buffer a request named, through any client's
- * grant it held. chanwrite guards the lent check a channel WRITE's data
- * buffer passes (wasmos_xfer_buffer_lent_borrow). */
+ * grant it held. chanwrite and chanread guard the lent checks a channel
+ * WRITE's data buffer and a channel READ's attached target pass
+ * (xfer_buffer_lent_borrow against the channel's client). */
 #include <stdint.h>
 
 #include "fcntl.h"
@@ -65,6 +77,12 @@
 #define PROBE_CHAN_CQ_ENTRIES 4u
 #define PROBE_CHAN_INLINE 64u
 #define PROBE_CHAN_MAX_REQUEST 256u
+/* chanread's target: above PROBE_CHAN_INLINE, so the library sends it as an
+ * attached target rather than inline, and within the lender's buffer. */
+#define PROBE_CHAN_READ_BYTES 1024u
+/* The borrow id chanread's kernel ops report for attaching <bid>: never sent
+ * to the kernel. */
+#define PROBE_FAKE_BORROW 0x7ffff001u
 
 static uint32_t parse_u32(const char* s) {
     uint32_t v = 0;
@@ -226,13 +244,30 @@ static void attack_cleanup(const attack_t* a) {
     }
 }
 
-/* chanwrite: the probe's own channel to fs.vfs, apart from libc's. */
+/* chanwrite and chanread: the probe's own channel to fs.vfs, apart from
+ * libc's. */
 static wasmos_sys_chan_client_t g_cl;
 static wasmos_sys_chan_t g_chan;
 static int g_chan_ended;
 static int32_t g_chan_status;
+static uint32_t g_fake_bid;
+static wasmos_sys_chan_kops_t g_kops;
 
-static void chan_on_write(void* user, wasmos_sys_chan_op_t* op) {
+static int32_t fake_borrow(void* k, uint32_t grantee_ep, uint32_t buffer_id, uint32_t flags) {
+    if (g_fake_bid != 0u && buffer_id == g_fake_bid) {
+        return (int32_t)PROBE_FAKE_BORROW;
+    }
+    return wasmos_sys_chan_kops_wasm.borrow(k, grantee_ep, buffer_id, flags);
+}
+
+static int32_t fake_unborrow(void* k, uint32_t borrow_id) {
+    if (borrow_id == PROBE_FAKE_BORROW) {
+        return 0;
+    }
+    return wasmos_sys_chan_kops_wasm.unborrow(k, borrow_id);
+}
+
+static void chan_on_done(void* user, wasmos_sys_chan_op_t* op) {
     (void)user;
     g_chan_status = op->status;
     g_chan_ended = 1;
@@ -240,27 +275,39 @@ static void chan_on_write(void* user, wasmos_sys_chan_op_t* op) {
 
 static void chan_on_open(void* user, int32_t status) {
     const attack_t* a = (const attack_t*)user;
-    wasmos_fs_write_req_t req;
-    if (status != 0) {
-        g_chan_status = status;
-        g_chan_ended = 1;
-        return;
+    if (status == 0 && strcmp(a->op, "chanwrite") == 0) {
+        wasmos_fs_write_req_t req;
+        req.fd = (uint32_t)a->fd;
+        req.length = PROBE_NAMED_BYTES;
+        req.data_buffer_id = (uint32_t)a->bid;
+        req.data_offset = 0;
+        status = wasmos_sys_chan_submit_cb(
+            &g_chan, 0, FS_IPC_WRITE_REQ, &req, sizeof(req), 0, PROBE_REPLY_MS, 0, chan_on_done, 0);
+    } else if (status == 0) {
+        wasmos_fs_fd_req_t req;
+        wasmos_sys_chan_target_t t;
+        memset(&req, 0, sizeof(req));
+        memset(&t, 0, sizeof(t));
+        req.fd = (uint32_t)a->fd;
+        t.buffer_id = (uint32_t)a->bid;
+        t.capacity = PROBE_CHAN_READ_BYTES;
+        t.rights = WASMOS_SYS_CHAN_WRITE;
+        status = wasmos_sys_chan_attach_buffer(
+            &g_chan, (uint32_t)a->bid, PROBE_BUFFER_BYTES, WASMOS_SYS_CHAN_WRITE);
+        if (status == 0) {
+            status = wasmos_sys_chan_submit_to_cb(
+                &g_chan, 0, FS_IPC_READ_REQ, &req, sizeof(req), &t, PROBE_REPLY_MS, 0, chan_on_done, 0);
+        }
     }
-    req.fd = (uint32_t)a->fd;
-    req.length = PROBE_NAMED_BYTES;
-    req.data_buffer_id = (uint32_t)a->bid;
-    req.data_offset = 0;
-    status = wasmos_sys_chan_submit_cb(
-        &g_chan, 0, FS_IPC_WRITE_REQ, &req, sizeof(req), 0, PROBE_REPLY_MS, 0, chan_on_write, 0);
     if (status != 0) {
         g_chan_status = status;
         g_chan_ended = 1;
     }
 }
 
-/* Open a channel to fs.vfs and submit one WRITE naming `a->bid` as its data
- * buffer; prints the attack's line as attack_task does. */
-static int run_chanwrite(attack_t* a) {
+/* Open a channel to fs.vfs and submit the channel op naming `a->bid`; prints
+ * the attack's line as attack_task does. */
+static int run_chan_attack(attack_t* a) {
     static const wasmos_sys_chan_params_t params = {PROBE_CHAN_SQ_BYTES,
                                                     PROBE_CHAN_CQ_ENTRIES,
                                                     PROBE_CHAN_INLINE,
@@ -269,7 +316,12 @@ static int run_chanwrite(attack_t* a) {
                                                     0u};
     const int32_t endpoint = wasmos_ipc_create_endpoint();
     const int32_t sel = wasmos_ipc_select_create();
-    if (endpoint < 0 || sel < 0 || wasmos_sys_chan_client_init(&g_cl, (uint32_t)endpoint) != 0 ||
+    g_kops = wasmos_sys_chan_kops_wasm;
+    g_kops.borrow = fake_borrow;
+    g_kops.unborrow = fake_unborrow;
+    g_fake_bid = strcmp(a->op, "chanread") == 0 ? (uint32_t)a->bid : 0u;
+    if (endpoint < 0 || sel < 0 ||
+        wasmos_sys_chan_client_init_ops(&g_cl, &g_kops, 0, (uint32_t)endpoint) != 0 ||
         wasmos_ipc_select_add(sel, endpoint) != 0 ||
         wasmos_ipc_select_add(sel, (int32_t)g_cl.doorbell) != 0) {
         printf("[fgp] attack %s no channel client\n", a->op);
@@ -308,10 +360,15 @@ static int run_chanwrite(attack_t* a) {
     }
     if (!g_chan_ended) {
         printf("[fgp] attack %s no-reply\n", a->op);
-    } else if (g_chan_status == (int32_t)WASMOS_ERR_FS_NOT_LENT) {
+    } else if (g_chan_status == (int32_t)WASMOS_ERR_FS_NOT_LENT ||
+               g_chan_status == (int32_t)WASMOS_ERR_CHAN_NOT_LENT) {
         printf("[fgp] attack %s refused\n", a->op);
     } else {
-        printf("[fgp] attack %s served status=%d\n", a->op, (int)g_chan_status);
+        const char* name = wasmos_error_code_name(g_chan_status);
+        printf("[fgp] attack %s served status=%s (%d)\n",
+               a->op,
+               name ? name : "?",
+               (int)g_chan_status);
     }
     return 0;
 }
@@ -335,13 +392,16 @@ static int run_attack(int32_t bid, int32_t borrow, const char* op) {
         a.fd = open(PROBE_READ_PATH, O_RDONLY);
     } else if (strcmp(op, "fdwrite") == 0 || strcmp(op, "chanwrite") == 0) {
         a.fd = open(PROBE_WRITE_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    } else if (strcmp(op, "chanread") == 0) {
+        a.fd = open(PROBE_READ_PATH, O_RDONLY);
     }
-    if (((op[0] == 'f' && op[1] == 'd') || strcmp(op, "chanwrite") == 0) && a.fd < 0) {
+    const int chan_op = strcmp(op, "chanwrite") == 0 || strcmp(op, "chanread") == 0;
+    if (((op[0] == 'f' && op[1] == 'd') || chan_op) && a.fd < 0) {
         printf("[fgp] attack %s open failed: %d\n", op, (int)a.fd);
         return 1;
     }
-    if (strcmp(op, "chanwrite") == 0) {
-        int rc = run_chanwrite(&a);
+    if (chan_op) {
+        int rc = run_chan_attack(&a);
         attack_cleanup(&a);
         return rc;
     }

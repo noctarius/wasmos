@@ -1,10 +1,14 @@
 #include "vt_outmux.h"
 
+#include "termline.h"
+
 static void vt_outmux_reset_open(vt_outmux_t* mux) {
     mux->open_len = 0;
     mux->open_cursor = 0;
     mux->open_pending = 0;
     mux->open_overflow = 0;
+    mux->seq_len = 0;
+    mux->seq_need = 0;
 }
 
 /* Row of linear position `p` of the open line, which starts at column 0. The
@@ -58,11 +62,97 @@ void vt_outmux_set_cols(vt_outmux_t* mux, uint16_t cols) {
     mux->cols = cols;
 }
 
+static void vt_outmux_blank(vt_outmux_cell_t* cell) {
+    cell->bytes[0] = ' ';
+    cell->len = 1;
+    cell->width = 1;
+}
+
+static uint8_t vt_outmux_is_blank(const vt_outmux_cell_t* cell) {
+    return (uint8_t)(cell->len == 1 && cell->bytes[0] == ' ');
+}
+
+/* Writes one character of `width` columns (1 or 2) at the cursor, as the
+ * terminal draws it: a half of a wide character it overwrites takes the other
+ * half with it, which the terminal leaves blank. */
+static void vt_outmux_put(vt_outmux_t* mux, const uint8_t* bytes, uint8_t len, uint8_t width) {
+    uint16_t at = mux->open_cursor;
+    if (at + width > VT_OUTMUX_LINE_MAX ||
+        (width == 2u && mux->cols && at % mux->cols == (uint16_t)(mux->cols - 1u))) {
+        mux->open_overflow = 1;
+        return;
+    }
+    if (at < mux->open_len && mux->open[at].width == 0u && at > 0u) {
+        vt_outmux_blank(&mux->open[at - 1u]);
+    }
+    uint16_t past = (uint16_t)(at + width);
+    if (past < mux->open_len && mux->open[past].width == 0u) {
+        vt_outmux_blank(&mux->open[past]);
+    }
+    vt_outmux_cell_t* cell = &mux->open[at];
+    for (uint8_t i = 0; i < len; ++i) {
+        cell->bytes[i] = bytes[i];
+    }
+    cell->len = len;
+    cell->width = width;
+    if (width == 2u) {
+        mux->open[at + 1u].len = 0;
+        mux->open[at + 1u].width = 0;
+    }
+    mux->open_cursor = past;
+    if (mux->open_cursor > mux->open_len) {
+        mux->open_len = mux->open_cursor;
+    }
+    mux->open_pending = vt_outmux_wraps_at(mux, mux->open_cursor);
+}
+
+/* A complete UTF-8 sequence in mux->seq: a character of width 1 or 2 is
+ * written; a malformed sequence or a character of width 0 is not modeled. */
+static void vt_outmux_put_seq(vt_outmux_t* mux) {
+    uint32_t cp = 0;
+    uint32_t n = termline_utf8_decode(mux->seq, mux->seq_len, &cp);
+    uint32_t width = n == mux->seq_len ? termline_char_width(cp) : 0u;
+    if (width == 0u) {
+        mux->open_overflow = 1;
+        return;
+    }
+    vt_outmux_put(mux, mux->seq, mux->seq_len, (uint8_t)width);
+}
+
+/* Continuation bytes a UTF-8 lead byte announces; 0 for a byte that cannot
+ * begin a sequence. */
+static uint8_t vt_outmux_seq_need(uint8_t lead) {
+    if (lead >= 0xC2u && lead <= 0xDFu) {
+        return 1;
+    }
+    if (lead >= 0xE0u && lead <= 0xEFu) {
+        return 2;
+    }
+    if (lead >= 0xF0u && lead <= 0xF4u) {
+        return 3;
+    }
+    return 0;
+}
+
 /* Applies one writer byte to the open line the way the vt's terminal renders
  * it: "\r" returns to the start of the cursor's row, "\b" moves one column
  * left within the row without erasing (from a pending wrap, to the column
- * before the last), a character overwrites its column. */
+ * before the last), a character overwrites the columns it takes. */
 static void vt_outmux_track(vt_outmux_t* mux, uint8_t b) {
+    if (mux->seq_need != 0u) {
+        if ((b & 0xC0u) == 0x80u) {
+            mux->seq[mux->seq_len++] = b;
+            if (--mux->seq_need == 0u && !mux->open_overflow) {
+                mux->open_pending = 0;
+                vt_outmux_put_seq(mux);
+            }
+            return;
+        }
+        /* A sequence cut short is malformed; the byte that cut it is read on
+         * its own. */
+        mux->seq_need = 0;
+        mux->open_overflow = 1;
+    }
     if (b == '\n') {
         vt_outmux_reset_open(mux);
         return;
@@ -71,23 +161,29 @@ static void vt_outmux_track(vt_outmux_t* mux, uint8_t b) {
         return;
     }
     uint8_t pending = mux->open_pending;
-    mux->open_pending = 0;
     if (b == '\r') {
+        mux->open_pending = 0;
         mux->open_cursor =
             (uint16_t)(vt_outmux_row_of(mux, mux->open_cursor, pending) * (uint32_t)mux->cols);
     } else if (b == '\b') {
+        mux->open_pending = 0;
         uint16_t col = vt_outmux_col_of(mux, mux->open_cursor, pending);
         if (col > 0) {
             mux->open_cursor = (uint16_t)(mux->open_cursor - (pending ? 2u : 1u));
         }
-    } else if (b < 0x20u || b == 0x7Fu || mux->open_cursor >= VT_OUTMUX_LINE_MAX) {
+    } else if (b < 0x20u || b == 0x7Fu) {
         mux->open_overflow = 1;
+    } else if (b < 0x80u) {
+        mux->open_pending = 0;
+        vt_outmux_put(mux, &b, 1u, 1u);
     } else {
-        mux->open[mux->open_cursor++] = b;
-        if (mux->open_cursor > mux->open_len) {
-            mux->open_len = mux->open_cursor;
+        /* The pending wrap stays until the character is complete. */
+        mux->seq_need = vt_outmux_seq_need(b);
+        mux->seq[0] = b;
+        mux->seq_len = 1;
+        if (mux->seq_need == 0u) {
+            mux->open_overflow = 1;
         }
-        mux->open_pending = vt_outmux_wraps_at(mux, mux->open_cursor);
     }
 }
 
@@ -139,11 +235,18 @@ static void vt_outmux_erase_open(vt_outmux_t* mux, vt_outmux_sink_fn sink, void*
  * past the cursor are not printed: the erase already cleared them. */
 static void vt_outmux_repaint_open(vt_outmux_t* mux, vt_outmux_sink_fn sink, void* user) {
     uint16_t end = mux->open_len;
-    while (end > mux->open_cursor && mux->open[end - 1u] == ' ') {
+    while (end > mux->open_cursor && vt_outmux_is_blank(&mux->open[end - 1u])) {
         end--;
     }
+    /* A wide character the cursor is inside of is printed whole. */
+    if (end < mux->open_len && mux->open[end].width == 0u) {
+        end++;
+    }
     for (uint16_t i = 0; i < end; ++i) {
-        sink(user, mux->open[i]);
+        const vt_outmux_cell_t* cell = &mux->open[i];
+        for (uint8_t k = 0; k < cell->len; ++k) {
+            sink(user, cell->bytes[k]);
+        }
     }
     uint8_t end_pending = vt_outmux_wraps_at(mux, end);
     if (end == mux->open_cursor) {

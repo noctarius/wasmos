@@ -473,7 +473,7 @@ TESTS = [
     (RUN, 'test_cli_file_chan', []),
     (SAN, 'test_cli_file_chan_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/services/cli'), '-iquote', R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_cli_file_chan.c'), R('src/services/cli/cli_file.c'), *FS_CHAN_HOST, *CORO_WASM, R('src/libsys/wasm/ipc_future_wasm.c'), *LOOP_WASM]),
     (RUN, 'test_cli_file_chan_asan', []),
-    (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c')]),
+    (CC, 'test_vt_outmux', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/shared'), R('tests/unit/test_vt_outmux.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/termline.c'), R('src/shared/termline_wcwidth.c')]),
     (RUN, 'test_vt_outmux', []),
     (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), *LIBTERM, R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_stream.c'), R('src/services/vt/vt_ldisc.c'), R('src/shared/termline.c'), R('src/shared/termline_wcwidth.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c'), R('src/libterm/libterm.c'), LIBTSM_LIB]),
     (RUN, 'test_vt_slots', []),

@@ -654,3 +654,67 @@ pub fn eventLoopRemoveParkHook(loop: *NativeEventLoop, hook: *NativeParkHook) vo
 pub fn eventLoopPark(loop: *NativeEventLoop, timeout_ms: u32) i32 {
     return c.wasmos_sys_native_event_loop_park(loop, timeout_ms);
 }
+
+// --- completion channels (wasmos/chan.h, wasmos/libsys_native.h;
+// docs/architecture/33-completion-ports.md) ---
+//
+// The loop form of the channel client on a NativeEventLoop, driven through
+// the callback cores. A module that calls these compiles the channel library
+// (libsys_sources.native_chan: chan.c, chan_native.c) and heap_native.c.
+
+/// One completion channel (`wasmos_sys_chan_t`): caller-owned, zeroed before
+/// its open, and live until it is CLOSED with nothing outstanding.
+pub const Chan = c.wasmos_sys_chan_t;
+/// One request's record (`wasmos_sys_chan_op_t`): the caller's copy of the
+/// request's end, which `chanCancel` names. Live until its callback has run.
+pub const ChanOp = c.wasmos_sys_chan_op_t;
+/// A channel's sizes, chosen at open (`wasmos_sys_chan_params_t`); a field
+/// left 0 takes its default, and result_bytes 0 means no result buffer.
+pub const ChanParams = c.wasmos_sys_chan_params_t;
+/// A request's end (`wasmos_sys_chan_cb`): its `user` and the record, whose
+/// `status` is 0 or the code it ended with.
+pub const ChanCb = c.wasmos_sys_chan_cb;
+/// An open's end (`wasmos_sys_chan_status_cb`): its `user` and 0 or a code.
+pub const ChanStatusCb = c.wasmos_sys_chan_status_cb;
+
+/// Open `chan` to `service_endpoint` on the client of `loop`, created by the
+/// loop's first open (its doorbell, hangup hook and pre-park flush are put on
+/// the loop). `on_open(user, status)` runs once from a later poll of the loop:
+/// 0, the service's refusal, WASMOS_PEER_GONE, or WASMOS_TIMEOUT once
+/// `timeout_ms` (> 0) has passed, which the loop's timer bounds. Returns 0, or
+/// the code nothing was started with (on_open does not run then).
+/// Pass-through to wasmos_sys_native_chan_open_loop_cb.
+pub fn chanOpenLoop(loop: *NativeEventLoop, chan: *Chan, service_endpoint: u32, protocol: u32, params: ?*const ChanParams, timeout_ms: i32, on_open: ChanStatusCb, user: ?*anyopaque) i32 {
+    return c.wasmos_sys_native_chan_open_loop_cb(loop, chan, service_endpoint, protocol, params, timeout_ms, on_open, user);
+}
+
+/// Bind the loop-form client of `chan` to its loop again if the loop was
+/// re-initialised since; called before each callback-core call on a
+/// loop-form channel. Returns 0, WASMOS_INVAL or WASMOS_ERR_CHAN_CLOSED.
+/// Pass-through to wasmos_sys_native_chan_loop_bind.
+pub fn chanLoopBind(chan: *Chan) i32 {
+    return c.wasmos_sys_native_chan_loop_bind(chan);
+}
+
+/// Submit one request whose result (at most `result_max` bytes) comes back
+/// inline or in a slice of the channel's result buffer, `op` receiving its
+/// end; `cb(user, op)` runs once, from a later poll of the loop or from
+/// `chanCancel`. The request carries no deadline (timeout_ms 0): a caller
+/// bounds it with a scan of its own and `chanCancel`. Returns 0, or the
+/// refusal (cb does not run then). Pass-through to wasmos_sys_chan_submit_cb.
+pub fn chanSubmit(chan: *Chan, op: *ChanOp, opcode: u32, payload: []const u8, result_max: u32, cb: ChanCb, user: ?*anyopaque) i32 {
+    return c.wasmos_sys_chan_submit_cb(chan, op, opcode, payload.ptr, @intCast(payload.len), result_max, 0, 0, cb, user);
+}
+
+/// End `op`'s request with WASMOS_ERR_CHAN_CANCELLED; an INLINE or SLICE
+/// request's callback runs before this returns. A request that has ended is
+/// left as it is. Pass-through to wasmos_sys_chan_cancel.
+pub fn chanCancel(op: *ChanOp) void {
+    c.wasmos_sys_chan_cancel(op);
+}
+
+/// Give back what `op`'s result holds (its slice, its inline copy), once,
+/// after it was read. Pass-through to wasmos_sys_chan_release_result.
+pub fn chanReleaseResult(chan: *Chan, op: *ChanOp) void {
+    c.wasmos_sys_chan_release_result(chan, op);
+}

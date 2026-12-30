@@ -1,8 +1,8 @@
 //! font_service - the TrueType rasteriser service ("font"), written in Zig.
 //!
 //! Wraps the vendored stb_truetype over an IPC surface.  It is purely reactive:
-//! every request lands on its one endpoint, it originates nothing, and it blocks
-//! rather than polls when idle.
+//! every request lands on its one endpoint, it originates nothing but its font
+//! reads at startup, and it parks rather than polls when idle.
 //!
 //! Object model.  A *font* is a TTF blob loaded once at startup from the
 //! filesystem, one per entry of BUILTIN_FONTS, named by the FONT_ID_*
@@ -183,8 +183,6 @@ fn svc_lookup(name: []const u8, request_id: u32) i32 {
     );
 }
 
-const FS_GRANT_RW: u32 = c.ND_BUFFER_BORROW_READ | c.ND_BUFFER_BORROW_WRITE;
-
 fn parse_ttf_metrics(f: *loaded_font_t) bool {
     if (f.ptr == null or f.len < 12) return false;
     const data: []const u8 = f.ptr.?[0..f.len];
@@ -212,27 +210,28 @@ fn log_path_issue(prefix: []const u8, path: []const u8) void {
 }
 
 // The font loader. It reads every BUILTIN_FONTS face through fs-manager without
-// ever waiting for a reply: each request is an intent on g_ipc_loop, and its
-// answer runs loader_on_reply, which sends the next request. Per face that is
-// STAT (the size), OPEN, as many READs as the size takes, and CLOSE; the bytes
-// land in an owned buffer sized from the STAT, which is never lent and is held
-// for the font's lifetime (general physical pool, not the sub-64 MiB WARP low
-// zone). Every request names one chunk buffer, acquired and lent to fs-manager
-// R|W once for the loader's whole life (doc 18, "Transfer-Buffer Borrow
-// Semantics"): it carries the path for STAT and OPEN (fs-manager rewrites it in
-// place, hence WRITE) and each chunk READ returns. A face that fails is skipped
-// with a log line; the others still load. When the last face is done the chunk
-// buffer is released, which revokes the grant, and readiness is signalled.
-const loader_step_t = enum { idle, stat, open, read, close };
+// ever waiting for an answer: its requests go on a completion channel of its
+// own to fs-manager (docs/architecture/33-completion-ports.md, "First User:
+// fs-manager"), opened in the loop form on g_ipc_loop, and each request's end
+// runs loader_on_done, which submits the next. Per face that is STAT (the
+// size), OPEN, as many READs as the size takes, and CLOSE, one request at a
+// time on the one record g_loader.op. Paths travel in the request record
+// (wasmos_fs_path_req_t); each READ's bytes come back in a slice of the
+// channel's result buffer and are copied into an owned buffer sized from the
+// STAT, which is never lent and is held for the font's lifetime (general
+// physical pool, not the sub-64 MiB WARP low zone). A face that fails is
+// skipped with a log line; the others still load. When the last face is done
+// readiness is signalled. The channel stays open for the service's life: it
+// holds nothing between requests but its rings and its result buffer.
+const loader_step_t = enum { idle, open_chan, stat, open, read, close };
 
 const loader_t = struct {
     step: loader_step_t = .idle,
     face: usize = 0,
-    chunk_bid: u32 = 0,
-    chunk_buf: [*]u8 = undefined,
-    grant: i32 = -1,
-    request_id: u32 = 0,
-    // sched_ticks() when the request in flight was sent (LOADER_REPLY_TIMEOUT).
+    // The request in flight's record; chanCancel names it.
+    op: sys.ChanOp = undefined,
+    // sched_ticks() when the request in flight was submitted
+    // (LOADER_REPLY_TIMEOUT).
     sent_at: u32 = 0,
     font_bid: u32 = 0,
     font_buf: [*]u8 = undefined,
@@ -243,55 +242,87 @@ const loader_t = struct {
     failed: bool = false,
 };
 var g_loader: loader_t = .{};
+var g_fs_chan: sys.Chan = undefined;
+
+// The loader's channel: every size fs-manager's default but the result buffer,
+// which holds two READ slices, so a READ given up on (its slice held until its
+// late completion) leaves room for the next face's.
+const g_fs_chan_params: sys.ChanParams = .{
+    .sq_bytes = 0,
+    .cq_entries = 0,
+    .inline_bytes = 0,
+    .max_request = 0,
+    .result_bytes = 2 * FONT_READ_CHUNK,
+    .result_chunk = 0,
+};
 
 // How long the loader waits for one fs-manager answer before it gives up on the
 // face in flight, in scheduler ticks. A filesystem that stops answering then
 // costs each face this much, instead of holding readiness back forever.
 const LOADER_REPLY_TIMEOUT: u32 = 10 * c.WASMOS_SCHED_TICK_HZ;
+// The same bound on the channel's open, in milliseconds: the open's deadline
+// (wasmos_sys_chan_open_cb's timeout_ms), which the loop form's timer keeps.
+const LOADER_OPEN_TIMEOUT_MS: i32 = 10 * 1000;
 
-// TODO(#1062): the loader's requests reach fs-manager as plain IPC, not on an
-// fs channel: a full fs-manager queue refuses the send (WASMOS_FULL, which has
-// no event for room), and fs-manager refuses a request past its cap on this
-// context's plain-IPC requests in flight (WASMOS_ERR_FS_CLIENT_INFLIGHT); the
-// face in flight then fails. Under load a face fails to load where a channel
-// request would wait.
-fn loader_send(step: loader_step_t, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) bool {
+// Submit the next request with `payload`, its result at most `result_max`
+// bytes. The step and its start are recorded first, so the scan bounds it from
+// the submit on. Returns false when the channel refused it (closed, or no
+// memory): loader_on_done does not run then.
+fn loader_submit(step: loader_step_t, opcode: u32, payload: []const u8, result_max: u32) bool {
     g_loader.step = step;
     g_loader.sent_at = api().sched_ticks.?();
-    var request_id: u32 = 0;
-    if (sys.intentSend(&g_ipc_loop, g_fs_endpoint, g_font_endpoint, msg_type, arg0, arg1, arg2, arg3, loader_on_reply, null, &request_id) != 0) {
+    if (sys.chanLoopBind(&g_fs_chan) != 0 or
+        sys.chanSubmit(&g_fs_chan, &g_loader.op, opcode, payload, result_max, loader_on_done, null) != 0)
+    {
+        g_loader.step = .idle;
         return false;
     }
-    g_loader.request_id = request_id;
     return true;
 }
 
-// Write the face's NUL-terminated path at offset 0 of the chunk buffer; returns
-// its length.
-fn loader_put_path() u32 {
+// A path request (STAT, OPEN) on the face in flight: wasmos_fs_path_req_t and
+// the path, the request record fs-manager reads (doc 33, "Request payloads").
+fn loader_submit_path(step: loader_step_t, opcode: u32, flags: u32) bool {
     const path = BUILTIN_FONTS[g_loader.face].path;
-    sys.byteCopy(g_loader.chunk_buf, path.ptr, path.len);
-    g_loader.chunk_buf[path.len] = 0;
-    return @intCast(path.len);
+    var rec: [@sizeOf(c.wasmos_fs_path_req_t) + 64]u8 = undefined;
+    if (path.len > rec.len - @sizeOf(c.wasmos_fs_path_req_t)) return false;
+    const head: c.wasmos_fs_path_req_t = .{ .path_len = @intCast(path.len), .flags = flags, .second_len = 0, .opener_context = 0 };
+    sys.byteCopy(&rec, @ptrCast(&head), @sizeOf(c.wasmos_fs_path_req_t));
+    sys.byteCopy(rec[@sizeOf(c.wasmos_fs_path_req_t)..].ptr, path.ptr, path.len);
+    return loader_submit(step, opcode, rec[0 .. @sizeOf(c.wasmos_fs_path_req_t) + path.len], 0);
+}
+
+// An fd request (READ, CLOSE) on the face's open file; a READ's count is its
+// result_max.
+fn loader_submit_fd(step: loader_step_t, opcode: u32, result_max: u32) bool {
+    const rec: c.wasmos_fs_fd_req_t = .{ .fd = g_loader.fd, .arg1 = 0, .arg2 = 0, .reserved = 0 };
+    const bytes: [*]const u8 = @ptrCast(&rec);
+    return loader_submit(step, opcode, bytes[0..@sizeOf(c.wasmos_fs_fd_req_t)], result_max);
 }
 
 fn loader_start() void {
-    var bid: u32 = 0;
-    const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, @intCast(FONT_READ_CHUNK), &bid);
-    if (raw == null or bid == 0) {
-        logMsg("[font] no loader buffer\n");
-        loader_finish();
-        return;
-    }
-    g_loader.chunk_bid = bid;
-    g_loader.chunk_buf = @ptrCast(@alignCast(raw.?));
-    g_loader.grant = api().xfer_buffer_borrow.?(g_fs_endpoint, bid, FS_GRANT_RW);
-    if (g_loader.grant < 0) {
-        logMsg("[font] cannot lend the loader buffer\n");
-        loader_finish();
-        return;
-    }
+    @memset(@as([*]u8, @ptrCast(&g_fs_chan))[0..@sizeOf(sys.Chan)], 0);
     g_loader.face = 0;
+    g_loader.step = .open_chan;
+    const rc = sys.chanOpenLoop(&g_ipc_loop, &g_fs_chan, g_fs_endpoint, c.CHAN_PROTOCOL_FS, &g_fs_chan_params, LOADER_OPEN_TIMEOUT_MS, loader_on_open, null);
+    if (rc != 0) {
+        g_loader.step = .idle;
+        logHex32("[font] fs channel not opened: ", @bitCast(rc));
+        loader_finish();
+    }
+}
+
+// The channel's open ended: the faces load on it, or none can. An fs-manager
+// that ended since the lookup (WASMOS_PEER_GONE) is not looked up again: the
+// service starts with no font, as with no fs-manager at all.
+fn loader_on_open(user: ?*anyopaque, status: i32) callconv(.c) void {
+    _ = user;
+    g_loader.step = .idle;
+    if (status != 0) {
+        logHex32("[font] fs channel refused: ", @bitCast(status));
+        loader_finish();
+        return;
+    }
     loader_face_begin();
 }
 
@@ -306,8 +337,7 @@ fn loader_face_begin() void {
     g_loader.font_bid = 0;
     g_loader.total = 0;
     g_loader.failed = false;
-    const len = loader_put_path();
-    if (!loader_send(.stat, c.FS_IPC_STAT_REQ, len, 0, g_loader.chunk_bid, @bitCast(g_loader.grant))) {
+    if (!loader_submit_path(.stat, c.FS_IPC_STAT_REQ, 0)) {
         loader_face_failed("[font] stat failed: ");
     }
 }
@@ -339,24 +369,31 @@ fn loader_face_done() void {
 
 fn loader_read_next() void {
     const want: usize = @min(FONT_READ_CHUNK, g_loader.size - g_loader.total);
-    if (!loader_send(.read, c.FS_IPC_READ_REQ, g_loader.fd, @intCast(want), g_loader.chunk_bid, @bitCast(g_loader.grant))) {
+    if (!loader_submit_fd(.read, c.FS_IPC_READ_REQ, @intCast(want))) {
         g_loader.failed = true;
         loader_close();
     }
 }
 
 fn loader_close() void {
-    if (!loader_send(.close, c.FS_IPC_CLOSE_REQ, g_loader.fd, 0, 0, 0)) {
+    if (!loader_submit_fd(.close, c.FS_IPC_CLOSE_REQ, 0)) {
         if (g_loader.failed) loader_face_failed("[font] read failed: ") else loader_face_done();
     }
 }
 
-fn loader_on_reply(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
+// The request in flight ended: with fs-manager's completion (status 0, or the
+// code it answered), or with the channel's own end of it -- WASMOS_PEER_GONE
+// when fs-manager ended, WASMOS_ERR_CHAN_CLOSED, or WASMOS_ERR_CHAN_CANCELLED
+// from loader_check_timeout. The record is read and its result given back
+// before the next request reuses it.
+fn loader_on_done(user: ?*anyopaque, op_raw: [*c]sys.ChanOp) callconv(.c) void {
     _ = user;
-    const msg: *const c.nd_ipc_message_t = @ptrCast(@alignCast(msg_raw.?));
-    const ok = msg.type == c.FS_IPC_RESP;
-    const r0: i32 = @bitCast(msg.arg0);
-    switch (g_loader.step) {
+    const op: *sys.ChanOp = op_raw;
+    const step = g_loader.step;
+    g_loader.step = .idle;
+    const ok = op.status == 0;
+    const r0: i32 = @bitCast(op.reply[0]);
+    switch (step) {
         .stat => {
             if (!ok or r0 <= 0) return loader_face_failed("[font] stat failed: ");
             g_loader.size = @intCast(r0);
@@ -365,8 +402,7 @@ fn loader_on_reply(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) v
             if (raw == null or bid == 0) return loader_face_failed("[font] no buffer for: ");
             g_loader.font_bid = bid;
             g_loader.font_buf = @ptrCast(@alignCast(raw.?));
-            const len = loader_put_path();
-            if (!loader_send(.open, c.FS_IPC_OPEN_REQ, len, c.O_RDONLY, g_loader.chunk_bid, @bitCast(g_loader.grant))) {
+            if (!loader_submit_path(.open, c.FS_IPC_OPEN_REQ, c.O_RDONLY)) {
                 loader_face_failed("[font] open failed: ");
             }
         },
@@ -376,14 +412,15 @@ fn loader_on_reply(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) v
             loader_read_next();
         },
         .read => {
-            if (!ok or r0 <= 0) {
-                // A file shorter than its STAT is refused, not loaded truncated.
+            // A file shorter than its STAT is refused, not loaded truncated.
+            const want: usize = @min(FONT_READ_CHUNK, g_loader.size - g_loader.total);
+            const n: usize = if (ok and op.result != null) @min(@as(usize, op.result_length), want) else 0;
+            if (n > 0) sys.byteCopy(g_loader.font_buf + g_loader.total, op.result, n);
+            sys.chanReleaseResult(&g_fs_chan, op);
+            if (n == 0) {
                 g_loader.failed = true;
                 return loader_close();
             }
-            const want: usize = @min(FONT_READ_CHUNK, g_loader.size - g_loader.total);
-            const n: usize = @min(@as(usize, @intCast(r0)), want);
-            sys.byteCopy(g_loader.font_buf + g_loader.total, g_loader.chunk_buf, n);
             g_loader.total += n;
             if (g_loader.total < g_loader.size) return loader_read_next();
             loader_close();
@@ -391,34 +428,28 @@ fn loader_on_reply(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) v
         .close => {
             if (g_loader.failed) loader_face_failed("[font] read failed: ") else loader_face_done();
         },
-        .idle => {},
+        .idle, .open_chan => {},
     }
 }
 
 // Called on every idle wake of the event loop: give up on a request fs-manager
-// has not answered within LOADER_REPLY_TIMEOUT. A face that has an fd is still
-// closed (the CLOSE gets its own timeout); one without is skipped.
+// has not answered within LOADER_REPLY_TIMEOUT. The cancel runs loader_on_done
+// before it returns (an INLINE or SLICE request ends at once), which moves the
+// loader on as for any failure: a face that has an fd is still closed (the
+// CLOSE gets its own timeout); one without is skipped. The channel's open has
+// its own deadline.
 fn loader_check_timeout() void {
-    if (g_loader.step == .idle) return;
-    if (api().sched_ticks.?() -% g_loader.sent_at < LOADER_REPLY_TIMEOUT) return;
-    sys.intentCancel(&g_ipc_loop, g_loader.request_id);
     switch (g_loader.step) {
-        .read => {
-            g_loader.failed = true;
-            loader_close();
-        },
-        .close => loader_face_failed("[font] close timed out: "),
-        else => loader_face_failed("[font] no answer for: "),
+        .idle, .open_chan => return,
+        else => {},
     }
+    if (api().sched_ticks.?() -% g_loader.sent_at < LOADER_REPLY_TIMEOUT) return;
+    logMsg("[font] no answer from the file system; giving up on the request\n");
+    sys.chanCancel(&g_loader.op);
 }
 
 fn loader_finish() void {
     g_loader.step = .idle;
-    if (g_loader.chunk_bid != 0) {
-        // Releasing the chunk buffer revokes fs-manager's grant with it.
-        _ = api().xfer_buffer_release.?(g_loader.chunk_bid);
-        g_loader.chunk_bid = 0;
-    }
     logMsg("[font] service ready\n");
     _ = api().proc_notify_ready.?();
 }
@@ -595,6 +626,9 @@ const IPC_ERR_FULL: c_int = -3;
 /// Answer `req`. A client whose endpoint is full is retried, yielding between
 /// tries so it can drain (doc 09: a send is never blocked, a full queue refuses
 /// it); any other refusal (the client is gone) drops the reply.
+// TODO(#1062): a full client queue is retried by yielding, with no event for
+// room, and the reply is dropped after REPLY_SEND_RETRIES tries; the client
+// then waits for an answer that never comes.
 fn reply_with_status(req: *const c.nd_ipc_message_t, status: i32, arg1: u32, arg2: u32, arg3: u32) void {
     if (req.source == IPC_ENDPOINT_NONE or req.request_id == 0) return;
     var resp: c.nd_ipc_message_t = undefined;
@@ -973,11 +1007,10 @@ fn handle_font_ipc_message(msg: *const c.nd_ipc_message_t) void {
         c.FONT_IPC_GET_METRICS_REQ => handle_get_metrics(msg),
         c.FONT_IPC_MEASURE_GLYPH_REQ => handle_measure_text(msg),
         c.FONT_IPC_RASTER_GLYPH_INTO_REQ => handle_raster_text_into(msg),
-        // font-service is itself an FS client; stray FS reply/error
-        // messages (e.g. a late or unmatched fs-manager reply) can land on this
-        // endpoint out-of-band. Drop them silently — they are not requests, so
-        // warning + replying UNSUPPORTED only spams the log and can feed a reply
-        // loop back to fs-manager.
+        // fs-manager answers the loader on its channel, never on this
+        // endpoint, so an FS reply or error here answers nothing this service
+        // asked. Drop it silently: it is not a request, and replying
+        // UNSUPPORTED could feed a reply loop back to its sender.
         c.FS_IPC_RESP, c.FS_IPC_ERROR => {},
         c.WASMOS_IPC_HANGUP => release_client_handles(msg.arg0),
         else => {
@@ -987,6 +1020,8 @@ fn handle_font_ipc_message(msg: *const c.nd_ipc_message_t) void {
     }
 }
 
+// Route the font requests and hangups to handle_font_ipc_message, the default
+// too. Returns 0, or the libsys event-registration code of the first refusal.
 fn register_ipc_handlers() i32 {
     const cb = struct {
         fn onMessage(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
@@ -997,13 +1032,18 @@ fn register_ipc_handlers() i32 {
             }
         }
     }.onMessage;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_OPEN_FONT_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_GET_METRICS_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_MEASURE_GLYPH_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_RASTER_GLYPH_INTO_REQ, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.WASMOS_IPC_HANGUP, cb, null) != 0) return -1;
-    if (sys.eventSetDefault(&g_ipc_loop, cb, null) != 0) return -1;
-    return 0;
+    const types = [_]u32{
+        c.FONT_IPC_OPEN_FONT_REQ,
+        c.FONT_IPC_GET_METRICS_REQ,
+        c.FONT_IPC_MEASURE_GLYPH_REQ,
+        c.FONT_IPC_RASTER_GLYPH_INTO_REQ,
+        c.WASMOS_IPC_HANGUP,
+    };
+    for (types) |t| {
+        const rc = sys.eventRegister(&g_ipc_loop, t, cb, null);
+        if (rc != 0) return rc;
+    }
+    return sys.eventSetDefault(&g_ipc_loop, cb, null);
 }
 
 // Make the face at BUILTIN_FONTS[i] available from its `len` bytes in the owned
@@ -1051,30 +1091,33 @@ fn install_font(i: usize, bid: u32, ptr: [*]u8, len: usize) void {
 /// still answers, but with no font loaded every request fails.
 ///
 /// Does not return in normal operation: it serves the event loop forever,
-/// blocking in ipc_wait when idle.  Returns -2 when the native ABI table does
-/// not match this build, and -1 for a startup failure (no spawn info, endpoint
-/// or handler registration failure, name registration refused) or an event-loop
-/// error.
+/// parked on the loop's select set when idle.  Returns abi/errors.yaml driver
+/// codes: WASMOS_ERR_DRIVER_ABI_MISMATCH when the native ABI table does not
+/// match this build, WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT without spawn info or a
+/// process-manager endpoint, WASMOS_ERR_DRIVER_ENDPOINT_CREATE when the service
+/// endpoint cannot be made, WASMOS_ERR_DRIVER_REGISTER when the name is
+/// refused, and WASMOS_ERR_DRIVER_EVENT_LOOP when handler registration or the
+/// event loop fails.
 pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     g_api = driver_api;
     if (driver_api.abi_magic != c.WASMOS_NATIVE_ABI_MAGIC or driver_api.abi_version != c.WASMOS_NATIVE_ABI_VERSION) {
-        return -2;
+        return c.WASMOS_ERR_DRIVER_ABI_MISMATCH;
     }
     wasmos_native_heap_init(driver_api);
 
     var si: c.wasmos_spawn_info_t = undefined;
-    if (driver_api.spawn_info.?(&si, null, 0) != 0) return -1;
+    if (driver_api.spawn_info.?(&si, null, 0) != 0) return c.WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
     g_proc_endpoint = si.proc_endpoint;
-    if (g_proc_endpoint == IPC_ENDPOINT_NONE) return -1;
+    if (g_proc_endpoint == IPC_ENDPOINT_NONE) return c.WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
 
     g_font_endpoint = api().ipc_create_endpoint.?();
-    if (g_font_endpoint == IPC_ENDPOINT_NONE) return -1;
+    if (g_font_endpoint == IPC_ENDPOINT_NONE) return c.WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     sys.eventLoopInit(&g_ipc_loop, api(), g_font_endpoint, REQ_BASE + 0x2000);
-    if (register_ipc_handlers() != 0) return -1;
+    if (register_ipc_handlers() != 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
 
     if (svc_register("font", 1) != 0) {
         logMsg("[font] register failed\n");
-        return -1;
+        return c.WASMOS_ERR_DRIVER_REGISTER;
     }
 
     const fs_ep = sys.svcLookupRetry(api(), g_proc_endpoint, g_font_endpoint, "fs.vfs", 2, 64);
@@ -1094,16 +1137,17 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
 
     while (true) {
         const handled = sys.eventLoopPoll(&g_ipc_loop, 32);
-        if (handled < 0) return -1;
+        if (handled < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
         if (handled == 0) {
-            // Block until a request arrives instead of yield-spinning, so the
-            // host CPU can reach idle/hlt. font-service is purely reactive: every
-            // request lands on g_font_endpoint and it does no periodic work, so
-            // there is nothing to poll for. The bounded wait is only a liveness
-            // backstop (1 wake/sec, negligible); a request wakes it immediately.
-            // Runs on the kernel-thread stack (directly in initialize), so
-            // blocking here is safe (unlike inside a coroutine).
-            _ = api().ipc_wait.?(ctxId(), g_font_endpoint, FONT_IDLE_WAIT_MS);
+            // Park until a request arrives instead of yield-spinning, so the
+            // host CPU can reach idle/hlt: on the loop's select set, which holds
+            // g_font_endpoint and the fs channel's doorbell, so a client's
+            // request and a loader completion both end it, and the channel's
+            // open deadline bounds it. The bound is the loader's scan interval
+            // and otherwise a liveness backstop (1 wake/sec, negligible). Runs
+            // on the kernel-thread stack (directly in initialize), so blocking
+            // here is safe (unlike inside a coroutine).
+            if (sys.eventLoopPark(&g_ipc_loop, FONT_IDLE_WAIT_MS) < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
             loader_check_timeout();
             continue;
         }

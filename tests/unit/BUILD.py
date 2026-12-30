@@ -16,6 +16,7 @@ from pathlib import Path
 
 import bzip2_sources
 import coroutines_sources
+import libsys_sources
 import libtsm_sources
 import mbedtls_modules
 import minizip_sources
@@ -847,6 +848,13 @@ TESTS = [
     (RUN, 'test_libsys_chan_loop', []),
     (SAN, 'test_libsys_chan_loop_asan', ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-fno-builtin', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), '-idirafter', R('src/libc/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libsys_chan_loop.c'), R('tests/unit/chan_loop_host.c'), R('tests/unit/chan_sim.c'), R('src/libsys/common/chan.c'), R('src/libsys/wasm/chan_loop_wasm.c'), *LOOP_WASM, *CORO_WASM]),
     (RUN, 'test_libsys_chan_loop_asan', []),
+    # The channel library's native glue (chan_native.c): its kernel ops over a
+    # wasmos_driver_api_t table on chan_sim's kernel, and the loop form on the
+    # native event loop.
+    (CC, 'test_libsys_chan_native', [*C11, '-D_DEFAULT_SOURCE', "-I" + R('tests/unit'), "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan_native.c'), R('tests/unit/chan_sim.c'), R('tests/unit/stubs_native_libsys.c'), *map(str, libsys_sources.native_chan(ROOT)), *CORO_NATIVE, R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
+    (RUN, 'test_libsys_chan_native', []),
+    (SAN, 'test_libsys_chan_native_asan', ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('tests/unit'), "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libsys_chan_native.c'), R('tests/unit/chan_sim.c'), R('tests/unit/stubs_native_libsys.c'), *map(str, libsys_sources.native_chan(ROOT)), *CORO_NATIVE, R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
+    (RUN, 'test_libsys_chan_native_asan', []),
     # What an fs backend believes, and from whom (doc 33): the trust unit over
     # the real channel library and chan_sim's kernel, with a scripted process
     # manager.

@@ -537,6 +537,26 @@ static void test_ca_read_failure_releases(void) {
     CHECK(g_ca_bytes == 0, "nothing handed over");
 }
 
+/* An empty CA bundle is a file read and holding no roots: the loader is done
+ * without a store, logs that there is none, hands nothing over (TLS opens are
+ * refused, never unverified) and gives the buffer back. READ_PATH answers an
+ * empty file as a read of 0 bytes (#1241). */
+static void test_an_empty_ca_bundle_is_no_store(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    set_file(NET_STACK_CA_PATH, "", 0, 0);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fs.ca_loaded, 50);
+    CHECK(g_held, "the loader is done");
+    CHECK(g_ca_bytes == 0, "nothing handed over");
+    CHECK(log_count("tls: CA trust store loaded") == 0, "no store is reported loaded");
+    CHECK(log_count("[net-stack] tls: no CA trust store\n") == 1, "the missing store is logged");
+    CHECK(g_fs.ca_attempts == 1u, "one read, not retried");
+    const uint32_t id = g_nca_ids ? g_ca_ids[0] : 0u;
+    CHECK(id != 0u && was_released(id) && sim_buf(&g_sim, id) == 0, "the buffer is released");
+    CHECK(attachment(id) == 0, "the buffer is detached");
+}
+
 /* An attach fs-manager's borrow of the buffer refuses costs an attempt and
  * gives the buffer back. */
 static void test_ca_attach_refusal_releases(void) {
@@ -989,6 +1009,7 @@ int main(void) {
     failed += run_case("ifcfg_loads_and_applies", test_ifcfg_loads_and_applies);
     failed += run_case("ca_loads_into_attached_buffer", test_ca_loads_into_attached_buffer);
     failed += run_case("ca_read_failure_releases", test_ca_read_failure_releases);
+    failed += run_case("an_empty_ca_bundle_is_no_store", test_an_empty_ca_bundle_is_no_store);
     failed += run_case("ca_attach_refusal_releases", test_ca_attach_refusal_releases);
     failed += run_case("ca_submit_refusal_releases", test_ca_submit_refusal_releases);
     failed += run_case("ca_peer_gone_releases", test_ca_peer_gone_releases);

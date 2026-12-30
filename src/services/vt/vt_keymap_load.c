@@ -134,13 +134,9 @@ static void vt_keymap_load_config_done(void* user, wasmos_sys_wasm_fs_request_t*
         return;
     }
     char name[VT_KEYMAP_NAME_MAX + 1u];
+    /* An empty configuration is a read of 0 bytes, which names no layout. */
     int32_t parsed = status;
-    if (status == WASMOS_ERR_FS_RANGE) {
-        /* TODO(#1241): fs-manager answers READ_PATH of an empty file
-         * fs.RANGE rather than 0 bytes; an emptied configuration names no
-         * layout, so the code is read as that. */
-        parsed = 0;
-    } else if (status == 0) {
+    if (status == 0) {
         uint32_t total = (uint32_t)request->reply.arg0;
         if (total > VT_KEYMAP_MAX) {
             total = VT_KEYMAP_MAX;

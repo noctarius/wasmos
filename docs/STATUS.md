@@ -2598,6 +2598,13 @@ linked feature documents for rationale and rollout plans.
 - `fs-manager` is the VFS endpoint and routes `/init`, `/boot`, and `/user`.
   `fs-init` serves initfs; FAT backends mount block volumes for `/boot` and
   optional `/user`.
+- A `READ_PATH` of an empty file is a successful read of 0 bytes
+  (`FS_IPC_RESP`, `reply[0]` 0); only a backend count past the requested
+  capacity is `WASMOS_ERR_FS_RANGE` (#1241; `fs_manager_read_path.c`,
+  host-tested in `test_fs_manager_read_path`). The vt reads an emptied
+  `/boot/system/keyboard` as a configuration naming no layout and logs a
+  read failure of it as one; keyring reports an empty CA bundle as empty, and
+  net-stack takes one for no trust store without retrying.
 - fs-manager never waits on a backend, and reaches every backend only over
   completion channels (docs/architecture/33, "The backend link";
   `fs_manager_link.c`, host-tested in `test_fs_manager_link`). Per backend

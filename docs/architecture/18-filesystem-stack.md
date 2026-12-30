@@ -1034,7 +1034,9 @@ through `driver.zig`'s `mayServe`, the Zig ones):
 
    `FS_IPC_READ_PATH` is a single open, read and close: it returns at most one
    transfer buffer (or the client's smaller capacity) and reports a longer file
-   as a successful read of its first bytes.
+   as a successful read of its first bytes, and an empty file as a successful
+   read of 0 bytes (`reply[0]` 0). A backend that reports more bytes than the
+   capacity is answered `WASMOS_ERR_FS_RANGE` (`fs_manager_read_path.h`).
    net-stack, keyring, vt and device-manager send it on an fs channel
    ([Completion Ports](33-completion-ports.md)), where `result_max` bounds it;
    as plain IPC it is refused like every `FS_IPC_*` request from a process

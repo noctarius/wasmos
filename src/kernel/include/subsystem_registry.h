@@ -48,7 +48,10 @@ typedef struct {
  * registration; request_tag is the key and is unique across the table. */
 typedef struct wasmos_subsystem_registry_entry {
     char request_tag[WASMOS_SUBSYSTEM_TAG_LEN + 1]; /* what a spawn asks for */
-    char runtime_tag[WASMOS_SUBSYSTEM_TAG_LEN + 1]; /* what `ps` reports for the child */
+    /* What `ps` and /sys/proc/<pid>/runtime report for the child. A broker's
+     * child reports the subsystem tag of the executor package the broker's
+     * plan names as its host (process_t.host_tag). */
+    char runtime_tag[WASMOS_SUBSYSTEM_TAG_LEN + 1];
     char broker_name[WASMOS_SUBSYSTEM_TAG_LEN + 1]; /* empty for a built-in */
     wasmos_subsystem_handler_kind_t kind;
     uint8_t uses_wasm_payload;        /* the image is a wasm module */

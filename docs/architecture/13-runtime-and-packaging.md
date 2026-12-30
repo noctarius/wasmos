@@ -919,6 +919,20 @@ typedef struct __attribute__((packed)) {
 Offsets are relative to the buffer, and string lengths exclude a NUL. PM waits
 synchronously for the broker's reply (TODO in `pm_path_job_start_broker`).
 
+A plan's tags must equal the broker's registration. PM keeps the registered
+`runtime_tag` on the path job (`pm_path_job_t.broker_runtime_tag`) and reads the
+host `.wap` the plan names; the child it spawns from that package carries two
+tags (`process_t`, [Threading and Lifecycle](08-threading-and-lifecycle.md)):
+
+- `runtime_tag`, the subsystem it belongs to: the broker's registered
+  `runtime_tag` (`WSCRIPT`). `ps` and `/sys/proc/<pid>/runtime` report it.
+- `host_tag`, the execution environment that runs it: the host package's own
+  subsystem tag (`WARP`). `/sys/proc/<pid>/host` reports it, and the
+  dispatcher's linear-memory resync keys on it.
+
+A package spawned as itself carries its subsystem tag in both
+([sysfs](40-sysfs.md), "Layout").
+
 The one broker in the tree is `src/services/wasmos_script_broker`: it registers the
 `WSCRIPT` subsystem plus a `PREFIX("#!")` executable handler and derives its
 spawn plan from the guest file's `#!<interpreter>` line (data-driven, not a

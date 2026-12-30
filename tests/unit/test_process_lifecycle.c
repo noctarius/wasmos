@@ -1485,6 +1485,73 @@ static void s_a_reused_slot_does_not_keep_the_ready_gate(void) {
     drop_transition_target(parent);
 }
 
+/* Copies a process_stats_t tag (NUL-padded, not NUL-terminated) into a C
+ * string. */
+static void stats_tag(const char tag[WASMOS_APP_SUBSYSTEM_TAG_LEN],
+                      char out[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]) {
+    memcpy(out, tag, WASMOS_APP_SUBSYSTEM_TAG_LEN);
+    out[WASMOS_APP_SUBSYSTEM_TAG_LEN] = '\0';
+}
+
+/* Regression: #1265 -- a process carried one tag, so a child a subsystem
+ * broker realised reported the host package's runtime (WARP) and nothing could
+ * tell the subsystem it ran under (WSCRIPT). The contract checked: a process
+ * holds its subsystem tag and its host tag apart, the stats snapshot behind
+ * /sys/proc/<pid>/{runtime,host} reports both, a spawn starts both at KERNEL,
+ * and a reused slot does not keep its last occupant's. */
+static void s_a_process_reports_its_subsystem_and_its_host_apart(void) {
+    uint32_t parent = 0;
+    uint32_t child = 0;
+    uint32_t next = 0;
+    const char* name = 0;
+    process_stats_t stats;
+    char runtime[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+    char host[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+
+    be_cpu(0);
+    if (process_spawn("tag-parent", idle_main, 0, &parent) != 0) {
+        CHECK(0, "spawned a parent");
+        return;
+    }
+    if (process_spawn_as_parked(parent, "tag-child", idle_main, 0, &child) != 0) {
+        CHECK(0, "spawned a parked child");
+        drop_transition_target(parent);
+        return;
+    }
+    CHECK(process_stats_for_pid(child, &name, &stats) == 0, "the child is reportable");
+    stats_tag(stats.runtime_tag, runtime);
+    stats_tag(stats.host_tag, host);
+    CHECK(strcmp(runtime, "KERNEL") == 0, "a fresh process runs under the kernel");
+    CHECK(strcmp(host, "KERNEL") == 0, "and the kernel hosts it");
+
+    CHECK(process_set_runtime_tag(child, "WSCRIPT") == 0, "the subsystem tag is set");
+    CHECK(process_set_host_tag(child, "WARP") == 0, "the host tag is set");
+    CHECK(process_stats_for_pid(child, &name, &stats) == 0, "the child is still reportable");
+    stats_tag(stats.runtime_tag, runtime);
+    stats_tag(stats.host_tag, host);
+    CHECK(strcmp(runtime, "WSCRIPT") == 0, "runtime reports the broker's subsystem");
+    CHECK(strcmp(host, "WARP") == 0, "host reports the executor that runs it");
+
+    CHECK(process_set_host_tag(child, "TOOLONGTAG") == -1, "an overlong host tag is refused");
+    CHECK(process_set_host_tag(0x7fffffffu, "WARP") == -1, "an unknown pid is refused");
+
+    process_t* slot = process_get(child);
+    drop_transition_target(child);
+    if (process_spawn_as_parked(parent, "tag-next", idle_main, 0, &next) != 0) {
+        CHECK(0, "spawned the next child");
+        drop_transition_target(parent);
+        return;
+    }
+    CHECK(process_get(next) == slot, "the next child reuses the slot");
+    CHECK(process_stats_for_pid(next, &name, &stats) == 0, "the next child is reportable");
+    stats_tag(stats.runtime_tag, runtime);
+    stats_tag(stats.host_tag, host);
+    CHECK(strcmp(runtime, "KERNEL") == 0 && strcmp(host, "KERNEL") == 0,
+          "a reused slot starts both tags at KERNEL again");
+    drop_transition_target(next);
+    drop_transition_target(parent);
+}
+
 /* The exit reason travels with the exit status from the point a process ends
  * to whoever collects it (the PROC_IPC_WAIT reply's arg2, PROC_IPC_STATUS's
  * arg3), so a supervisor can tell a crash from a clean stop: a guest may exit
@@ -3028,6 +3095,7 @@ int main(void) {
     s_entry_pointer_guard_rejects_what_is_not_in_the_image();
     s_a_child_takes_its_parents_slot_at_spawn();
     s_a_reused_slot_does_not_keep_the_ready_gate();
+    s_a_process_reports_its_subsystem_and_its_host_apart();
     s_an_exit_publishes_the_reason_it_staged();
     s_an_exit_with_nothing_staged_is_exited();
     s_a_kill_overrides_a_staged_exit_but_not_a_finished_one();

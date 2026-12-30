@@ -211,6 +211,10 @@ typedef struct {
     uint8_t step;      /* pm_path_read_step_t */
     uint8_t brokered;  /* path/args now name a broker plan's host executor */
     ipc_message_t msg; /* the request; answered when the job ends */
+    /* With `brokered`: the registered runtime_tag of the broker whose plan
+     * named the host executor. The child reports it as its runtime_tag and the
+     * host package's own subsystem tag as its host_tag. Empty otherwise. */
+    char broker_runtime_tag[WASMOS_SUBSYSTEM_TAG_LEN + 1];
     /* The reply's reservation, taken once the read has started; NULL once
      * answered or handed to g_pm.spawn. Dropped when the job is freed. */
     ipc_owed_t* reply;

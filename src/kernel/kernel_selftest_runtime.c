@@ -87,6 +87,29 @@ static uint32_t broker_selftest_stage_path(broker_spawn_request_state_t* state, 
 
 static broker_spawn_request_state_t g_broker_spawn_request_state;
 
+/* Logs the tags of the brokered child `pid` -- what /sys/proc/<pid>/runtime
+ * and /sys/proc/<pid>/host report -- then marks it auto-reap, which reaps it
+ * at once if it has already exited. Nothing else reaps it (it was spawned
+ * without AUTOREAP and nothing waits on it), so the read cannot race its
+ * reap. */
+static void broker_selftest_report_child(uint32_t pid) {
+    const char* name = 0;
+    process_stats_t stats;
+    char runtime[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+    char host[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+
+    if (process_stats_for_pid(pid, &name, &stats) != 0) {
+        klog_printf("[test] broker child pid=%u not found\n", (unsigned)pid);
+        return;
+    }
+    memcpy(runtime, stats.runtime_tag, WASMOS_APP_SUBSYSTEM_TAG_LEN);
+    runtime[WASMOS_APP_SUBSYSTEM_TAG_LEN] = '\0';
+    memcpy(host, stats.host_tag, WASMOS_APP_SUBSYSTEM_TAG_LEN);
+    host[WASMOS_APP_SUBSYSTEM_TAG_LEN] = '\0';
+    klog_printf("[test] broker child runtime=%s host=%s\n", runtime, host);
+    (void)process_set_auto_reap(pid, 1u);
+}
+
 static const char* kernel_selftest_spawn_error_name(int32_t err) {
     switch (err) {
     case WASMOS_ERR_PROC_SPAWN_BAD_ENDPOINT:
@@ -424,11 +447,14 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
             process_set_exit_status(process, -1);
             return PROCESS_RUN_EXITED;
         }
+        /* Not AUTOREAP: the child stays in the process table, as a zombie
+         * once it exits, until broker_selftest_report_child has read its tags
+         * and hands the reap over. */
         msg.type = PROC_IPC_SPAWN_PATH;
         msg.source = state->reply_endpoint;
         msg.destination = proc_ep;
         msg.request_id = state->request_id;
-        msg.arg0 = PROC_SPAWN_PATH_FLAG_AUTOREAP;
+        msg.arg0 = 0u;
         msg.arg1 = arg1;
         msg.arg2 = 0u;
         msg.arg3 = 0u;
@@ -456,6 +482,7 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
         return PROCESS_RUN_YIELDED;
     }
     if (state->phase == 3u && msg.type == PROC_IPC_RESP) {
+        broker_selftest_report_child(msg.arg0);
         klog_write("[test] broker spawn delegation ok\n");
         process_set_exit_status(process, 0);
         return PROCESS_RUN_EXITED;

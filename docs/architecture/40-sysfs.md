@@ -117,7 +117,7 @@ as does the test-only owner, `examples/c/sysfs_probe`.
   class/                       process manager, listed by the owner:
     <class>/<instance>           link to ../../services/<name>
   proc/                        process manager, listed by the owner:
-    <pid>/                       name state runtime memory ipc
+    <pid>/                       name state runtime memory ipc ring host
   gfx/                         gfx compositor:
     pointer                      the pointer's screen position, "x y"
   tty/                         vt:
@@ -179,8 +179,14 @@ directories, with each sysfs that appears.
 - `proc/` lists every process `ps` shows, zombies included, by pid. A
   process's `name` is its process name, `state` one of `running`, `ready`,
   `blocked`, `zombie` or, before it is first set up to run, `starting`,
-  `runtime` its runtime tag as `ps` prints it (`WARP`, `KERNEL`, `NATIVE`,
-  ...), `memory` the bytes `ps` reports as its committed
+  `runtime` the subsystem it belongs to as `ps` prints it
+  (`process_t.runtime_tag`: `WARP`, `KERNEL`, `NATIVE`, a broker's `WSCRIPT`,
+  ...), `host` the execution environment that runs its code
+  (`process_t.host_tag`: the subsystem tag of the package the process manager
+  started, so `WARP` for a `#!wamos-script` script the `WSCRIPT` broker
+  realises through a WARP executor, and equal to `runtime` for every process no
+  broker realised; [Runtime and Packaging](13-runtime-and-packaging.md)),
+  `memory` the bytes `ps` reports as its committed
   memory, `ipc` the ids of the endpoints it owns, one a line, and `ring` `3`
   once any thread of the process has been set up to run in user mode (CPL 3 /
   EL0) and `0` otherwise: `process_t.user_mode`, which every entry into user

@@ -516,6 +516,15 @@ linked feature documents for rationale and rollout plans.
   by the 2 MiB transfer buffer: `tests/test_spawn_large_module.py` spawns a
   4.6 MB signed package (`examples/c/big_probe`). The broker's spawn plan for a
   `#!` script is still a blocking request (TODO in `pm_path_job_start_broker`).
+- A process carries two tags: `runtime_tag`, its subsystem (what `ps` and
+  `/sys/proc/<pid>/runtime` report), and `host_tag`, the subsystem of the
+  package that runs it (`/sys/proc/<pid>/host`, and the dispatcher's WARP
+  linear-memory resync key). A brokered spawn takes the broker's registered
+  runtime tag from the path job (`broker_runtime_tag`), so a `#!wamos-script`
+  script reports `WSCRIPT` / `WARP`; every other process reports one tag in
+  both (#1265). Pinned by `test_process_lifecycle`, `test_pm_sysfs_format`,
+  the broker self-test's `[test] broker child` line
+  (`tests/test_volume_manager.py`) and `tests/test_sysfs.py` test_9d.
 - Every process ends with a `PROC_EXIT_REASON_*` beside its exit status
   (`EXITED`, `TRAPPED`, `FAULTED`, `KILLED`, `START_FAILED`), recorded at the
   exit site and returned in the `PROC_IPC_WAIT` reply's `arg2` and, for a zombie,

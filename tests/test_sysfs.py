@@ -369,8 +369,8 @@ class SysfsTest(unittest.TestCase):
         """/sys/services, /sys/class and /sys/proc, registered again for the
         sysfs test_8 restarted and listed by the process manager on demand: a
         service's values agree with the supervisor's unit, a class instance
-        links to its service, a process reads its name, state, runtime, memory
-        and endpoints, and a killed service and its process drop out."""
+        links to its service, a process reads its name, state, runtime, host,
+        memory and endpoints, and a killed service and its process drop out."""
         self._until(
             "services, class and proc under /sys",
             lambda: {b"services", b"class", b"proc"} <= set(self._names("/sys")),
@@ -412,7 +412,7 @@ class SysfsTest(unittest.TestCase):
         proc = f"/sys/proc/{fs_pid.decode()}"
         self.assertEqual(
             set(self._names(proc)),
-            {b"name", b"state", b"runtime", b"memory", b"ipc", b"ring"},
+            {b"name", b"state", b"runtime", b"memory", b"ipc", b"ring", b"host"},
         )
         self.assertEqual(self._value(f"{proc}/name"), b"fs-manager")
         self.assertIn(self._value(f"{proc}/state"), (b"blocked", b"ready", b"running"))
@@ -420,8 +420,10 @@ class SysfsTest(unittest.TestCase):
         self.assertRegex(self._value(f"{proc}/memory"), rb"^[1-9][0-9]*$")
         self.assertIn(fs_ep, self._value(f"{proc}/ipc").split())
         # fs-manager is a WASM service: its guest code runs under WARP, in
-        # ring 3.
+        # ring 3. Spawned from its own package rather than through a broker
+        # (Regression: #1265), WARP is also the host that runs it.
         self.assertEqual(self._value(f"{proc}/runtime"), b"WARP")
+        self.assertEqual(self._value(f"{proc}/host"), b"WARP")
         self.assertEqual(self._value(f"{proc}/ring"), b"3")
         not_found = r"\[fs-sysfs\] lookup for context \d+ failed: fs\.NOT_FOUND"
         quiet = self._syslog_count(not_found)

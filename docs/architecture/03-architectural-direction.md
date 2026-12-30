@@ -360,6 +360,9 @@ The preferred realization model is one host process per guest workload. This
 preserves isolation and keeps process semantics simple. Even when a guest is
 realised through a host binary, that host is not a second logical process from
 the user's perspective; it is how PM realises the child that already exists.
+The child reports the broker's subsystem tag as its `runtime` and the host's
+own tag as its `host` (`/sys/proc/<pid>/{runtime,host}`,
+[Runtime and Packaging](13-runtime-and-packaging.md)).
 
 ---
 

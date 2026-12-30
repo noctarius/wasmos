@@ -345,21 +345,32 @@ class FsChannelTest(unittest.TestCase):
         base_wall, base_ms = self._stat_latency()
         log = self.session.syslog_tail(1 << 20)
         before = len(re.findall(r"\[fsc\] replystall tag=s running", log))
+        before_done = len(re.findall(r"\[fsc\] replystall tag=s done", log))
         out = self._run(
             f"svc submit fscs {PROBE_WAP} restart=never -- replystall s {STALL_STOP}"
         )
         self.assertIn(b"svc: fscs accepted", out)
+        # The probe removes STALL_STOP once it has stopped, so a rerun in the
+        # same session starts without it.
         try:
             self._syslog_wait(
                 r"\[fsc\] replystall tag=s running", before + 1, timeout_s=180
             )
             stall_wall, stall_ms = self._stat_latency()
             log = self.session.syslog_tail(1 << 20)
-            self.assertNotRegex(log, r"\[fsc\] replystall tag=s done", "stopped early")
+            self.assertEqual(
+                len(re.findall(r"\[fsc\] replystall tag=s done", log)),
+                before_done,
+                "stopped early",
+            )
         finally:
-            self._run(f"mkdir {STALL_STOP}", timeout_s=120)
-        self._syslog_wait(r"\[fsc\] replystall tag=s done", 1, timeout_s=120)
-        self._run("svc retract fscs")
+            try:
+                self._run(f"mkdir {STALL_STOP}", timeout_s=120)
+                self._syslog_wait(
+                    r"\[fsc\] replystall tag=s done", before_done + 1, timeout_s=120
+                )
+            finally:
+                self._run("svc retract fscs")
         summary = (
             f"baseline: {base_wall:.2f} s wall, {base_ms} ms of STATs; "
             f"stalled: {stall_wall:.2f} s wall, {stall_ms} ms of STATs"

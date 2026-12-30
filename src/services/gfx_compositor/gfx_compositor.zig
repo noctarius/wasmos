@@ -58,16 +58,15 @@
 //! -------------------------------
 //! The compositor is not a keymap decoder.  The vt owns every scancode in the
 //! system and forwards already-decoded keys for slot vt-0 as
-//! VT_IPC_KEY_FORWARD (arg0=character, arg1=raw set-1 scancode, arg2=flags).
-//! Those are repacked into a GFX_EVENT_KEY for the focused window's owner, with
-//! the two halves in ONE word: low byte = the decoded character (0 for a key
-//! with no character, e.g. arrows and function keys), high byte = the raw set-1
-//! scancode.  Consumers must mask — the packed value is not a codepoint.  The
-//! flags word passes through unchanged (bit0=down, bit1=extended, bit2=shift,
-//! bit3=ctrl, bit4=altgr), so key *releases* arrive too.  Events wait in the
-//! owner endpoint's queue until it fetches them (GFX_IPC_EVENTS_PENDING, then
-//! GFX_IPC_FETCH_EVENTS) as gfx_event_record_t: the window, the event_type and
-//! the event's two payload words; see gfx_ipc.h for the per-event-type meaning.
+//! VT_IPC_KEY_FORWARD (arg0=Unicode code point, arg1=raw set-1 scancode,
+//! arg2=flags).  Each becomes a GFX_EVENT_KEY for the focused window's owner:
+//! arg1 the code point (0 for a key with no character, e.g. arrows and
+//! function keys), arg2 the flags word unchanged (bit0=down, bit1=extended,
+//! bit2=shift, bit3=ctrl, bit4=altgr), so key *releases* arrive too, and arg3
+//! the scancode.  Events wait in the owner endpoint's queue until it fetches
+//! them (GFX_IPC_EVENTS_PENDING, then GFX_IPC_FETCH_EVENTS) as
+//! gfx_event_record_t: the window, the event_type and the event's payload
+//! words; see gfx_ipc.h for the per-event-type meaning.
 //! Pointer input comes straight from the mouse driver instead, since it needs
 //! no decoding; its wheel travel (MOUSE_IPC_MOVE_NOTIFY arg3) becomes a
 //! GFX_EVENT_WHEEL for the window whose content is under the pointer.  Both are
@@ -1294,15 +1293,18 @@ fn handle_fetch_events(msg: *const c.nd_ipc_message_t) void {
 }
 
 fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, window_id: u32) void {
-    const ev: event_queue.Event = .{
+    event_post(endpoint, .{
         .window_id = window_id,
         .event_type = event_type,
         .arg1 = arg1,
         .arg2 = arg2,
-    };
+    });
+}
+
+fn event_post(endpoint: u32, ev: event_queue.Event) void {
     // Only the latest pointer position matters: motion for the window the
     // newest queued motion is for, with the same buttons held, replaces it.
-    if (event_type == c.GFX_EVENT_POINTER) {
+    if (ev.event_type == c.GFX_EVENT_POINTER) {
         _ = g_events.post(endpoint, ev, event_queue.sameMotion(c.GFX_EVENT_POINTER));
     } else {
         _ = g_events.post(endpoint, ev, event_queue.never);
@@ -4324,21 +4326,27 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
             // focused window -- a system-modal question included (#589).
             if (g_vt_endpoint == IPC_ENDPOINT_NONE or !same_owner(g_vt_endpoint, msg.source)) return;
             // The vt is the system's single scancode decoder; it forwards
-            // decoded key events for vt-0.  arg0=ascii/keysym, arg1=scancode,
-            // arg2=flags (bit0=down, bit1=extended, bit2=shift, bit3=ctrl,
-            // bit4=altgr).  Release events arrive too — bit0 distinguishes them.
-            const ascii: u32 = msg.arg0 & 0xFF;
+            // decoded key events for vt-0.  arg0=the code point (0 for none),
+            // arg1=scancode, arg2=flags (bit0=down, bit1=extended,
+            // bit2=shift, bit3=ctrl, bit4=altgr).  Release events arrive
+            // too — bit0 distinguishes them.
+            const code_point: u32 = msg.arg0;
             const scancode: u32 = msg.arg1 & 0xFF;
             const flags: u32 = msg.arg2;
             if (take_space_key(scancode, flags)) return;
             if (g_focused_window_id != 0) {
                 if (window_find_by_id(g_focused_window_id)) |focused_idx| {
                     const focused = g_windows[focused_idx];
-                    // key_code low byte = ascii, high byte = scancode, so apps
-                    // can still act on extended keys (arrows, function keys)
-                    // that decode to ascii 0.
-                    const key_code: u32 = ascii | (scancode << 8);
-                    event_push(focused.owner_endpoint, c.GFX_EVENT_KEY, key_code, flags, focused.window_id);
+                    // GFX_EVENT_KEY (gfx_ipc.h): the code point, the flags
+                    // and the scancode, so apps act on extended keys
+                    // (arrows, function keys) that type no character.
+                    event_post(focused.owner_endpoint, .{
+                        .window_id = focused.window_id,
+                        .event_type = c.GFX_EVENT_KEY,
+                        .arg1 = if (code_point <= 0x10FFFF) code_point else 0,
+                        .arg2 = flags,
+                        .arg3 = scancode,
+                    });
                 }
             }
         },

@@ -19,7 +19,7 @@
 #define FB_IPC_ABI_VERSION 1u
 
 #define GFX_IPC_ABI_MAGIC 0x47465850u /* GFXP */
-#define GFX_IPC_ABI_VERSION 1u
+#define GFX_IPC_ABI_VERSION 2u
 
 /* Framebuffer-driver opcodes, the layer below the compositor: they address the scanout
  * hardware itself rather than a window.  Numbered from 0x0100 in a space distinct from

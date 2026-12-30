@@ -5,7 +5,9 @@
 //! them as the program's modes ask -- `ESC O A` for Up once a program set
 //! DECCKM, `ESC [ A` otherwise, the xterm modified forms with Shift or Ctrl.
 //! Any other key sends bytes: Ctrl+key its control byte, anything else the
-//! character the vt decoded. The vt forwards an extended key without a
+//! character the vt decoded, encoded as UTF-8. A key code is libui's
+//! (ui_key_char, libui.zig keyChar): the Unicode code point in bits 0..23,
+//! the set-1 scancode in bits 24..31. The vt forwards an extended key without a
 //! character, so the two extended keys that type one -- keypad Enter and
 //! keypad '/' -- are decoded here, as the vt's own keyboard path decodes them
 //! for a text slot. Shift+Page Up/Down page the view instead of typing. No
@@ -22,7 +24,7 @@ pub const FLAG_CTRL: u32 = 0x08;
 /// Linux console. 0 for any other key, which types as usual.
 pub fn pageFor(key: u32, flags: u32) i32 {
     if ((flags & FLAG_EXTENDED) == 0 or (flags & FLAG_SHIFT) == 0) return 0;
-    return switch ((key >> 8) & 0xFF) {
+    return switch (scancodeOf(key)) {
         0x49 => 1,
         0x51 => -1,
         else => 0,
@@ -46,11 +48,11 @@ pub const TERM_KEY_DELETE: u32 = 0xffff;
 pub const TERM_MOD_SHIFT: u32 = 0x01;
 pub const TERM_MOD_CTRL: u32 = 0x04;
 
-/// The libterm key for the packed key `key` with `flags`: a cursor or editing
+/// The libterm key for the key code `key` with `flags`: a cursor or editing
 /// key of the extended set, else 0 (the key sends bytesFor's bytes).
 pub fn termKeyFor(key: u32, flags: u32) u32 {
     if ((flags & FLAG_EXTENDED) == 0) return 0;
-    return switch ((key >> 8) & 0xFF) {
+    return switch (scancodeOf(key)) {
         0x48 => TERM_KEY_UP,
         0x50 => TERM_KEY_DOWN,
         0x4D => TERM_KEY_RIGHT,
@@ -73,15 +75,24 @@ pub fn termModsFor(flags: u32) u32 {
     return mods;
 }
 
-/// Write the bytes for the packed key `key` (character in the low byte, set-1
-/// scancode in the next) with `flags` into `out` and return them; empty for a
-/// key that sends nothing (a bare function key, a character-less key, a key
-/// termKeyFor encodes).
+/// The code point of a key code, 0 for none.
+fn codePointOf(key: u32) u32 {
+    return key & 0x00FF_FFFF;
+}
+
+/// The set-1 scancode of a key code.
+fn scancodeOf(key: u32) u32 {
+    return key >> 24;
+}
+
+/// Write the bytes for the key code `key` with `flags` into `out` and return
+/// them: a control byte, or the character as UTF-8 (at most 4 bytes); empty
+/// for a key that sends nothing (a bare function key, a character-less key, a
+/// key termKeyFor encodes, a value that is no Unicode scalar value).
 pub fn bytesFor(key: u32, flags: u32, out: *[4]u8) []const u8 {
-    const ch: u8 = @intCast(key & 0xFF);
-    const scancode: u8 = @intCast((key >> 8) & 0xFF);
+    const cp = codePointOf(key);
     if ((flags & FLAG_EXTENDED) != 0) {
-        const seq: []const u8 = switch (scancode) {
+        const seq: []const u8 = switch (scancodeOf(key)) {
             0x1C => "\n", // keypad Enter
             0x35 => "/", // keypad '/'
             else => "",
@@ -91,12 +102,31 @@ pub fn bytesFor(key: u32, flags: u32, out: *[4]u8) []const u8 {
             return out[0..seq.len];
         }
     }
-    if (ch == 0) return out[0..0];
-    if ((flags & FLAG_CTRL) != 0 and ch >= 0x40 and ch <= 0x7E) {
+    if (cp == 0) return out[0..0];
+    if ((flags & FLAG_CTRL) != 0 and cp >= 0x40 and cp <= 0x7E) {
         // Ctrl+@ .. Ctrl+_ and their lower-case forms: the low five bits.
-        out[0] = ch & 0x1F;
+        out[0] = @intCast(cp & 0x1F);
         return out[0..1];
     }
-    out[0] = ch;
-    return out[0..1];
+    if (cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) return out[0..0];
+    if (cp < 0x80) {
+        out[0] = @intCast(cp);
+        return out[0..1];
+    }
+    if (cp < 0x800) {
+        out[0] = @intCast(0xC0 | (cp >> 6));
+        out[1] = @intCast(0x80 | (cp & 0x3F));
+        return out[0..2];
+    }
+    if (cp < 0x10000) {
+        out[0] = @intCast(0xE0 | (cp >> 12));
+        out[1] = @intCast(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = @intCast(0x80 | (cp & 0x3F));
+        return out[0..3];
+    }
+    out[0] = @intCast(0xF0 | (cp >> 18));
+    out[1] = @intCast(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = @intCast(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = @intCast(0x80 | (cp & 0x3F));
+    return out[0..4];
 }

@@ -466,6 +466,14 @@ static gfx_event_record_t window_event(int32_t kind, int32_t a1, int32_t a2) {
     return ev;
 }
 
+/* A GFX_EVENT_KEY as the compositor writes it: the code point, the flags and
+ * the scancode (gfx_ipc.h). */
+static gfx_event_record_t key_event(uint32_t scancode, uint32_t code_point, uint32_t flags) {
+    gfx_event_record_t ev = window_event(GFX_EVENT_KEY, (int32_t)code_point, (int32_t)flags);
+    ev.arg3 = (int32_t)scancode;
+    return ev;
+}
+
 static void test_a_canvas_paints_only_inside_itself(void) {
     canvas_probe_t probe;
     memset(&probe, 0, sizeof(probe));
@@ -496,28 +504,35 @@ static void test_keys_go_to_the_focused_canvas(void) {
     open_drawable_window();
     const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
     const int32_t label = make_child(g_ctx.root_id);
-    gfx_event_record_t key = window_event(GFX_EVENT_KEY, 0x1E61, 1);
+    gfx_event_record_t key = key_event(0x1E, 'a', UI_KEY_FLAG_DOWN);
     (void)ui_loop_handle_event(&g_ctx, &key);
     expect(probe.keys == 0, "an unfocused canvas hears no keys");
     expect(ui_component_focus(&g_ctx, canvas) == 0, "a canvas can be given focus");
     (void)ui_loop_handle_event(&g_ctx, &key);
-    expect(probe.keys == 1 && probe.last_key == 0x1E61u && probe.last_id == canvas,
-           "then the key goes to it, packed as the compositor sent it");
-    gfx_event_record_t ctrl_c =
-        window_event(GFX_EVENT_KEY, 0x2E63, (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL));
+    expect(probe.keys == 1 && ui_key_char(probe.last_key) == 'a' &&
+               ui_key_scancode(probe.last_key) == 0x1Eu && probe.last_id == canvas,
+           "then the key goes to it, its character and scancode both");
+    gfx_event_record_t ctrl_c = key_event(0x2E, 'c', UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL);
     (void)ui_loop_handle_event(&g_ctx, &ctrl_c);
-    expect(probe.keys == 2 && probe.last_key == 0x2E63u &&
+    expect(probe.keys == 2 && ui_key_char(probe.last_key) == 'c' &&
                probe.last_flags == (UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL),
            "with the modifiers held, so Ctrl+C is 'c' with UI_KEY_FLAG_CTRL");
-    gfx_event_record_t up = window_event(GFX_EVENT_KEY, 0x1E61, 0);
+    /* Regression: #1227 -- the character travelled as one byte, so AltGr+E
+     * on a German keyboard (U+20AC) arrived as U+00AC. */
+    gfx_event_record_t euro = key_event(0x12, 0x20AC, UI_KEY_FLAG_DOWN | UI_KEY_FLAG_ALTGR);
+    (void)ui_loop_handle_event(&g_ctx, &euro);
+    expect(probe.keys == 3 && ui_key_char(probe.last_key) == 0x20ACu &&
+               ui_key_scancode(probe.last_key) == 0x12u,
+           "a code point above U+00FF arrives whole");
+    gfx_event_record_t up = key_event(0x1E, 'a', 0);
     (void)ui_loop_handle_event(&g_ctx, &up);
-    expect(probe.keys == 2, "a key release is not a key");
+    expect(probe.keys == 3, "a key release is not a key");
     expect(ui_component_focus(&g_ctx, label) == -1 && g_ctx.focused_component_id == canvas,
            "a label takes no keys, so it cannot have focus");
     expect(ui_component_focus(&g_ctx, 0) == 0 && g_ctx.focused_component_id == 0,
            "focus can be cleared");
     (void)ui_loop_handle_event(&g_ctx, &key);
-    expect(probe.keys == 2, "and the canvas hears no more keys");
+    expect(probe.keys == 3, "and the canvas hears no more keys");
     close_drawable_window();
 }
 
@@ -563,7 +578,7 @@ static void test_a_click_beside_the_default_focus_keeps_it(void) {
     click_at(50, 40);
     expect(g_ctx.focused_component_id == canvas,
            "a click where nothing takes keys focuses the default");
-    gfx_event_record_t key = window_event(GFX_EVENT_KEY, 0x1E61, 1);
+    gfx_event_record_t key = key_event(0x1E, 'a', UI_KEY_FLAG_DOWN);
     (void)ui_loop_handle_event(&g_ctx, &key);
     expect(probe.keys == 1 && probe.last_id == canvas, "and keys then go to it");
     expect(ui_component_set_default_focus(&g_ctx, 0) == 0, "the default can be cleared");
@@ -1001,8 +1016,9 @@ static void test_an_app_routes_each_event_to_its_window(void) {
     memset(&ev, 0, sizeof(ev));
     ev.window_id = WIN_B;
     ev.event_type = GFX_EVENT_KEY;
-    ev.arg1 = 0x1E61;
+    ev.arg1 = 'a';
     ev.arg2 = 1;
+    ev.arg3 = 0x1E;
     ui_app_on_gfx_event(&app, &ev);
     expect(probe_b.keys == 1 && probe_a.keys == 0, "a key for B reaches B's canvas only");
     ev.window_id = WIN_A;

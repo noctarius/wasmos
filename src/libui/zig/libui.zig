@@ -168,8 +168,8 @@ pub const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
 /// measureText, passing `clip` on.
 pub const PaintCallback = *const fn (ctx: *anyopaque, id: i32, bounds: Rect, clip: Rect, user: ?*anyopaque) callconv(.c) void;
 
-/// A key pressed while the canvas has keyboard focus. `key` is the packed
-/// GFX_EVENT_KEY code; decode it with keyChar and keyScancode. `flags` is the
+/// A key pressed while the canvas has keyboard focus. `key` is libui's key
+/// code (ui_key_char); decode it with keyChar and keyScancode. `flags` is the
 /// event's KeyFlag word.
 pub const KeyCallback = *const fn (ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) callconv(.c) void;
 
@@ -192,15 +192,16 @@ pub const KeyFlag = struct {
 /// by the context. A null face means the window's own font.
 pub const Face = opaque {};
 
-/// The character the vt decoded for a packed key code, 0 for keys without one
-/// (arrows, function keys). Never use the packed code itself as a character.
+/// The Unicode code point the vt decoded for a key code (bits 0..23), 0 for
+/// keys without one (arrows, function keys). Never use the key code itself as
+/// a character (libui.h, ui_key_char).
 pub fn keyChar(key: u32) u32 {
-    return key & 0xFF;
+    return key & 0x00FF_FFFF;
 }
 
-/// The raw set-1 scancode of a packed key code.
+/// The raw set-1 scancode of a key code (bits 24..31).
 pub fn keyScancode(key: u32) u32 {
-    return (key >> 8) & 0xFF;
+    return key >> 24;
 }
 
 /// Style parameters passed to Context.style(). Colours are 0xAARRGGBB.

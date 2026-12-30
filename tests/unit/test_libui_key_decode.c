@@ -1,15 +1,16 @@
 /* Host unit test for libui's GFX_EVENT_KEY decoding.
  *
- * The compositor packs two values into one key code: low byte = the character
- * the vt decoded with the active keymap (0 when the key has none), high byte =
- * the raw set-1 scancode.  See docs/architecture/20-graphics-framebuffer-and-
- * compositor.md §Events.
+ * A GFX_EVENT_KEY carries the Unicode code point the vt decoded with the
+ * active keymap (arg1, 0 when the key has none) and the raw set-1 scancode
+ * (arg3); libui hands key handlers both in one key code, the code point in
+ * bits 0..23 and the scancode in bits 24..31 (ui_key_pack, ui_key_char,
+ * ui_key_scancode; libui.h). See docs/architecture/20-graphics-framebuffer-
+ * and-compositor.md, "Event Types".
  *
- * The packed code must NOT reach ui_utf8_encode() directly: typing 'a'
- * (scancode 0x1E) would append U+1E61 instead of 'a' — a codepoint the font
- * service has no glyph for and renders as .notdef (a tofu box) — and Backspace
- * (0x0E08) and Enter (0x1C0A) would stop matching their control codes.  These
- * tests pin the decode contract at the two handlers that consume characters.
+ * The key code must NOT reach ui_utf8_encode() directly: typing 'a'
+ * (scancode 0x1E) would append U+1E000061, no character at all, and Backspace
+ * and Enter would stop matching their control codes. These tests pin the
+ * decode contract at the two handlers that consume characters.
  *
  * libui (src/libui/src) is compiled straight into this binary, and the host
  * calls the widgets under test never reach are weak aborting stubs
@@ -59,16 +60,17 @@ static void expect_text(const ui_text_data_t* td, const char* want, const char* 
     }
 }
 
-/* Build a packed key code the way the compositor does. */
+/* The key code libui builds from a GFX_EVENT_KEY with this scancode and code
+ * point. */
 static uint32_t packed(uint32_t scancode, uint32_t ch) {
-    return (ch & 0xFFu) | ((scancode & 0xFFu) << 8);
+    return ui_key_pack(ch, scancode);
 }
 
 /* ---- accessors ------------------------------------------------------------- */
 
 static void test_accessors(void) {
     const uint32_t key = packed(0x1E, 'a');
-    expect(key == 0x1E61u, "packed('a') is 0x1E61");
+    expect(key == 0x1E000061u, "the key code of 'a' is 0x1E000061");
     expect(ui_key_char(key) == 'a', "ui_key_char extracts the character");
     expect(ui_key_scancode(key) == 0x1Eu, "ui_key_scancode extracts the scancode");
 
@@ -76,6 +78,12 @@ static void test_accessors(void) {
     const uint32_t up = packed(0x48, 0);
     expect(ui_key_char(up) == 0, "arrow-up has no character");
     expect(ui_key_scancode(up) == 0x48u, "arrow-up keeps its scancode");
+
+    /* Every code point survives, the astral planes included. */
+    const uint32_t emoji = packed(0x10, 0x1F600);
+    expect(ui_key_char(emoji) == 0x1F600u && ui_key_scancode(emoji) == 0x10u,
+           "U+1F600 and its scancode both survive");
+    expect(ui_key_char(packed(0x10, 0x110000)) == 0, "a value above U+10FFFF is no character");
 }
 
 /* ---- text input ------------------------------------------------------------ */
@@ -176,6 +184,26 @@ static void test_text_input_ignores_non_characters(void) {
     free(td.text);
 }
 
+/* Regression: #1227 -- a key's character travelled as one byte, so the euro
+ * sign a German keyboard types with AltGr+E (U+20AC) reached the text input
+ * as U+00AC, the not sign. */
+static void test_text_input_types_characters_above_latin1(void) {
+    ui_context_t ctx;
+    ui_component_t c;
+    ui_text_data_t td;
+    memset(&ctx, 0, sizeof(ctx));
+    text_input_init(&c, &td);
+
+    ui_text_input_handle_key(&ctx, &c, packed(0x12, 0x20AC));
+    expect_text(&td, "\xe2\x82\xac", "AltGr+E types the euro sign, 3 UTF-8 bytes");
+    ui_text_input_handle_key(&ctx, &c, packed(0x10, 0x1F600));
+    expect_text(&td, "\xe2\x82\xac\xf0\x9f\x98\x80", "an astral code point, 4 bytes");
+    ui_text_input_handle_key(&ctx, &c, packed(0x0E, 8));
+    expect_text(&td, "\xe2\x82\xac", "backspace removes the whole astral character");
+
+    free(td.text);
+}
+
 static void test_text_input_high_byte_character(void) {
     ui_context_t ctx;
     ui_component_t c;
@@ -183,11 +211,10 @@ static void test_text_input_high_byte_character(void) {
     memset(&ctx, 0, sizeof(ctx));
     text_input_init(&c, &td);
 
-    /* A non-US keymap emits Latin-1 bytes — 0xFC is 'ü' on the DE layout, which
-     * puts it on scancode 0x1A; the handler reads only the character half, so
-     * the scancode byte paired with it here is immaterial. The byte encodes as
-     * U+00FC (2 UTF-8 bytes), and backspace must remove the whole codepoint
-     * rather than one byte of it. */
+    /* U+00FC is 'ü' on the DE layout, which puts it on scancode 0x1A; the
+     * handler reads only the character, so the scancode paired with it here
+     * is immaterial. It encodes as 2 UTF-8 bytes, and backspace must remove
+     * the whole codepoint rather than one byte of it. */
     ui_text_input_handle_key(&ctx, &c, packed(0x27, 0xFC));
     expect(td.text_len == 2, "Latin-1 character encodes to 2 UTF-8 bytes");
     expect(td.text && (uint8_t)td.text[0] == 0xC3 && (uint8_t)td.text[1] == 0xBC,
@@ -267,6 +294,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_text_input_backspace),
         WASMOS_TEST_CASE(test_text_input_ignores_non_characters),
         WASMOS_TEST_CASE(test_text_input_high_byte_character),
+        WASMOS_TEST_CASE(test_text_input_types_characters_above_latin1),
         WASMOS_TEST_CASE(test_text_input_growth),
         WASMOS_TEST_CASE(test_dropdown_keys),
     };

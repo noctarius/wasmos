@@ -148,7 +148,7 @@ typedef void (*ui_breadcrumb_cb_t)(struct ui_context* ctx, int32_t component_id,
 typedef void (*ui_canvas_paint_cb_t)(struct ui_context* ctx, int32_t component_id, ui_rect_t bounds,
                                      ui_rect_t clip, void* user);
 /* CANVAS key callback: a key pressed while the canvas has keyboard focus.
- * `key` is the packed GFX_EVENT_KEY code; decode it with ui_key_char() /
+ * `key` is libui's key code of the GFX_EVENT_KEY; decode it with ui_key_char() /
  * ui_key_scancode(). `flags` is the event's UI_KEY_FLAG_* word: the modifiers
  * held, and whether the scancode is extended. Runs inside event dispatch,
  * like a click callback. */
@@ -239,8 +239,9 @@ typedef struct {
      * the core's plain on_click invocation, so an implementation that wants the
      * application callback must call c->on_click itself. */
     void (*handle_pointer_release)(struct ui_context* ctx, ui_component_t* c);
-    /* `key` is the packed GFX_EVENT_KEY code: decode it with ui_key_char() /
-     * ui_key_scancode(), never compare it against a character directly. */
+    /* `key` is libui's key code of the GFX_EVENT_KEY: decode it with
+     * ui_key_char() / ui_key_scancode(), never compare it against a character
+     * directly. */
     void (*handle_key)(struct ui_context* ctx, ui_component_t* c, uint32_t key);
     /* Pointer dragged `dy` pixels vertically while this component was the
      * active scroll target. `dy` is thumb travel, not content travel — convert
@@ -942,16 +943,21 @@ uint32_t ui_blend_u8(uint32_t dst, uint32_t src, uint8_t alpha);
 void ui_fill_round_rect_clip(uint8_t* base, int32_t bw, int32_t bh, int32_t x, int32_t y, int32_t w,
                              int32_t h, int32_t radius, uint32_t color, ui_rect_t clip);
 
-/* GFX_EVENT_KEY packs two values into one code: the low byte is the character
- * the vt decoded with the active keymap (0 for keys with no character, such as
- * the arrows and function keys), the high byte is the raw set-1 scancode.
- * Handlers must never use the packed code as a character — 'a' arrives as
- * 0x1E61 (scancode 0x1E, 'a'), which as a codepoint is an unrelated glyph. */
+/* The key code libui hands a key handler carries the two values of a
+ * GFX_EVENT_KEY: bits 0..23 the Unicode code point the vt decoded with the
+ * active keymap (0 for keys with no character, such as the arrows and
+ * function keys), bits 24..31 the raw set-1 scancode. Handlers decode it with
+ * these two and never use the code itself as a character: 'a' arrives as
+ * 0x1E000061 (scancode 0x1E, U+0061), '€' on a German keyboard as 0x120020AC. */
 uint32_t ui_key_char(uint32_t key);
 
 uint32_t ui_key_scancode(uint32_t key);
 
-/* GFX_EVENT_KEY's flags word (the event's arg3), as the vt forwards it with
+/* The key code of a code point and a scancode, as libui builds it from a
+ * GFX_EVENT_KEY (arg1, arg3). */
+uint32_t ui_key_pack(uint32_t code_point, uint32_t scancode);
+
+/* GFX_EVENT_KEY's flags word (the event's arg2), as the vt forwards it with
  * VT_IPC_KEY_FORWARD (abi/opcodes.yaml). The character in the key code is
  * decoded without regard to Ctrl, so Ctrl+C arrives as 'c' with
  * UI_KEY_FLAG_CTRL set. */

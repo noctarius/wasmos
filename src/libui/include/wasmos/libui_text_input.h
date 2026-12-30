@@ -14,7 +14,7 @@ void ui_render_text_input(ui_context_t* ctx, const ui_component_t* c, ui_rect_t 
 /* Component-owned key handler for focused text input.
  * Core dispatches here for the specific editing behavior (backspace, append printable).
  *
- * `key` is the packed GFX_EVENT_KEY code, decoded with ui_key_char(). Backspace
+ * `key` is libui's key code, decoded with ui_key_char(). Backspace
  * and delete (8, 127) remove one whole UTF-8 character; characters from 32 up
  * are appended, growing the buffer by doubling. Enter (13 or 10) submits the
  * text: it fires the component's on_click (ui_component_set_button_action),

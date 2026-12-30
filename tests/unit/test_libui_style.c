@@ -542,8 +542,8 @@ static void test_enter_submits_a_text_input(void) {
     ui_component_t* c = ui_component_by_id(&g_ctx, id);
     expect(!c->clickable, "and stays unclickable");
     g_submits = 0;
-    ui_text_input_handle_key(&g_ctx, c, 0x1E00u | 'a');
-    ui_text_input_handle_key(&g_ctx, c, 0x1C00u | 13u);
+    ui_text_input_handle_key(&g_ctx, c, ui_key_pack('a', 0x1E));
+    ui_text_input_handle_key(&g_ctx, c, ui_key_pack(13u, 0x1C));
     expect(g_submits == 1, "Enter fires the submit action");
     expect(strcmp(ui_component_get_text(&g_ctx, id), "a") == 0, "and leaves the text as typed");
     teardown();
@@ -615,8 +615,8 @@ static void key(uint32_t scancode) {
     memset(&ev, 0, sizeof(ev));
     ev.window_id = 7;
     ev.event_type = GFX_EVENT_KEY;
-    ev.arg1 = scancode << 8;
     ev.arg2 = UI_KEY_FLAG_DOWN | UI_KEY_FLAG_EXTENDED;
+    ev.arg3 = (int32_t)scancode;
     (void)ui_loop_handle_event(&g_ctx, &ev);
 }
 

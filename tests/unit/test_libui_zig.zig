@@ -107,17 +107,21 @@ test "a canvas paints with its bounds and the clip narrowed to them" {
     try std.testing.expectEqual(libui.Rect{ .x = 10, .y = 30, .w = 100, .h = 40 }, seen.clip);
 }
 
-test "a canvas's key callback gets the packed key and its flags" {
+test "a canvas's key callback gets the key code and its flags" {
     var ui = try openWindow();
     defer ui.deinit();
     var seen: Seen = .{};
     const canvas = try ui.createCanvas();
     try std.testing.expect(ui.setCanvas(canvas, null, onKey, &seen));
-    libui_shim_canvas_key(ui.handle, canvas, 0x2E63, libui.KeyFlag.down | libui.KeyFlag.ctrl);
+    libui_shim_canvas_key(ui.handle, canvas, 0x2E00_0063, libui.KeyFlag.down | libui.KeyFlag.ctrl);
     try std.testing.expectEqual(canvas, seen.key_id);
     try std.testing.expectEqual(@as(u32, 'c'), libui.keyChar(seen.key));
     try std.testing.expectEqual(@as(u32, 0x2E), libui.keyScancode(seen.key));
     try std.testing.expect((seen.key_flags & libui.KeyFlag.ctrl) != 0);
+    // A code point above U+00FF (AltGr+E on a German keyboard) is whole.
+    libui_shim_canvas_key(ui.handle, canvas, 0x1200_20AC, libui.KeyFlag.down | libui.KeyFlag.altgr);
+    try std.testing.expectEqual(@as(u32, 0x20AC), libui.keyChar(seen.key));
+    try std.testing.expectEqual(@as(u32, 0x12), libui.keyScancode(seen.key));
 }
 
 test "a slider keeps its range and value and reports a key with its id" {
@@ -131,7 +135,7 @@ test "a slider keeps its range and value and reports a key with its id" {
     try std.testing.expectEqual(@as(i32, 1000), ui.sliderValue(slider));
     try std.testing.expectEqual(@as(i32, -1), seen.value);
     // Left (set-1 0x4B) steps down by the step.
-    libui_shim_slider_key(ui.handle, slider, 0x4B00);
+    libui_shim_slider_key(ui.handle, slider, 0x4B00_0000);
     try std.testing.expectEqual(SliderSeen{ .id = slider, .value = 900, .final = 1 }, seen);
     const label = try ui.createLabel();
     try std.testing.expect(!ui.sliderSetRange(label, 10, 0));

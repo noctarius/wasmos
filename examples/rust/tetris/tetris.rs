@@ -5,9 +5,9 @@
 //!   owns, present). Rendering is double-buffered: every frame is composed into
 //!   an app-owned back buffer and then blitted into the attached surface in one
 //!   pass, so the compositor never samples a half-drawn frame.
-//! * Input: keyboard events fetched from the compositor (translated ASCII, so the
-//!   controls are WASD + space — arrow keys are not distinguishable through this
-//!   API); pointer clicks drive the start menu buttons.
+//! * Input: keyboard events fetched from the compositor, read by the character
+//!   the vt decoded (the controls are WASD + space); pointer clicks drive the
+//!   start menu buttons.
 //! * Networking: two instances connect over net-stack TCP (via the C transport
 //!   shim in `net_shim.c`). One instance hosts (listen/accept), the other joins
 //!   (connect to the SLIRP host gateway). Each side plays its own board, streams
@@ -111,7 +111,7 @@ const SVC_IPC_LOOKUP_RESP: i32 = 0x2A1;
 
 // GFX compositor protocol.
 const GFX_IPC_ABI_MAGIC: i32 = 0x4746_5850;
-const GFX_IPC_ABI_VERSION: i32 = 1;
+const GFX_IPC_ABI_VERSION: i32 = 2;
 const GFX_IPC_CREATE_WINDOW: i32 = 0x0200;
 const GFX_IPC_DESTROY_WINDOW: i32 = 0x0201;
 const GFX_IPC_GET_SURFACE_SPEC: i32 = 0x0210;
@@ -128,9 +128,9 @@ const GFX_IPC_SET_WINDOW_TITLE: i32 = 0x020E;
 const BUFFER_GRANT_READ: i32 = 0x1;
 /// The compositor writes fetched events into the event buffer.
 const BUFFER_GRANT_WRITE: i32 = 0x2;
-/// Events one fetch takes at most: gfx_event_record_t is four i32 words.
+/// Events one fetch takes at most: gfx_event_record_t is five i32 words.
 const EVENT_BATCH: usize = 32;
-const EVENT_WORDS: usize = 4;
+const EVENT_WORDS: usize = 5;
 const GFX_IPC_RESP: i32 = 0x0280;
 const WASMOS_ERR_NONE: i32 = 0;
 
@@ -695,7 +695,7 @@ impl Window {
                 continue;
             }
             for r in records.chunks(EVENT_WORDS).take(n) {
-                // window_id, event_type, arg1, arg2 (gfx_event_record_t).
+                // window_id, event_type, arg1, arg2, arg3 (gfx_event_record_t).
                 self.apply_event(r[1], r[2], r[3]);
             }
         }
@@ -704,10 +704,10 @@ impl Window {
     fn apply_event(&mut self, ev: i32, a1: i32, a2: i32) {
         match ev {
             GFX_EVENT_KEY => {
+                // a1 = the code point; the game's keys are ASCII.
                 let down = (a2 & 1) != 0;
-                let code = (a1 & 0xFF) as u8;
-                if down && code != 0 {
-                    self.key = code;
+                if down && a1 > 0 && a1 < 0x80 {
+                    self.key = a1 as u8;
                 }
             }
             GFX_EVENT_POINTER => {

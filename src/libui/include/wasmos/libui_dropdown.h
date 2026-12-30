@@ -43,8 +43,8 @@ bool ui_dropdown_popup_contains(const ui_context_t* ctx, const ui_component_t* c
 void ui_dropdown_handle_pointer_press(ui_context_t* ctx, ui_component_t* c, int32_t pointer_x,
                                       int32_t pointer_y);
 
-/* Key op for a focused UI_COMPONENT_DROPDOWN. `key` is the packed
- * GFX_EVENT_KEY code; only its character byte is used. Escape closes the popup,
+/* Key op for a focused UI_COMPONENT_DROPDOWN. `key` is libui's key code;
+ * only its character is used. Escape closes the popup,
  * Return/Enter/Space toggles it, and 'j'/'k' (either case) move the selection
  * down/up without wrapping. Arrow keys carry no character and therefore do
  * nothing. Selection changes take effect immediately, whether or not the popup

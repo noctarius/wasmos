@@ -17,14 +17,19 @@
 /// No endpoint: a free client slot.
 pub const ENDPOINT_NONE: u32 = 0xFFFF_FFFF;
 
-/// One queued event, laid out as gfx_event_record_t (gfx_ipc.h), the record
-/// GFX_IPC_FETCH_EVENTS writes.
+/// One queued event, laid out as gfx_event_record_t (gfx_ipc.h, 20 bytes),
+/// the record GFX_IPC_FETCH_EVENTS writes.
 pub const Event = extern struct {
     window_id: u32 = 0,
     event_type: u32 = 0,
     arg1: u32 = 0,
     arg2: u32 = 0,
+    arg3: u32 = 0,
 };
+
+comptime {
+    if (@sizeOf(Event) != 20) @compileError("Event must match gfx_event_record_t");
+}
 
 /// A ring of at most `capacity` events, oldest first.
 pub fn Queue(comptime capacity: usize) type {

@@ -50,7 +50,9 @@
  *   export VAR=<value>      set a variable exported to child processes
  *   set VAR=<value>         set a shell-local variable
  *   echo [-n] [-e|-E] [--] [text|${VAR}...]
- *                           -e decodes \n \t \r \0 \a \b \f \v and \e (ESC)
+ *                           -e decodes \n \t \r \a \b \f \v and \e (ESC);
+ *                           any other backslash yields the character after it,
+ *                           as in wasmos_script_echo_expand
  *   spawn <cmd> [args]      start a program detached; the shell does not wait
  *                           and $? is left unchanged
  *   halt | reboot           stop or restart the machine
@@ -563,8 +565,6 @@ static int cli_echo_env_expr(const char* expr) {
                             emit = '\t';
                         } else if (next == 'r') {
                             emit = '\r';
-                        } else if (next == '0') {
-                            emit = '\0';
                         } else if (next == 'a') {
                             emit = '\a';
                         } else if (next == 'b') {

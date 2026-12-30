@@ -2655,7 +2655,14 @@ void process_frame_violation_kill_point(void) {
  * Must not be enabled for a process the caller intends to PROC_IPC_WAIT on:
  * process_has_waiters only sees kernel-side waiters (threads blocked in
  * process_wait), not PM's IPC wait list, so auto-reap would free the slot before
- * the status reply is built. */
+ * the status reply is built.
+ *
+ * TODO(#1266): on a LIVE process the plain auto_reap store and the
+ * reap_requested hand-off race the dispatcher's end-of-dispatch retry
+ * (store-buffering, no seq_cst pairing): each side can miss the other's flag,
+ * the reap is lost, and the process's zombie is never reaped. Callers that set
+ * it on a running process (the kernel self-tests) re-assert it or accept the
+ * leak; the PM sets it before unpark, while no dispatch can exist. */
 int process_set_auto_reap(uint32_t pid, uint8_t enabled) {
     process_t* proc = process_find_by_pid(pid);
     if (!proc || proc->state == PROCESS_STATE_UNUSED) {

@@ -23,8 +23,9 @@ modes are described in its header. One session, the methods run by name:
   channel client are served; no channel flood request fails;
 - e: a client exits with READs and OPENs in flight, and the next client's
   channel is not completed by their late answers;
-- f: a MOUNT sent while fs-manager places another is refused MOUNT_PENDING
-  (abi/errors.yaml), final, and the first is placed;
+- f: of two processes' MOUNTs both resolving at once, the one that reaches
+  placement while fs-manager places the other is refused MOUNT_PENDING
+  (abi/errors.yaml), final, and the other is placed;
 - g: an FS_IPC_* request sent to fs-manager as plain IPC by a process other
   than the process manager is refused fs.NOT_AUTHORIZED (doc 33, "Plain
   IPC");
@@ -247,21 +248,25 @@ class FsChannelTest(unittest.TestCase):
         self._proto()
 
     def test_f_a_mount_while_another_is_placed_is_pending(self):
-        # fs-manager places one mount at a time: the second MOUNT, sent while
-        # the first's backend comes up, is refused MOUNT_PENDING and the first
-        # is placed.
+        # fs-manager places one mount at a time. Two processes MOUNT, so the
+        # per-process bound on resolving lookups refuses neither: the probe's
+        # path runs through 32 links and its peer's MOUNT, sent once the
+        # probe's is in, resolves first and is placed. The probe's MOUNT
+        # reaches placement while the peer's backend comes up and is refused
+        # MOUNT_PENDING there.
         out = self._run(
-            f"{PROBE} mount2 /home/user/fscm1 /home/user/fscm2", timeout_s=60
+            f"{PROBE} mount2 {PROBE_WAP} /home/user/fscm1 /home/user/fscm2",
+            timeout_s=60,
         )
         line = re.search(rb"\[fsc\] mount2 first=(\S+) second=(\S+)\r?\n", out)
         self.assertIsNotNone(line, out.decode(errors="replace"))
-        self.assertEqual(line.group(1), b"ok", line.group(0).decode(errors="replace"))
         self.assertEqual(
-            line.group(2), b"fs.MOUNT_PENDING", line.group(0).decode(errors="replace")
+            line.group(1), b"fs.MOUNT_PENDING", line.group(0).decode(errors="replace")
         )
-        out = self._run("umount /home/user/fscm1", timeout_s=40)
+        self.assertEqual(line.group(2), b"ok", line.group(0).decode(errors="replace"))
+        out = self._run("umount /home/user/fscm2", timeout_s=40)
         self.assertIn(
-            b"umount: /home/user/fscm1 unmounted", out, out.decode(errors="replace")
+            b"umount: /home/user/fscm2 unmounted", out, out.decode(errors="replace")
         )
 
     def _ipc_refused(self, forge: bool, expected: bytes) -> None:

@@ -109,6 +109,9 @@ int main(void) {
         printf("umount: %s\n", wasmos_error_code_name((wasmos_error_code_t)grant));
         return UMOUNT_EXIT_FAILED;
     }
+    /* TODO(#1251): wasmos_ipc_call waits for the answer with no deadline, and
+     * fs-manager answers with one send, lost when a stranger keeps
+     * reply_endpoint full; the tool then hangs until it is killed. */
     rc = wasmos_ipc_call(
         fs_endpoint, reply_endpoint, FSMGR_IPC_UNMOUNT_REQ, 1, (int32_t)len, 0, bid, grant, &reply);
     (void)wasmos_xfer_buffer_release(bid);

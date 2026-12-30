@@ -1280,6 +1280,11 @@ static int32_t user_mount_wait_start(void) {
     g_mount_buffer = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
     if (g_mount_buffer < 0)
         return WASMOS_NOMEM;
+    /* TODO(#1251): the mount wait has no deadline of its own. An answer lost
+     * to a stranger keeping g_mount_endpoint full leaves this intent pending,
+     * holding one of g_loop's intent slots, and g_mount_buffer lent to
+     * fs-manager for the life of the process; a /user mounted after the first
+     * pass began is listed only by the next APPREG_IPC_REFRESH_REQ. */
     if (wasmos_xfer_buffer_borrow(fs, g_mount_buffer, WASMOS_BUFFER_GRANT_READ) < 0 ||
         wasmos_sys_intent_send(&g_loop,
                                fs,

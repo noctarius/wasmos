@@ -2546,7 +2546,9 @@ and loses the answer then. The partition manager and appreg bound that with a
 deadline of their own: the partition manager asks again a bounded number of
 times and then refuses the change (doc 36); appreg's first pass starts at its
 grace timer, and a `/user` mounted after that pass began is listed at the next
-refresh. To the
+refresh, while the wait's intent and lent buffer stay held (#1251). The other
+admin clients -- the device manager's mount query, the mount and umount
+utilities -- wait with no deadline (#1251). To the
 process manager, recognised by the owner of the endpoint the answer goes to,
 the send is retried for up to 8192 yields while that endpoint is full: its
 outstanding requests never exceed its queue, but a queued hangup can take

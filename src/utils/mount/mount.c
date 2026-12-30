@@ -137,6 +137,9 @@ static int do_mount(int32_t fs_endpoint, int32_t reply_endpoint, const char* des
         fail("grant", grant);
         return MOUNT_EXIT_FAILED;
     }
+    /* TODO(#1251): wasmos_ipc_call waits for the answer with no deadline, and
+     * fs-manager answers with one send, lost when a stranger keeps
+     * reply_endpoint full; the tool then hangs until it is killed. */
     rc = wasmos_ipc_call(
         fs_endpoint, reply_endpoint, FSMGR_IPC_MOUNT_REQ, 2, len, 0, bid, grant, &reply);
     (void)wasmos_xfer_buffer_release(bid);
@@ -245,6 +248,9 @@ int main(void) {
         fail("grant", grant);
         return MOUNT_EXIT_FAILED;
     }
+    /* TODO(#1251): wasmos_ipc_call waits for the answer with no deadline, and
+     * fs-manager answers with one send, lost when a stranger keeps
+     * reply_endpoint full; the tool then hangs until it is killed. */
     rc = wasmos_ipc_call(
         fs_endpoint, reply_endpoint, FSMGR_IPC_QUERY_MOUNTS_REQ, 1, 0, 0, bid, grant, &reply);
     /* The grant is torn down by releasing the buffer this tool owns; a client

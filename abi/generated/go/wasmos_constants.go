@@ -294,6 +294,11 @@ const VOLUME_DESCRIPTOR_ID_MAX int32 = 64
 // UEFI ignores the MBR flag entirely. Which volume was booted is a property
 // of the BOOT, known only to the bootloader, and travels here from there.
 //
+// SYSTEM marks the volume whose uuid the kernel command line names as
+// `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-paths.md):
+// the system volume mounted at /wasmos. Like BOOT, the device manager sets it
+// from a fact of this boot rather than from anything on the volume.
+//
 // CLAIMED records that a filesystem service holds the volume. It RECORDS a
 // claim and does not enforce one: the volume manager is not in the I/O path,
 // so a tool that does not ask is not stopped. It is what `fsck` and `mkfs`
@@ -310,6 +315,8 @@ const VOLUME_DESCRIPTOR_FLAG_BOOT int32 = 0x8
 const VOLUME_DESCRIPTOR_FLAG_CLAIMED int32 = 0x10
 // The backing device refuses writes.
 const VOLUME_DESCRIPTOR_FLAG_READ_ONLY int32 = 0x20
+// The volume carries the uuid `system.volume` names on the kernel command line.
+const VOLUME_DESCRIPTOR_FLAG_SYSTEM int32 = 0x40
 
 // svc_class_event
 // Which existence event SVC_IPC_CLASS_EVENT reports, carried in its arg0.

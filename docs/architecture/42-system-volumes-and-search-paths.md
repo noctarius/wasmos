@@ -1,10 +1,12 @@
 ## System Volumes and Search Paths
 
-> **Documentation status: Design proposal.** Nothing here is implemented;
-> paragraphs that say "today" describe the shipped system. The
-> decisions under "Decisions" and the migration order are settled; names
-> below the top-level directories and the mechanisms are proposals; Open
-> Questions lists what the code does not settle.
+> **Documentation status: Mixed reference and proposal.** Step 1 of the
+> Migration Plan is implemented: the build stages and formats `wasmos.img`,
+> and it mounts at `/wasmos`, which nothing reads yet. Paragraphs marked
+> "today" or "implemented" describe the shipped system; the rest is proposal.
+> The decisions under "Decisions" and the migration order are settled; names
+> below the top-level directories and the mechanisms of steps 2-10 are
+> proposals; Open Questions lists what the code does not settle.
 
 **Related**: [Boot and Handoff](04-boot-and-handoff.md),
 [Filesystem Stack](18-filesystem-stack.md), [Volume Manager](37-volume-manager.md),
@@ -107,33 +109,45 @@ today's relative paths (`/boot/system/services/vt.wap` becomes
 
 ### The Bootstrap Set
 
-What runs before `/wasmos` mounts is already the initfs. Kernel init spawns
+What runs before `/wasmos` mounts is the initfs. Kernel init spawns
 the supervisor, whose boot units (`k_boot_units`,
 `src/services/supervisor/supervisor.c`) are fs-manager, fs-tmpfs, fs-init and
 device-manager (doc 15, "Bootstrap Startup Chain"); the initfs rules
 (`scripts/initfs/devmgr/rules/default.<arch>.rules`) start the partition and
 volume managers, the boot disk's driver (`ata`; `virtio_blk` on aarch64) and
 fs-fat for `/boot`, all initfs payloads (`scripts/initfs.<arch>.toml`). A WFS
-mount needs three more things, all on the ESP today:
+mount needs three more things, which the initfs carries (implemented, step 1):
 
-- **fs-wfs.** fs-manager's type table names `/boot/system/drivers/fs_wfs.wap`
-  (`g_fstypes`, `src/services/fs_manager/fs_manager.c`). It moves into
-  the initfs (`/init/system/drivers/fs_wfs.wap`, 330 KiB). It cannot live on
-  `/wasmos`: a backend is a supervised unit (doc 18, "Who Mounts What"), and
-  a restarted `fs_wfs@/wasmos` would read its image from the volume it serves.
-- **The mount rule.** Mount rules live in the ESP's boot rules, loaded once
-  `/boot` is mounted (`DEVMGR_RULES_BOOT_ROOT`, `device_manager_types.h`).
-  The `/wasmos` rule moves into the initfs rules.
-- **On x86_64, `virtio_blk`** (see "Images and Attachment"), which the
-  aarch64 initfs already carries.
+- **fs-wfs.** fs-manager's type table names `/init/system/drivers/fs_wfs.wap`
+  (`g_fstypes`, `src/services/fs_manager/fs_manager.c`), an initfs payload
+  on both architectures (330 KiB); the ESP keeps its copy until step 3. It
+  cannot live on `/wasmos`: a backend is a supervised unit (doc 18, "Who
+  Mounts What"), and a restarted `fs_wfs@/wasmos` would read its image from
+  the volume it serves. The `/wfs`, `/vwfs` and `/games` mounts use the same
+  copy.
+- **The mount rule.** The `/wasmos` rule is in the initfs rules. Loading the
+  ESP's boot rules (`DEVMGR_RULES_BOOT_ROOT`, `device_manager_types.h`) once
+  `/boot` is mounted REPLACES each rule kind the initfs set holds
+  (`dm_rules_load_block_fs`, `device_manager_rules.c`), so a system volume that registers after `/boot`
+  mounts would find no rule. Until step 2 moves rule loading behind
+  `/wasmos`, the boot rules carry a copy of the rule; the copy stands down
+  when the mount point is already active (`is_mount_already_active`).
+- **On x86_64, `virtio_blk`** (see "Images and Attachment"), whose PCI rules
+  move from the boot rules into the initfs rules, as on aarch64: loading the
+  boot rules replaces the bootstrap PCI rules, and a copy there would bind
+  the disks again. They follow the `ata` rule, which declares
+  `storage_bootstrap` and so names the boot controller first.
 
 The volume is named by identity, not position. A uuid in an initfs rule would
 pin the initfs to one built image, the argument the `/boot` rule makes for
-`ATTR{boot}`. The build writes the uuid it gives `mkfs_wfs` into
-`kernel.cmdline` as `system.volume=<uuid>`; the kernel publishes it into kenv
-with the other options (`kernel_apply_cmdline`, `src/kernel/kernel.c`), and
-device-manager marks the volume carrying it, as it marks the one
-`boot.partition` names:
+`ATTR{boot}`. The build writes the uuid it gives `mkfs_wfs` (`WASMOS_UUID`,
+`scripts/system/BUILD.py`) into `kernel.cmdline` as `system.volume=<uuid>`;
+the kernel publishes it into kenv with the other options
+(`kernel_apply_cmdline`, `src/kernel/kernel.c`), and device-manager marks the
+volume carrying it with `VOLUME_DESCRIPTOR_FLAG_SYSTEM` (`load_system_volume`,
+`mark_volume_if_system`, `src/services/device_manager/device_manager.c`), as
+it marks the one `boot.partition` names; the uuid is compared over the whole
+field, as `ATTR{uuid}` compares it. Implemented (step 1):
 
 ```
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"
@@ -162,19 +176,34 @@ would make the initfs a second system.
 
 ### Images and Attachment
 
-The build stages `wasmos/` and `examples/` beside `esp/` (`install()`,
-`scripts/buildgen/wasmos_rules.py`, gains a volume argument) and formats
-each with `mkfs_wfs --uuid <fixed> --populate <tree> <image> <size>`
-(`src/tools/mkfs_wfs/main.c`), sized from the tree as `games_image` sizes
-`games.img` (`scripts/system/BUILD.py`): `wasmos.img` with `WASMOS_UUID`,
-`examples.img` with `EXAMPLES_UUID`. `/examples` mounts by a uuid rule in
-`/wasmos`'s device rules, like `/games`; it is not boot-critical.
+**Implemented (step 1), `wasmos.img`.** `esp()` in `scripts/system/BUILD.py`
+stages one file list into two trees through `scripts/stage_esp.py`: `esp/`
+whole, and `wasmos/` without the boot loader and `BOOTSTRAP_FILES`
+(`kernel.elf`, `kernel.cmdline`, `initfs.img`, `startup.nsh`). Every
+`install()` destination is therefore on both, under the same relative paths;
+`install()` takes no volume argument while the system volume is its only
+destination besides the ESP. `wasmos_image` formats the tree with
+`mkfs_wfs --uuid WASMOS_UUID --populate wasmos wasmos.img <size>`
+(`src/tools/mkfs_wfs/main.c`). The tree holds build outputs whose sizes are
+unknown when the manifest runs, so the size is computed when the image is
+built, by `games_image`'s formula: the tree's size plus a tenth plus 16 MiB,
+at least 32 MiB (a 58 MiB aarch64 tree gives an 88 MiB image).
 
-Both images attach over virtio-blk on both architectures, at pinned PCI slots
-like `WFS_VIRTIO_BLK_ADDR` (`scripts/qemu_test_framework.py`): on x86_64
-three of the four IDE units are taken (ESP, `user.img`, `wfs.img`), and one
-transport keeps the architectures alike. The ESP becomes `file=fat:<esp>`.
-The interactive targets (`interactive_disks`) attach the same images.
+The image attaches over virtio-blk on both architectures at slot `0x19`
+(`SYSTEM_VIRTIO_BLK_ADDR`, `scripts/qemu_test_framework.py`;
+`WASMOS_VIRTIO_ADDR`, `scripts/system/BUILD.py`), so its disk is
+`block:virtio-blk:200`: on x86_64 three of the four IDE units are taken (ESP,
+`user.img`, `wfs.img`), and one transport keeps the architectures alike. The
+harness attaches it as a `snapshot=on` overlay (`QemuConfig.system_image`,
+`WASMOS_SYSTEM_IMAGE`); the run targets attach their copy `run/wasmos.img`
+whatever "Extra disks" says (`system_disk`), since the system will boot from
+it.
+
+**Proposed, `examples.img` (step 4).** The build stages `examples/` beside
+`esp/` the same way (then `install()` gains a volume argument) and formats it
+with `EXAMPLES_UUID`. `/examples` mounts by a uuid rule in `/wasmos`'s device
+rules, like `/games`; it is not boot-critical, and attaches over virtio-blk at
+a pinned slot like `wasmos.img`. The ESP becomes `file=fat:<esp>` (step 3).
 
 ---
 
@@ -291,7 +320,8 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
   writes. `kernel_options` still needs a private ESP, since the options are
   written into `kernel.cmdline`; that copy is about 7 MiB rather than 58.
 - **`/wasmos` and `/examples` boot as `snapshot=on` overlays** of the shared
-  images, as `wfs.img` does today: every boot starts from the pristine image.
+  images, as `wfs.img` does: every boot starts from the pristine image
+  (implemented for `/wasmos`, `QemuConfig.system_image`).
 - **snapshot=on hides durability bugs**: a write that never reaches the media
   is invisible under an overlay that is discarded anyway. Tests that assert
   persistence own a private, non-snapshot copy, as `test_wfs_clean_unmount.py`
@@ -320,13 +350,16 @@ Each step lands alone and keeps both architectures booting. The volumes come
 first (Decision 6); until steps 5-8 replace them, the paths the move writes
 are absolute constants.
 
-1. **`/wasmos` is built and mounted, unused.** (#1254) The staged tree, `wasmos.img`,
+1. **`/wasmos` is built and mounted, unused.** (#1254, implemented) The staged tree, `wasmos.img`,
    `system.volume=` in `kernel.cmdline`, `ATTR{system}`, fs-wfs and x86_64
-   `virtio_blk` in the initfs, the initfs rule, the harness attachment.
+   `virtio_blk` in the initfs, the initfs rule (and its copy in the boot
+   rules, until step 2), the harness attachment.
    The ESP is unchanged. *Check:* `ls /wasmos/system/services` on both
-   architectures; boot time recorded against the previous `main`.
+   architectures (`tests/test_wasmos_volume.py`); boot time recorded against
+   the previous `main` (Open Questions, "Boot time").
 2. **The system runs from `/wasmos`.** (#1255) Init waits for `/wasmos` and spawns
    sysinit from it; device-manager's second rule stage and relative paths;
+   the `/wasmos` rule's copy leaves the ESP's boot rules;
    the `/boot/` constants in the sources (among them
    `SYSINIT_SCRIPT_PATH`, `DEVMGR_RULES_BOOT_ROOT`, `KEYRING_DIR`,
    `VT_CLI_PATH`, `NET_STACK_IFCFG_PATH`, `VT_KEYMAP_DIR`, the font and
@@ -389,7 +422,12 @@ are absolute constants.
   durability and `volume_prepare` tests, or private images throughout; the
   cost of `mkfs_wfs --populate` per prepared session is unmeasured.
 - **Boot time:** one more mount before sysinit, against package reads through
-  fs-wfs instead of vvfat; measured at step 1.
+  fs-wfs instead of vvfat. The mount's share, measured at step 1 (#1254)
+  against the previous `main`, boot to the CLI prompt, interleaved boots of
+  the WARP SMP trees: aarch64 under HVF 2.16 s against 2.09 s (median of
+  six), x86_64 under TCG 24.1 s against 23.4 s (median of four), both within
+  the run-to-run spread. The read side is measured when step 2 moves the
+  packages.
 - **Volume identity:** `system.volume=` on the command line, or a GPT
   partition type, which needs a partition table the bare image lacks.
 - **`LIB_PATH` before the system directory** for debugging a system library,

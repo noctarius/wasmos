@@ -60,6 +60,10 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, skip_unless_built
 
+# fs-wfs ends its mount-path line with the mount it serves; this suite's volume
+# is the one at /wfs.
+MOUNT_SUFFIX = " at /wfs"
+
 
 def _scratch_image(prefix: str) -> tuple[str, str]:
     """A private copy of the WFS volume, and the directory holding it.
@@ -165,12 +169,14 @@ class WfsShutdownTestBase(unittest.TestCase):
         """
         for line in session.tail(max_bytes=len(session.buf)).splitlines():
             # From the tag on: the console can put another line's text or an
-            # erase-line sequence in front of it on the same row.
+            # erase-line sequence in front of it on the same row. Only the /wfs
+            # instance's line: the system volume /wasmos mounts through fs-wfs
+            # too, from a snapshot overlay that is always clean.
             at = max(
                 line.find("[fs-wfs] mounted from"), line.find("[fs-wfs] mounted after")
             )
-            if at >= 0:
-                return line[at:].strip()
+            if at >= 0 and line.rstrip().endswith(MOUNT_SUFFIX):
+                return line[at:].strip()[: -len(MOUNT_SUFFIX)]
         self.fail(f"no fs-wfs mount line\n--- tail ---\n{session.tail(4096)}\n")
         return ""
 

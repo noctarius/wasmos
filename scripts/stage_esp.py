@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Populate an ESP directory from a staging plan and write a stamp.
+"""Populate a staged tree -- the ESP, or the system volume's wasmos/ tree --
+from a staging plan and write a stamp.
 
 The plan is JSON written by the build generator:
 

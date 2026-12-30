@@ -78,6 +78,16 @@ kind = "wasmos_app"
 path = "system/drivers/fs_init.wap"
 source = "fs_init.wap"
 
+# fs-wfs serves the system volume /wasmos, which mounts from the initfs rules:
+# it is a bootstrap payload because fs-manager spawns it before any WFS volume
+# is mounted, and a restarted fs_wfs@/wasmos reads its package from here rather
+# than from the volume it serves (docs/architecture/42-system-volumes-and-
+# search-paths.md, "The Bootstrap Set").
+[[entries]]
+kind = "wasmos_app"
+path = "system/drivers/fs_wfs.wap"
+source = "fs_wfs.wap"
+
 # The tmpfs that serves the VFS root. It is an initfs payload rather than an ESP
 # one because the kernel's init sequence spawns it by module name, before any
 # volume exists: a mount point is a directory in this filesystem, so it has to be

@@ -2574,6 +2574,24 @@ linked feature documents for rationale and rollout plans.
   `env_get` carries it rather than a host call of its own: one string, read once,
   by one service. `fat_try_parse_mbr` is deleted -- the partition manager is the
   only partition-table reader left (`architecture/37-volume-manager.md` §10).
+- The system volume `/wasmos` is built and mounted, and nothing reads it yet
+  (`architecture/42-system-volumes-and-search-paths.md`, step 1, #1254). The
+  build stages `wasmos/` beside `esp/` from the ESP's own plan minus the boot
+  loader, kernel, command line, initfs and `startup.nsh`, formats it into
+  `wasmos.img` (`mkfs_wfs --populate`, uuid `WASMOS_UUID`, sized from the tree
+  at build time), and writes `system.volume=<uuid>` into `kernel.cmdline`.
+  device-manager marks the volume carrying that uuid with
+  `VOLUME_DESCRIPTOR_FLAG_SYSTEM`, and the initfs rule
+  `ATTR{fstype}=="wfs", ATTR{system}=="1"` mounts it through fs-manager with
+  the initfs copy of fs-wfs, which every WFS mount now uses
+  (`/init/system/drivers/fs_wfs.wap`). The boot rules carry a copy of that
+  rule, since loading them replaces the initfs volume rules; it stands down
+  when `/wasmos` is already mounted. `virtio_blk` joined the x86_64 initfs and
+  its PCI rules moved from the boot rules into the initfs rules, as on
+  aarch64. The harness and the run targets attach `wasmos.img` over
+  virtio-blk at slot `0x19` (`block:virtio-blk:200`) on both architectures,
+  the harness as `snapshot=on` (`tests/test_wasmos_volume.py`). sysinit and
+  every package still load from `/boot`.
 - Two unbounded waits are bounded, both exposed by `/boot` mounting later from a
   volume than from a disk rule. The kernel's broker self-test blocks on a
   readiness broadcast instead of polling the process table on every dispatch, and

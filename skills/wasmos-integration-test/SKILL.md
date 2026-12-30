@@ -213,8 +213,9 @@ disk and a raw WFS disk mounted at `/wfs`. Name them through
 literals. A disk the test adds gets a pinned slot (`addr=0x5.0`) and is named
 by it -- a virtio-blk unit is `(slot << 3) | function` -- never found as "the"
 virtio disk or "the one" `virtio_blk@` unit: on aarch64 there are several.
-Slots 5, 6 and 7 are taken by existing tests; 0x4 and 0x1a..0x1e by the
-harness and its console and input devices.
+Slots 5, 6 and 7 are taken by existing tests, 8 by the games disk; 0x4,
+0x19 (the system volume `wasmos.img`, on every architecture) and 0x1a..0x1e
+by the harness and its console and input devices.
 
 ### When the subject can be switched off
 

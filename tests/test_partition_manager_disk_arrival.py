@@ -68,19 +68,21 @@ MOUNT_POINT = "/spare"
 
 # How many `block` providers a correct boot holds with this disk attached. The
 # count is what asserts that nothing registered twice; the ids below say which
-# ones are present. Both architectures arrive at seven, from different disks:
+# ones are present. Both architectures arrive at eight, from different disks:
 #
 #   x86_64   ATA's three drives, the partition the partition manager republishes
-#            on each of the two that carry a table, the test disk and its
-#            partition.
+#            on each of the two that carry a table, the system disk
+#            (virtio-blk), the test disk and its partition.
 #   aarch64  the ESP and the /user image (virtio-blk) with a partition each, the
-#            WFS disk at its pinned slot, the test disk and its partition.
+#            WFS disk and the system disk at their pinned slots, the test disk
+#            and its partition.
 #
-# The WFS disk (storage_layout().wfs_disk) contributes a disk
-# and no partition: it holds a filesystem written straight to the device with no
-# table for the partition manager to parse, which is the case a `volume` would
-# cover and a `partition` cannot (architecture/37-volume-manager.md).
-EXPECTED_PROVIDERS = 7
+# The WFS disk (storage_layout().wfs_disk) and the system disk (wasmos.img,
+# SYSTEM_VIRTIO_BLK_ADDR) each contribute a disk and no partition: each holds a
+# filesystem written straight to the device with no table for the partition
+# manager to parse, which is the case a `volume` would cover and a `partition`
+# cannot (architecture/37-volume-manager.md).
+EXPECTED_PROVIDERS = 8
 
 # The test disk's slot is pinned, and with it its identity: a virtio-blk unit is
 # (slot << 3) | function. On aarch64 the boot and image disks are virtio-blk as

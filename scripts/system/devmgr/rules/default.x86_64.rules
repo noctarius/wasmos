@@ -1,4 +1,5 @@
 # WASMOS device-manager persistent rules (boot FAT)
+# virtio-blk is not here: it carries /wasmos and is a bootstrap rule (initfs).
 # Loaded from /boot/system/devmgr/rules after storage is online.
 # Entries here are intended to override or extend initfs bootstrap rules.
 # /user is one specific FAT volume, wherever it is. The rule names no disk, no
@@ -58,6 +59,11 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7669-7274-696f-2
 # The games volume (GAMES_UUID in scripts/system/BUILD.py): the doom example's
 # game data, attached by the interactive run targets and by the doom test.
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-6761-6d65-732d-766f6c756d65", ENV{MOUNT}="/games", ENV{FSTYPE}="wfs"
+# /wasmos, the system volume, as the initfs rules name it: loading this file
+# replaces their volume rules, so a system volume that registers after /boot is
+# mounted is selected by this copy. One that mounted before is skipped here,
+# since the mount point is already active.
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"
 SUBSYSTEM=="pci", ATTR{class}=="0x03", ATTR{subclass}=="0x00", ATTR{prog_if}=="0x00", RUN+="system/drivers/fbpci.wap"
 # The serial driver serves COM1, and the UART the firmware names as the console
 # (ACPI SPCR) when that is another one; the console instance is the UART the vt
@@ -100,17 +106,6 @@ SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1059", ENV{RESTART}="
 # The Intel ICH AC'97 controller (QEMU's AC97), class 0x04 / subclass 0x01.
 # Supervised as ac97@pci:<function>, like virtio-snd.
 SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x2415", ENV{RESTART}="on-failure", RUN+="system/drivers/ac97.wap"
-# virtio-blk presents PCI class 0x01 / subclass 0x00, which the ATA rule's
-# 0x01/0x01 does not match; the vendor/device pair is matched anyway so a
-# non-virtio SCSI controller is not handed to this driver (transitional 0x1001,
-# modern 0x1042).
-#
-# Supervised as virtio_blk@pci:<function>. Its clients follow the restarted
-# driver -- fs-wfs and fs-fat on a whole disk, and partition-manager for a
-# filesystem on a partition -- so mounts and open files survive the restart;
-# I/O that lands while the driver is down is held and resent to the successor.
-SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1001", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_blk.wap"
-SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1042", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_blk.wap"
 
 # Two tmpfs instances placed by rule, which is what ENV{MOUNT} on a boot rule is
 # for: a filesystem with no backing device names no device, so nothing about it

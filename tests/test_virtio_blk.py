@@ -267,21 +267,22 @@ class VirtioBlkTest(unittest.TestCase):
         registration, which is what makes them the same every boot however the
         drivers raced to probe.
 
-        Six providers on either architecture: the harness's three disks (boot,
-        /user, WFS), the partition the partition manager republishes on each of
-        the two that carry a table, and the test disk. The WFS disk is counted
-        rather than ignored: a disk the class does not hold is a disk no rule can
-        mount, and this assertion is the one that would catch it.
+        Seven providers on either architecture: the harness's four disks
+        (boot, /user, WFS, and the system volume wasmos.img on virtio-blk), the
+        partition the partition manager republishes on each of the two that
+        carry a table, and the test disk. The WFS and system disks are counted
+        rather than ignored: a disk the class does not hold is a disk no rule
+        can mount, and this assertion is the one that would catch it.
         """
         assert self.session is not None
         self.session.send("blkinfo")
         self.assertTrue(
-            self.session.expect(b"[blkinfo] providers=6", timeout_s=60),
-            "the block class did not hold all six providers — the harness's "
-            "three disks, the one partition on each of the two with a table, and "
+            self.session.expect(b"[blkinfo] providers=7", timeout_s=60),
+            "the block class did not hold all seven providers — the harness's "
+            "four disks, the one partition on each of the two with a table, and "
             "the test disk. A partition IS a block device here, so a count of "
-            "four means the partition manager did not publish, and a count above "
-            "six means something registered twice",
+            "five means the partition manager did not publish, and a count above "
+            "seven means something registered twice",
         )
         for disk, unit in (
             (LAYOUT.boot_disk, LAYOUT.boot_unit),
@@ -484,8 +485,8 @@ class VirtioBlkTest(unittest.TestCase):
         assert self.session is not None
         self.session.send("blkinfo")
         self.assertTrue(
-            self.session.expect(b"[blkinfo] providers=6", timeout_s=60),
-            'the "block" class did not hold all six providers — four disks plus '
+            self.session.expect(b"[blkinfo] providers=7", timeout_s=60),
+            'the "block" class did not hold all seven providers — five disks plus '
             "the partition the partition manager publishes on each of the two "
             "that carry a table",
         )

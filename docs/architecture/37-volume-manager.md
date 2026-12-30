@@ -121,9 +121,9 @@ mount that type; only the `/boot` rule names a driver with `RUN+=`
 (doc 18, "Establishing a Mount"). The WFS volume has no partition table, so no
 `SUBSYSTEM=="partition"` rule could match it.
 
-A volume rule may match `ATTR{fstype}`, `ATTR{uuid}`, `ATTR{label}`, `ATTR{boot}`
+A volume rule may match `ATTR{fstype}`, `ATTR{uuid}`, `ATTR{label}`, `ATTR{boot}`, `ATTR{system}`
 and `ATTR{name}` (the volume's canonical id). A rule that uses a partition
-matcher on a volume, or `ATTR{label}`, `ATTR{uuid}` or `ATTR{boot}` on a disk or
+matcher on a volume, or `ATTR{label}`, `ATTR{uuid}`, `ATTR{boot}` or `ATTR{system}` on a disk or
 partition, is refused at load.
 
 ### 4.1 Identity: `ATTR{uuid}`
@@ -431,9 +431,14 @@ typedef struct __attribute__((packed)) {
 | `BOOT`                            | 0x08  | this system booted from it; set by the device manager |
 | `CLAIMED`                         | 0x10  | a filesystem service mounted it (§5)                 |
 | `READ_ONLY`                       | 0x20  | the backing device refuses writes                    |
+| `SYSTEM`                          | 0x40  | its uuid is the one `system.volume=` names; set by the device manager |
 
-`BOOT` is set in the device manager's inventory record only, so
-`VOLUME_IPC_IDENTIFY_REQ` does not report it.
+`BOOT` and `SYSTEM` are set in the device manager's inventory record only, so
+`VOLUME_IPC_IDENTIFY_REQ` does not report them. `SYSTEM` selects the system
+volume `/wasmos` (`ATTR{system}`; [System Volumes](42-system-volumes-and-search-paths.md)):
+the device manager compares each volume's full uuid field with the
+`system.volume` kernel option (`load_system_volume`, `mark_volume_if_system`,
+`src/services/device_manager/device_manager.c`).
 
 | Opcode                    | Value | Arguments                                                          |
 |---------------------------|-------|--------------------------------------------------------------------|

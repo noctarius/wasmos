@@ -89,6 +89,14 @@ uint32_t dm_rules_load_acpi_match(device_manager_state_t* state, const char* tex
  * rules already spawned for the device. */
 int dm_acpi_rule_matches(const acpi_match_rule_t* rule, const pci_device_record_t* rec);
 
+/* A volume identity in its rule spelling (ATTR{uuid}, and `system.volume` on
+ * the kernel command line): hex pairs in the order the format stores them,
+ * hyphens ignored wherever they fall, one to VOLUME_DESCRIPTOR_UUID_MAX bytes.
+ * Fills `out` (VOLUME_DESCRIPTOR_UUID_MAX bytes) zero-padded. Returns 0, or -1
+ * for a NULL argument, a non-hex character, an odd digit count, no digits or
+ * more than VOLUME_DESCRIPTOR_UUID_MAX bytes; `out` is then unspecified. */
+int dm_parse_volume_uuid(const char* s, uint8_t* out);
+
 /* What of a rule file read into `text` can be parsed. The caller gave the read
  * cap + 1 bytes of room, so `read_len` > cap says the file holds more than cap
  * bytes. Then *truncated is 1 and the text is cut after its last newline within

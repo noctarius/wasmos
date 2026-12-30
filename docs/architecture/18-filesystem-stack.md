@@ -165,7 +165,7 @@ boot rule or from a request. The type-to-driver table is `g_fstypes` in
 |----------|--------------------------------------|-----------|
 | `tmpfs`  | `/init/system/drivers/fs_tmpfs.wap`  | refused   |
 | `fat`    | `/init/system/drivers/fs_fat.wap`    | required  |
-| `wfs`    | `/boot/system/drivers/fs_wfs.wap`    | required  |
+| `wfs`    | `/init/system/drivers/fs_wfs.wap`    | required  |
 | `sysfs`  | `/boot/system/drivers/fs_sysfs.wap`  | refused   |
 
 `source` is required for a disk-backed type rather than optional. The drivers can

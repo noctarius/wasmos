@@ -269,6 +269,13 @@ typedef struct {
      * ATTR{boot}=="0" can select a volume that is NOT the boot one. */
     uint8_t has_boot;
     uint8_t boot;
+    /* ATTR{system}: the volume whose uuid the kernel command line names as
+     * `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-
+     * paths.md), the system volume mounted at /wasmos. A fact of this boot like
+     * ATTR{boot}, so the rule names no uuid and the initfs that carries it fits
+     * any built image. `system` holds the value matched, as `boot` does. */
+    uint8_t has_system;
+    uint8_t system;
     /* The device that actually matched, filled in when the rule is queued. The
      * filesystem driver is told about THIS, not about the rule's pattern: a
      * wildcard rule has no unit of its own to pass on, and passing the pattern

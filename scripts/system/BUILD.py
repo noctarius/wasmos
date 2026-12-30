@@ -24,6 +24,28 @@ GAMES_UUID = "5746532d67616d65732d766f6c756d65"
 # The games disk's PCI slot in the run targets and in tests/test_doom.py: clear
 # of the test disks pinned to slots 5 and 6.
 GAMES_VIRTIO_ADDR = "0x8.0"
+# "WASMOS-system-v1": the system volume wasmos.img, mounted at /wasmos
+# (docs/architecture/42-system-volumes-and-search-paths.md). The rule names no
+# uuid: kernel_cmdline writes this one as `system.volume=`, and device-manager
+# marks the volume carrying it (ATTR{system}).
+WASMOS_UUID = "5741534d4f532d73797374656d2d7631"
+# The system disk's PCI slot, on both architectures: the harness pins it to the
+# same slot (SYSTEM_VIRTIO_BLK_ADDR, scripts/qemu_test_framework.py).
+WASMOS_VIRTIO_ADDR = "0x19.0"
+# wasmos.img is sized from its staged tree: the tree's size plus a tenth, plus
+# WASMOS_IMAGE_HEADROOM_MIB for WFS metadata and the journal, and never below
+# WASMOS_IMAGE_MIN_MIB.
+WASMOS_IMAGE_MIN_MIB = 32
+WASMOS_IMAGE_HEADROOM_MIB = 16
+# What the ESP holds beyond what the system volume holds, besides the boot
+# loader under EFI/: the kernel, its command line, the initfs and the firmware
+# shell's script (doc 42, "Volume Layout"). Every other staged file is on both.
+BOOTSTRAP_FILES = (
+    "kernel.elf",
+    "kernel.cmdline",
+    "initfs.img",
+    "startup.nsh",
+)
 # The games image's size: room for WADs added later and for Doom's config and
 # savegames, which it writes beside the WADs. It grows past this only when the
 # configured WADs need more (plus GAMES_IMAGE_HEADROOM for WFS metadata).
@@ -125,9 +147,21 @@ def interactive_sound(cfg, out):
     return ["-audiodev", backend, "-device", f"{card},audiodev=snd0"]
 
 
+def system_disk(out):
+    """The system volume /wasmos over virtio-blk at its pinned slot, on both
+    architectures (doc 42, Decision 7). The run targets attach their copy
+    (run/wasmos.img) whatever "Extra disks" says: the system boots from it."""
+    return [
+        "-drive",
+        f"if=none,format=raw,file={out / 'run/wasmos.img'},id=wasmos0",
+        "-device",
+        f"virtio-blk-pci,drive=wasmos0,id=wasmos,addr={WASMOS_VIRTIO_ADDR}",
+    ]
+
+
 def interactive_disks(machine, out, images):
-    """The disks beside the boot ESP and user.img ("Extra disks" in Kconfig):
-    the WFS volumes and, when built, the games disk."""
+    """The disks beside the boot ESP, user.img and wasmos.img ("Extra disks" in
+    Kconfig): the WFS volumes and, when built, the games disk."""
     disks = []
     # The ata driver's WFS unit; a machine without IDE has no such unit.
     if machine.qemu_ide:
@@ -313,7 +347,7 @@ def disk_images(b):
         implicit=[gpt, *b.glob("**/*", root=userfs)],
         description="GPT user.img",
     )
-    images = ["wfs.img", "wfs_virtio.img", "user.img", *images]
+    images = ["wfs.img", "wfs_virtio.img", "user.img", "wasmos.img", *images]
     # Interactive sessions boot copies, never the fixtures the tests expect.
     for image in images:
         b.command(
@@ -497,15 +531,16 @@ def net_interfaces(b):
 
 
 def kernel_cmdline(b):
-    """\\kernel.cmdline from Kconfig's "Boot command line" menu."""
-    options = []
+    """\\kernel.cmdline from Kconfig's "Boot command line" menu, led by
+    `system.volume=`, the uuid wasmos.img is formatted with (WASMOS_UUID)."""
+    options = [f"system.volume={WASMOS_UUID}"]
     if b.cfg.WASMOS_CMDLINE_LOG_UART:
         options.append("log.serial=com2")
     if b.cfg.WASMOS_CMDLINE_LINMEM_SLOTS:
         options.append(f"linmem.slots={b.cfg.WASMOS_CMDLINE_LINMEM_SLOTS}")
     if b.cfg.WASMOS_CMDLINE_EXTRA:
         options.append(b.cfg.WASMOS_CMDLINE_EXTRA.strip())
-    return b.write_file("kernel.cmdline", " ".join(options) + ("\n" if options else ""))
+    return b.write_file("kernel.cmdline", " ".join(options) + "\n")
 
 
 def fonts(b):
@@ -710,23 +745,6 @@ def esp(b, initfs_img):
     def path(p):
         return str(p) if str(p).startswith("/") else str(b.out / p)
 
-    plan = b.write_file(
-        "esp-plan.json",
-        json.dumps(
-            {
-                "files": [[d, path(s)] for d, s in files],
-                "trees": [[d, str(s)] for d, s in trees],
-                "optional": [[d, str(s)] for d, s in optional],
-                # Presence of each optional source: removing one changes the
-                # plan, which re-stages the placeholder.
-                "optional_present": [Path(s).is_file() for _, s in optional],
-                "dirs": dirs,
-                "remove": remove,
-            },
-            indent=1,
-        )
-        + "\n",
-    )
     tree_inputs = [f for _, t in trees for f in b.glob("**/*", root=t)]
     # The trust store may appear, change or vanish after a build; globbing its
     # directory regenerates on creation/removal and tracks existing files.
@@ -734,23 +752,77 @@ def esp(b, initfs_img):
         f for _, src in optional for f in b.glob("*", root=Path(src).parent)
     ]
     stage = root / "scripts/stage_esp.py"
-    b.command(
-        ["esp.stamp"],
-        [
-            b.tools["python"],
-            stage,
-            "--plan",
-            plan,
-            "--esp",
-            "esp",
-            "--stamp",
-            "esp.stamp",
-        ],
-        inputs=[plan],
-        implicit=[stage, *(s for _, s in files), *tree_inputs],
-        description="ESP esp/",
+
+    def stage_tree(name, files):
+        """Stage `files` (and every tree, optional file, directory and removal
+        above) into <name>/ through <name>-plan.json; returns <name>.stamp."""
+        plan = b.write_file(
+            f"{name}-plan.json",
+            json.dumps(
+                {
+                    "files": [[d, path(s)] for d, s in files],
+                    "trees": [[d, str(s)] for d, s in trees],
+                    "optional": [[d, str(s)] for d, s in optional],
+                    # Presence of each optional source: removing one changes
+                    # the plan, which re-stages the placeholder.
+                    "optional_present": [Path(s).is_file() for _, s in optional],
+                    "dirs": dirs,
+                    "remove": remove,
+                },
+                indent=1,
+            )
+            + "\n",
+        )
+        b.command(
+            [f"{name}.stamp"],
+            [
+                b.tools["python"],
+                stage,
+                "--plan",
+                plan,
+                "--esp",
+                name,
+                "--stamp",
+                f"{name}.stamp",
+            ],
+            inputs=[plan],
+            implicit=[stage, *(s for _, s in files), *tree_inputs],
+            description=f"STAGE {name}/",
+        )
+        return f"{name}.stamp"
+
+    # The system volume's tree (doc 42, "Images and Attachment"): what the ESP
+    # holds under the same relative paths, without the boot loader and the
+    # BOOTSTRAP_FILES. Nothing reads it from /wasmos yet; the ESP keeps its copy.
+    system_files = [
+        (d, s)
+        for d, s in files
+        if d not in BOOTSTRAP_FILES and not d.startswith("EFI/")
+    ]
+    return stage_tree("esp", files), stage_tree("wasmos", system_files)
+
+
+def wasmos_image(b, wasmos_stamp):
+    """wasmos.img: the staged wasmos/ tree as a WFS volume with WASMOS_UUID,
+    sized from the tree at build time the way games_image sizes games.img (its
+    size plus a tenth plus WASMOS_IMAGE_HEADROOM_MIB, at least
+    WASMOS_IMAGE_MIN_MIB), since the tree holds build outputs whose sizes are
+    unknown when the manifest runs."""
+    mkfs = b.exports["mkfs_wfs"]
+    size = (
+        "kib=$(du -sk wasmos | cut -f1); "
+        f"mib=$(( (kib + kib / 10) / 1024 + {WASMOS_IMAGE_HEADROOM_MIB} )); "
+        f'[ "$mib" -ge {WASMOS_IMAGE_MIN_MIB} ] || mib={WASMOS_IMAGE_MIN_MIB}; '
+        f'exec ./{mkfs} --quiet --uuid {WASMOS_UUID} --populate wasmos wasmos.img "${{mib}}M"'
     )
-    return "esp.stamp"
+    b.command(
+        ["wasmos.img"],
+        ["sh", "-c", size],
+        inputs=[wasmos_stamp],
+        implicit=[mkfs],
+        description="MKFS wasmos.img",
+    )
+    return "wasmos.img"
 
 
 def cocoa_options(cfg):
@@ -930,6 +1002,7 @@ def run_targets(b, esp_stamp, images):
         "WASMOS_USERFS_IMAGE": out / "user.img",
         "WASMOS_WFS_IMAGE": out / "wfs.img",
         "WASMOS_WFS_VIRTIO_IMAGE": out / "wfs_virtio.img",
+        "WASMOS_SYSTEM_IMAGE": out / "wasmos.img",
         "WASMOS_GAMES_IMAGE": out / "games.img" if "games.img" in images else "",
         "WASMOS_QEMU_SMP_COUNT": smp,
         "WASMOS_QEMU_MEMORY": memory,
@@ -1035,6 +1108,7 @@ def run_targets(b, esp_stamp, images):
         f"format=raw,file=fat:rw:{out / 'esp'}",
         "-drive",
         f"format=raw,file={out / 'run/user.img'}",
+        *system_disk(out),
         *(
             interactive_disks(machine, out, images)
             if b.cfg.WASMOS_QEMU_RUN_DISKS
@@ -1185,7 +1259,8 @@ def run_targets(b, esp_stamp, images):
 
 
 def build(b):
-    stamp = esp(b, initfs(b))
+    stamp, wasmos_stamp = esp(b, initfs(b))
+    wasmos_image(b, wasmos_stamp)
     images = disk_images(b)
     b.alias("esp", stamp, default=True)
     b.alias("images", *images, default=True)

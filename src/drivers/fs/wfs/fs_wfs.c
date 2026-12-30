@@ -1704,6 +1704,7 @@ static void wfs_serve_owed(void) {
  * buffer, read below. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     char mount_alias[32];
+    char mount_line[96];
     char service_name[WASMOS_SVC_NAME_MAX];
     wasmos_sys_chan_limits_t limits;
     int32_t block_endpoint = -1;
@@ -1765,18 +1766,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * itself replays a journal -- and that is exactly the window in which a
      * check would report damage that is only a race. */
     wfs_volume_claim(1);
-    /* Which of the three mount paths the volume took. The state byte never
-     * leaves the driver, so this line is the only way to observe from outside
-     * whether the previous boot's unmount actually reached the media -- which is
-     * the whole of what an orderly shutdown buys, and is otherwise
-     * indistinguishable from a replay that happened to find nothing. */
-    if (g_mount_ctx.replayed != 0u) {
-        wfs_log("[fs-wfs] mounted after replay\n");
-    } else if (g_vol.super.state == (uint32_t)WFS_STATE_CLEAN) {
-        wfs_log("[fs-wfs] mounted from a clean unmount\n");
-    } else {
-        wfs_log("[fs-wfs] mounted from a volume left dirty\n");
-    }
 
     if (wfs_parse_requested_mount(mount_alias, sizeof(mount_alias)) != 0) {
         wfs_log("[fs-wfs] startup args missing mount=\n");
@@ -1792,6 +1781,24 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     str_copy(g_mount_name, sizeof(g_mount_name), mount_alias);
     g_mount_len = mount_len;
+
+    /* Which of the three mount paths the volume took, and at which mount: one
+     * system runs several fs-wfs instances (/wasmos, /wfs, ...), and only the
+     * mount tells their lines apart. The state byte never leaves the driver, so
+     * this line is the only way to observe from outside whether the previous
+     * boot's unmount actually reached the media -- which is the whole of what an
+     * orderly shutdown buys, and is otherwise indistinguishable from a replay
+     * that happened to find nothing. */
+    if (g_mount_ctx.replayed != 0u) {
+        str_copy(mount_line, sizeof(mount_line), "[fs-wfs] mounted after replay at ");
+    } else if (g_vol.super.state == (uint32_t)WFS_STATE_CLEAN) {
+        str_copy(mount_line, sizeof(mount_line), "[fs-wfs] mounted from a clean unmount at ");
+    } else {
+        str_copy(mount_line, sizeof(mount_line), "[fs-wfs] mounted from a volume left dirty at ");
+    }
+    wasmos_sys_str_append(mount_line, sizeof(mount_line), g_mount_name);
+    wasmos_sys_str_append(mount_line, sizeof(mount_line), "\n");
+    wfs_log(mount_line);
 
     /* Named after the MOUNT, not the disk. Nothing looks a filesystem backend up
      * by name -- fs-manager finds them by CLASS -- but the kernel's panic dump

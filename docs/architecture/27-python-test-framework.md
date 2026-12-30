@@ -40,6 +40,7 @@ class QemuConfig:
     userfs_image:    str  = ""     # GPT disk image mounted at /user
     wfs_image:       str  = ""     # Raw WFS volume on the third disk
     wfs_virtio_image: str = ""     # Second WFS volume; attached by the test that wants it
+    system_image:    str  = ""     # System volume wasmos.img at /wasmos (virtio-blk, snapshot=on)
     wfs_snapshot:    bool = True   # Throwaway overlay over wfs_image
     userfs_snapshot: bool = True   # Throwaway overlay over userfs_image
     nographic:       bool = True   # Headless mode (-nographic)
@@ -81,6 +82,7 @@ that tree's artifacts:
 | `WASMOS_USERFS_IMAGE`      | `userfs_image`   | Default: `user.img` beside the ESP        |
 | `WASMOS_WFS_IMAGE`         | `wfs_image`      | Default: `<build_dir>/wfs.img`            |
 | `WASMOS_WFS_VIRTIO_IMAGE`  | `wfs_virtio_image` | Default: `<build_dir>/wfs_virtio.img`   |
+| `WASMOS_SYSTEM_IMAGE`      | `system_image`   | Default: `<build_dir>/wasmos.img`; virtio-blk slot `0x19` on every architecture |
 | `WASMOS_GAMES_IMAGE`       | (tests)          | `games.img`, empty when not built         |
 | `WASMOS_ARCH`, `WASMOS_QEMU` | `arch`, `qemu_binary` | The tree's architecture and QEMU    |
 | `WASMOS_QEMU_MEMORY`       | `memory`         | `WASMOS_QEMU_MEMORY_MB`; `512M` when unset |

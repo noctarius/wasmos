@@ -432,7 +432,8 @@ complete set of its own; payloads are found by name in the build directory),
 the boot rules `scripts/system/devmgr/rules/default.<arch>.rules` installed as
 `system/devmgr/rules/default.rules`, `esp/` (Section 11), `wfs.img` and `wfs_virtio.img`
 (`mkfs_wfs --populate scripts/wfs`), `user.img` (`make_gpt_image.py` over
-`userfs/`), `games.img` (a WFS volume, with `WASMOS_GAMES_IMAGE`), and `run/`
+`userfs/`), `wasmos.img` (the system volume, Section 11), `games.img` (a WFS
+volume, with `WASMOS_GAMES_IMAGE`), and `run/`
 copies of the images that interactive sessions boot, so a session never mutates the fixtures the tests expect.
 
 **Checks**: `deps-check.stamp` runs `make_wasmos_app --check-deps` over every
@@ -560,7 +561,17 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 
 `initfs.img` holds the drivers and services needed before `/boot` is mounted
 (`scripts/initfs.<arch>.toml`); hardware drivers live on the ESP and are loaded by
-device-manager afterwards. The TLS trust store is the CA bundle
+device-manager afterwards. `kernel.cmdline` always carries
+`system.volume=<WASMOS_UUID>`.
+
+The same plan, without the boot loader and `BOOTSTRAP_FILES` (`kernel.elf`,
+`kernel.cmdline`, `initfs.img`, `startup.nsh`), stages `<dir>/wasmos/`
+(`wasmos-plan.json`), which `mkfs_wfs --populate` formats into `wasmos.img`
+with `WASMOS_UUID`, sized from the tree when it is built: the system volume
+mounted at `/wasmos`
+([System Volumes](architecture/42-system-volumes-and-search-paths.md)). It
+holds everything under `apps/`, `examples/` and `system/` above, at the same
+paths; nothing reads it yet. The TLS trust store is the CA bundle
 `scripts/fetch_ca_certs.py` downloads (pinned by URL and SHA-256, cached in
 `<repo>/.cache/ca-certs`) when `WASMOS_TLS_CA_BUNDLE_FETCH` is set; with it off,
 the ESP carries `scripts/system/net/certificates/ca-certs.pem` when that file

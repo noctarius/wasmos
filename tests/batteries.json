@@ -354,10 +354,11 @@
     },
     {
       "name": "vfs-mounts",
-      "description": "The VFS root and mount table: mounts, unmounts, nested mounts and working directories across backends.",
+      "description": "The VFS root and mount table: mounts, unmounts, nested mounts and working directories across backends, and the system volume at /wasmos.",
       "needs_qemu": true,
       "files": [
-        "test_vfs_root_mount.py"
+        "test_vfs_root_mount.py",
+        "test_wasmos_volume.py"
       ]
     },
     {

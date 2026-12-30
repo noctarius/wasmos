@@ -41,6 +41,14 @@ class QemuConfig:
     # apart two attachments of one file. Attached by the test that wants it, not
     # by build_qemu_command.
     wfs_virtio_image: str = ""
+    # The system volume wasmos.img (docs/architecture/42-system-volumes-and-
+    # search-paths.md), attached over virtio-blk at SYSTEM_VIRTIO_BLK_ADDR on
+    # every architecture and mounted at /wasmos by the initfs rule that selects
+    # the volume `system.volume=` names. Always a snapshot=on overlay: nothing
+    # in normal operation writes the system volume, and every boot starts from
+    # the pristine image. Empty: WASMOS_SYSTEM_IMAGE, else
+    # out/default/wasmos.img; absent, the guest has no /wasmos.
+    system_image: str = ""
     # Whether the WFS drive gets a throwaway copy-on-write overlay. True keeps
     # the suite repeatable; a test that has to prove a write REACHED the media --
     # the clean-unmount flag surviving a halt, say -- sets it False and must then
@@ -197,6 +205,10 @@ class QemuConfig:
             self.wfs_virtio_image = os.environ.get(
                 "WASMOS_WFS_VIRTIO_IMAGE",
                 os.path.join("out", "default", "wfs_virtio.img"),
+            )
+        if not self.system_image:
+            self.system_image = os.environ.get(
+                "WASMOS_SYSTEM_IMAGE", os.path.join("out", "default", "wasmos.img")
             )
         if self.userfs_image:
             return
@@ -739,6 +751,9 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
     wfs_virtio_image = os.environ.get(
         "WASMOS_WFS_VIRTIO_IMAGE", os.path.join(build_dir, "wfs_virtio.img")
     )
+    system_image = os.environ.get(
+        "WASMOS_SYSTEM_IMAGE", os.path.join(build_dir, "wasmos.img")
+    )
     isolate_esp = os.environ.get("WASMOS_QEMU_ISOLATE_ESP", "0") == "1"
     # On by default: the monitor is what makes dump_stall_state possible, and a
     # stall that produces no diagnosis is the failure mode this is here to end.
@@ -760,6 +775,7 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
         userfs_image=userfs_image,
         wfs_image=wfs_image,
         wfs_virtio_image=wfs_virtio_image,
+        system_image=system_image,
         isolate_esp=isolate_esp,
         enable_monitor=enable_monitor,
         monitor_socket=monitor_socket,
@@ -789,10 +805,16 @@ def guest_qemu_binary() -> str:
 # because a virtio-blk unit is derived from it -- (slot << 3) | function -- and
 # an automatic slot moves with the devices a test adds. 0x4 is where the ESP
 # landed before it was pinned; 0x1a and 0x1b are clear of the slots tests pin
-# (5, 6, 7) and of the console and input devices at 0x1c..0x1e.
+# (5, 6, 7), of the games disk (8) and of the console and input devices at
+# 0x1c..0x1e.
 BOOT_VIRTIO_BLK_ADDR = "0x4.0"
 USER_VIRTIO_BLK_ADDR = "0x1a.0"
 WFS_VIRTIO_BLK_ADDR = "0x1b.0"
+# The system volume (cfg.system_image, mounted at /wasmos), over virtio-blk on
+# EVERY architecture (docs/architecture/42-system-volumes-and-search-paths.md,
+# Decision 7): on x86_64 three of the four IDE units are taken. The run targets
+# pin it to the same slot (WASMOS_VIRTIO_ADDR, scripts/system/BUILD.py).
+SYSTEM_VIRTIO_BLK_ADDR = "0x19.0"
 
 
 @dataclass(frozen=True)
@@ -1112,6 +1134,15 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
             f"if=none,id=wfsdisk,format=raw,{snapshot}file={cfg.wfs_image}",
             "-device",
             f"virtio-blk-pci,drive=wfsdisk,id=wfsdiskdev,addr={WFS_VIRTIO_BLK_ADDR}",
+        ]
+    if cfg.system_image and os.path.exists(cfg.system_image):
+        # Pinned like every other disk, and snapshot=on like the WFS drive: a
+        # guest write never reaches the shared build image.
+        cmd += [
+            "-drive",
+            f"if=none,id=systemdisk,format=raw,snapshot=on,file={cfg.system_image}",
+            "-device",
+            f"virtio-blk-pci,drive=systemdisk,id=systemdiskdev,addr={SYSTEM_VIRTIO_BLK_ADDR}",
         ]
     if cfg.nic_model and cfg.nic_model != "none":
         # Give the NIC a stable device id so the monitor can target it with

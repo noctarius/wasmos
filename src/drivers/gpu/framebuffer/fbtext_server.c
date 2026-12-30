@@ -47,9 +47,26 @@ static uint32_t g_fb_bytes_limit = 0;
  * claims is not trusted (#555). */
 static const fbtext_blit_cell_t* g_blit_grid = 0;
 static uint32_t g_blit_bytes = 0;
+/* The borrow g_blit_grid is mapped under, 0 for none. The server holds one
+ * blit mapping at a time: a re-attach unmaps the one it supersedes, and the
+ * attaching endpoint's hangup unmaps it, since every mapping held counts
+ * against the service's ND_BORROW_PER_OWNER_MAX (wasmos_native_driver.h). */
+static uint32_t g_blit_borrow = 0;
 /* The endpoint that attached the blit grid; it lays its grid out for the
  * driver's geometry and is told (FBTEXT_IPC_GEOMETRY_CHANGED) when that changes. */
 static uint32_t g_blit_client = (uint32_t)~0u;
+
+/* Let go of the blit grid: unmap its borrow and draw no blit until the next
+ * attach. */
+static void blit_detach(wasmos_driver_api_t* api) {
+    if (g_blit_borrow != 0u && api->xfer_buffer_unmap_borrowed) {
+        (void)api->xfer_buffer_unmap_borrowed(g_blit_borrow);
+    }
+    g_blit_borrow = 0;
+    g_blit_grid = 0;
+    g_blit_bytes = 0;
+    g_blit_client = (uint32_t)~0u;
+}
 
 /* The display presenter (FBTEXT_IPC_PRESENTER_REQ), on a machine whose scanout
  * is shown only when flushed (virtio-gpu); ~0 when none. Every draw is reported
@@ -668,21 +685,36 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             g_gfx_overlay_lock = (msg.arg0 != 0) ? 1u : 0u;
             break;
         case FBTEXT_IPC_BLIT_ATTACH_REQ:
-            /* Map the VT's cell-grid buffer once; render from it on BLIT_GRID,
-             * never past the size of what the VT lent. */
+            /* Map the VT's cell-grid buffer; render from it on BLIT_GRID, never
+             * past the size of what the VT lent. A new grid supersedes the one
+             * attached before, whose mapping is let go; an attach that cannot
+             * be mapped is refused and leaves the current grid attached. */
             if (api->xfer_buffer_map_borrowed && api->xfer_buffer_borrowed_size) {
                 const void* p =
                     api->xfer_buffer_map_borrowed(ND_BUFFER_KIND_XFER, msg.arg0, msg.arg1);
                 uint32_t bytes = p ? api->xfer_buffer_borrowed_size(msg.arg1) : 0u;
                 if (bytes != 0u) {
+                    blit_detach(api);
                     g_blit_grid = (const fbtext_blit_cell_t*)p;
                     g_blit_bytes = bytes;
+                    g_blit_borrow = msg.arg1;
                     g_blit_client = msg.source;
                     break;
+                }
+                if (p && api->xfer_buffer_unmap_borrowed) {
+                    (void)api->xfer_buffer_unmap_borrowed(msg.arg1);
                 }
             }
             resp.type = FBTEXT_IPC_ERROR;
             resp.arg0 = (uint32_t)WASMOS_ERR_GFX_INVALID;
+            break;
+        case WASMOS_IPC_HANGUP:
+            /* The kernel's word that an endpoint this driver sent to has ended
+             * (doc 09, "Peer Hangup"); arg0 names it. The grid that endpoint
+             * attached ends with it. Never answered: request_id is 0. */
+            if (msg.arg0 == g_blit_client) {
+                blit_detach(api);
+            }
             break;
         case FBTEXT_IPC_BLIT_GRID_REQ: {
             if (!g_text_plane_enabled || g_gfx_overlay_lock || !g_blit_grid) {

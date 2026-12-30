@@ -8,7 +8,7 @@
 //! never set, and the volume manager's CLAIM only covers devices it managed to
 //! recognise a filesystem on.
 //!
-//! Format, from `fsmgr_emit_mounts`:
+//! Format, from `fsmgr_write_mounts`:
 //!
 //!     mounts:
 //!     /boot -> fat on block:ata:0p1

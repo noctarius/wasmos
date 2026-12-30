@@ -277,9 +277,11 @@ static int client_lent(int32_t context, int32_t buffer_id, int32_t rights) {
 
 /* FSMGR_IPC_QUERY_MOUNTS_REQ: the mount table, written at offset 0 of
  * `buffer_id`, which the requesting context `context` lent WRITE. Returns
- * WASMOS_ERR_NONE, or the packed reason the listing could not be sent. */
-static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t context, int32_t req_id,
-                                             int32_t buffer_id) {
+ * WASMOS_ERR_NONE with the listing's length in *out_len, or the packed reason
+ * it could not be written. Sends nothing: the caller answers once, with the
+ * listing or the reason. */
+static wasmos_error_code_t fsmgr_write_mounts(int32_t context, int32_t buffer_id,
+                                              int32_t* out_len) {
     /* Sized for every mount a default boot carries plus the runtime ones, each
      * now also naming its device. The loop stops appending when the next line
      * would not fit, so a buffer that is too small silently drops the mounts at
@@ -334,9 +336,7 @@ static wasmos_error_code_t fsmgr_emit_mounts(int32_t source, int32_t context, in
     if (wasmos_sys_buffer_write(buffer_id, mounts, (int32_t)pos, 0) != 0) {
         return WASMOS_ERR_FS_BUFFER;
     }
-    if (reply_to_client(source, FSMGR_IPC_QUERY_MOUNTS_RESP, req_id, (int32_t)pos, 0, 0, 0) != 0) {
-        return WASMOS_ERR_FS_REPLY_SEND;
-    }
+    *out_len = (int32_t)pos;
     return WASMOS_ERR_NONE;
 }
 
@@ -4045,10 +4045,16 @@ static void fsmgr_handle_request(const wasmos_ipc_message_t* req) {
     if (type == FSMGR_IPC_QUERY_MOUNTS_REQ) {
         /* Client owns the listing buffer (arg2) and lent fs-manager WRITE;
          * fs-manager writes it and replies. fs-manager is the grant's
-         * BORROWER, so it does not unborrow — the client releases (cascade). */
-        wasmos_error_code_t mounts_err = fsmgr_emit_mounts(source, source_owner, request_id, arg2f);
+         * BORROWER, so it does not unborrow — the client releases (cascade).
+         * One answer either way: a listing reply that is lost is not followed
+         * by an error reply to the same endpoint. */
+        int32_t mounts_len = 0;
+        const wasmos_error_code_t mounts_err = fsmgr_write_mounts(source_owner, arg2f, &mounts_len);
         if (mounts_err != WASMOS_ERR_NONE) {
             send_fs_error(source, request_id, mounts_err);
+        } else {
+            (void)reply_to_client(
+                source, FSMGR_IPC_QUERY_MOUNTS_RESP, request_id, mounts_len, 0, 0, 0);
         }
         return;
     }

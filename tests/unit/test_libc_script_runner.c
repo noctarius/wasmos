@@ -143,7 +143,8 @@ static int test_run_executes_in_order(void) {
 
 /* A value as long as the CLI's longest shell value (CLI_ENV_VALUE_MAX less
  * the terminator) is kept whole, so `source` carries it back to the shell
- * unchanged. A 200-character export is past the 128 the limit once was. */
+ * unchanged. The 200-character export is longer than the kernel environment's
+ * KENV_VAL_MAX value (128), a separate and shorter limit. */
 static int test_a_long_export_is_kept_whole(void) {
     char value[201];
     char body[300];

@@ -299,6 +299,7 @@ def disk_images(b):
             [
                 f"./{mkfs}",
                 "--quiet",
+                "--sparse",
                 "--uuid",
                 uuid,
                 "--populate",
@@ -417,6 +418,7 @@ def games_image(b, mkfs):
             [
                 f"./{mkfs}",
                 "--quiet",
+                "--sparse",
                 "--uuid",
                 GAMES_UUID,
                 "--populate",
@@ -817,7 +819,7 @@ def wasmos_image(b, wasmos_stamp):
         "kib=$(du -sk wasmos | cut -f1); "
         f"mib=$(( (kib + kib / 10) / 1024 + {WASMOS_IMAGE_HEADROOM_MIB} )); "
         f'[ "$mib" -ge {WASMOS_IMAGE_MIN_MIB} ] || mib={WASMOS_IMAGE_MIN_MIB}; '
-        f'exec ./{mkfs} --quiet --uuid {WASMOS_UUID} --populate wasmos wasmos.img "${{mib}}M"'
+        f'exec ./{mkfs} --quiet --sparse --uuid {WASMOS_UUID} --populate wasmos wasmos.img "${{mib}}M"'
     )
     b.command(
         ["wasmos.img"],

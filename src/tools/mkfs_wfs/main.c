@@ -8,6 +8,7 @@
  *   --objects-ratio N  bytes of volume per object record (default 16384)
  *   --uuid HEX      32 hex digits; random when absent
  *   --populate DIR  copy DIR's contents into the volume, recursively
+ *   --sparse        leave all-zero blocks as holes in the image file
  *   --quiet         print nothing on success
  *
  * The uuid is RANDOM by default. It is the volume's identity and it seeds every
@@ -41,11 +42,60 @@
 #include "wfs_mkfs.h"
 #include "wfs_super.h"
 
-static int sink_write(void* ctx, uint32_t block, const void* data, uint32_t len) {
-    FILE* f = (FILE*)ctx;
+/* The image file the formatter's blocks go to. Blocks arrive in ascending
+ * order and each exactly once (wfs_mkfs.h), so without `sparse` the sink
+ * appends.
+ *
+ * With `sparse`, a block of all zeros is not written: the next written block is
+ * placed at its own offset, and image_finish extends the file to `end`, so every
+ * skipped block is a hole that reads back as zeros. The image's content and size
+ * are the same either way; the filesystem holding it allocates storage only for
+ * the blocks that carry data. The file is opened truncated, so no earlier
+ * content shows through a hole. */
+typedef struct {
+    FILE* f;
+    int sparse;
+    uint64_t end; /* bytes of the volume emitted so far, written or skipped */
+} image_sink_t;
 
-    (void)block; /* blocks arrive in ascending order, so appending is correct */
-    return fwrite(data, 1u, len, f) == len ? 0 : -1;
+static int block_is_zero(const uint8_t* data, uint32_t len) {
+    uint32_t i;
+
+    for (i = 0; i < len; ++i) {
+        if (data[i] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int sink_write(void* ctx, uint32_t block, const void* data, uint32_t len) {
+    image_sink_t* img = (image_sink_t*)ctx;
+    uint64_t at = (uint64_t)block * len;
+
+    img->end = at + len;
+    if (!img->sparse) {
+        return fwrite(data, 1u, len, img->f) == len ? 0 : -1;
+    }
+    if (block_is_zero((const uint8_t*)data, len)) {
+        return 0;
+    }
+    if (fseeko(img->f, (off_t)at, SEEK_SET) != 0) {
+        return -1;
+    }
+    return fwrite(data, 1u, len, img->f) == len ? 0 : -1;
+}
+
+/* Extend a sparse image over its trailing skipped blocks. A no-op for an image
+ * written whole, whose length is already `end`. */
+static int image_finish(image_sink_t* img) {
+    if (!img->sparse) {
+        return 0;
+    }
+    if (fflush(img->f) != 0) {
+        return -1;
+    }
+    return ftruncate(fileno(img->f), (off_t)img->end) == 0 ? 0 : -1;
 }
 
 static int parse_size(const char* s, uint64_t* out) {
@@ -304,21 +354,23 @@ static int walk(const char* dir, uint32_t parent) {
 static void usage(void) {
     fprintf(stderr,
             "usage: mkfs_wfs [--block-size N] [--journal N] [--objects-ratio N]\n"
-            "                [--uuid HEX32] [--populate DIR] [--quiet] <image> <size>\n");
+            "                [--uuid HEX32] [--populate DIR] [--sparse] [--quiet]\n"
+            "                <image> <size>\n");
 }
 
 int main(int argc, char** argv) {
     wfs_mkfs_params_t params;
     wfs_mkfs_layout_t layout;
     wfs_mkfs_sink_t sink;
+    image_sink_t img;
     wasmos_error_code_t rc;
     const char* path = NULL;
     uint64_t size = 0;
     const char* populate = NULL;
     int quiet = 0;
+    int sparse = 0;
     int have_uuid = 0;
     int i;
-    FILE* f;
 
     memset(&params, 0, sizeof(params));
 
@@ -337,6 +389,8 @@ int main(int argc, char** argv) {
             have_uuid = 1;
         } else if (strcmp(argv[i], "--populate") == 0 && i + 1 < argc) {
             populate = argv[++i];
+        } else if (strcmp(argv[i], "--sparse") == 0) {
+            sparse = 1;
         } else if (strcmp(argv[i], "--quiet") == 0) {
             quiet = 1;
         } else if (argv[i][0] == '-') {
@@ -363,19 +417,24 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    f = fopen(path, "wb");
-    if (!f) {
+    memset(&img, 0, sizeof(img));
+    img.sparse = sparse;
+    img.f = fopen(path, "wb");
+    if (!img.f) {
         fprintf(stderr, "mkfs_wfs: cannot open %s\n", path);
         return 1;
     }
 
     params.size_bytes = size;
-    sink.ctx = f;
+    sink.ctx = &img;
     sink.write_block = sink_write;
 
     rc = wfs_mkfs_format_tree(&params, g_entries, g_count, g_plan, &sink, &layout);
     close_open_source();
-    if (fclose(f) != 0 && rc == WASMOS_ERR_NONE) {
+    if (rc == WASMOS_ERR_NONE && image_finish(&img) != 0) {
+        rc = WASMOS_ERR_FS_IO;
+    }
+    if (fclose(img.f) != 0 && rc == WASMOS_ERR_NONE) {
         rc = WASMOS_ERR_FS_IO;
     }
     if (rc != WASMOS_ERR_NONE) {

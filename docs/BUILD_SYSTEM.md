@@ -435,6 +435,9 @@ the boot rules `scripts/system/devmgr/rules/default.<arch>.rules` installed as
 `userfs/`), `wasmos.img` (the system volume, Section 11), `games.img` (a WFS
 volume, with `WASMOS_GAMES_IMAGE`), and `run/`
 copies of the images that interactive sessions boot, so a session never mutates the fixtures the tests expect.
+Every WFS image is formatted with `mkfs_wfs --sparse`: its all-zero blocks are
+holes in the file, so a volume sized for headroom (`games.img` is at least
+512 MiB) occupies only the storage its data needs.
 
 **Checks**: `deps-check.stamp` runs `make_wasmos_app --check-deps` over every
 `linker.metadata`; a cycle in `[deps]` fails the build.

@@ -236,6 +236,125 @@ static void test_a_tree_larger_than_the_descriptor_limit_populates(void) {
     scratch_remove(&s);
 }
 
+/* The volume the sparse case formats. Larger than TEST_VOL: APFS stores a file
+ * of 16 MiB written with gaps fully allocated, while at 32 MiB it keeps the
+ * gaps as holes. */
+#define SPARSE_VOL "32M"
+#define SPARSE_BYTES (32u * 1024u * 1024u)
+
+/* Format the scratch tree into a SPARSE_VOL `image` with the pinned uuid,
+ * adding --sparse when `sparse` is set. main.c's entry table accumulates across
+ * calls, so it is emptied first. */
+static int format_tree(const scratch_t* s, const char* image, int sparse) {
+    char* argv[12];
+    int n = 0;
+
+    g_count = 0;
+    g_skipped = 0;
+    argv[n++] = "mkfs_wfs";
+    argv[n++] = "--quiet";
+    if (sparse) {
+        argv[n++] = "--sparse";
+    }
+    argv[n++] = "--uuid";
+    argv[n++] = TEST_UUID;
+    argv[n++] = "--populate";
+    argv[n++] = (char*)s->tree;
+    argv[n++] = (char*)image;
+    argv[n++] = SPARSE_VOL;
+    argv[n] = NULL;
+    return mkfs_wfs_main(n, argv);
+}
+
+/* Whether the filesystem under `dir` keeps the gaps of a SPARSE_BYTES file as
+ * holes when it is written the way a sparse image is: one block at the start,
+ * one further in, then extended by ftruncate. Where it does not, a sparse image
+ * is as large on disk as a dense one and only the content half of the --sparse
+ * contract is observable. */
+static int holes_supported(const char* dir) {
+    static uint8_t block[TEST_BS];
+    char path[600];
+    struct stat st;
+    FILE* f;
+    int ok = 0;
+
+    snprintf(path, sizeof(path), "%s/hole-probe", dir);
+    f = fopen(path, "wb");
+    if (!f) {
+        return 0;
+    }
+    memset(block, 0xA5, sizeof(block));
+    if (fwrite(block, 1u, sizeof(block), f) == sizeof(block) &&
+        fseeko(f, (off_t)(SPARSE_BYTES / 2u), SEEK_SET) == 0 &&
+        fwrite(block, 1u, sizeof(block), f) == sizeof(block) && fflush(f) == 0 &&
+        ftruncate(fileno(f), (off_t)SPARSE_BYTES) == 0 && fstat(fileno(f), &st) == 0) {
+        ok = (uint64_t)st.st_blocks * 512u < (uint64_t)st.st_size / 2u;
+    }
+    fclose(f);
+    unlink(path);
+    return ok;
+}
+
+/* --sparse changes where the image's bytes are stored, never what they are: the
+ * image is byte-for-byte the one written without it, at the same length, even
+ * when the file it replaces held other data at the offsets left as holes. On a
+ * filesystem with holes it allocates less than half of the volume, which is
+ * nearly all free space. */
+static void test_a_sparse_image_matches_the_dense_one_and_allocates_less(void) {
+    scratch_t s;
+    char sparse_path[700];
+    static uint8_t ones[TEST_BS];
+    uint8_t* dense = NULL;
+    uint8_t* sparse = NULL;
+    size_t dense_len = 0;
+    size_t sparse_len = 0;
+    struct stat dst;
+    struct stat sst;
+    FILE* junk;
+    uint32_t i;
+
+    if (scratch_create(&s, 3u, FILE_SIZE) != 0) {
+        expect(0, "the scratch tree is created");
+        scratch_remove(&s);
+        return;
+    }
+    snprintf(sparse_path, sizeof(sparse_path), "%s/sparse.img", s.root);
+
+    /* A previous image at the sparse path, all 0xFF and as long as the volume. */
+    memset(ones, 0xFF, sizeof(ones));
+    junk = fopen(sparse_path, "wb");
+    for (i = 0; junk && i < SPARSE_BYTES / TEST_BS; ++i) {
+        fwrite(ones, 1u, sizeof(ones), junk);
+    }
+    expect(junk != NULL && fclose(junk) == 0, "the stale image is written");
+
+    expect(format_tree(&s, s.image, 0) == 0, "mkfs_wfs formats the dense image");
+    expect(format_tree(&s, sparse_path, 1) == 0, "mkfs_wfs --sparse formats the sparse image");
+
+    dense = read_whole(s.image, &dense_len);
+    sparse = read_whole(sparse_path, &sparse_len);
+    expect(dense != NULL && sparse != NULL, "both images read back");
+    expect(dense_len == SPARSE_BYTES, "the dense image is the volume's size");
+    expect(sparse_len == dense_len, "the sparse image has the dense image's length");
+    expect(dense && sparse && sparse_len == dense_len && memcmp(dense, sparse, dense_len) == 0,
+           "the sparse image is byte-identical to the dense one");
+
+    if (holes_supported(s.root)) {
+        expect(stat(s.image, &dst) == 0 && stat(sparse_path, &sst) == 0, "both images stat");
+        expect((uint64_t)sst.st_blocks * 512u < (uint64_t)sst.st_size / 2u,
+               "the sparse image allocates less than half its length");
+        expect(sst.st_blocks < dst.st_blocks, "the sparse image allocates less than the dense one");
+    } else {
+        printf("  [skip] %s stores no holes; allocation not checked\n", s.root);
+    }
+
+    free(dense);
+    free(sparse);
+    unlink(sparse_path);
+    scratch_remove(&s);
+    g_count = 0;
+}
+
 /* The formatter's block function is pure and may be asked for any block in any
  * order (wfs_mkfs.h), so the read callback cannot assume one source is
  * finished before the next begins. Reads that alternate between two sources
@@ -269,6 +388,7 @@ static void test_reads_alternating_between_sources_return_each_ones_bytes(void) 
 static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_a_tree_larger_than_the_descriptor_limit_populates),
     WASMOS_TEST_CASE(test_reads_alternating_between_sources_return_each_ones_bytes),
+    WASMOS_TEST_CASE(test_a_sparse_image_matches_the_dense_one_and_allocates_less),
 };
 
 int main(void) {

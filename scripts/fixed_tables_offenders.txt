@@ -176,6 +176,7 @@ src/kernel/ipc.c queue [IPC_QUEUE_SLOTS] #1300
 src/kernel/kenv.c g_kenv [KENV_MAX_ENTRIES] #1300
 src/kernel/kenv.c key [KENV_KEY_MAX] #1300
 src/kernel/kenv.c value [KENV_VAL_MAX] #1300
+src/kernel/kernel_init_runtime.c uuid [KENV_VAL_MAX] #1300
 src/kernel/kernel.c port [16] #1300
 src/kernel/kernel.c value [16] #1300
 src/kernel/kernel.c value [40] #1300
@@ -377,10 +378,8 @@ src/services/cli/cli_line.h scratch [CLI_LINE_MAX] #1300
 src/services/cli/cli_line.h text [CLI_LINE_MAX] #1300
 src/services/cli/cli_types.h name [CLI_ENV_NAME_MAX] #1300
 src/services/cli/cli_types.h value [CLI_ENV_VALUE_MAX] #1300
-src/services/device_manager/device_manager.c boot_path [96] #1300
 src/services/device_manager/device_manager.c buf [32] #1300
 src/services/device_manager/device_manager.c buf [384] #1300
-src/services/device_manager/device_manager.c candidate [104] #1300
 src/services/device_manager/device_manager.c chain [256] #1300
 src/services/device_manager/device_manager.c desc [DM_RULE_SPAWN_ARGS_MAX] #1300
 src/services/device_manager/device_manager.c dup [192] #1300
@@ -394,9 +393,7 @@ src/services/device_manager/device_manager.c line [192] #1300
 src/services/device_manager/device_manager.c line [224] #1300
 src/services/device_manager/device_manager.c line [256] #1300
 src/services/device_manager/device_manager.c line [64] #1300
-src/services/device_manager/device_manager.c list [DM_RULE_SPAWN_ARGS_MAX] #1300
 src/services/device_manager/device_manager.c mount_arg [DM_RULE_SPAWN_ARGS_MAX] #1300
-src/services/device_manager/device_manager.c mount_args [DM_RULE_SPAWN_ARGS_MAX] #1300
 src/services/device_manager/device_manager.c mount_name [16] #1300
 src/services/device_manager/device_manager.c msg [128] #1300
 src/services/device_manager/device_manager.c msg [160] #1300

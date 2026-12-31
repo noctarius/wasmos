@@ -18,6 +18,7 @@
  * Pass --uuid to pin one. That is what a reproducible fixture does: determinism
  * belongs to the caller that needs it, not to every volume.
  */
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,12 +134,11 @@ static void print_uuid(const uint8_t u[WFS_UUID_LEN]) {
     }
 }
 
-/* One host file behind an entry. Opened lazily on the first read and left open:
- * the formatter reads a file's blocks in ascending order and never revisits one,
- * so a single descriptor per entry is enough and the tree is walked once. */
+/* One host file behind an entry. It holds no descriptor of its own: a tree may
+ * have more files than RLIMIT_NOFILE allows open at once, so source_read keeps
+ * at most one source open (g_open_src). */
 typedef struct {
     char path[MAX_PATH]; /* the host file; for a link, its target */
-    FILE* fh;
     uint8_t is_link;
 } source_t;
 
@@ -149,8 +149,25 @@ static char g_names[MAX_ENTRIES][256];
 static uint32_t g_count;
 static uint32_t g_skipped;
 
+/* The one open source file, and the source it belongs to; NULL when none is
+ * open. */
+static FILE* g_open_fh;
+static const source_t* g_open_src;
+
+static void close_open_source(void) {
+    if (g_open_fh) {
+        fclose(g_open_fh);
+    }
+    g_open_fh = NULL;
+    g_open_src = NULL;
+}
+
 /* Read one block's worth of a source file, zero-filling a short tail so the
- * block a formatter emits is fully defined. */
+ * block a formatter emits is fully defined.
+ *
+ * wfs_mkfs_block_at may ask for any block in any order (wfs_mkfs.h), so reads
+ * for different sources may interleave. The open file is reused while reads
+ * target its source and replaced when one targets another. */
 static int source_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
     source_t* src = (source_t*)ctx;
     size_t got;
@@ -167,17 +184,19 @@ static int source_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
         memset((uint8_t*)dst + got, 0, (size_t)len - got);
         return 0;
     }
-    if (!src->fh) {
-        src->fh = fopen(src->path, "rb");
-        if (!src->fh) {
-            fprintf(stderr, "mkfs_wfs: cannot read %s\n", src->path);
+    if (g_open_src != src) {
+        close_open_source();
+        g_open_fh = fopen(src->path, "rb");
+        if (!g_open_fh) {
+            fprintf(stderr, "mkfs_wfs: cannot read %s: %s\n", src->path, strerror(errno));
             return -1;
         }
+        g_open_src = src;
     }
-    if (fseek(src->fh, (long)offset, SEEK_SET) != 0) {
+    if (fseek(g_open_fh, (long)offset, SEEK_SET) != 0) {
         return -1;
     }
-    got = fread(dst, 1u, len, src->fh);
+    got = fread(dst, 1u, len, g_open_fh);
     if (got < (size_t)len) {
         memset((uint8_t*)dst + got, 0, (size_t)len - got);
     }
@@ -264,7 +283,6 @@ static int walk(const char* dir, uint32_t parent) {
                 return -1;
             }
             g_sources[idx].path[n] = '\0';
-            g_sources[idx].fh = NULL;
             g_sources[idx].is_link = 1u;
             g_entries[idx].is_link = 1u;
             g_entries[idx].mode = 0777u;
@@ -274,7 +292,6 @@ static int walk(const char* dir, uint32_t parent) {
         } else {
             g_entries[idx].size = (uint64_t)st.st_size;
             memcpy(g_sources[idx].path, path, strlen(path) + 1u);
-            g_sources[idx].fh = NULL;
             g_sources[idx].is_link = 0u;
             g_entries[idx].read = source_read;
             g_entries[idx].read_ctx = &g_sources[idx];
@@ -282,17 +299,6 @@ static int walk(const char* dir, uint32_t parent) {
     }
     closedir(d);
     return 0;
-}
-
-static void close_sources(void) {
-    uint32_t i;
-
-    for (i = 0; i < g_count; ++i) {
-        if (g_sources[i].fh) {
-            fclose(g_sources[i].fh);
-            g_sources[i].fh = NULL;
-        }
-    }
 }
 
 static void usage(void) {
@@ -354,7 +360,6 @@ int main(int argc, char** argv) {
     }
 
     if (populate && walk(populate, WFS_MKFS_ROOT) != 0) {
-        close_sources();
         return 1;
     }
 
@@ -369,7 +374,7 @@ int main(int argc, char** argv) {
     sink.write_block = sink_write;
 
     rc = wfs_mkfs_format_tree(&params, g_entries, g_count, g_plan, &sink, &layout);
-    close_sources();
+    close_open_source();
     if (fclose(f) != 0 && rc == WASMOS_ERR_NONE) {
         rc = WASMOS_ERR_FS_IO;
     }

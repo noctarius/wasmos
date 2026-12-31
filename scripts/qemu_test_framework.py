@@ -823,8 +823,9 @@ def prepare_system_image(
     beside cfg.system_image (out/<dir>/wasmos) to `into`/wasmos, lets `prepare`
     rearrange the copy, and formats `into`/wasmos.img from it with the build's
     mkfs_wfs (WASMOS_MKFS_WFS, else beside the image) under the uuid the ESP's
-    kernel.cmdline names, so the initfs rule mounts it at /wasmos. Returns the
-    image's path."""
+    kernel.cmdline names, so the initfs rule mounts it at /wasmos. The image is
+    sparse, as every image the build formats is (docs/BUILD_SYSTEM.md). Returns
+    the image's path."""
     build_dir = os.path.dirname(os.path.abspath(cfg.system_image))
     tree = os.path.join(into, "wasmos")
     shutil.copytree(os.path.join(build_dir, "wasmos"), tree, symlinks=True)
@@ -843,6 +844,7 @@ def prepare_system_image(
         [
             mkfs,
             "--quiet",
+            "--sparse",
             "--uuid",
             system_volume_uuid(cfg.esp_dir),
             "--populate",

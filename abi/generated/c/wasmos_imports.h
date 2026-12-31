@@ -12,8 +12,9 @@
  * endpoint ID, or -1 on failure.
  */
 extern int32_t wasmos_ipc_create_endpoint(void) WASMOS_WASM_IMPORT("wasmos", "ipc_create_endpoint");
-/* Return the context ID that owns `endpoint`; returns the owner context ID, or
- * -1 if the endpoint is invalid or has no owner.
+/* Return the context ID that owns `endpoint`: the positive owner context ID,
+ * WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that
+ * does not exist or that the kernel owns. Never 0.
  */
 extern int32_t wasmos_ipc_endpoint_owner(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_endpoint_owner");
 /* Send an IPC message to endpoint `dest` carrying `type`, `req_id`, declared

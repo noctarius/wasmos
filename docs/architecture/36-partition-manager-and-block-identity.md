@@ -347,7 +347,11 @@ are:
   its request buffer lent to the new driver on the way and its zero-copy
   destination reborrowed to it. The client sees a
   delay, not an error; a transfer is idempotent per LBA, so resending one the
-  ended driver had half done is safe. The table is not read again.
+  ended driver had half done is safe. The table is not read again. A new
+  instance found ended partway through the resend — before a resend, or by the
+  submit of a FLUSH queued behind one that was answered — opens a new hold
+  window: what was resent is held again, and the rest stays held, for the next
+  successor.
 - **The window closes first.** The window is `WASMOS_BLOCK_HOLD_MS` from the
   driver's end (`abi/constants.yaml`, `block_hold`), long enough for a restart
   on the supervisor's default policy. A disk whose driver is not back by then is
@@ -684,7 +688,11 @@ ending process's endpoints before it revokes its borrows (`process.c`), so that
 borrow is revoked or being revoked. An unborrow can only ever name a borrow this
 manager lent — the kernel lets only the grantor unborrow — and a process ending
 between the ownership check and the unborrow leaves an inactive id, answered
-`INACTIVE_BORROW`.
+`INACTIVE_BORROW`. An unborrow the kernel refuses leaves the borrow active
+(doc 12: `DMA_MAPPED` while a mapping on it, or downstream of it, is live), so
+its record stays: the next transfer to that process uses the lend rather than
+being refused `ALREADY_BORROWED`, and the process's end, or the chunk's
+release, ends it.
 
 **The client pays.** The table is shared by every client of every partition,
 and nothing in it is sized per client; one client still cannot take it over
@@ -730,11 +738,18 @@ outstanding at a time (fs-fat and fs-wfs per mount, the volume manager's prefix
 read, `blkinfo`, `fsck_wfs`, `mkfs_wfs`), so none is refused by this.
 
 **Release by owner.** Each transfer registers the client's end with the kernel
-(`ipc_peer_await`, one record per endpoint pair), and the hangup releases what
-the client left outstanding (doc 35, obligation 5): an entry held or queued is
-freed unanswered, since nothing of it is downstream; an entry on the wire is
-orphaned, and its reply frees it and answers nobody; its joins of other FLUSHes
-are dropped. No answer is sent to an endpoint id another process may own next.
+(`ipc_peer_await`, one record per endpoint pair) before it is admitted. A
+client whose endpoint has no live owner (`NOENT`) has ended, and its request is
+dropped unanswered; any other refusal (`FULL`, `DENIED`, `INVAL`) refuses the
+transfer with the kernel's code, since nothing would release what it left.
+The hangup names the context that ended (`arg1`, doc 09 "Peer Hangup"), and the
+first one releases what every endpoint of that context left outstanding (doc
+35, obligation 5): an entry held or queued is freed unanswered, since nothing of
+it is downstream; an entry on the wire is orphaned, and its reply frees it and
+answers nobody; every join is dropped. A FLUSH joins and queues behind only its
+own client's FLUSHes, so no FLUSH of another client is left waiting on one
+that was freed. Its later hangups find nothing. No answer is sent to an
+endpoint id another process may own next.
 
 The manager is an **async service** (`entry = "async_initialize"`), not a
 drain-and-select loop: the runner polls only when the root task parks, so there

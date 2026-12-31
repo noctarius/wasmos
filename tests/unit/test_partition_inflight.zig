@@ -27,12 +27,16 @@ const ALREADY_BORROWED: i32 = -100;
 const INACTIVE_BORROW: i32 = -101;
 const REFUSED: i32 = -102;
 const NOENT: i32 = -103;
+const FULL: i32 = -104;
+const DMA_MAPPED: i32 = -105;
 
 /// The kernel's transfer-buffer registry and endpoint ownership, as far as the
 /// table can observe them: buffers acquired and released (a release revokes
 /// every borrow of the buffer), borrows lent, unborrowed and revoked, with one
-/// active borrow per object per borrowing CONTEXT (doc 12), and a context's
-/// end revoking its borrows and releasing its endpoints.
+/// active borrow per object per borrowing CONTEXT (doc 12), an unborrow the
+/// kernel refuses leaving its borrow active, and a context's end revoking its
+/// borrows and releasing its endpoints. Peer awaits are answered, not
+/// recorded: a context's end is delivered by the case calling `releaseClient`.
 const Kernel = struct {
     const Buf = struct { id: i32, bytes: []u8, released: bool = false };
     const Borrow = struct { id: i32, ctx: i32, buffer: i32, active: bool = true };
@@ -47,9 +51,13 @@ const Kernel = struct {
     unlend_calls: usize = 0,
     already_borrowed: usize = 0,
     inactive_unborrows: usize = 0,
-    /// The code the next `acquire` / `lend` is refused with, once.
+    /// The code the next `acquire` / `lend` / `unlend` is refused with, once.
     refuse_acquire: ?i32 = null,
     refuse_lend: ?i32 = null,
+    refuse_unlend: ?i32 = null,
+    /// The code every peer await is answered with while set.
+    refuse_await: ?i32 = null,
+    await_calls: usize = 0,
 
     fn deinit(k: *Kernel) void {
         for (k.bufs.items) |b| gpa.free(b.bytes);
@@ -118,6 +126,10 @@ const Kernel = struct {
     fn unlend(ctx: ?*anyopaque, borrow_id: i32) i32 {
         const k = of(ctx);
         k.unlend_calls += 1;
+        if (k.refuse_unlend) |code| {
+            k.refuse_unlend = null;
+            return code;
+        }
         for (k.borrows.items) |*b| {
             if (b.id == borrow_id and b.active) {
                 b.active = false;
@@ -126,6 +138,13 @@ const Kernel = struct {
         }
         k.inactive_unborrows += 1;
         return INACTIVE_BORROW;
+    }
+
+    fn awaitEnd(ctx: ?*anyopaque, endpoint: i32) i32 {
+        const k = of(ctx);
+        _ = endpoint;
+        k.await_calls += 1;
+        return k.refuse_await orelse 0;
     }
 
     /// The context `ctx` ends: its endpoints are released, then its borrows
@@ -182,6 +201,8 @@ const Env = struct {
             .lend = Kernel.lend,
             .unlend = Kernel.unlend,
             .owner = Kernel.owner,
+            .await_end = Kernel.awaitEnd,
+            .noent = NOENT,
         }, DESC, CHUNK);
     }
 
@@ -1080,13 +1101,13 @@ test "a client's end frees what it holds or queues and orphans what is on the wi
     };
     env.table.activate(queued);
     env.table.queue(queued);
-    // Another client's FLUSH, joined by an endpoint of the ending client's.
+    // Another client's FLUSH, joined by another endpoint of that client.
     const other = try admitSent(&env, flush(8, 80, 1, 3));
     env.table.hold(other);
     _ = try env.table.admit(flush(8, 81, 2, 3));
     try std.testing.expectEqual(@as(usize, 5), liveCount(&env));
 
-    env.table.releaseClient(70);
+    env.table.releaseClient(7);
     // Held and queued: freed. On the wire: kept, orphaned.
     try std.testing.expect(!held.in_use);
     try std.testing.expect(!queued.in_use);
@@ -1103,12 +1124,157 @@ test "a client's end frees what it holds or queues and orphans what is on the wi
     try std.testing.expect(env.table.finish(flushing, &answers, Answers.record) == null);
     try std.testing.expectEqual(@as(usize, 0), answers.len());
 
-    // A join of an ending endpoint is dropped from another client's FLUSH.
-    env.table.releaseClient(81);
+    // The other client's held FLUSH still answers both its waiters.
     var b = Answers{};
     defer b.deinit();
     _ = env.table.finish(other, &b, Answers.record);
-    try std.testing.expectEqual(@as(usize, 1), b.len());
+    try std.testing.expectEqual(@as(usize, 2), b.len());
     try std.testing.expectEqual(@as(usize, 1), b.count(80, 1));
+    try std.testing.expectEqual(@as(usize, 1), b.count(81, 2));
     try std.testing.expectEqual(@as(usize, 0), liveCount(&env));
+}
+
+// --- the client's end ----------------------------------------------------------
+
+// Regression: #1297 -- an await the kernel refused for any reason but NOENT
+// (FULL, DENIED, INVAL) was ignored and the transfer admitted. The client's end
+// was then never reported to the manager, so nothing released what it left
+// held or queued, and that was answered to an endpoint id another process may
+// own by then (doc 35, obligation 5).
+test "a transfer whose client's end cannot be awaited is refused with the kernel's code" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    env.kernel.refuse_await = FULL;
+    try std.testing.expectError(error.Refused, env.table.admit(transfer(7, 70, 1, 5)));
+    try std.testing.expectEqual(FULL, env.table.refusal);
+    try std.testing.expectError(error.Refused, env.table.admit(flush(7, 70, 2, 2)));
+    try std.testing.expectEqual(FULL, env.table.refusal);
+    try std.testing.expectEqual(@as(usize, 0), liveCount(&env));
+
+    // A FLUSH that would join an unsent one is refused the same way, and the
+    // FLUSH it would have joined answers nobody more.
+    env.kernel.refuse_await = null;
+    const first = try admitSent(&env, flush(7, 70, 3, 2));
+    env.table.hold(first);
+    env.kernel.refuse_await = FULL;
+    try std.testing.expectError(error.Refused, env.table.admit(flush(7, 71, 4, 2)));
+    try std.testing.expectEqual(@as(usize, 0), first.joiners.items.len);
+}
+
+test "a transfer from a client that has ended is dropped, not admitted" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    env.kernel.refuse_await = NOENT;
+    try std.testing.expectError(error.ClientGone, env.table.admit(transfer(7, 70, 1, 5)));
+    try std.testing.expectEqual(@as(usize, 0), liveCount(&env));
+}
+
+// Regression: #1297 -- an endpoint the kernel answered owner 0 for (a
+// kernel-owned endpoint) was refused with `refusal` 0, which the driver's
+// `forward` read as "sent": the transfer stayed on no wire and was never
+// answered, and a rebind's resend loop spun on it.
+test "a lend to an endpoint no context owns is refused with a negative code" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+    env.kernel.own(50, 0);
+
+    const a = try env.claim();
+    try std.testing.expectError(error.Refused, env.table.lendTo(a, 50));
+    try std.testing.expect(env.table.refusal < 0);
+    try std.testing.expectEqual(NOENT, env.table.refusal);
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.lend_calls);
+}
+
+// Regression: #1297 -- a client's entries were released per endpoint, as each
+// endpoint's hangup arrived, although the hangup reports the whole context's
+// end (arg1). Between its first and last hangup, an orphan's completion, a
+// held FLUSH's joiner and a handed-on queued FLUSH were answered to its other
+// endpoints, which are as dead and may be owned by another process by then.
+test "a client's end releases what every one of its endpoints left" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    // Context 7 has three endpoints: a READ on the wire from 71; a FLUSH from
+    // 70 held for disk 2, joined by 71; a FLUSH from 72 on the wire to disk 3
+    // with 71's queued behind it; and on disk 4 a FLUSH held with one queued
+    // behind it.
+    const read = try admitSent(&env, transfer(7, 71, 1, 5));
+    const held = try admitSent(&env, flush(7, 70, 2, 2));
+    env.table.hold(held);
+    switch (try env.table.admit(flush(7, 71, 3, 2))) {
+        .joined => |e| try std.testing.expect(e == held),
+        else => return error.NotJoined,
+    }
+    const wire = try admitSent(&env, flush(7, 72, 4, 3));
+    const queued = try admitQueued(&env, flush(7, 71, 5, 3));
+    const ahead = try admitSent(&env, flush(7, 70, 6, 4));
+    const behind = try admitQueued(&env, flush(7, 72, 7, 4));
+    env.table.hold(ahead);
+    // Another client's held FLUSH.
+    const other = try admitSent(&env, flush(8, 80, 1, 2));
+    env.table.hold(other);
+    try std.testing.expectEqual(@as(usize, 7), liveCount(&env));
+
+    // The first hangup of context 7 arrives, naming any one of its endpoints.
+    env.table.releaseClient(7);
+    try std.testing.expect(!held.in_use);
+    try std.testing.expect(!queued.in_use);
+    try std.testing.expect(!ahead.in_use);
+    try std.testing.expect(!behind.in_use);
+    try std.testing.expect(read.in_use and read.orphaned);
+    try std.testing.expect(wire.in_use and wire.orphaned);
+    try std.testing.expect(other.in_use and !other.orphaned);
+    try std.testing.expectEqual(@as(usize, 1), env.table.held_count);
+
+    // The orphans' replies answer nobody and hand on nothing.
+    var answers = Answers{};
+    defer answers.deinit();
+    try std.testing.expect(env.table.finish(read, &answers, Answers.record) == null);
+    try std.testing.expect(env.table.finish(wire, &answers, Answers.record) == null);
+    try std.testing.expectEqual(@as(usize, 0), answers.len());
+
+    // Its later hangups find nothing left.
+    env.table.releaseClient(7);
+    try std.testing.expectEqual(@as(usize, 1), liveCount(&env));
+    try std.testing.expect(env.table.nextHeld(2) == other);
+}
+
+// Regression: #1297 -- forgetting an endpoint dropped the record of a lend whose
+// unborrow the kernel refused (DMA_MAPPED, doc 12: a borrow with a live mapping
+// cannot be unborrowed). The lend stayed live with no record, so the next lend
+// of that chunk to the same backend was refused ALREADY_BORROWED and failed its
+// transfer.
+test "a lend whose unborrow is refused stays recorded, and the next transfer uses it" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+    env.kernel.own(30, 3);
+    env.kernel.own(31, 3);
+
+    const a = try env.claim();
+    try env.table.lendTo(a, 30);
+    env.kernel.refuse_unlend = DMA_MAPPED;
+    env.table.forgetEndpoint(30, null);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.unlend_calls);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLends(3, a.req_buffer));
+    try std.testing.expect(a.chunk.?.lentTo(3));
+
+    // The backend serves a disk again through another endpoint: the live lend
+    // is the one its transfers read through.
+    try env.table.lendTo(a, 31);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.lend_calls);
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.already_borrowed);
+
+    // The backend ends: the kernel revoked the lend, and its record goes with
+    // the hangup of the endpoint it was made through, without an unborrow.
+    env.kernel.exitContext(3);
+    env.table.forgetEndpoint(30, null);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.unlend_calls);
+    try std.testing.expect(!a.chunk.?.lentTo(3));
 }

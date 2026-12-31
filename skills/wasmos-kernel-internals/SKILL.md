@@ -33,7 +33,10 @@ Before changing kernel/driver/service/build code, read the relevant
 A kernel source appears once, in the list for the configuration that compiles it:
 - `CORE` — every configuration; the list order is the link order (keep
   `arch/x86_64/entry.S` first, the image layout follows it).
-- `WARP_GLUE` / `WARP_LIB` — the WARP runtime (`kernel-warp` toolchain profile).
+- `WARP_GLUE` / `WARP_LIB` — the WARP runtime: the kernel's glue (`kernel-warp`
+  toolchain profile) and the vendored sources (`kernel-warp-lib`, the one
+  kernel profile that may use FP/SIMD registers, for wasm `f32`/`f64` values;
+  every other kernel object is `-mgeneral-regs-only`).
 Each object is its own Ninja edge with a compiler depfile; the two-pass kallsyms
 relink (`kernel.base.elf` → `scripts/gen_kernel_kallsyms.py` → `kernel.elf`) and
 the embedded blobs (`b.exports["kernel.blobs"]`, `RING3_PROBES`) are derived from

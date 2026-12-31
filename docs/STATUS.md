@@ -1063,6 +1063,19 @@ linked feature documents for rationale and rollout plans.
   runs every QEMU battery under `x86_64_warp_smp` and `aarch64_warp_smp`
   (`tests/batteries.json`, `arches[].runtimes`, bare defconfig names).
   Host-side conformance checking against a reference runtime is #977.
+- **Kernel optimization level** (#1284): the `WASMOS_KERNEL_OPT_O0/_O1/_O2/_OS`
+  choice in the Kernel menu sets the level of every C and C++ object in
+  `kernel.elf`; the default is `-O2` (`-O0` is the GDB build). Kernel C/C++
+  and the WARP glue are `-mgeneral-regs-only` at every level; vendored WARP
+  (`kernel-warp-lib`) keeps FP/SIMD registers for its explicit `f32`/`f64`
+  values only (`-mno-implicit-float`); all kernel C/C++ is
+  `-fno-strict-aliasing`. Measured against `-O0` on the same tree: aarch64
+  `kernel.elf` text 1.73 MB to 1.14 MB (x86_64 1.64 MB to 1.24 MB); aarch64
+  HVF boot to the first shell prompt about 1.45 s to 0.6 s, the
+  runtime-and-dylink battery about 122 s to 80 s; x86_64 TCG boot to the
+  prompt about 17 s to 5-7 s; x86_64 KVM boot is not CPU-bound (2.2-2.4 s to
+  1.9-2.2 s). The kernel's `memcpy`/`memset` are still the C loops; porting
+  WARP's copy loops is the rest of #1284.
 - **Zig toolchain: 0.17.x** (#562), the release CI pins (`ZIG_VERSION`, 0.17.1).
   `configure` refuses another series (`ZIG_SERIES` in
   `scripts/buildgen/toolchains.py`); `--zig <path>` selects an installation.

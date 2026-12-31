@@ -477,11 +477,19 @@ The main scheduling loop calls `process_schedule_once` after each dispatch.
 9. Fill `root_table` from the process MM context if the thread has none, and
    validate the thread's context: canaries, resume address, and kernel sp.  A
    mismatch is a `kpanic`.  Kernel workers are exempt.
-10. **Kernel workers** (`is_kernel_worker`): `process_run_worker_on_stack(proc,
-    thread)` calls the worker's entry on its own stack, with the CPU's `sched_ctx`
-    set up so that a yield or block inside the worker returns from that call.  The
-    interrupted frame is discarded: the next dispatch calls the entry again from the
-    start, so a worker that blocks must be written as a re-entrant step function.
+10. **Kernel workers** (`is_kernel_worker`): every dispatch builds a fresh ring-0
+    context in `thread->ctx` (`arch_context_init_kernel_call`): pc =
+    `process_worker_trampoline`, sp = the top of the worker's own `kstack`, the
+    kernel's root table, and the dispatching CPU's interrupt mask.  It is entered
+    with `context_switch_high(&sched_ctx, &thread->ctx)`, as in step 11, so
+    `context_switch` saves the scheduler context.  The trampoline calls
+    `entry(proc, tid, arg)`, publishes its return value as the run result and
+    switches back to `sched_ctx`.  A yield or block inside the entry goes through
+    `process_yield`, which publishes `PROCESS_RUN_BLOCKED` for a worker whatever
+    result it was given.  Either way the worker's frames are discarded: the next
+    dispatch calls the entry again from the start, so a worker that blocks must be
+    written as a re-entrant step function.  `in_scheduler` stays set while a
+    worker runs, so it is neither charged ticks nor preempted.
 11. **Other threads**: `context_switch_high(&sched_ctx, &thread->ctx)`.  A WARP
     process has its linear-memory mappings synchronized first.
 12. On return, settle any owed enqueue and handle the run result:
@@ -583,8 +591,8 @@ blocks.  WARP guest code in ring 3 and native ring-3 code are preemptible.
 `context_switch_high` into a non-worker thread, whether that context is fresh
 (entering `process_trampoline`) or saved (left by `process_yield` or by a
 preemption). While it is set, `process_tick` charges no one and preemption is
-refused. A kernel worker is called on its stack without that clear, so it runs
-with the flag set: it is never charged ticks and never preempted.
+refused. A kernel worker is switched to without that clear, so it runs with the
+flag set: it is never charged ticks and never preempted.
 
 **Step 4** — Context capture into `current_thread->ctx`.
 
@@ -678,13 +686,13 @@ TSS.rsp0 updated on every dispatch.
 
 ### Thread Types
 
-| Type          | `is_kernel_worker` | Entry                                  | Context       | Stack              |
-|---------------|--------------------|----------------------------------------|---------------|--------------------|
-| Main thread   | 0                  | via `process_trampoline`               | `thread->ctx` | `process_t` stack  |
-| Kernel worker | 1                  | `process_run_worker_on_stack` directly | none resumed  | dedicated `kstack` |
-| User thread   | 0                  | via `iretq` to user RIP                | `thread->ctx` | dedicated `kstack` |
+| Type          | `is_kernel_worker` | Entry                            | Context                             | Stack              |
+|---------------|--------------------|----------------------------------|-------------------------------------|--------------------|
+| Main thread   | 0                  | via `process_trampoline`         | `thread->ctx`                       | `process_t` stack  |
+| Kernel worker | 1                  | via `process_worker_trampoline`  | `thread->ctx`, rebuilt per dispatch | dedicated `kstack` |
+| User thread   | 0                  | via `iretq` to user RIP          | `thread->ctx`                       | dedicated `kstack` |
 
-A kernel worker is called from its entry on every dispatch; see step 10 of
+A kernel worker enters its entry from the start on every dispatch; see step 10 of
 "Scheduler Entry".
 
 ---

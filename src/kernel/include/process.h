@@ -123,7 +123,7 @@ typedef process_run_result_t (*process_entry_t)(struct process* process, void* a
 /* Entry point of a kernel worker thread (process_thread_spawn_worker_internal).
  * Unlike process_entry_t it runs on the worker's own kernel stack, but like it
  * the entry is called from the top once per dispatch
- * (process_run_worker_on_stack). Returning PROCESS_RUN_YIELDED, IDLE or BLOCKED
+ * (process_worker_trampoline). Returning PROCESS_RUN_YIELDED, IDLE or BLOCKED
  * -- or yielding or blocking inside the entry, which returns to the dispatcher
  * as PROCESS_RUN_BLOCKED and discards the worker's stack frames -- leaves the
  * thread runnable, and its next dispatch calls the entry again from the top, so

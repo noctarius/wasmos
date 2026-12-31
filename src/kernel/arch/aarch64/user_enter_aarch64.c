@@ -19,14 +19,18 @@ _Static_assert(offsetof(arch_user_entry_t, kernel_sp) == 56, "kernel_sp offset")
  * user mode does not receive -- x4..x29, v0..v31, FPCR and FPSR -- is cleared
  * before the ERET, so no kernel value (a stack or heap address, a
  * callee-saved value) reaches EL0; FP/SIMD is enabled at EL1 (entry.S), so the
- * vector registers are writable here. */
+ * vector registers are writable here. The kernel is compiled with
+ * -mgeneral-regs-only, which also withholds FP/SIMD instructions from the
+ * assembler; the `.arch_extension` directives grant them to this block. */
 void arch_user_enter_regs(const arch_user_entry_t* entry) {
     __asm__ volatile("msr daifset, #0xf" ::: "memory");
     if (entry->kernel_sp != 0u) {
         cpu_set_kernel_stack(entry->kernel_sp);
     }
     register const arch_user_entry_t* c __asm__("x9") = entry;
-    __asm__ volatile("msr daifset, #0xf\n\t"
+    __asm__ volatile(".arch_extension fp\n\t"
+                     ".arch_extension simd\n\t"
+                     "msr daifset, #0xf\n\t"
                      "ldr x10, [x9, #16]\n\t"
                      "msr sp_el0, x10\n\t"
                      "ldr x10, [x9, #0]\n\t"

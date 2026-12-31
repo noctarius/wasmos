@@ -316,46 +316,26 @@ static void process_restore_stack_guard_mappings(uint64_t alloc_base_phys, uint3
     }
 }
 
-static process_run_result_t process_run_worker_on_stack(process_t* proc, thread_t* thread) {
+/* Calls the entry of `thread`, a kernel worker of `proc`, once from the top and
+ * returns what it returns. Runs on the worker's own kernel stack, from
+ * process_worker_trampoline; the host build calls it directly instead. */
+static process_run_result_t process_worker_call_entry(process_t* proc, thread_t* thread) {
     uintptr_t worker_target = process_kernel_alias_addr(thread->worker_entry);
-    /* A kernel worker never reaches the process-entry guard above: it is
-     * dispatched through here instead, and its context is not validated either.
-     * The SMP stress participants ARE kernel workers, so leaving this unchecked
-     * left the one test that panics unable to produce the diagnostic. The
-     * worker's TID and the raw field are reported, because the pid alone does
-     * not say which of a process's workers went bad. */
+    /* A kernel worker never reaches the process-entry guard in
+     * process_trampoline, and the dispatcher does not validate its context, so
+     * the entry is checked here. The SMP stress participants are kernel
+     * workers. The worker's TID and the raw field are reported, because the pid
+     * alone does not say which of a process's workers went bad. */
     process_validate_transfer_target(worker_target,
                                      "worker entry",
-                                     (uint64_t)(thread ? thread->tid : 0u),
+                                     (uint64_t)thread->tid,
                                      proc ? proc->name : 0,
-                                     thread ? (uintptr_t)thread->worker_entry : 0u);
+                                     (uintptr_t)thread->worker_entry);
     process_thread_worker_entry_t entry = fn_cast(process_thread_worker_entry_t, worker_target);
-    uintptr_t stack_top = thread->kstack_top - 16u;
-    stack_top &= ~(uintptr_t)0xFULL;
-    process_run_result_t rc = PROCESS_RUN_EXITED;
-#ifdef WASMOS_PROCESS_TEST_SEAMS
-    /* A host test has no per-thread kernel stack to switch to, and the switch is
-     * not what any lifecycle test is asserting. Call on the current stack. */
-    (void)stack_top;
-    rc = entry(proc, thread->tid, thread->worker_arg);
-#else
-    /* Resumable: the worker's process_yield returns here through this CPU's
-     * scheduler context (see the kernel-worker dispatch). */
-    rc = (process_run_result_t)(int32_t)arch_call_on_stack_resumable(
-        &cpu_local()->sched_ctx,
-        stack_top,
-        (arch_stack_fn_t)entry,
-        addr_cast(uint64_t, proc),
-        thread->tid,
-        addr_cast(uint64_t, thread->worker_arg));
-#endif
-    return rc;
+    return entry(proc, thread->tid, thread->worker_arg);
 }
 
 extern void context_switch(process_context_t* out, process_context_t* in);
-/* The ring-0 resume point inside context_switch; the kernel-worker dispatch in
- * process_schedule_once plants it as the scheduler context's pc. */
-extern uint8_t context_switch_resume;
 extern void context_switch_to(process_context_t* in);
 static void context_switch_high(process_context_t* out, process_context_t* in);
 static int process_schedule_once_impl(void);
@@ -389,9 +369,10 @@ static process_run_result_t process_thread_spawn_default_worker(process_t* proce
 
 static void context_switch_high(process_context_t* out, process_context_t* in) {
     /* The single funnel for every ring-0 context restore -- the dispatch path,
-     * process_yield's return to the scheduler, and the exit path. The dispatch
-     * validator (process_validate_thread_context) does not cover the other two,
-     * which is why the check belongs here rather than beside a caller.
+     * process_yield's return to the scheduler, a kernel worker's return
+     * (process_worker_trampoline), and the exit path. The dispatch validator
+     * (process_validate_thread_context) does not cover the other three, which is
+     * why the check belongs here rather than beside a caller.
      *
      * A USER context is skipped, as that validator skips one: its rip is a
      * user address by construction, and bounding it against the kernel image
@@ -417,6 +398,23 @@ static void context_switch_high(process_context_t* out, process_context_t* in) {
     }
     ((void (*)(process_context_t*, process_context_t*))fn)(out, in);
 }
+
+#ifndef WASMOS_PROCESS_TEST_SEAMS
+/* The resume pc of every kernel-worker context, which process_schedule_once_impl
+ * builds afresh on the worker's kernel stack at each dispatch: runs the entry of
+ * the CPU's current thread once from the top, publishes its result as how the
+ * dispatch ended, and switches to the CPU's scheduler context. Never returns:
+ * the context saved on the way out is never resumed, because the next dispatch
+ * builds a new one. A worker that leaves the CPU from inside its entry goes
+ * through process_yield instead and never comes back here either. */
+static void process_worker_trampoline(void) {
+    thread_t* thread = cpu_local()->current_thread;
+    process_run_result_t rc = process_worker_call_entry(cpu_local()->current_process, thread);
+    cpu_local()->last_run_result = rc;
+    context_switch_high(&thread->ctx, &cpu_local()->sched_ctx);
+    kpanic("kernel worker context resumed", (uint64_t)thread->tid, 0);
+}
+#endif
 
 static int process_run_on_sched_stack(int (*fn)(void)) {
     if (!fn) {
@@ -606,8 +604,8 @@ static void process_validate_thread_context(process_t* proc, thread_t* thread,
     /* The canary check above still applies -- it is plain memory. The rip/rsp
      * range checks below do not: they bound a saved context against the kernel
      * image and the higher-half alias, and on the host there is no image range
-     * to bound against and no saved context to bound. The seam in
-     * process_run_worker_on_stack calls a worker entry directly rather than
+     * to bound against and no saved context to bound. The kernel-worker seam in
+     * process_schedule_once_impl calls a worker entry directly rather than
      * switching to a context, so nothing a test drives ever populates one. */
     (void)where;
     return;
@@ -2304,8 +2302,16 @@ void process_yield(process_run_result_t result) {
     if (!cpu_local()->current_process) {
         return;
     }
-    cpu_local()->last_run_result = result;
     thread_t* thread = cpu_local()->current_thread;
+    /* A kernel worker leaving the CPU from inside its entry reaches the
+     * dispatcher as PROCESS_RUN_BLOCKED whatever `result` names: its frames are
+     * discarded and its next dispatch calls the entry again from the top
+     * (process_thread_worker_entry_t). Only the entry's own return value, which
+     * process_worker_trampoline publishes, ends a worker. */
+    if (thread && thread->is_kernel_worker) {
+        result = PROCESS_RUN_BLOCKED;
+    }
+    cpu_local()->last_run_result = result;
     process_context_t* ctx = process_sched_ctx_for_thread(cpu_local()->current_process, thread);
     if (!ctx) {
         return;
@@ -3088,28 +3094,30 @@ static int process_schedule_once_impl(void) {
         goto dispatch_done;
     }
     if (thread->is_kernel_worker) {
-        /* A kernel worker runs as an ordinary call on its own stack. When it
-         * blocks or yields instead of returning, process_yield switches to this
-         * CPU's scheduler context, which process_run_worker_on_stack records as
-         * of that call (arch_call_on_stack_resumable): restoring it returns from
-         * the call with PROCESS_RUN_BLOCKED, as if the worker had returned that.
-         *
-         * Both fields the resume needs besides the recorded registers are
-         * planted here. The pc in particular: `context_switch` writes out->pc
-         * only when it SAVES a context, and the scheduler context is saved only
-         * by the non-worker dispatch below, so a CPU whose first dispatch is a
-         * kernel worker would otherwise resume at pc 0 (a [BUG][P1] once: SMP
-         * only, worst under the SMP stress test, which spawns eight workers at
-         * once). Written unconditionally, so this context says the same thing a
-         * saved one would. */
-        process_context_t* _sctx = &cpu_local()->sched_ctx;
-        arch_context_set_return(_sctx, (uint64_t)PROCESS_RUN_BLOCKED);
-#ifndef WASMOS_PROCESS_TEST_SEAMS
-        arch_context_set_pc(_sctx,
-                            (uint64_t)process_kernel_alias_addr((uintptr_t)&context_switch_resume));
+#ifdef WASMOS_PROCESS_TEST_SEAMS
+        /* A host test has no per-thread kernel stack to switch to, and the
+         * switch is not what any lifecycle test is asserting. Call the entry on
+         * the current stack. */
+        cpu_local()->last_run_result = process_worker_call_entry(proc, thread);
+#else
+        /* A kernel worker's interrupted frames are discarded, so every dispatch
+         * builds its context afresh: process_worker_trampoline on the top of
+         * the worker's own kernel stack, in the kernel's address space, with
+         * this CPU's interrupt mask. It is dispatched like any other thread, so
+         * context_switch saves the scheduler context, and whichever way the
+         * worker leaves -- the trampoline publishing the entry's result, or
+         * process_yield publishing PROCESS_RUN_BLOCKED -- resumes it here.
+         * in_scheduler stays set for the whole run, so process_tick does not
+         * charge a kernel worker and process_preempt_from_irq does not preempt
+         * it. */
+        uintptr_t stack_top = (thread->kstack_top - 16u) & ~(uintptr_t)0xFULL;
+        arch_context_init_kernel_call(
+            run_ctx,
+            (uint64_t)process_kernel_alias_addr((uintptr_t)process_worker_trampoline),
+            stack_top);
+        run_ctx->root_table = paging_get_root_table();
+        context_switch_high(&cpu_local()->sched_ctx, run_ctx);
 #endif
-        arch_context_set_kernel_sp(&thread->ctx, 0);
-        cpu_local()->last_run_result = process_run_worker_on_stack(proc, thread);
     } else {
         if (proc->host_tag[0] == 'W' && proc->host_tag[1] == 'A' && proc->host_tag[2] == 'R' &&
             proc->host_tag[3] == 'P' && proc->host_tag[4] == '\0' && run_ctx->root_table != 0 &&

@@ -4,8 +4,9 @@
 /// Create a new IPC endpoint owned by the calling context; returns the new
 /// endpoint ID, or -1 on failure.
 pub extern "wasmos" fn ipc_create_endpoint() callconv(.c) i32;
-/// Return the context ID that owns `endpoint`; returns the owner context ID, or
-/// -1 if the endpoint is invalid or has no owner.
+/// Return the context ID that owns `endpoint`: the positive owner context ID,
+/// WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that
+/// does not exist or that the kernel owns. Never 0.
 pub extern "wasmos" fn ipc_endpoint_owner(a0: i32) callconv(.c) i32;
 /// Send an IPC message to endpoint `dest` carrying `type`, `req_id`, declared
 /// sender `src`, and payload words `a0..a3`; returns 0 (IPC_OK) on success,

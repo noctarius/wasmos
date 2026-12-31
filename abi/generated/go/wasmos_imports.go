@@ -10,8 +10,9 @@ import _ "unsafe" // required by //go:wasmimport
 //go:wasmimport wasmos ipc_create_endpoint
 func IpcCreateEndpoint() int32
 
-// Return the context ID that owns `endpoint`; returns the owner context ID, or
-// -1 if the endpoint is invalid or has no owner.
+// Return the context ID that owns `endpoint`: the positive owner context ID,
+// WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that
+// does not exist or that the kernel owns. Never 0.
 //go:wasmimport wasmos ipc_endpoint_owner
 func IpcEndpointOwner(a0 int32) int32
 

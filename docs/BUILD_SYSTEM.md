@@ -532,6 +532,30 @@ compiles, each source of a multi-source unit test (with that test's flags),
 libsys entry shims, the SDK hello app, the WARP host test and the plugin.
 `skills/wasmos-ide-targets` covers auditing and fixing coverage.
 
+### Fixed-capacity tables
+
+`lint` runs `scripts/lint_fixed_tables.py` over every C and Zig file under
+`src/`; test code is not checked, since a test's arrays size its own scenario
+and one sized by a system constant stops compiling when that constant goes. It
+finds each array declaration whose size names a
+capacity constant (an identifier with a `MAX`, `CAP`, `LIMIT`, `SLOTS` or
+`COUNT` word: `FOO_MAX`, `MAX_DISKS`, `[MAX]T`) or is a bare integer greater
+than 1 (`T x[8]`, `[8]T`). Each finding, keyed by file, declared name and size
+as written, is listed in exactly one of:
+
+- `scripts/fixed_tables_allowlist.txt`: sizes something other than this code
+  fixes, each entry naming that authority (a spec section, an on-disk or wire
+  format, an `abi/` record or constant, a hardware layout, an enumeration);
+- `scripts/fixed_tables_offenders.txt`: capacities this code chose, each entry
+  naming the issue that replaces the table by a growable one (`list_t`,
+  `hashmap_t`, `idtable_t`; doc 35 obligation 1).
+
+The check fails on a finding in neither list, on an entry in both, on an entry
+without its authority or issue, and on an entry that matches nothing. A new
+table is therefore growable or allowlisted with its authority; the offender
+list only shrinks, and whoever removes a table deletes its entry.
+`lint_fixed_tables.py --list` prints every finding in entry form.
+
 ### IDE Entry Point
 
 `configure` maintains `<srcdir>/compile_commands.json` (gitignored), a symlink

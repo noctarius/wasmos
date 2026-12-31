@@ -65,8 +65,9 @@ hostcalls:
   - name: ipc_endpoint_owner
     returns: value
     doc: |
-      Return the context ID that owns `endpoint`; returns the owner context ID, or
-      -1 if the endpoint is invalid or has no owner.
+      Return the context ID that owns `endpoint`: the positive owner context ID,
+      WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that
+      does not exist or that the kernel owns. Never 0.
     params:
       - { name: endpoint, kind: handle }
   - name: ipc_send

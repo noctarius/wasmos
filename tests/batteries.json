@@ -501,7 +501,8 @@
         "test_kernel_codegen_flags.py",
         "test_gen_abi_opcodes.py",
         "test_cargo_vendor.py",
-        "test_cargo_quality.py"
+        "test_cargo_quality.py",
+        "test_lint_fixed_tables.py"
       ]
     }
   ]

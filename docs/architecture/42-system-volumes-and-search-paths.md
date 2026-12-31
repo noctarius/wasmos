@@ -1,11 +1,12 @@
 ## System Volumes and Search Paths
 
-> **Documentation status: Mixed reference and proposal.** Step 1 of the
-> Migration Plan is implemented: the build stages and formats `wasmos.img`,
-> and it mounts at `/wasmos`, which nothing reads yet. Paragraphs marked
+> **Documentation status: Mixed reference and proposal.** Steps 1 and 2 of
+> the Migration Plan are implemented: the build stages and formats
+> `wasmos.img`, it mounts at `/wasmos`, and the system runs from it; the ESP
+> still carries its copy of every package until step 3. Paragraphs marked
 > "today" or "implemented" describe the shipped system; the rest is proposal.
 > The decisions under "Decisions" and the migration order are settled; names
-> below the top-level directories and the mechanisms of steps 2-10 are
+> below the top-level directories and the mechanisms of steps 3-10 are
 > proposals; Open Questions lists what the code does not settle.
 
 **Related**: [Boot and Handoff](04-boot-and-handoff.md),
@@ -38,7 +39,8 @@
 - **PATH is a shell variable.** The CLI seeds it from a constant
   (`cli_env_init_defaults`, `src/services/cli/cli.c`) and resolves bare
   names itself (`cli_resolve_exec_path`); it is not exported (doc 24, invariant 3), and
-  sysinit, the supervisor and device-manager name programs by `/boot/...` path.
+  sysinit, the supervisor and device-manager name programs by absolute path
+  (`/wasmos/...` since step 2).
 
 ### Decisions
 
@@ -71,9 +73,10 @@
 ### Volume Layout
 
 `apps/`, `system/` and `etc/` are settled (Decision 8); names below them and
-below `/examples` are proposals. The move itself keeps
-today's relative paths (`/boot/system/services/vt.wap` becomes
-`/wasmos/system/services/vt.wap`); the `etc/` regrouping is a later step.
+below `/examples` are proposals. The move keeps the
+relative paths (`/boot/system/services/vt.wap` became
+`/wasmos/system/services/vt.wap` in step 2); the `etc/` regrouping is a later
+step, except `etc/keyboard`, which step 2 places there.
 
 ```
 /boot                         ESP, FAT, read-only after boot
@@ -125,23 +128,20 @@ mount needs three more things, which the initfs carries (implemented, step 1):
   Mounts What"), and a restarted `fs_wfs@/wasmos` would read its image from
   the volume it serves. The `/wfs`, `/vwfs` and `/games` mounts use the same
   copy.
-- **The mount rule.** The `/wasmos` rule is in the initfs rules. Loading the
-  ESP's boot rules (`DEVMGR_RULES_BOOT_ROOT`, `device_manager_types.h`) once
-  `/boot` is mounted REPLACES each rule kind the initfs set holds
-  (`dm_rules_load_block_fs`, `device_manager_rules.c`), so a system volume
-  that registers after `/boot` mounts would find no rule. Until step 2 moves
-  rule loading behind `/wasmos`, the boot rules carry a copy of the rule, and
-  the reload covers each state the initfs rule can be in. A volume already
-  mounted makes the copy stand down (`is_mount_already_active`). A rule
-  queued, or armed with its mount request not yet sent, is disarmed by the
-  reload, and the new table's queue walk arms the copy for the same volume.
-  A mount request in flight keeps the spawn pending until fs-manager
-  answers: a mount makes the copy stand down, and a refusal re-arms the
-  copy (`rule_spawn_complete`, `device_manager.c`).
+- **The mount rule.** The `/wasmos` rule is in the initfs rules only (implemented,
+  step 2). Loading the system rules (`DEVMGR_RULES_SYSTEM_ROOT`,
+  `device_manager_types.h`) REPLACES each rule kind the initfs set holds
+  (`dm_rules_load_block_fs`, `device_manager_rules.c`), so device-manager
+  loads them once BOTH bootstrap mounts are in (`dm_system_rules_due`,
+  `device_manager.c`): `/wasmos`, which holds them, and `/boot`, whose
+  initfs rule the replace would otherwise drop if `/wasmos` mounted first.
+  A rule left mid-flight by the replace is handled as it was for step 1's
+  copy: a rule queued, or armed with its mount request not yet sent, is
+  disarmed by the reload, and a mount request in flight keeps the spawn
+  pending until fs-manager answers (`rule_spawn_complete`).
 - **On x86_64, `virtio_blk`** (see "Images and Attachment"), whose PCI rules
-  move from the boot rules into the initfs rules, as on aarch64: loading the
-  boot rules replaces the bootstrap PCI rules, and a copy there would bind
-  the disks again. They follow the `ata` rule, which declares
+  are in the initfs rules, as on aarch64: loading the system rules replaces
+  the bootstrap PCI rules, and a copy there would bind the disks again. They follow the `ata` rule, which declares
   `storage_bootstrap` and so names the boot controller first.
 
 The volume is named by identity, not position. A uuid in an initfs rule would
@@ -159,24 +159,27 @@ field, as `ATTR{uuid}` compares it. Implemented (step 1):
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"
 ```
 
-The other device rules are configuration and move to `/wasmos`;
-device-manager loads them once `/wasmos` is mounted and resolves a relative
-`RUN+=` path under `/init/`, then `/wasmos/` (today `/init/`, then `/boot/`, in
-`device_manager.c`). The ESP then holds the five files above, and
+The other device rules are configuration on `/wasmos`
+(`/wasmos/system/devmgr/rules/default.rules`, implemented, step 2);
+device-manager loads them once `/wasmos` and `/boot` are mounted and resolves
+a relative `RUN+=` path under `/init/`, then `/wasmos/` (`DEVMGR_SYSTEM_PREFIX`,
+`device_manager.c`). After step 3 the ESP holds the five files above, and
 nothing reads it at run time; it stays mounted at `/boot`, read-only.
 
 ### Mounting `/wasmos`, and Failing To
 
 `/wasmos` is fs-manager's mount (`ENV{FSTYPE}`); fs-manager owns and
 supervises its backend, and like `/init` and `/boot` it is not unmounted while
-the system runs. Kernel init's one wait moves from `/boot` to `/wasmos`, and
-it spawns `/wasmos/system/services/sysinit.wap`
-(`src/kernel/kernel_init_runtime.c`).
+the system runs. Kernel init's one wait is for `/wasmos`, and it then spawns
+`/wasmos/system/services/sysinit.wap` (`src/kernel/kernel_init_runtime.c`,
+implemented, step 2).
 
 A boot whose `/wasmos` does not mount panics as `init_no_system_mount` after
-the bounded wait that guards `/boot` today (`init_no_boot_mount`, 60 s),
-naming the uuid it looked for, so a missing volume reads differently from a
-mount fs-manager refused (whose reason is logged). There is no rescue
+a bounded wait of 60 s (`INIT_SYSTEM_MOUNT_TIMEOUT_MS`), first logging the
+`system.volume` uuid it looked for (`[init] looked for the volume
+system.volume=<uuid>`, or that `kernel.cmdline` names none), so a missing
+volume reads differently from a mount fs-manager refused (whose reason is
+logged); `tests/test_wasmos_volume.py` boots without the image to check it. There is no rescue
 shell (Decision 9): `cli` needs `vt`, a keymap and the console chain, which
 would make the initfs a second system.
 
@@ -301,7 +304,7 @@ a program in the working directory runs as `./name`.
 
 ### LIB_PATH and Doc 41
 
-Doc 41's loader searches `/boot/system/lib`, `/user/lib`, then the requester's
+Doc 41's loader searches `/wasmos/system/lib`, `/user/lib`, then the requester's
 directory (`k_pm_lib_dirs`, `src/kernel/process_manager_spawn.c`), and
 states that no search-path variable exists. With `LIB_PATH`:
 
@@ -322,8 +325,8 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
 
 ### Test Harness
 
-- **`/boot` is shared and read-only**, so no session copies it to isolate
-  writes. `kernel_options` still needs a private ESP, since the options are
+- **`/boot` is shared and read-only** (step 3), so no session copies it to
+  isolate writes. `kernel_options` still needs a private ESP, since the options are
   written into `kernel.cmdline`; that copy is about 7 MiB rather than 58.
 - **`/wasmos` and `/examples` boot as `snapshot=on` overlays** of the shared
   images, as `wfs.img` does: every boot starts from the pristine image
@@ -334,21 +337,32 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
   and `test_pkg_install.py` do (`wfs_snapshot`, `userfs_snapshot`). Nothing in
   normal operation writes to `/wasmos` (installs go to `/user`, logs to the
   tmpfs root), so the overlay costs no system-volume coverage.
-- **`volume_prepare` replaces `esp_prepare` and `isolate_esp`.** A test gets
-  a copy of the staged tree (`out/<dir>/wasmos` or `examples`), rearranges
-  it, and the harness formats a private image from it with `mkfs_wfs
-  --populate` under the same uuid, so the same rule mounts it. Today's users: `test_dylink_probe.py`
-  (`esp_prepare`), and eight tests that copy the ESP by hand to change keys,
-  rules, fonts, packages or sysinit (`test_trust`, `test_keyring`,
-  `test_app_verify`, `test_app_registry`, `test_pkg_install`,
-  `test_font_service_large_font`, `test_serial_second_uart`,
-  `test_init_sysinit_giveup`).
+- **`volume_prepare` gives a test its own system volume** (implemented,
+  step 2). `QemuConfig.volume_prepare` receives a copy of the staged tree
+  (`out/<dir>/wasmos`), rearranges it, and the harness formats a private
+  image from it with `mkfs_wfs --populate` under the uuid `kernel.cmdline`
+  names, so the same rule mounts it (`prepare_system_image`,
+  `scripts/qemu_test_framework.py`). Step 2 needs it: once the system reads
+  `/wasmos`, a test that changes keys, rules, fonts, packages, certificates,
+  keymaps or sysinit on a copy of the ESP changes nothing the system reads.
+  Its users are the tests that did that (`test_trust`, `test_keyring`,
+  `test_keyring_ca_roots`, `test_app_verify`, `test_app_registry`,
+  `test_app_catalog`, `test_pkg_install`, `test_font_service_large_font`,
+  `test_serial_second_uart`, `test_serial_takeover_tx`,
+  `test_init_sysinit_giveup`, `test_dylink_probe`, `test_libtls_client_e2e`,
+  the HTTPS and DHCP net-stack tests, `test_unicode_keyboard`,
+  `test_keymap`). A test that asserts persistence across boots formats its
+  image once with `prepare_system_image` and attaches it with
+  `system_snapshot=False` (`test_trust`, `test_keymap`). Step 3 retires
+  `esp_prepare` and `isolate_esp`, which remain for the ESP's own files
+  (`kernel.cmdline` options, the tree's kernel).
 - **Guest writes to `/boot` move.** `test_fs_open_smoke`/`test_fs_write_smoke`
   write `/boot/write_smoke.txt`, and the language hellos create a file in
   their working directory, `/boot/apps`; FAT write coverage moves to `/user`,
   the hellos' files to `/examples` (WFS) or `/tmp`.
-- **Paths in tests.** 72 test files hold 335 `/boot/` occurrences; most become
-  bare names, the rest `/wasmos/...` or `/examples/...`.
+- **Paths in tests.** Step 2 rewrote the tests' system paths to absolute
+  `/wasmos/...`; steps 4 and 8 turn most of them into `/examples/...` and
+  bare names.
 
 ### Migration Plan
 
@@ -358,30 +372,30 @@ are absolute constants.
 
 1. **`/wasmos` is built and mounted, unused.** (#1254, implemented) The staged tree, `wasmos.img`,
    `system.volume=` in `kernel.cmdline`, `ATTR{system}`, fs-wfs and x86_64
-   `virtio_blk` in the initfs, the initfs rule (and its copy in the boot
-   rules, until step 2), the harness attachment.
+   `virtio_blk` in the initfs, the initfs rule (and a copy in the ESP's
+   rules, which step 2 removed), the harness attachment.
    The ESP is unchanged. *Check:* `ls /wasmos/system/services` on both
    architectures (`tests/test_wasmos_volume.py`); boot time recorded against
    the previous `main` (Open Questions, "Boot time").
-2. **The system runs from `/wasmos`.** (#1255) Init waits for `/wasmos` and spawns
+2. **The system runs from `/wasmos`.** (#1255, implemented) Init waits for `/wasmos` and spawns
    sysinit from it; device-manager's second rule stage and relative paths;
-   the `/wasmos` rule's copy leaves the ESP's boot rules;
+   the `/wasmos` rule's copy leaves the ESP's rules;
    the `/boot/` constants in the sources (among them
-   `SYSINIT_SCRIPT_PATH`, `DEVMGR_RULES_BOOT_ROOT`, `KEYRING_DIR`,
+   `SYSINIT_SCRIPT_PATH`, the device rule root, `KEYRING_DIR`,
    `VT_CLI_PATH`, `NET_STACK_IFCFG_PATH`, `VT_KEYMAP_DIR`, the font and
    soundfont paths, the CLI's `PATH` constant, `k_pm_lib_dirs`); the
    29 `/boot/` paths of `sysinit.rc`; tests, skills and docs. The keyboard
    configuration moves here too, ahead of the rest of `etc/` (step 10),
    because `keymap set --save` writes it at run time (#1239):
    `VT_KEYMAP_CONFIG_PATH` becomes `/wasmos/etc/keyboard`, staged from
-   `scripts/system/keyboard`. *Check:* the full suite on both architectures,
+   `scripts/system/keyboard`. The harness gains `volume_prepare` (see
+   "Test Harness"), since tests that rearranged an ESP copy must rearrange
+   the system volume instead. *Check:* the full suite on both architectures,
    the ESP still populated, `tests/test_keymap.py` finding the saved file on
    the system volume.
-3. **`/boot` is read-only.** (#1256) Blocked by the keyboard configuration's move
-   (step 2, #1239): until then `keymap set --save` writes under `/boot`. The
-   ESP staging drops everything but the
+3. **`/boot` is read-only.** (#1256) The ESP staging drops everything but the
    bootstrap files; FAT write tests move to `/user`; the harness attaches
-   `fat:<esp>`; `volume_prepare` replaces `esp_prepare`/`isolate_esp`; a `ro`
+   `fat:<esp>`; `esp_prepare` and `isolate_esp` are retired; a `ro`
    mount key makes fs-fat refuse writes with `WASMOS_ERR_FS_READ_ONLY` before
    reaching the device. *Check:* a write under `/boot` fails with that code;
    no run uses `fat:rw:`.

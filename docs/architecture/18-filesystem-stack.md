@@ -166,7 +166,7 @@ boot rule or from a request. The type-to-driver table is `g_fstypes` in
 | `tmpfs`  | `/init/system/drivers/fs_tmpfs.wap`  | refused   |
 | `fat`    | `/init/system/drivers/fs_fat.wap`    | required  |
 | `wfs`    | `/init/system/drivers/fs_wfs.wap`    | required  |
-| `sysfs`  | `/boot/system/drivers/fs_sysfs.wap`  | refused   |
+| `sysfs`  | `/wasmos/system/drivers/fs_sysfs.wap`  | refused   |
 
 `source` is required for a disk-backed type rather than optional. The drivers can
 self-select a volume when given none, but a mount that picks its own device is not
@@ -487,7 +487,7 @@ The `fs_manager` operations carry their own response opcodes rather than
 | `FSMGR_IPC_MOUNT_WAIT`     | 0x425   | 0x4A5    | Answer once a mount exists at a path                  |
 | `FSMGR_IPC_LIST_OPEN`      | 0x426   | 0x4A6    | List open files                                       |
 
-`FSMGR_IPC_MOUNT_WAIT` is how kernel init waits for `/boot`: the reply is sent
+`FSMGR_IPC_MOUNT_WAIT` is how kernel init waits for `/wasmos`: the reply is sent
 when a backend registers at that path, or at once if one has, and the caller
 bounds its own wait.
 
@@ -810,10 +810,10 @@ the `initfs_entry_*` host calls.
 
   **There is no fallback backend, deliberately.** Every mount is named, so a path
   matching none names nothing. Serving such a path from the boot volume made
-  `/system/utils/ip` resolve as a second name for `/boot/system/utils/ip`, and the
+  `/system/utils/ip` resolve as a second name for `/wasmos/system/utils/ip`, and the
   alias appeared in no listing — `ls /` enumerates mounts, `/system` was not among
   them, and `cd /system` succeeded anyway. Nothing in the system emitted such a
-  path: the CLI's `PATH` is `/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils`,
+  path: the CLI's `PATH` is `/wasmos/apps:/wasmos/examples:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils`,
   the device-manager rule roots are `/init/…` and `/boot/…`, and a full boot never
   reached the fallback. Its only population was paths typed by hand.
 

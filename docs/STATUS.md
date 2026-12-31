@@ -2596,8 +2596,9 @@ linked feature documents for rationale and rollout plans.
   `env_get` carries it rather than a host call of its own: one string, read once,
   by one service. `fat_try_parse_mbr` is deleted -- the partition manager is the
   only partition-table reader left (`architecture/37-volume-manager.md` §10).
-- The system volume `/wasmos` is built and mounted, and nothing reads it yet
-  (`architecture/42-system-volumes-and-search-paths.md`, step 1, #1254). The
+- The system runs from the system volume `/wasmos`
+  (`architecture/42-system-volumes-and-search-paths.md`, steps 1 and 2,
+  #1254, #1255). The
   build stages `wasmos/` beside `esp/` from the ESP's own plan minus the boot
   loader, kernel, command line, initfs and `startup.nsh`, formats it into
   `wasmos.img` (`mkfs_wfs --populate`, uuid `WASMOS_UUID`, sized from the tree
@@ -2606,14 +2607,25 @@ linked feature documents for rationale and rollout plans.
   `VOLUME_DESCRIPTOR_FLAG_SYSTEM`, and the initfs rule
   `ATTR{fstype}=="wfs", ATTR{system}=="1"` mounts it through fs-manager with
   the initfs copy of fs-wfs, which every WFS mount now uses
-  (`/init/system/drivers/fs_wfs.wap`). The boot rules carry a copy of that
-  rule, since loading them replaces the initfs volume rules; it stands down
-  when `/wasmos` is already mounted. `virtio_blk` joined the x86_64 initfs and
-  its PCI rules moved from the boot rules into the initfs rules, as on
-  aarch64. The harness and the run targets attach `wasmos.img` over
-  virtio-blk at slot `0x19` (`block:virtio-blk:200`) on both architectures,
-  the harness as `snapshot=on` (`tests/test_wasmos_volume.py`). sysinit and
-  every package still load from `/boot`.
+  (`/init/system/drivers/fs_wfs.wap`). `virtio_blk` is in the x86_64 initfs
+  with its PCI rules in the initfs rules, as on aarch64. The harness and the
+  run targets attach `wasmos.img` over virtio-blk at slot `0x19`
+  (`block:virtio-blk:200`) on both architectures, the harness as
+  `snapshot=on` (`tests/test_wasmos_volume.py`). Kernel init waits for
+  `/wasmos` and spawns `/wasmos/system/services/sysinit.wap`; a boot whose
+  `/wasmos` never mounts logs the `system.volume` uuid and panics with
+  `init_no_system_mount` after 60 s. device-manager loads its system rules
+  from `/wasmos/system/devmgr/rules` once `/wasmos` and `/boot` are both
+  mounted (the load replaces the bootstrap tables, so neither mount rule may
+  be pending) and resolves a relative `RUN+=` under `/init/`, then
+  `/wasmos/`. Every system path in the sources, `sysinit.rc`, the CLI's
+  `PATH` and the library search is `/wasmos/...`; the keyboard configuration
+  is `/wasmos/etc/keyboard` (#1239). The ESP keeps its copy of every package
+  until step 3. A test that changes the system's files formats a private
+  image from a copy of the staged tree (`QemuConfig.volume_prepare`,
+  `prepare_system_image`), about half a second per session on aarch64.
+  device-manager discards a `VOLUME_DESCRIPTOR_FLAG_BOOT` or `_SYSTEM` a
+  volume publisher sets; both are its own verdicts (#1268, #1269).
 - Two unbounded waits are bounded, both exposed by `/boot` mounting later from a
   volume than from a disk rule. The kernel's broker self-test blocks on a
   readiness broadcast instead of polling the process table on every dispatch, and
@@ -2642,7 +2654,7 @@ linked feature documents for rationale and rollout plans.
   (`FS_IPC_RESP`, `reply[0]` 0); only a backend count past the requested
   capacity is `WASMOS_ERR_FS_RANGE` (#1241; `fs_manager_read_path.c`,
   host-tested in `test_fs_manager_read_path`). The vt reads an emptied
-  `/boot/system/keyboard` as a configuration naming no layout and logs a
+  `/wasmos/etc/keyboard` as a configuration naming no layout and logs a
   read failure of it as one; keyring reports an empty CA bundle as empty, and
   net-stack takes one for no trust store without retrying.
 - fs-manager never waits on a backend, and reaches every backend only over
@@ -3434,7 +3446,7 @@ linked feature documents for rationale and rollout plans.
   `scripts/gen_keymaps.py`, which also writes the Kconfig "Keyboard layouts"
   menu: a switch per layout (`us` on), its variants under it, and the
   "Default keyboard layout" choice. Only switched-on layouts are installed
-  under `/boot/system/keymaps`. At boot the vt reads `/boot/system/keyboard`
+  under `/wasmos/system/keymaps`. At boot the vt reads `/wasmos/etc/keyboard`
   (`layout <name>`) and falls back to the build's default for a missing,
   unparseable or not-installed choice, to the built-in US layout for a
   malformed file. `VT_IPC_SET_KEYMAP_REQ` (descriptor in a client-owned

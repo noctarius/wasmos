@@ -40,7 +40,9 @@ class QemuConfig:
     userfs_image:    str  = ""     # GPT disk image mounted at /user
     wfs_image:       str  = ""     # Raw WFS volume on the third disk
     wfs_virtio_image: str = ""     # Second WFS volume; attached by the test that wants it
-    system_image:    str  = ""     # System volume wasmos.img at /wasmos (virtio-blk, snapshot=on)
+    system_image:    str  = ""     # System volume wasmos.img at /wasmos (virtio-blk)
+    system_snapshot: bool = True   # Throwaway overlay over system_image
+    volume_prepare:  Callable = None  # Called on a copy of the staged wasmos/ tree
     wfs_snapshot:    bool = True   # Throwaway overlay over wfs_image
     userfs_snapshot: bool = True   # Throwaway overlay over userfs_image
     nographic:       bool = True   # Headless mode (-nographic)
@@ -113,6 +115,20 @@ writes from affecting the next.  The copy is removed by `close()`, or via
 `atexit`.  The
 `run-qemu-cli-test` Ninja target sets `WASMOS_QEMU_ISOLATE_ESP=1` so every
 unittest in `tests/` gets an isolated view.
+
+#### A private system volume
+
+The system reads `/wasmos`, not the ESP (doc 42), so a test that changes a
+system file -- keys, device rules, fonts, certificates, keymaps, sysinit --
+sets `volume_prepare`. `QemuSession.start()` copies `<build-dir>/wasmos` into
+a temporary directory, calls `volume_prepare(tree)` on it, and formats the
+result into a private image with `mkfs_wfs --populate` under the uuid
+`kernel.cmdline` names (`system_volume_uuid`), so the initfs rule mounts it
+as it mounts the build's image (`prepare_system_image`; about 0.5 s on
+aarch64). The image is removed by `close()` or via `atexit`. A test that
+asserts persistence across boots calls `prepare_system_image(cfg, into,
+prepare)` itself, sets `system_image` to the result and `system_snapshot` to
+False, and boots it twice (`tests/test_trust.py`, `tests/test_keymap.py`).
 
 ---
 

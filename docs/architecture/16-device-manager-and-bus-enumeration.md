@@ -125,12 +125,14 @@ Wildcard sentinel for numeric fields:
 #### Rule File Locations
 
 Rules are loaded from two path roots: the initfs root during startup, and the
-boot root once `/boot` is mounted. The second load replaces every rule table,
-so a bootstrap rule applies only until the boot rules are in:
+system root once `/wasmos` and `/boot` are both mounted. The second load
+replaces every rule table, so a bootstrap rule applies only until the system
+rules are in; waiting for both mounts keeps the replace from dropping the
+bootstrap mount rule that has not run yet:
 
 ```c
 #define DEVMGR_RULES_INIT_ROOT "/init/devmgr/rules"
-#define DEVMGR_RULES_BOOT_ROOT "/boot/system/devmgr/rules"
+#define DEVMGR_RULES_SYSTEM_ROOT "/wasmos/system/devmgr/rules"
 #define DEVMGR_RULE_FILE       "default.rules"
 ```
 

@@ -73,7 +73,7 @@ process share the same `context_id` and address space.
 The kernel-owned `init` task (spawned by `kmain`) is the root parent for the
 first generation of kernel-started processes.  It spawns the supervisor,
 fs-manager, fs-tmpfs, fs-init and device-manager from the initfs, then waits
-for fs-manager to report `/boot` mounted before loading `sysinit` from it.
+for fs-manager to report `/wasmos` mounted before loading `sysinit` from it.
 
 The process manager (`proc` endpoint) is the privileged mediator for all
 further process lifecycle operations.  It:

@@ -138,7 +138,7 @@ looks for.
 
 The loader searches, in order:
 
-1. `/boot/system/lib`, the boot volume's `system/lib` (staged from
+1. `/wasmos/system/lib`, the boot volume's `system/lib` (staged from
    `esp/system/lib`);
 2. `/user/lib`, the user volume's library directory;
 3. the directory of the package that requested the library (for the main
@@ -459,7 +459,7 @@ Libraries loaded together are initialised dependencies first, since each
 linked.
 
 `dlopen` takes a name containing `/` as a path; a bare soname is searched for
-in `/boot/system/lib`, then `/user/lib`, and a library a dlopened library needs
+in `/wasmos/system/lib`, then `/user/lib`, and a library a dlopened library needs
 also in the directory that library was read from. As at spawn, only a
 library's absence moves the search on. `dlopen(NULL)` returns `RTLD_DEFAULT`.
 
@@ -763,7 +763,7 @@ a buffer pump, with no I/O and no callbacks into the caller:
   before any anchor is loaded answers `WASMOS_ERR_TLS_NO_TRUST`.
   `wasmos_tls_trust_pem` adds a PEM bundle or one DER certificate.
   `wasmos_tls_trust_system_async` loads the system trust store, the CA
-  roots the keyring reads from `/boot/system/net/certificates/ca-certs.pem`
+  roots the keyring reads from `/wasmos/system/net/certificates/ca-certs.pem`
   ([Drivers and Services](15-drivers-and-services.md), "The keyring's TLS CA
   roots"), without blocking: an `SVC_IPC_LOOKUP_REQ` for `keyring`, then a
   `KEYRING_IPC_CA_ROOTS_REQ` sent on the same IPC future record from its reply
@@ -929,7 +929,7 @@ None. The two questions the design started with are settled:
    the layout planner, the symbol resolver, the initialisation planner, the
    `DL` error domain.
 3. Packaging: the library flag, `kind = "library"`, the `.wlp` build rule
-   with per-architecture AOT and signing, staging to `/boot/system/lib`; the process
+   with per-architecture AOT and signing, staging to `/wasmos/system/lib`; the process
    manager collecting the link set; `pkg install` of a
    library into `/user/lib`.
 4. WARP frontend and runtime (x86_64): imported memory, table and globals,

@@ -192,7 +192,7 @@ entry; it changes neither the cell nor any protocol.
 files (downloaded, sha256-checked, not vendored; `--check` compares the
 checked-in files), the kernel's panic screen keeps printable ASCII of the
 regular face (`font_8x16.h`), and the licence -- the release's copyright and
-OFL text -- is installed as `/boot/system/licenses/OFL-console-font.txt`.
+OFL text -- is installed as `/wasmos/system/licenses/OFL-console-font.txt`.
 The graphical terminal's `STYLE_FONTS` holds a font id per style; it has only
 a regular face, so bold shows there as the bright colour and italic as upright
 text.
@@ -832,7 +832,7 @@ policy; the workbench is an app like any other.
   is not as listed: now <trust>` and `[workbench] asking again: ...`. The bar and the question are two windows on one
   endpoint and loop (`ui_app_t`, "Event model").
 - **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
-  `sysinit.rc` as `/boot/apps:/boot/examples:/boot/system/utils`; the same is the default
+  `sysinit.rc` as `/wasmos/apps:/wasmos/examples:/wasmos/system/utils`; the same is the default
   when it is unset. Only absolute directories are searched.
 - **The scan** (`app_scan.c`) runs on the window's loop without blocking:
   per directory `CHDIR` and chunked `READDIR`, per `*.wap` `OPEN`, `READ` of
@@ -936,10 +936,10 @@ Font service interface. Defined in `src/libc/include/wasmos/font_ipc.h`.
 #### Font IDs
 
 ```c
-FONT_ID_ROBOTO      = 1   // /boot/system/fonts/roboto.ttf
-FONT_ID_ROBOTO_MONO = 2   // /boot/system/fonts/roboto_mono.ttf
-FONT_ID_NOTO_SERIF  = 3   // /boot/system/fonts/roboto_serif.ttf
-FONT_ID_ICONS       = 4   // /boot/system/fonts/icons.ttf (Lucide, libui_icons.h)
+FONT_ID_ROBOTO      = 1   // /wasmos/system/fonts/roboto.ttf
+FONT_ID_ROBOTO_MONO = 2   // /wasmos/system/fonts/roboto_mono.ttf
+FONT_ID_NOTO_SERIF  = 3   // /wasmos/system/fonts/roboto_serif.ttf
+FONT_ID_ICONS       = 4   // /wasmos/system/fonts/icons.ttf (Lucide, libui_icons.h)
 ```
 
 The build generates every file (`scripts/fetch_fonts.py` from the pins in

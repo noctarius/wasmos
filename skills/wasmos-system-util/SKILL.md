@@ -1,6 +1,6 @@
 ---
 name: wasmos-system-util
-description: Create, wire, and validate a new WASMOS system utility — a one-shot CLI tool (`.wap`, kind="app") under src/utils/ that reads its arguments, does its work via libc (stdio/FS) and service IPC, then exits. Covers the main()/crt1.o entry, arg parsing, service-client IPC, linker.metadata, build via a BUILD.py manifest (guest() + install()), ESP placement under /boot/system/utils, and CLI PATH resolution. Use when adding a tool under src/utils/ (cat, ip, host, ps, curl, …).
+description: Create, wire, and validate a new WASMOS system utility — a one-shot CLI tool (`.wap`, kind="app") under src/utils/ that reads its arguments, does its work via libc (stdio/FS) and service IPC, then exits. Covers the main()/crt1.o entry, arg parsing, service-client IPC, linker.metadata, build via a BUILD.py manifest (guest() + install()), placement on the system volume under /wasmos/system/utils, and CLI PATH resolution. Use when adding a tool under src/utils/ (cat, ip, host, ps, curl, …).
 ---
 
 # WASMOS System Utility
@@ -109,18 +109,18 @@ the manifest defining `config WASMOS_UTIL_<NAME>` (`default y`, plus
 `BUILD.py` (`docs/BUILD_SYSTEM.md` Section 7). An integration test that runs it
 skips by itself when it is switched off.
 
-## Step 5: Place the `.wap` on the ESP
+## Step 5: Place the `.wap` on the system volume
 
-Utilities live at `/boot/system/utils/<name>.wap`. The `install(b,
+Utilities live at `/wasmos/system/utils/<name>.wap`. The `install(b,
 "system/utils/<name>.wap", wap)` call in Step 4 stages it; the `esp` target
 (part of the default `ninja -C out/<dir>` build) copies it to
-`out/<dir>/esp/system/utils/`. (No `sysinit.rc` entry — utilities are on-demand,
+`out/<dir>/wasmos/system/utils/`, which `wasmos.img` carries. (No `sysinit.rc` entry — utilities are on-demand,
 not boot-started.)
 
 ## Step 6: Run + verify
 
 The CLI resolves a bare command name through its `PATH`
-(`/boot/apps:/boot/system/services:/boot/system/drivers:/boot/system/utils`,
+(`/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils`,
 `src/services/cli/cli.c:237`) and path-spawns the `.wap` with the typed argument
 string. So:
 ```sh
@@ -129,7 +129,7 @@ ninja -C out/warp-smp run-qemu-test    # boot gate
 ninja -C out/warp-smp run-qemu         # interactive session
 # then in the guest CLI:
 #   host example.com
-#   cat /boot/system/net/interfaces
+#   cat /wasmos/system/net/interfaces
 ```
 Confirm the tool's output and exit; remove debug markers before committing.
 

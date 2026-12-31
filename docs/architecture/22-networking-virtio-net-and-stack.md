@@ -32,7 +32,7 @@ In scope:
 TLS: a user-space TLS 1.2 client layers on via lwIP `altcp_tls` + mbedTLS 3.6
 embedded in `net-stack` (opt-in per socket with `NET_SOCKET_OPEN_FLAG_TLS`). It
 verifies the server certificate chain and hostname against an FS-loaded PEM CA
-trust store (`/boot/system/net/certificates/ca-certs.pem`,
+trust store (`/wasmos/system/net/certificates/ca-certs.pem`,
 `MBEDTLS_SSL_VERIFY_REQUIRED`), with the SNI/verify hostname carried in the
 socket open descriptor and applied via `mbedtls_ssl_set_hostname`. A TLS open
 without a hostname is refused, and one made before the entropy pool and the
@@ -61,7 +61,7 @@ Out of scope:
   `net.ifc` class -- its only discovery path, since both carry the provider's
   class instance -- reads its MAC/link state, and installs the interface
   (`eth0` for the first one). Addressing comes from
-  `/boot/system/net/interfaces` (`iface eth0 inet dhcp` or `static`), which the
+  `/wasmos/system/net/interfaces` (`iface eth0 inet dhcp` or `static`), which the
   build generates from the Kconfig "Networking" menu; the static defaults are
   the SLIRP values `10.0.2.15/24`, gateway `10.0.2.2`, DNS `10.0.2.3`. Its
   linkoutput flattens pbuf chains into a driver-granted transfer buffer; RX

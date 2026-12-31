@@ -76,7 +76,7 @@ wasmos/
 │   ├── libaudiocodec/      Audio file decoding
 │   ├── shared/             Code shared by the kernel, services and host tools
 │   │                       (lists, id table, container allocation)
-│   ├── utils/              Tools installed in /boot/system/utils
+│   ├── utils/              Tools installed in /wasmos/system/utils
 │   │   ├── cat, ln, mkdir, date, curl, svc, pkg, trust, apps
 │   │   ├── ps, dmesg, lsipc, lsof, sched_info, sysinfo
 │   │   ├── blkinfo, volinfo, partprobe, mount, umount, mkfs_wfs, fsck_wfs

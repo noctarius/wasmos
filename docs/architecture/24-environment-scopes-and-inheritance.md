@@ -80,8 +80,8 @@ returns the local value first.
 `cli_env_init_defaults()` runs at CLI startup:
 
 ```c
-cli_env_set("PATH", "/boot/apps:/boot/examples:/boot/system/services:"
-                    "/boot/system/drivers:/boot/system/utils", 1);
+cli_env_set("PATH", "/wasmos/apps:/wasmos/examples:/wasmos/system/services:"
+                    "/wasmos/system/drivers:/wasmos/system/utils", 1);
 cli_env_set("?", "0", 0);
 ```
 
@@ -411,7 +411,7 @@ workbench's Applications menu searches for installed apps (doc 20,
 Sysinit (`src/services/sysinit/init.c`) drives a `wasmos_script_runner_t`
 (`g_runner`) from its event loop, with a single flat `g_script_state` (no parent
 state). The script
-path is `SYSINIT_SCRIPT_PATH = "/boot/system/sysinit.rc"`.
+path is `SYSINIT_SCRIPT_PATH = "/wasmos/system/sysinit.rc"`.
 
 The script is `scripts/system/sysinit.rc`; most lines hand a supervised unit to
 the supervisor with `service`. An abridged excerpt:
@@ -419,25 +419,25 @@ the supervisor with `service`. An abridged excerpt:
 ```sh
 echo "Starting system services..."
 
-service vt /boot/system/services/vt.wap class=required
-service keyring /boot/system/services/keyring.wap class=required
+service vt /wasmos/system/services/vt.wap class=required
+service keyring /wasmos/system/services/keyring.wap class=required
 wait-svc keyring
 
-exec /boot/system/utils/mkdir.wap -p /var/log /tmp
-if -f /boot/system/drivers/fs_sysfs.wap then
-    exec /boot/system/utils/ln.wap -s /sys/devices/char /dev
+exec /wasmos/system/utils/mkdir.wap -p /var/log /tmp
+if -f /wasmos/system/drivers/fs_sysfs.wap then
+    exec /wasmos/system/utils/ln.wap -s /sys/devices/char /dev
 endif
 
-service gfxcomp /boot/system/services/gfxcomp.wap class=required
+service gfxcomp /wasmos/system/services/gfxcomp.wap class=required
 wait-svc gfx
 
-export APP_PATH=/boot/apps:/boot/examples:/boot/system/utils
+export APP_PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/utils
 
-if -f /boot/system/services/workbench.wap then
-    service workbench /boot/system/services/workbench.wap restart=always
+if -f /wasmos/system/services/workbench.wap then
+    service workbench /wasmos/system/services/workbench.wap restart=always
 endif
 
-service cli@tty1 /boot/system/services/cli.wap restart=always class=required tty=1
+service cli@tty1 /wasmos/system/services/cli.wap restart=always class=required tty=1
 ```
 
 The sysinit `on_export` handler:

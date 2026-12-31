@@ -769,7 +769,7 @@ Text slots get their CLI on demand (`vt_spawn_cli_for_slot`): on a
 `VT_IPC_SWITCH_TTY` or `VT_IPC_BIND_SERIAL_REQ` that names a text slot with no
 registered writer and no earlier spawn (`vt_slot_wants_lazy_cli`), `vt` asks the
 process manager (`PROC_IPC_SPAWN_PATH`, detached) to spawn
-`/boot/system/services/cli.wap` **pinned to that slot** with
+`/wasmos/system/services/cli.wap` **pinned to that slot** with
 `PROC_SPAWN_PATH_TTY(slot)`, instead of the round-robin of `pm_alloc_cli_tty()`
 (`src/kernel/process_manager_spawn.c`). The CLI reads its slot from the spawn-info
 contract (`wasmos_startup_tty()`). One spawn is in flight at a time; a request
@@ -798,7 +798,7 @@ AltGr is (`vt_keys_t`).
 
 #### Keyboard Layouts
 
-The installed layouts are the files of `/boot/system/keymaps/`, one
+The installed layouts are the files of `/wasmos/system/keymaps/`, one
 `<name>.kmap` per layout; a name is 1 to 63 characters of `A-Z a-z 0-9 _ -`,
 the first a letter or a digit (`wasmos/keymap.h`), and is checked before any
 path is built from it. The vt alone reads them (`vt_keymap_load.c`,
@@ -807,7 +807,8 @@ host-tested in `tests/unit/test_vt_keymap_load.c`), each with one
 `VT_KEYMAP_MAX` (8192 bytes, the generator's limit too) is malformed.
 
 **Boot selection.** Once `fs.vfs` registers, the vt reads the boot
-configuration `/boot/system/keyboard` (doc 42): `#` comment lines, then
+configuration `/wasmos/etc/keyboard`, on the system volume (doc 42):
+`#` comment lines, then
 
     layout <name>
 
@@ -818,18 +819,21 @@ installed. A malformed layout keeps the built-in US layout, as does a default
 whose file cannot be read. Every outcome is logged (`[vt] keymap ...`). A
 selection fs-manager's end interrupts is made again, from the configuration,
 from the next filesystem; one made is not made again. The build ships a
-configuration naming no layout (`scripts/system/keyboard`), and restaging the
-ESP (`stage_esp.py`, every build of the ESP) installs that copy again over a
-saved one.
+configuration naming no layout (`scripts/system/keyboard`, staged as
+`etc/keyboard`). Restaging the system tree (`stage_esp.py`) and rebuilding
+`wasmos.img` install that copy again over a saved one, and a harness session
+boots a `snapshot=on` overlay that discards it, unless the test attaches its
+own image (`tests/test_keymap.py`). `keymap set --save` rewrites the file in
+place: fs-wfs's `RENAME` does not replace an existing name (#1270).
 
 **Switching.** `VT_IPC_SET_KEYMAP_REQ` names a layout in a
 `vt_keymap_request_t` (`wasmos/keymap.h`) -- `{version, name_len}` and the
 name -- in a transfer buffer the CLIENT owns and lends the vt READ (arg0 =
 buffer, arg1 = offset, arg2 = size; doc 12). The sender needs `keymap.set`
 (doc 10). That capability gates only the live switch: the boot configuration
-is a file, protected by nothing but the write permissions of `/boot`, so
-whoever may write there chooses the next boot's layout (#1239 moves it to the
-system volume). The vt refuses at once a sender without it
+is a file on the system volume, protected by nothing but the write
+permissions of `/wasmos`, so whoever may write there chooses the next boot's
+layout. The vt refuses at once a sender without it
 (`vt.KEYMAP_NOT_AUTHORIZED`), a buffer not lent READ by the sender or a
 malformed descriptor (`vt.KEYMAP_BAD_REQUEST`), an invalid name
 (`vt.KEYMAP_BAD_NAME`), a switch while a layout read is in flight
@@ -1370,7 +1374,7 @@ slowly (`tests/test_pty_stream.py`).
 
 Keymap layouts are data files generated from XKB (every layout and variant
 in `scripts/system/keymaps/`, the switched-on ones installed under
-`/boot/system/keymaps/`; "Keymap files"), selected at boot and switched at
+`/wasmos/system/keymaps/`; "Keymap files"), selected at boot and switched at
 run time by the vt ("Keyboard Layouts").  The VT holds the only scancode
 decoder in the system; no other component carries a keymap.
 

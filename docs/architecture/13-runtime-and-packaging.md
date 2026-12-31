@@ -321,7 +321,7 @@ and hands the payload to a client only through `PROC_IPC_SIGNED_FILE_READ`
 what a trust level earns is the reader's to decide.
 
 **The app catalog** (kind 1) is the build's record of the packages it installs
-in the app registry's search path, `/boot/system/apps.catalog` (doc 23, "App
+in the app registry's search path, `/wasmos/system/apps.catalog` (doc 23, "App
 Registry"). Its payload, all little-endian:
 
 ```
@@ -1010,7 +1010,7 @@ The bootstrap filesystem namespace used by the process manager and device manage
 | `/boot`                     | `fs-fat` (active FAT partition endpoint)         |
 | `/user`                     | FAT volume a device-manager rule selects by uuid |
 | `/init/devmgr/rules`        | Device-manager rule root (initfs bootstrap)      |
-| `/boot/system/devmgr/rules` | Device-manager rule root (runtime override, FAT) |
+| `/wasmos/system/devmgr/rules` | Device-manager rule root (runtime override, FAT) |
 
 `fs-init` serves the initfs: it registers the service name `initfs.rules` and the
 class `fs.backend`. `fs-manager` routes

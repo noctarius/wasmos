@@ -29,7 +29,7 @@ WFS, and tmpfs filesystems, and a ring3 isolation baseline.
   `supervisor` starts `fs-manager`, `fs-tmpfs`, `fs-init`, and `device-manager`
   as critical units; device-manager starts bus services and applies
   bootstrap/runtime driver rules.
-- `init` loads `sysinit` from `/boot` once it is mounted; `sysinit` starts
+- `init` loads `sysinit` from `/wasmos` once it is mounted; `sysinit` starts
   services and applications through its `.rc` script and submits the supervised
   ones to `supervisor`.
 
@@ -182,7 +182,8 @@ lifecycle. It:
 - starts `pci-bus` and consumes its PCI inventory before storage bootstrap
 - starts `acpi-bus` for ACPI namespace device records (x86_64: serial, keyboard,
   mouse, RTC; aarch64: the PL011 console UART)
-- drives storage bootstrap, then driver loading once `/boot` is mounted, via
+- drives storage bootstrap, then driver loading once `/wasmos` and `/boot` are
+  mounted, via
   udev-style rules
 
 `pci-bus` enumerates PCI config space in user space and publishes normalized
@@ -190,7 +191,7 @@ device records to `device-manager`.
 
 **Rule system** — two policy roots in load order:
 1. `/init/devmgr/rules/default.rules` — bootstrap policy from initfs
-2. `/boot/system/devmgr/rules/default.rules` — runtime override policy from FAT
+2. `/wasmos/system/devmgr/rules/default.rules` — runtime override policy from FAT
 
 Rules use udev-style syntax (`SUBSYSTEM`, `ATTR{...}`, `ENV{MOUNT}`,
 `ENV{FSTYPE}`, `ENV{RESTART}`, `RUN+=`). `SUBSYSTEM=="pci"` rules match by
@@ -264,7 +265,7 @@ fs-manager's filesystem backends. Hotplug and device removal are proposals
   subscriptions (keyboard, mouse) include runtime recovery for late-started
   drivers. Damaged regions are composited into an internal backbuffer before
   a single scanout copy, reducing visible flicker.
-- **font-service** (native Zig): loads TTF fonts from `/boot/system/fonts/`,
+- **font-service** (native Zig): loads TTF fonts from `/wasmos/system/fonts/`,
   serves open/metrics/glyph-raster IPC with text-run measurement and
   client-buffer rasterization. Used by compositor for title-run caching and by
   `libui` for component text.
@@ -288,13 +289,13 @@ fs-manager's filesystem backends. Hotplug and device removal are proposals
   starts it on `vt-1`; the vt starts one for another slot when that slot is first
   used. Sends output through `VT_IPC_WRITE_REQ`. Built-in commands include `ls`,
   `cd`, `echo`, `tty`, `kmaps`, and `kmaps all`; `cat`, `ps`, and others are
-  programs in `/boot/system/utils`. History navigation via Up/Down arrows.
+  programs in `/wasmos/system/utils`. History navigation via Up/Down arrows.
 - **`libui`** (WASM): component tree (`Panel`, `Row`, `Label`, `Button`,
   `Checkbox`, `TextInput`, `ScrollView`, `ListView`, `TreeView`, `Dropdown`,
   `MenuBar`, `MenuItem`, `Breadcrumb`, `Canvas`, `Slider`) with TTF text rendering via
   `font-service`, pointer focus, key-input editing, clipped viewport rendering,
   and drag scrolling. All component, text, and list-item storage is heap-backed.
-- **`gfx-smoke`** app: manual compositor validation at `/boot/apps/gfx_smoke.wap`.
+- **`gfx-smoke`** app: manual compositor validation at `/wasmos/apps/gfx_smoke.wap`.
   Covers two concurrent windows, close-event teardown, and a `libui` component
   demo. `sysinit.rc` spawns it when it is installed.
 - **`virtio-serial`** driver (WASM): the kernel-log port. Drives a virtio

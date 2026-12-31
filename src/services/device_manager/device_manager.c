@@ -4403,15 +4403,16 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                      * rule, meta_from_module already records that its target resolved
                      * to a boot module.
                      *
-                     * For a BLOCK_FS rule the question is whether /wasmos EXISTS
-                     * yet. Before it does the initfs is the only source, which
-                     * holds the drivers that bring /boot and /wasmos up. After
-                     * it does, a later filesystem driver reads from /wasmos and
-                     * need not be duplicated into the initfs. Testing the rule
-                     * KIND instead forced /init/ onto drivers that are not there
-                     * at all. */
+                     * For a BLOCK_FS rule the question is whether the bootstrap
+                     * mounts are in yet (dm_system_rules_due). Until they are,
+                     * the rule spawning is a bootstrap rule -- /boot's -- and
+                     * its driver is the initfs copy, whichever of /boot and
+                     * /wasmos mounts first. After they are, a later filesystem
+                     * driver reads from /wasmos and need not be duplicated into
+                     * the initfs. Testing the rule KIND instead forced /init/
+                     * onto drivers that are not there at all. */
                     int from_initfs = (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
-                                       !g_dm.system_mount_ready);
+                                       !dm_system_rules_due());
                     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH &&
                         g_dm.active_rule_spawn_index >= 0 &&
                         g_dm.active_rule_spawn_index < (int32_t)g_dm.pci_match_rule_count &&
@@ -4464,30 +4465,32 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                                      "directly\n",
                                      g_dm.rule_spawn_path);
                     }
-                    /* A PCI or ACPI driver is spawned by PATH, from the initfs
-                     * fs-manager already serves, with a watched spawn: the one
-                     * form that carries its startup args AND every declared
-                     * window, plus the PCI function the kernel quiesces when
-                     * the driver ends. The outcome is DEFERRED: the child's
-                     * READY retires the rule (dm_on_child_ready). A BLOCK_FS
-                     * driver has no windows and keeps the synchronous form. */
+                    /* A rule driver is spawned by PATH with a watched spawn:
+                     * the one form that carries its startup args AND every
+                     * declared window, plus the PCI function the kernel
+                     * quiesces when the driver ends. A BLOCK_FS driver holds no
+                     * grant (its caps are zeroed where the rule is armed). The
+                     * outcome is DEFERRED: the child's READY retires the rule
+                     * (dm_on_child_ready). The watched form never takes the
+                     * process manager's single ready-gated spawn slot, which
+                     * kernel init holds while sysinit starts: /boot's driver
+                     * can be spawned in that window, once /wasmos mounted
+                     * first, and a _SYNC spawn there is refused PM_BUSY. */
                     if (g_dm.active_rule_spawn_kind != RULE_SPAWN_KIND_BLOCK_FS) {
                         log_spawn_grant(spawn_path, &g_dm.active_rule_spawn_caps);
-                        if (dm_watch_spawn_send(spawn_path, args) == 0) {
-                            g_dm.pending = HW_SPAWN_NONE;
-                            g_dm.phase = HW_PHASE_SPAWN;
-                            continue;
-                        }
-                        /* No other form carries a grant: the request goes
-                         * through the retry policy. */
-                        rule_spawn_complete(0);
+                    }
+                    if (dm_watch_spawn_send(spawn_path, args) == 0) {
                         g_dm.pending = HW_SPAWN_NONE;
                         g_dm.phase = HW_PHASE_SPAWN;
                         continue;
                     }
-                    /* A BLOCK_FS driver holds no grant (its caps are zeroed
-                     * where the rule is armed). */
-                    rc = hw_spawn_driver_path_args(spawn_path, args);
+                    /* No other form carries a grant, and a BLOCK_FS driver
+                     * takes no synchronous one (#139): the request goes through
+                     * the retry policy. */
+                    rule_spawn_complete(0);
+                    g_dm.pending = HW_SPAWN_NONE;
+                    g_dm.phase = HW_PHASE_SPAWN;
+                    continue;
                 } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ALWAYS &&
                            g_dm.active_rule_spawn_index >= 0 &&
                            g_dm.active_rule_spawn_index < (int32_t)g_dm.always_spawn_rule_count &&

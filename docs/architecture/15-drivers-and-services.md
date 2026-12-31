@@ -1300,10 +1300,13 @@ started from boot modules (`SPAWN_WATCH_FLAG_MODULE`): nothing can be read by
 path before it exists. device-manager may be started either way. Every driver a
 rule names is spawned by PATH through fs-manager, from `/init` before `/wasmos`
 is mounted and from `/wasmos` afterwards unless it is an initfs module, so a driver the boot depends on must be
-in the initfs, image and rule both. A PCI or ACPI rule driver is spawned with
-`PROC_IPC_SPAWN_WATCHED` (path, startup args, and a capability descriptor with
-every declared window and the PCI function); device-manager does not wait on
-it, and retires the rule when the child's `PROC_IPC_CHILD_READY` arrives,
+in the initfs, image and rule both; the `/boot` rule's `fs_fat` is the
+initfs copy whichever bootstrap volume mounts first. A PCI, ACPI or block-filesystem
+rule driver is spawned with `PROC_IPC_SPAWN_WATCHED` (path, startup args, and a
+capability descriptor with every declared window and the PCI function, empty
+for a filesystem), which never takes the process manager's single ready-gated
+spawn slot that kernel init holds while sysinit starts; device-manager does
+not wait on it, and retires the rule when the child's `PROC_IPC_CHILD_READY` arrives,
 retries it when the child exits first, and gives the device up when neither
 happens within 5 s -- a driver still running is never spawned a second time.
 pci-bus and acpi-bus are still started by boot-module index.

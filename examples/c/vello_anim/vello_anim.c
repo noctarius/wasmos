@@ -10,7 +10,7 @@
  * longer), which marks the window dirty: the loop parks between frames, and
  * libui presents at most one frame at a time.
  *
- * The font is Roboto Regular, read at start from /boot/system/fonts/roboto.ttf,
+ * The font is Roboto Regular, read at start from /wasmos/system/fonts/roboto.ttf,
  * the face the font service loads as FONT_ID_ROBOTO.
  *
  * Usage: vello_anim [frames [interval_ms]]. With frames 0 (the default) it runs
@@ -54,7 +54,7 @@
 
 #define WIN_W 640
 #define WIN_H 400
-#define FONT_PATH "/boot/system/fonts/roboto.ttf"
+#define FONT_PATH "/wasmos/system/fonts/roboto.ttf"
 
 /* The whole of the file at `path` in a malloc'd buffer, its size in *len;
  * NULL when it cannot be read. */

@@ -3,7 +3,7 @@ docs/architecture/41-dynamic-libraries.md).
 
 src/libvector builds libvector.wlp from a Cargo crate that wraps vello_cpu
 0.5.0 (crates.io; no std, libm, u8 pipeline, glyph runs) in a C API, staged in
-/boot/system/lib and NEEDING libc.wlp. examples/c/libvector_probe is a
+/wasmos/system/lib and NEEDING libc.wlp. examples/c/libvector_probe is a
 position-independent C main module linked against it (-lvector) that checks
 the API's answers -- the size, path, gradient, font, text and range codes
 (a canvas too large to allocate, geometry beyond WASMOS_VECTOR_MAX_COORD
@@ -96,8 +96,8 @@ class LibvectorTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=180, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        start = cls.session.send_command("cd /boot/examples", timeout_s=30)
-        cls.session.expect_from(start, b"/boot/examples wamos>", timeout_s=30)
+        start = cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

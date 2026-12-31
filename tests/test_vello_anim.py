@@ -6,7 +6,7 @@ is libc.wlp, libui.wlp and libvector.wlp (wasmos/libvector.h: Vello's CPU
 renderer with its glyph backend, built from Rust). It draws the Vello playground's welcome
 scene (vello_scene.c: a gradient, a ring of twelve circles turning with time, a
 translucent rounded card and "Hello, Vello!" in Roboto read from
-/boot/system/fonts/roboto.ttf) into a libui CANVAS each frame, copies the
+/wasmos/system/fonts/roboto.ttf) into a libui CANVAS each frame, copies the
 pixels into the window surface with ui_canvas_blit, and asks for the next frame
 with a timer on the window's loop.
 
@@ -135,8 +135,8 @@ class VelloAnimationTest(unittest.TestCase):
         cls.session.require_prompt(timeout_s=200)
         # A demo window opening after ours would cover it.
         await_desktop_apps(cls.session)
-        start = cls.session.send_command("cd /boot/examples", timeout_s=30)
-        cls.session.expect_from(start, b"/boot/examples wamos>", timeout_s=30)
+        start = cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

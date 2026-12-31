@@ -104,7 +104,7 @@ def build(b):
         install(c, "examples/libcompress_rust.wap", wap)
     with b.component("WASMOS_PROBE_RUST_WLP") as c:
         # A library written in Rust, staged where the loader looks first
-        # (/boot/system/lib), and C main modules that load it: a fixed-layout
+        # (/wasmos/system/lib), and C main modules that load it: a fixed-layout
         # one whose manifest names it and a position-independent one linked
         # against it (docs/architecture/41-dynamic-libraries.md).
         libc_wlp = c.exports["sdk.libc_wlp"]

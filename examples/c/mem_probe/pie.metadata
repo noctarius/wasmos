@@ -1,0 +1,22 @@
+version = 1
+
+[package]
+name = "mem-probe-pie"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# Position-independent: takes the C library from libc.wlp. The workload
+# buffers (two of 1 MiB) come from libc.wlp's malloc, which grows memory.
+initial_memory = 262144
+max_memory = 4194304
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

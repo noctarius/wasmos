@@ -466,6 +466,18 @@ def build(b):
             manifest="memtrace_probe/pie.metadata",
             pie=True,
         )
+    with b.component(switch("mem_probe")) as c:
+        # libc's memory functions checked, and a copy workload for the
+        # kernel's copy trace, inside the program's module (libc.a) and across
+        # into libc.wlp (tests/test_mem_probe.py).
+        _simple(c, "mem_probe")
+        _simple(
+            c,
+            "mem_probe_pie",
+            source="mem_probe/mem_probe.c",
+            manifest="mem_probe/pie.metadata",
+            pie=True,
+        )
     with b.component(switch("libc_files")) as c:
         # A fixed-layout main module whose only library is libc.wlp, which
         # carries the service runtime its file calls run on.

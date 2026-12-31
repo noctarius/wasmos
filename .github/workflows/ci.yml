@@ -71,11 +71,26 @@ jobs:
           sudo dpkg -i "$deb"
 
       - name: Install AssemblyScript
-        # asc is required at configure time (AssemblyScript serial driver);
-        # rustc is preinstalled on the runner.
+        # asc is required at configure time (AssemblyScript serial driver).
         run: |
           npm install
           echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # The unit tests build against the staged SDK, which holds the
+      # Cargo-built libvector.wlp: the pinned Rust release builds it
+      # (install-rust.sh), from the vendored crates (keyed as in the
+      # defconfig job).
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup target add wasm32-unknown-unknown
+          .github/scripts/install-rust.sh
+
+      - name: Cache vendored crates
+        uses: actions/cache@v4
+        with:
+          path: .cache/cargo-vendor
+          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
 
       # configure runs the C/C++ compiles through ccache, with its cache in
       # .cache/ccache (docs/BUILD_SYSTEM.md, "Compiler Cache"). A saved key is

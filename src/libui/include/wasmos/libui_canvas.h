@@ -20,27 +20,33 @@
  * (ui_component_set_canvas_pointer). A canvas repaints when the window does; an
  * application whose content changed calls ui_mark_dirty().
  *
+ * The calls that return int32_t return WASMOS_ERR_NONE (0) or a packed code
+ * (abi/errors.yaml): WASMOS_INVAL for a NULL context, WASMOS_ERR_UI_NO_COMPONENT
+ * for an id that names no component, WASMOS_ERR_UI_WRONG_KIND for a component
+ * of a kind the call does not apply to. A refused call changes nothing.
+ *
  * Included by libui.h after the core types; defined in
  * src/libui/src/libui_canvas.c. */
 
 /* Install `paint` and `key` (either may be NULL) and `user` on canvas `id`.
- * Returns 0, or -1 when `id` is not a canvas. Does not mark the window dirty. */
+ * WASMOS_ERR_UI_WRONG_KIND when `id` is not a canvas. Does not mark the window
+ * dirty. */
 int32_t ui_component_set_canvas(ui_context_t* ctx, int32_t id, ui_canvas_paint_cb_t paint,
                                 ui_canvas_key_cb_t key, void* user);
 
 /* Install `wheel` (NULL removes it) on canvas `id`; it gets the canvas's
- * `user`. Returns 0, or -1 when `id` is not a canvas. */
+ * `user`. WASMOS_ERR_UI_WRONG_KIND when `id` is not a canvas. */
 int32_t ui_component_set_canvas_wheel(ui_context_t* ctx, int32_t id, ui_canvas_wheel_cb_t wheel);
 
 /* Install `pointer` (NULL removes it) on canvas `id`; it gets the canvas's
- * `user`. Returns 0, or -1 when `id` is not a canvas. */
+ * `user`. WASMOS_ERR_UI_WRONG_KIND when `id` is not a canvas. */
 int32_t ui_component_set_canvas_pointer(ui_context_t* ctx, int32_t id,
                                         ui_canvas_pointer_cb_t pointer);
 
 /* Give component `id` keyboard focus, or take it away from every component
  * with 0. Only a kind that takes keys can hold focus (a CANVAS, TEXT_INPUT,
- * DROPDOWN). Returns 0, or -1 for an unknown id or a kind that takes no keys
- * (focus is then unchanged). Marks the window dirty, since a focused text
+ * DROPDOWN): WASMOS_ERR_UI_WRONG_KIND for a kind that takes no keys. Marks
+ * the window dirty, since a focused text
  * input or dropdown draws differently. */
 int32_t ui_component_focus(ui_context_t* ctx, int32_t id);
 
@@ -48,9 +54,9 @@ int32_t ui_component_focus(ui_context_t* ctx, int32_t id);
  * with 0. A left press on a component that takes no keys then gives `id`
  * focus instead of clearing it, so a window whose one keyboard target is
  * surrounded by padding or labels keeps the keyboard wherever it is clicked.
- * A press on another kind that takes keys still focuses that one. Returns 0,
- * or -1 for an unknown id or a kind that takes no keys (the default is then
- * unchanged). Focus itself is not moved; see ui_component_focus. */
+ * A press on another kind that takes keys still focuses that one.
+ * WASMOS_ERR_UI_WRONG_KIND for a kind that takes no keys. Focus itself is not
+ * moved; see ui_component_focus. */
 int32_t ui_component_set_default_focus(ui_context_t* ctx, int32_t id);
 
 /* Fill the rectangle (x, y, w, h), in window coordinates, with `color`

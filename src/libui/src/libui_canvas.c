@@ -1,57 +1,80 @@
 #include "wasmos/libui.h"
 
+/* The CANVAS `id` names in `ctx`, in *out: WASMOS_ERR_NONE, or the packed code
+ * of the refusal (wasmos/libui_canvas.h). */
+static int32_t canvas_data(ui_context_t* ctx, int32_t id, ui_canvas_data_t** out) {
+    if (!ctx)
+        return WASMOS_INVAL;
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c)
+        return WASMOS_ERR_UI_NO_COMPONENT;
+    if (c->type != UI_COMPONENT_CANVAS || !c->component_data)
+        return WASMOS_ERR_UI_WRONG_KIND;
+    *out = (ui_canvas_data_t*)c->component_data;
+    return WASMOS_ERR_NONE;
+}
+
 int32_t ui_component_set_canvas(ui_context_t* ctx, int32_t id, ui_canvas_paint_cb_t paint,
                                 ui_canvas_key_cb_t key, void* user) {
-    ui_component_t* c = ui_component_by_id(ctx, id);
-    if (!c || c->type != UI_COMPONENT_CANVAS || !c->component_data)
-        return -1;
-    ui_canvas_data_t* d = (ui_canvas_data_t*)c->component_data;
+    ui_canvas_data_t* d = NULL;
+    const int32_t rc = canvas_data(ctx, id, &d);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
     d->paint = paint;
     d->key = key;
     d->user = user;
-    return 0;
+    return WASMOS_ERR_NONE;
 }
 
 int32_t ui_component_set_canvas_wheel(ui_context_t* ctx, int32_t id, ui_canvas_wheel_cb_t wheel) {
-    ui_component_t* c = ui_component_by_id(ctx, id);
-    if (!c || c->type != UI_COMPONENT_CANVAS || !c->component_data)
-        return -1;
-    ((ui_canvas_data_t*)c->component_data)->wheel = wheel;
-    return 0;
+    ui_canvas_data_t* d = NULL;
+    const int32_t rc = canvas_data(ctx, id, &d);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
+    d->wheel = wheel;
+    return WASMOS_ERR_NONE;
 }
 
 int32_t ui_component_set_canvas_pointer(ui_context_t* ctx, int32_t id,
                                         ui_canvas_pointer_cb_t pointer) {
-    ui_component_t* c = ui_component_by_id(ctx, id);
-    if (!c || c->type != UI_COMPONENT_CANVAS || !c->component_data)
-        return -1;
-    ((ui_canvas_data_t*)c->component_data)->pointer = pointer;
-    return 0;
+    ui_canvas_data_t* d = NULL;
+    const int32_t rc = canvas_data(ctx, id, &d);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
+    d->pointer = pointer;
+    return WASMOS_ERR_NONE;
+}
+
+/* Whether component `id` (0: none) can hold keyboard focus: WASMOS_ERR_NONE,
+ * or the packed code of the refusal. */
+static int32_t focus_target(ui_context_t* ctx, int32_t id) {
+    if (!ctx)
+        return WASMOS_INVAL;
+    if (id == 0)
+        return WASMOS_ERR_NONE;
+    const ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c)
+        return WASMOS_ERR_UI_NO_COMPONENT;
+    if (!ui_component_ops[c->type].handle_key)
+        return WASMOS_ERR_UI_WRONG_KIND;
+    return WASMOS_ERR_NONE;
 }
 
 int32_t ui_component_focus(ui_context_t* ctx, int32_t id) {
-    if (!ctx)
-        return -1;
-    if (id != 0) {
-        ui_component_t* c = ui_component_by_id(ctx, id);
-        if (!c || !ui_component_ops[c->type].handle_key)
-            return -1;
-    }
+    const int32_t rc = focus_target(ctx, id);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
     ctx->focused_component_id = id;
     ui_mark_dirty(ctx);
-    return 0;
+    return WASMOS_ERR_NONE;
 }
 
 int32_t ui_component_set_default_focus(ui_context_t* ctx, int32_t id) {
-    if (!ctx)
-        return -1;
-    if (id != 0) {
-        ui_component_t* c = ui_component_by_id(ctx, id);
-        if (!c || !ui_component_ops[c->type].handle_key)
-            return -1;
-    }
+    const int32_t rc = focus_target(ctx, id);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
     ctx->default_focus_id = id;
-    return 0;
+    return WASMOS_ERR_NONE;
 }
 
 void ui_canvas_fill(ui_context_t* ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color,

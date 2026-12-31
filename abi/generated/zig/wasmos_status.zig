@@ -542,6 +542,8 @@ pub const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester alrea
 pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 pub const WASMOS_ERR_UI_TVG_INVALID: i32 = -0x00220003; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
+pub const WASMOS_ERR_UI_NO_COMPONENT: i32 = -0x00220004; // the id names no component of the window
+pub const WASMOS_ERR_UI_WRONG_KIND: i32 = -0x00220005; // the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys
 pub const WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: i32 = -0x00230001; // a quote opened in the text is never closed
 pub const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list does not fit the space given for it
 pub const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
@@ -1295,6 +1297,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_UI_SVG_INVALID => "ui.SVG_INVALID",
         WASMOS_ERR_UI_ICON_UNKNOWN => "ui.ICON_UNKNOWN",
         WASMOS_ERR_UI_TVG_INVALID => "ui.TVG_INVALID",
+        WASMOS_ERR_UI_NO_COMPONENT => "ui.NO_COMPONENT",
+        WASMOS_ERR_UI_WRONG_KIND => "ui.WRONG_KIND",
         WASMOS_ERR_ARGS_UNTERMINATED_QUOTE => "args.UNTERMINATED_QUOTE",
         WASMOS_ERR_ARGS_TOO_LONG => "args.TOO_LONG",
         WASMOS_ERR_WORKBENCH_BAD_REQUEST => "workbench.BAD_REQUEST",
@@ -1960,6 +1964,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_UI_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
         WASMOS_ERR_UI_ICON_UNKNOWN => "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)",
         WASMOS_ERR_UI_TVG_INVALID => "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing",
+        WASMOS_ERR_UI_NO_COMPONENT => "the id names no component of the window",
+        WASMOS_ERR_UI_WRONG_KIND => "the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys",
         WASMOS_ERR_ARGS_UNTERMINATED_QUOTE => "a quote opened in the text is never closed",
         WASMOS_ERR_ARGS_TOO_LONG => "the argument list does not fit the space given for it",
         WASMOS_ERR_WORKBENCH_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it",
@@ -4072,6 +4078,8 @@ pub const UiError = error{
     UiSvgInvalid,
     UiIconUnknown,
     UiTvgInvalid,
+    UiNoComponent,
+    UiWrongKind,
 };
 /// The `UiError` a packed `ui` code names, or null for any other code.
 pub fn uiErrorFromCode(c: i32) ?UiError {
@@ -4079,6 +4087,8 @@ pub fn uiErrorFromCode(c: i32) ?UiError {
         WASMOS_ERR_UI_SVG_INVALID => error.UiSvgInvalid,
         WASMOS_ERR_UI_ICON_UNKNOWN => error.UiIconUnknown,
         WASMOS_ERR_UI_TVG_INVALID => error.UiTvgInvalid,
+        WASMOS_ERR_UI_NO_COMPONENT => error.UiNoComponent,
+        WASMOS_ERR_UI_WRONG_KIND => error.UiWrongKind,
         else => null,
     };
 }
@@ -4088,6 +4098,8 @@ pub fn uiErrorCode(e: anyerror) ?i32 {
         error.UiSvgInvalid => WASMOS_ERR_UI_SVG_INVALID,
         error.UiIconUnknown => WASMOS_ERR_UI_ICON_UNKNOWN,
         error.UiTvgInvalid => WASMOS_ERR_UI_TVG_INVALID,
+        error.UiNoComponent => WASMOS_ERR_UI_NO_COMPONENT,
+        error.UiWrongKind => WASMOS_ERR_UI_WRONG_KIND,
         else => null,
     };
 }

@@ -694,13 +694,14 @@ void libui_zig_request_close(void* ctx) {
  * follows "gfx" and "font": `on_bind` runs each time the name is bound to an
  * endpoint other than the last one reported, `on_fail` (may be NULL) if the
  * watch ends on its own. The record comes from the shim's arena and is never
- * freed; it lives as long as the process, like the context. Returns 0, -1 when
- * the arena is exhausted, or wasmos_sys_svc_watch_start()'s refusal. */
+ * freed; it lives as long as the process, like the context. Returns 0,
+ * WASMOS_NOMEM when no record can be allocated, or wasmos_sys_svc_watch_start()'s
+ * refusal. */
 int32_t libui_zig_watch_service(void* ctx, const char* name, wasmos_sys_svc_bind_fn on_bind,
                                 wasmos_sys_svc_fail_fn on_fail, void* user) {
     wasmos_sys_svc_watch_t* watch = (wasmos_sys_svc_watch_t*)malloc(sizeof(*watch));
     if (!watch)
-        return -1;
+        return WASMOS_NOMEM;
     int32_t rc = wasmos_sys_svc_watch_start(
         &((ui_context_t*)ctx)->watches, watch, name, 0, on_bind, on_fail, user);
     if (rc != 0)
@@ -888,5 +889,14 @@ void libui_shim_canvas_key(void* ctx, int32_t id, uint32_t key, uint32_t flags) 
         ((ui_context_t*)ctx)->key_flags = flags;
         ui_canvas_handle_key((ui_context_t*)ctx, c, key);
     }
+}
+
+/* Give the window a `width` x `height` surface at `pixels` (0xAARRGGBB words),
+ * as the compositor's mapping would; NULL takes it away. */
+void libui_shim_map_surface(void* ctx, uint32_t* pixels, int32_t width, int32_t height) {
+    ui_context_t* ui = (ui_context_t*)ctx;
+    ui->mapped_base = (uint8_t*)pixels;
+    ui->width = width;
+    ui->height = height;
 }
 #endif

@@ -658,6 +658,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_UI_SVG_INVALID` | -0x00220001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
 | `WASMOS_ERR_UI_ICON_UNKNOWN` | -0x00220002 | the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) |
 | `WASMOS_ERR_UI_TVG_INVALID` | -0x00220003 | the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing |
+| `WASMOS_ERR_UI_NO_COMPONENT` | -0x00220004 | the id names no component of the window |
+| `WASMOS_ERR_UI_WRONG_KIND` | -0x00220005 | the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys |
 
 ### `args` (domain 35) — command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)
 

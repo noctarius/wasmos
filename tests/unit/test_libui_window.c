@@ -493,7 +493,8 @@ static void test_a_canvas_paints_only_inside_itself(void) {
     expect(g_fb[7 * FB_W + 10] != 0xFFFF0000u && g_fb[8 * FB_W + 30] != 0xFFFF0000u &&
                g_fb[20 * FB_W + 10] != 0xFFFF0000u && g_fb[8 * FB_W + 9] != 0xFFFF0000u,
            "nothing outside it is");
-    expect(ui_component_set_canvas(&g_ctx, g_ctx.root_id, probe_paint, NULL, &probe) == -1,
+    expect(ui_component_set_canvas(&g_ctx, g_ctx.root_id, probe_paint, NULL, &probe) ==
+               WASMOS_ERR_UI_WRONG_KIND,
            "only a canvas takes canvas callbacks");
     close_drawable_window();
 }
@@ -543,6 +544,53 @@ static void test_a_blit_converts_and_stays_inside_the_clip(void) {
     close_drawable_window();
 }
 
+/* The canvas and focus calls are libui.wlp's API: each refusal is a packed code
+ * (abi/errors.yaml), never a bare -1. */
+static void test_the_canvas_calls_answer_packed_codes(void) {
+    canvas_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
+    open_drawable_window();
+    const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 16, 16});
+    const int32_t label = ui_component_create_label(&g_ctx);
+    const int32_t missing = 4096;
+    expect(ui_component_set_canvas(NULL, canvas, probe_paint, NULL, &probe) == WASMOS_INVAL,
+           "set_canvas: no context");
+    expect(ui_component_set_canvas(&g_ctx, missing, probe_paint, NULL, &probe) ==
+               WASMOS_ERR_UI_NO_COMPONENT,
+           "set_canvas: no such component");
+    expect(ui_component_set_canvas(&g_ctx, label, probe_paint, NULL, &probe) ==
+               WASMOS_ERR_UI_WRONG_KIND,
+           "set_canvas: not a canvas");
+    expect(ui_component_set_canvas_wheel(NULL, canvas, NULL) == WASMOS_INVAL,
+           "set_canvas_wheel: no context");
+    expect(ui_component_set_canvas_wheel(&g_ctx, missing, NULL) == WASMOS_ERR_UI_NO_COMPONENT,
+           "set_canvas_wheel: no such component");
+    expect(ui_component_set_canvas_wheel(&g_ctx, label, NULL) == WASMOS_ERR_UI_WRONG_KIND,
+           "set_canvas_wheel: not a canvas");
+    expect(ui_component_set_canvas_pointer(NULL, canvas, NULL) == WASMOS_INVAL,
+           "set_canvas_pointer: no context");
+    expect(ui_component_set_canvas_pointer(&g_ctx, missing, NULL) == WASMOS_ERR_UI_NO_COMPONENT,
+           "set_canvas_pointer: no such component");
+    expect(ui_component_set_canvas_pointer(&g_ctx, label, NULL) == WASMOS_ERR_UI_WRONG_KIND,
+           "set_canvas_pointer: not a canvas");
+    expect(ui_component_focus(NULL, canvas) == WASMOS_INVAL, "focus: no context");
+    expect(ui_component_focus(&g_ctx, missing) == WASMOS_ERR_UI_NO_COMPONENT,
+           "focus: no such component");
+    expect(ui_component_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND,
+           "focus: a kind that takes no keys");
+    expect(ui_component_set_default_focus(NULL, canvas) == WASMOS_INVAL,
+           "set_default_focus: no context");
+    expect(ui_component_set_default_focus(&g_ctx, missing) == WASMOS_ERR_UI_NO_COMPONENT,
+           "set_default_focus: no such component");
+    expect(ui_component_set_default_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND,
+           "set_default_focus: a kind that takes no keys");
+    expect(ui_component_set_canvas_wheel(&g_ctx, canvas, NULL) == WASMOS_ERR_NONE &&
+               ui_component_focus(&g_ctx, canvas) == WASMOS_ERR_NONE &&
+               ui_component_set_default_focus(&g_ctx, canvas) == WASMOS_ERR_NONE,
+           "and each accepts a canvas");
+    close_drawable_window();
+}
+
 static void test_keys_go_to_the_focused_canvas(void) {
     canvas_probe_t probe;
     memset(&probe, 0, sizeof(probe));
@@ -572,7 +620,8 @@ static void test_keys_go_to_the_focused_canvas(void) {
     gfx_event_record_t up = key_event(0x1E, 'a', 0);
     (void)ui_loop_handle_event(&g_ctx, &up);
     expect(probe.keys == 3, "a key release is not a key");
-    expect(ui_component_focus(&g_ctx, label) == -1 && g_ctx.focused_component_id == canvas,
+    expect(ui_component_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND &&
+               g_ctx.focused_component_id == canvas,
            "a label takes no keys, so it cannot have focus");
     expect(ui_component_focus(&g_ctx, 0) == 0 && g_ctx.focused_component_id == 0,
            "focus can be cleared");
@@ -616,7 +665,8 @@ static void test_a_click_beside_the_default_focus_keeps_it(void) {
     open_drawable_window();
     const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
     const int32_t label = make_child(g_ctx.root_id);
-    expect(ui_component_set_default_focus(&g_ctx, label) == -1 && g_ctx.default_focus_id == 0,
+    expect(ui_component_set_default_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND &&
+               g_ctx.default_focus_id == 0,
            "a label takes no keys, so it cannot be the default");
     expect(ui_component_set_default_focus(&g_ctx, canvas) == 0, "a canvas can be the default");
     expect(g_ctx.focused_component_id == 0, "naming the default does not move focus");
@@ -1357,6 +1407,7 @@ int main(void) {
         {"a refused face draws in the window font", test_a_refused_face_draws_in_the_window_font},
         {"a bad face is refused", test_a_bad_face_is_refused},
         {"a canvas paints only inside itself", test_a_canvas_paints_only_inside_itself},
+        {"the canvas calls answer packed codes", test_the_canvas_calls_answer_packed_codes},
         {"keys go to the focused canvas", test_keys_go_to_the_focused_canvas},
         {"a click focuses a canvas", test_a_click_focuses_a_canvas},
         {"a click beside the default focus keeps it",

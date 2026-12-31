@@ -542,6 +542,8 @@ export const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester al
 export const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 export const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 export const WASMOS_ERR_UI_TVG_INVALID: i32 = -0x00220003; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
+export const WASMOS_ERR_UI_NO_COMPONENT: i32 = -0x00220004; // the id names no component of the window
+export const WASMOS_ERR_UI_WRONG_KIND: i32 = -0x00220005; // the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys
 export const WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: i32 = -0x00230001; // a quote opened in the text is never closed
 export const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list does not fit the space given for it
 export const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
@@ -1290,6 +1292,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     case WASMOS_ERR_UI_TVG_INVALID: return "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing";
+    case WASMOS_ERR_UI_NO_COMPONENT: return "the id names no component of the window";
+    case WASMOS_ERR_UI_WRONG_KIND: return "the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys";
     case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "a quote opened in the text is never closed";
     case WASMOS_ERR_ARGS_TOO_LONG: return "the argument list does not fit the space given for it";
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";

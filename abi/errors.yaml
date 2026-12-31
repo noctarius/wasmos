@@ -722,6 +722,8 @@ domains:
       - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
       - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }
       - { name: TVG_INVALID,  description: "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing" }
+      - { name: NO_COMPONENT, description: "the id names no component of the window" }
+      - { name: WRONG_KIND,   description: "the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys" }
   args:
     id: 35
     description: "command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)"

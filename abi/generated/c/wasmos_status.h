@@ -30,7 +30,7 @@ enum {
 typedef uint16_t wasmos_error_domain_t;
 enum {
     WASMOS_ERR_DOMAIN_NONE = 0, /* no domain — success / empty chain frame */
-    WASMOS_ERR_DOMAIN_PROC_SPAWN = 1, /* process-manager path-spawn failures (was PROC_SPAWN_ERR_*) */
+    WASMOS_ERR_DOMAIN_PROC_SPAWN = 1, /* process-manager spawn failures: a refused spawn of a path or a boot module (was PROC_SPAWN_ERR_*), and a spawn answered at the child's READY that ended without it */
     WASMOS_ERR_DOMAIN_PROC_PM = 2, /* non-path process-manager IPC failures (was PROC_PM_ERR_*) */
     WASMOS_ERR_DOMAIN_LINMEM = 3, /* linear-memory overlay placement failures */
     WASMOS_ERR_DOMAIN_FS = 4, /* filesystem backend/VFS failures (was FS_ERR_*) */
@@ -129,6 +129,8 @@ enum {
     WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 29), /* the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created */
     WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 30), /* the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created */
     WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 31), /* the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created */
+    WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 32), /* a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running */
+    WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 33), /* a spawn answered at the child's READY ended because the child exited or was killed before it reported ready */
     WASMOS_ERR_PROC_PM_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 1), /* PM already has an incompatible in-flight operation */
     WASMOS_ERR_PROC_PM_BAD_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 2), /* source endpoint owner lookup failed */
     WASMOS_ERR_PROC_PM_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 3), /* source endpoint owner has no live process */
@@ -870,6 +872,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: return "proc_spawn.RING0_NOT_SYSTEM";
     case WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: return "proc_spawn.NOT_VERIFIED";
     case WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: return "proc_spawn.KERNEL_OWNED_DEVICE";
+    case WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT: return "proc_spawn.READY_TIMEOUT";
+    case WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY: return "proc_spawn.DIED_BEFORE_READY";
     case WASMOS_ERR_PROC_PM_BUSY: return "proc_pm.BUSY";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "proc_pm.BAD_ENDPOINT";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "proc_pm.NO_CALLER";
@@ -1515,6 +1519,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: return "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created";
     case WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: return "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created";
     case WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: return "the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created";
+    case WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT: return "a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running";
+    case WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY: return "a spawn answered at the child's READY ended because the child exited or was killed before it reported ready";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";

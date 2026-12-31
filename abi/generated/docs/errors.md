@@ -25,7 +25,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 
 *(no codes)*
 
-### `proc_spawn` (domain 1) — process-manager path-spawn failures (was PROC_SPAWN_ERR_*)
+### `proc_spawn` (domain 1) — process-manager spawn failures: a refused spawn of a path or a boot module (was PROC_SPAWN_ERR_*), and a spawn answered at the child's READY that ended without it
 
 | Code | Value | Description |
 |---|---|---|
@@ -60,6 +60,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM` | -0x0001001D | the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED` | -0x0001001E | the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE` | -0x0001001F | the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
+| `WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT` | -0x00010020 | a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running |
+| `WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY` | -0x00010021 | a spawn answered at the child's READY ended because the child exited or was killed before it reported ready |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 

@@ -2039,67 +2039,61 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
     return 0;
 }
 
-/* FIXME(#985): the two PROC_IPC_ERROR replies below carry bare -1 (deadline expired)
- * and -2 (child died before READY) in arg1 rather than packed codes from
- * abi/errors.yaml, so a caller cannot decode either against the shared error
- * taxonomy. */
+/* Answers the spawn armed in g_pm.spawn once its child has settled, judging in
+ * this order (doc 09 "Spawn Variants"):
+ *
+ *  1. the child latched READY: PROC_IPC_RESP, arg0 = pid, arg1 = app flags --
+ *     also when it has ended since, so a child that reported ready and exited
+ *     before this poll is not called dead before READY. READY latched without
+ *     IPC (the proc_notify_ready host call, process_manager_on_child_ready, an
+ *     app's first receive) is seen only here;
+ *  2. the child is gone, a zombie or exiting: PROC_IPC_ERROR, arg1 =
+ *     WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY. A child already reaped has no
+ *     record left to say whether it latched READY first, and is answered this
+ *     way too;
+ *  3. the deadline has passed: PROC_IPC_ERROR, arg1 =
+ *     WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT; the child is left running.
+ *
+ * Either error carries arg0 = PROC_IPC_SPAWN_SYNC, whichever spawn request
+ * armed the slot, and arg2 = the child's pid, which the spawner may wait on or
+ * kill. Otherwise the slot stays armed for the next poll. */
 static void pm_poll_sync_spawn(uint32_t pm_context_id) {
+    const uint32_t pid = g_pm.spawn.sync_child_pid;
+    process_t* child = process_get(pid);
     ipc_message_t resp;
 
-    if (g_pm.spawn.sync_timeout_ticks > 0 && timer_ticks() >= g_pm.spawn.sync_timeout_ticks) {
-        klog_printf("[pm] spawn timeout ticks=0x%016llX deadline=0x%016llX pid=0x%016llX\n",
-                    (unsigned long long)(timer_ticks()),
-                    (unsigned long long)(g_pm.spawn.sync_timeout_ticks),
-                    (unsigned long long)(g_pm.spawn.sync_child_pid));
-        g_pm.spawn.in_use = 0;
-        resp.type = PROC_IPC_ERROR;
-        resp.source = g_pm.proc_endpoint;
-        resp.destination = g_pm.spawn.reply_endpoint;
-        resp.request_id = g_pm.spawn.request_id;
-        resp.arg0 = PROC_IPC_SPAWN_SYNC;
-        /* TODO(#985): the deadline reply carries a bare -1, so the spawner cannot
-         * decode why its spawn failed. */
-        resp.arg1 = (uint32_t)-1; /* timeout */
-        resp.arg2 = 0;
-        resp.arg3 = 0;
-        (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
-        return;
-    }
-
-    process_t* child = process_get(g_pm.spawn.sync_child_pid);
-    if (!child || child->state == PROCESS_STATE_ZOMBIE ||
-        __atomic_load_n(&child->exiting, __ATOMIC_ACQUIRE)) {
-        klog_printf("[pm] spawn child-dead pid=0x%016llX state=0x%016llX\n",
-                    (unsigned long long)(g_pm.spawn.sync_child_pid),
-                    child ? (unsigned long long)(child->state) : 0xFFFFFFFFull);
-        g_pm.spawn.in_use = 0;
-        resp.type = PROC_IPC_ERROR;
-        resp.source = g_pm.proc_endpoint;
-        resp.destination = g_pm.spawn.reply_endpoint;
-        resp.request_id = g_pm.spawn.request_id;
-        resp.arg0 = PROC_IPC_SPAWN_SYNC;
-        /* TODO(#985): the child-died reply carries a bare -2, so the spawner
-         * cannot decode why its spawn failed. */
-        resp.arg1 = (uint32_t)-2; /* child died before ready */
-        resp.arg2 = 0;
-        resp.arg3 = 0;
-        (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
-        return;
-    }
-
-    if (!child->ready) {
-        return;
-    }
-
-    g_pm.spawn.in_use = 0;
-    resp.type = PROC_IPC_RESP;
     resp.source = g_pm.proc_endpoint;
     resp.destination = g_pm.spawn.reply_endpoint;
     resp.request_id = g_pm.spawn.request_id;
-    resp.arg0 = g_pm.spawn.sync_child_pid;
-    resp.arg1 = g_pm.spawn.app_flags;
-    resp.arg2 = 0;
     resp.arg3 = 0;
+    if (child && child->ready) {
+        resp.type = PROC_IPC_RESP;
+        resp.arg0 = pid;
+        resp.arg1 = g_pm.spawn.app_flags;
+        resp.arg2 = 0;
+    } else if (!child || child->state == PROCESS_STATE_ZOMBIE ||
+               __atomic_load_n(&child->exiting, __ATOMIC_ACQUIRE)) {
+        klog_printf("[pm] spawn child-dead pid=0x%016llX state=0x%016llX\n",
+                    (unsigned long long)pid,
+                    child ? (unsigned long long)(child->state) : 0xFFFFFFFFull);
+        resp.type = PROC_IPC_ERROR;
+        resp.arg0 = PROC_IPC_SPAWN_SYNC;
+        resp.arg1 = (uint32_t)WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY;
+        resp.arg2 = pid;
+    } else if (g_pm.spawn.sync_timeout_ticks > 0 &&
+               timer_ticks() >= g_pm.spawn.sync_timeout_ticks) {
+        klog_printf("[pm] spawn timeout ticks=0x%016llX deadline=0x%016llX pid=0x%016llX\n",
+                    (unsigned long long)(timer_ticks()),
+                    (unsigned long long)(g_pm.spawn.sync_timeout_ticks),
+                    (unsigned long long)pid);
+        resp.type = PROC_IPC_ERROR;
+        resp.arg0 = PROC_IPC_SPAWN_SYNC;
+        resp.arg1 = (uint32_t)WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT;
+        resp.arg2 = pid;
+    } else {
+        return;
+    }
+    g_pm.spawn.in_use = 0;
     (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
 }
 
@@ -2163,7 +2157,7 @@ int pm_handle_notify_ready(uint32_t pm_context_id, const ipc_message_t* msg) {
         resp.destination = g_pm.spawn.reply_endpoint;
         resp.request_id = g_pm.spawn.request_id;
         resp.arg0 = g_pm.spawn.sync_child_pid;
-        resp.arg1 = 0;
+        resp.arg1 = g_pm.spawn.app_flags;
         resp.arg2 = 0;
         resp.arg3 = 0;
         g_pm.spawn.in_use = 0;
@@ -2395,7 +2389,7 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
     }
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
     if (pm_apply_spawn_caps(pid, &caps) != 0) {
-        (void)process_kill(pid, -1);
+        (void)process_kill(pid, WASMOS_ERR_PROC_PM_CAPS_APPLY);
         return WASMOS_ERR_PROC_PM_CAPS_APPLY;
     }
     if (timeout_ms > 0) {
@@ -2645,7 +2639,7 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
                            &region) != WASMOS_ERR_NONE) {
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
-        (void)process_kill(pid, -1);
+        (void)process_kill(pid, WASMOS_ERR_PROC_SPAWN_BAD_DESC);
         (void)process_set_auto_reap(pid, 1);
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
@@ -2653,7 +2647,7 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
         pm_lent_region_unpin(&region);
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
-        (void)process_kill(pid, -1);
+        (void)process_kill(pid, WASMOS_ERR_PROC_SPAWN_CAPS_APPLY);
         (void)process_set_auto_reap(pid, 1);
         return WASMOS_ERR_PROC_SPAWN_CAPS_APPLY;
     }
@@ -2670,7 +2664,7 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
         pm_lent_region_unpin(&region);
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
-        (void)process_kill(pid, -1);
+        (void)process_kill(pid, WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH);
         (void)process_set_auto_reap(pid, 1);
         return WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH;
     }
@@ -2691,7 +2685,7 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
     resp.arg2 = 0;
     resp.arg3 = 0;
     if (pm_reply_to(pm_context_id, reply, &resp) != 0) {
-        (void)process_kill(pid, -1);
+        (void)process_kill(pid, WASMOS_ERR_PROC_PM_REPLY_SEND);
         return WASMOS_ERR_PROC_PM_REPLY_SEND;
     }
     process_unpark_pid(pid);
@@ -2712,7 +2706,8 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
  *
  * The reply is sent while the child is still parked, so on any endpoint it
  * precedes the child's CHILD_READY. A reply that cannot be sent kills the
- * parked child; the spawner then sees only its CHILD_EXITED, KILLED.
+ * parked child with exit status WASMOS_ERR_PROC_PM_REPLY_SEND; the spawner then
+ * sees only its CHILD_EXITED, KILLED, carrying that status.
  *
  * A path is read by a deferred path job, and the reply then comes from
  * pm_spawn_watched_complete; a boot module is spawned and answered here. With

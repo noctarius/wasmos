@@ -132,6 +132,7 @@
         "test_ps_lists_every_process.py",
         "test_ring3_smoke_target.py",
         "test_spawn_refusal.py",
+        "test_spawn_ready_codes.py",
         "test_start_function.py",
         "test_entry_status.py",
         "test_teardown_leaks.py"

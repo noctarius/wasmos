@@ -108,6 +108,8 @@ pub const WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: i32 = -0x0001001C; // the reserved
 pub const WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: i32 = -0x0001001D; // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
 pub const WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: i32 = -0x0001001E; // the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created
 pub const WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: i32 = -0x0001001F; // the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
+pub const WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT: i32 = -0x00010020; // a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running
+pub const WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY: i32 = -0x00010021; // a spawn answered at the child's READY ended because the child exited or was killed before it reported ready
 pub const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 pub const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 pub const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -840,6 +842,8 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created",
         WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created",
         WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE => "the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created",
+        WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT => "a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running",
+        WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY => "a spawn answered at the child's READY ended because the child exited or was killed before it reported ready",
         WASMOS_ERR_PROC_PM_BUSY => "PM already has an incompatible in-flight operation",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "source endpoint owner lookup failed",
         WASMOS_ERR_PROC_PM_NO_CALLER => "source endpoint owner has no live process",

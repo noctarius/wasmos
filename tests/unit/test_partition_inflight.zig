@@ -856,7 +856,7 @@ test "FLUSHes joining a queued one are answered by its completion" {
     env.table.activate(queued);
     env.table.queue(queued);
     for ([_]i32{ 3, 4 }) |id| {
-        switch (try env.table.admit(flush(7, if (id == 3) 71 else 70, id, 2))) {
+        switch (try env.table.admit(flush(7, if (id == 3) 71 else 72, id, 2))) {
             .joined => |e| try std.testing.expect(e == queued),
             else => return error.NotJoined,
         }
@@ -884,7 +884,92 @@ test "FLUSHes joining a queued one are answered by its completion" {
     try std.testing.expectEqual(@as(usize, 3), a2.n);
     try std.testing.expectEqual(@as(usize, 1), a2.count(70, 2));
     try std.testing.expectEqual(@as(usize, 1), a2.count(71, 3));
-    try std.testing.expectEqual(@as(usize, 1), a2.count(70, 4));
+    try std.testing.expectEqual(@as(usize, 1), a2.count(72, 4));
+}
+
+/// Queue a FLUSH from `ep` behind the client's FLUSH on the wire.
+fn admitQueued(env: *Env, r: inf.Request) !*inf.Inflight {
+    const e = switch (try env.table.admit(r)) {
+        .queue => |e| e,
+        else => return error.NotQueued,
+    };
+    env.table.activate(e);
+    env.table.queue(e);
+    return e;
+}
+
+// Regression: #1292 -- with no refusal at all, an endpoint sending FLUSHes in a
+// loop while one was queued or held added a joiner per FLUSH until it
+// completed. A FLUSH that has not been submitted covers every write completed
+// before a repeat from an endpoint already waiting on it, so the repeat adds
+// nothing and is refused BUSY.
+test "a repeat FLUSH from an endpoint already waiting on the unsent one is refused" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const first = try admitSent(&env, flush(7, 70, 1, 2));
+    const queued = try admitQueued(&env, flush(7, 71, 2, 2));
+    switch (try env.table.admit(flush(7, 72, 3, 2))) {
+        .joined => |e| try std.testing.expect(e == queued),
+        else => return error.NotJoined,
+    }
+    // A joiner repeats, and so does the queued FLUSH's own sender.
+    try std.testing.expectError(error.Busy, env.table.admit(flush(7, 72, 4, 2)));
+    try std.testing.expectError(error.Busy, env.table.admit(flush(7, 71, 5, 2)));
+    try std.testing.expectEqual(@as(usize, 1), queued.joiners.items.len);
+    try std.testing.expectEqual(@as(usize, 2), liveCount(&env));
+
+    // A held FLUSH has not been submitted either.
+    env.table.hold(first);
+    try std.testing.expectError(error.Busy, env.table.admit(flush(7, 70, 6, 2)));
+    try std.testing.expectEqual(@as(usize, 0), first.joiners.items.len);
+}
+
+// Regression: #1292 -- a FLUSH on the wire does not cover a repeat from its own
+// endpoint, so that repeat joins the queued FLUSH, and only a further one is
+// refused: an endpoint waits on at most two FLUSHes per disk.
+test "a repeat after the endpoint's FLUSH in flight joins the queued one" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const first = try admitSent(&env, flush(7, 70, 1, 2));
+    const queued = try admitQueued(&env, flush(7, 71, 2, 2));
+    switch (try env.table.admit(flush(7, 70, 3, 2))) {
+        .joined => |e| try std.testing.expect(e == queued),
+        else => return error.NotJoined,
+    }
+    try std.testing.expectError(error.Busy, env.table.admit(flush(7, 70, 4, 2)));
+
+    var a1 = Answers{};
+    try std.testing.expect(env.table.finish(first, &a1, Answers.record) == queued);
+    try std.testing.expectEqual(@as(usize, 1), a1.n);
+    try std.testing.expectEqual(@as(usize, 1), a1.count(70, 1));
+    env.table.sent(queued, 900, -1, 30);
+    var a2 = Answers{};
+    try std.testing.expect(env.table.finish(queued, &a2, Answers.record) == null);
+    try std.testing.expectEqual(@as(usize, 2), a2.n);
+    try std.testing.expectEqual(@as(usize, 1), a2.count(71, 2));
+    try std.testing.expectEqual(@as(usize, 1), a2.count(70, 3));
+}
+
+// Regression: #1292 -- the refusal is per endpoint: every other endpoint of the
+// same client still joins the unsent FLUSH.
+test "another endpoint of the same client joins an unsent FLUSH" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const first = try admitSent(&env, flush(7, 70, 1, 2));
+    env.table.hold(first);
+    for ([_]i32{ 71, 72, 73 }) |ep| {
+        switch (try env.table.admit(flush(7, ep, 1, 2))) {
+            .joined => |e| try std.testing.expect(e == first),
+            else => return error.NotJoined,
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), first.joiners.items.len);
 }
 
 // A held FLUSH is resent whole to the disk's next driver, so it covers what

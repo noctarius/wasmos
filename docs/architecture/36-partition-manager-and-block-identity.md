@@ -707,8 +707,15 @@ paid for with what it owns:
   for the disk is in flight is **queued** — staged in its own entry, not sent —
   and forwarded when the in-flight one completes. A FLUSH arriving while one is
   queued, or while the client's FLUSH is held for a restarting driver, joins it
-  (neither has been submitted yet) and is answered by its completion. So a
-  client holds at most two FLUSH entries per disk and nothing is refused, and
+  (neither has been submitted yet) and is answered by its completion. A FLUSH
+  from an endpoint that already waits on that unsent FLUSH — as its sender or
+  as a joiner — is refused `BUSY`: the FLUSH it waits on has not been submitted,
+  so its completion covers every write completed before the repeat, and the
+  repeat would add nothing. A repeat while the endpoint's only FLUSH is in
+  flight is queued, or joins the queued one, since the in-flight one does not
+  cover it. So a client holds at most two FLUSH entries per disk, each endpoint
+  waits on at most two FLUSHes per disk (one in flight, one queued), and a
+  context's endpoints are bounded by the kernel (`IPC_ENDPOINT_PER_CONTEXT_MAX`);
   every FLUSH is answered only by a flush submitted after it arrived. Every
   recipient of an entry — its client and every FLUSH that joined it — is
   answered exactly once, by the same path, whether the entry succeeds, fails, is

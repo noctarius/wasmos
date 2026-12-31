@@ -74,9 +74,14 @@
 //!   outstanding for that disk is sent; one arriving while one is in flight is
 //!   QUEUED, staged and sent when the in-flight one completes; a further one
 //!   joins the queued one, or a held one, neither of which has been submitted
-//!   yet, and is answered by its completion. So a client holds at most two
-//!   FLUSH entries per disk, and every FLUSH covers everything that completed
-//!   before it arrived.
+//!   yet, and is answered by its completion. A FLUSH from an endpoint already
+//!   waiting on that unsent FLUSH, as its sender or a joiner, is refused BUSY:
+//!   the FLUSH it waits on covers every write completed before the repeat. So
+//!   a client holds at most two FLUSH entries per disk, each endpoint waits on
+//!   at most two FLUSHes per disk -- one in flight, one queued -- and the
+//!   kernel bounds a context's endpoints (IPC_ENDPOINT_PER_CONTEXT_MAX,
+//!   src/kernel/include/ipc.h); every FLUSH covers everything that
+//!   completed before it arrived.
 //!
 //! "Same client" is the kernel's answer, the context owning the sender's
 //! endpoint, never an id the client wrote.
@@ -291,7 +296,9 @@ pub const Table = struct {
 
     pub const AdmitError = Error || error{
         /// The same client already has a READ or WRITE outstanding on the
-        /// buffer this one names. Final.
+        /// buffer this one names; or, for a FLUSH, the sending endpoint
+        /// already waits on the client's unsent FLUSH for the disk, which
+        /// covers this one. Final.
         Busy,
     };
 
@@ -325,7 +332,8 @@ pub const Table = struct {
 
     /// Admit `r` (see "The client pays"): refuse a READ or WRITE BUSY when the
     /// same client has one outstanding on its buffer; join a FLUSH to the
-    /// client's FLUSH for the same disk that is queued or held; queue a FLUSH
+    /// client's FLUSH for the same disk that is queued or held, or refuse it
+    /// BUSY when its endpoint already waits on that one; queue a FLUSH
     /// behind the client's FLUSH on the wire; otherwise claim an entry to
     /// send. A claimed entry carries `r`'s identity and is not reserved until
     /// the caller `activate`s it.
@@ -339,6 +347,11 @@ pub const Table = struct {
                 if (!e.in_use or !e.flush) continue;
                 if (e.client_ctx != r.client_ctx or e.disk != r.disk) continue;
                 if (!e.onWire()) {
+                    // Already waiting on it: its completion covers this one.
+                    var who = e.recipients();
+                    while (who.next()) |w| {
+                        if (w.endpoint == r.client) return error.Busy;
+                    }
                     try e.joiners.append(self.allocator, .{
                         .endpoint = r.client,
                         .request_id = r.client_request_id,

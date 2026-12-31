@@ -1,7 +1,7 @@
 """The TLS CA roots the keyring answers (KEYRING_IPC_CA_ROOTS_REQ; #1049).
 
 At its start the keyring reads the system CA bundle,
-/boot/system/net/certificates/ca-certs.pem, and decodes each CERTIFICATE block
+/wasmos/system/net/certificates/ca-certs.pem, and decodes each CERTIFICATE block
 to DER into a store in its own memory: a header (format version, generation,
 count, size), an offset/length table, then the DER (wasmos_keyring_ca_store_t,
 src/drivers/include/wasmos_driver_abi.h). A process asks for it by lending the
@@ -11,7 +11,7 @@ copies each root into the library heap and releases the buffer
 (docs/architecture/41-dynamic-libraries.md), so nothing is shared between
 processes.
 
-Each class boots a private copy of the ESP (QemuConfig.esp_prepare) whose
+Each class boots a private system volume (QemuConfig.volume_prepare) whose
 bundle the test writes:
 
 - KeyringCaRootsTest: two test CAs, with a private key, a "TRUSTED
@@ -169,8 +169,8 @@ class _BundleSession:
             cls.tmpdir = None
             raise unittest.SkipTest("could not generate test certificates: %r" % exc)
 
-        def install_bundle(esp: str) -> None:
-            ca_dir = os.path.join(esp, "system", "net", "certificates")
+        def install_bundle(tree: str) -> None:
+            ca_dir = os.path.join(tree, "system", "net", "certificates")
             path = os.path.join(ca_dir, "ca-certs.pem")
             if bundle is None:
                 if os.path.exists(path):
@@ -181,11 +181,11 @@ class _BundleSession:
                 f.write(bundle)
 
         cls.session = QemuSession(
-            replace(cls.cfg, esp_prepare=install_bundle), timeout_s=180, echo=True
+            replace(cls.cfg, volume_prepare=install_bundle), timeout_s=180, echo=True
         )
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls) -> None:

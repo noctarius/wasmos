@@ -212,11 +212,15 @@ class NetStackHttpsVerifyE2ETest(unittest.TestCase):
             cfg.esp_dir, reason="ESP dir missing; build the project first"
         )
 
-        # Overwrite the ESP trust store with our test CA so net-stack trusts the
-        # positive server and rejects the rogue one.
-        ca_dst_dir = os.path.join(cfg.esp_dir, "system", "net", "certificates")
-        os.makedirs(ca_dst_dir, exist_ok=True)
-        shutil.copyfile(pki["ca"], os.path.join(ca_dst_dir, "ca-certs.pem"))
+        # The test CA is the trust store of the session's private system
+        # volume, so net-stack trusts the positive server and rejects the
+        # rogue one, and the build's image is not written.
+        def install_ca(tree: str) -> None:
+            ca_dst_dir = os.path.join(tree, "system", "net", "certificates")
+            os.makedirs(ca_dst_dir, exist_ok=True)
+            shutil.copyfile(pki["ca"], os.path.join(ca_dst_dir, "ca-certs.pem"))
+
+        cfg.volume_prepare = install_ca
 
         cls.ok_server = _spawn_tls_server(pki["srv_cert"], pki["srv_key"], _PORT_OK)
         cls.bad_server = _spawn_tls_server(
@@ -263,7 +267,7 @@ class NetStackHttpsVerifyE2ETest(unittest.TestCase):
         assert self.session is not None
         session = self.session
         mark = session.send_command(
-            "spawn /boot/system/utils/curl https://10.0.2.2:%d/hello" % _PORT_OK,
+            "spawn /wasmos/system/utils/curl https://10.0.2.2:%d/hello" % _PORT_OK,
             timeout_s=30,
         )
         self.assertTrue(
@@ -275,7 +279,7 @@ class NetStackHttpsVerifyE2ETest(unittest.TestCase):
         assert self.session is not None
         session = self.session
         mark = session.send_command(
-            "spawn /boot/system/utils/curl https://10.0.2.2:%d/hello" % _PORT_BAD,
+            "spawn /wasmos/system/utils/curl https://10.0.2.2:%d/hello" % _PORT_BAD,
             timeout_s=30,
         )
         # curl must report a failure (the handshake is rejected on verification).

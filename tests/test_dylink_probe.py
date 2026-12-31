@@ -1,8 +1,8 @@
 """A program that loads a library at spawn (docs/architecture/41-dynamic-libraries.md).
 
 examples/c/dylink_probe is a fixed-layout main module (`dylink_probe.wap`, in
-/boot/examples) whose NEEDED list names `libdlprobe.wlp`, staged in
-/boot/system/lib. The process manager reads the library before the child
+/wasmos/examples) whose NEEDED list names `libdlprobe.wlp`, staged in
+/wasmos/system/lib. The process manager reads the library before the child
 exists ("Loading at Spawn"); under WARP the two modules run as one instance
 each over one linear memory ("WARP: One Instance per Module"). The library's
 constructor calls back into the main module (dylink_probe_scale(20) = 40) and
@@ -141,7 +141,9 @@ AS_LINE = b"dylink_as: 3 42 heap ok map ok"
 LIBRARIES_TAIL = b": cbor 0 42 hi vg 0 8 4 255 255"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
-UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
+UNREADABLE_LIBRARY = (
+    "[pm] link set: /wasmos/system/lib/libdlprobe.wlp could not be read"
+)
 # Kernel log: a member of a link set instantiated from its package's AOT
 # binary, one build serving whatever load address the link set gives it (doc
 # 41, "WARP: One Instance per Module").
@@ -149,14 +151,15 @@ AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"
 
 
 class _DylinkSession(unittest.TestCase):
-    # Rearranges the session's private ESP copy before boot (QemuConfig.esp_prepare).
-    esp_prepare = None
+    # Rearranges the session's private system tree before boot
+    # (QemuConfig.volume_prepare).
+    volume_prepare = None
 
     @classmethod
     def setUpClass(cls):
         cfg = default_config()
-        if cls.esp_prepare is not None:
-            cfg = replace(cfg, esp_prepare=cls.esp_prepare)
+        if cls.volume_prepare is not None:
+            cfg = replace(cfg, volume_prepare=cls.volume_prepare)
         cls.session = QemuSession(cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
@@ -187,38 +190,38 @@ class _DylinkSession(unittest.TestCase):
 )
 class DylinkProbeWarpTest(_DylinkSession):
     def test_a_program_runs_with_the_library_it_needs(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE])
 
     def test_function_pointers_cross_the_instances(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE])
 
     def test_memory_size_is_the_link_sets(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("dylink_probe", [MEMORY_LINE])
 
     def test_a_program_that_needs_no_library_runs_as_a_link_set_of_one(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("dylink_alone", [ALONE_LINE])
 
     def test_a_program_takes_the_c_library_from_libc_wlp(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect(
             "libc_pie",
             [LIBC_SORT_LINE, LIBC_GROW_LINE, LIBC_DATA_LINE, LIBC_WINDOW_LINE],
         )
 
     def test_a_program_takes_the_service_runtime_from_libc_wlp(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("runtime_pie", [RUNTIME_LINE])
 
     def test_a_program_takes_the_toolkit_from_libui_wlp(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("libui_pie", [LIBUI_LINE])
 
     def test_a_program_links_the_position_independent_archives(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("pic_libs_pie", [PIC_LIBS_LINE])
 
     def test_a_link_set_loads_again_after_its_process_exits(self):
@@ -226,7 +229,7 @@ class DylinkProbeWarpTest(_DylinkSession):
         # library, the call stubs) and tears it down at exit; a teardown that
         # left a mapping or freed a frame still in use faults a later run.
         # Frames a teardown keeps are not measured here.
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         for _ in range(30):
             self._cmd_expect("dylink_probe", [PROBE_LINE])
 
@@ -242,7 +245,7 @@ class DylinkProbeAotTest(_DylinkSession):
         # independent main modules with the system libraries: every member
         # from its package's AOT binary, with the link set's values bound at
         # load.
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE, MEMORY_LINE])
         self._cmd_expect(
             "libc_pie",
@@ -274,7 +277,7 @@ class DylinkLanguagesTest(_DylinkSession):
         # The session's kernel log is shared by every test of the class: each
         # member must log one more AOT line than before this run.
         before = self.session.syslog_tail(1 << 20)
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect(command, [line, command.encode() + LIBRARIES_TAIL])
         if not build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
             return
@@ -318,7 +321,7 @@ class DylinkLanguagesTest(_DylinkSession):
         # import). The package names libc.wlp alone, libc.wlp needs nothing,
         # and every function libc.wlp imports is defined in the link set.
         before = self.session.syslog_tail(1 << 20)
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("libc_files", [LIBC_FILES_LINE])
         path = os.path.join(default_config().esp_dir, "examples", "libc_files.wap")
         with open(path, "rb") as f:
@@ -383,12 +386,12 @@ class DylinkLanguagesTest(_DylinkSession):
         self._runs_with_system_libraries("dylink_rust", RUST_LINE, "dylink-rust")
 
 
-def _system_library_unreadable(esp: str) -> None:
+def _system_library_unreadable(tree: str) -> None:
     # The library moves next to the program (search directory 3) and a
     # directory of its name takes its place in system/lib (directory 1): STAT
     # finds an entry there that is no package, which is not an absent library.
-    lib = os.path.join(esp, "system", "lib", "libdlprobe.wlp")
-    shutil.move(lib, os.path.join(esp, "examples", "libdlprobe.wlp"))
+    lib = os.path.join(tree, "system", "lib", "libdlprobe.wlp")
+    shutil.move(lib, os.path.join(tree, "examples", "libdlprobe.wlp"))
     os.mkdir(lib)
 
 
@@ -400,10 +403,10 @@ class DylinkProbeSearchTest(_DylinkSession):
     # Regression: PR #660 review -- any failed read moved the library search
     # on, so a later directory's copy replaced a system library that was
     # present but could not be read.
-    esp_prepare = staticmethod(_system_library_unreadable)
+    volume_prepare = staticmethod(_system_library_unreadable)
 
     def test_an_unreadable_system_library_is_not_replaced_by_a_later_one(self):
-        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("dylink_probe", [])
         self.assertNotIn(PROBE_LINE.decode(), self.session.tail())
         log = self.session.syslog_tail(1 << 20)

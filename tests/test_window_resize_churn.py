@@ -92,7 +92,7 @@ class WindowResizeChurnTest(unittest.TestCase):
 
     def test_resizes_reuse_linear_memory(self):
         """Every round completes and the windows stay within two pairs."""
-        mark = self.session.send_command("spawn /boot/examples/window_resize_churn")
+        mark = self.session.send_command("spawn /wasmos/examples/window_resize_churn")
         self.assertTrue(
             self.session.expect_from(mark, READY, timeout_s=120),
             f"the guest's window never came up\n--- tail ---\n{self.session.tail()}\n",

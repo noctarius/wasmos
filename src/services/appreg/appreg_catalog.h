@@ -2,7 +2,7 @@
 #define APPREG_CATALOG_H
 
 /* appreg_catalog.h - the build's app catalog as the registry reads it: the
- * payload of /boot/system/apps.catalog (WASMOS_SIGNED_FILE_KIND_APP_CATALOG,
+ * payload of /wasmos/system/apps.catalog (WASMOS_SIGNED_FILE_KIND_APP_CATALOG,
  * src/drivers/include/wasmos_signed_file_format.h), handed over by the process
  * manager once the file verified (PROC_IPC_SIGNED_FILE_READ).
  *

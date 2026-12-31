@@ -236,6 +236,8 @@ static int kernel_selftest_process_ready_named(const char* name) {
     return 0;
 }
 
+/* TODO(#1271): the self-test tasks below record a bare -1 as their exit status
+ * on every failure, so the status says that a self-test failed but not how. */
 static process_run_result_t page_fault_test_entry(process_t* process, void* arg) {
     pf_test_state_t* state = (pf_test_state_t*)arg;
     if (!process || !state) {
@@ -428,7 +430,7 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
         !kernel_selftest_process_ready_named("font-service")) {
         /* PARK, do not spin.
          *
-         * font-service is started from /boot, so this wait is as long as storage
+         * font-service is started from /wasmos, so this wait is as long as storage
          * bring-up takes. Returning PROCESS_RUN_YIELDED alone polled the process
          * table on every dispatch -- ~10^6 across a boot -- and the cost was not
          * the cycles: it kept the run queue non-empty, so the idle thread's

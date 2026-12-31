@@ -232,7 +232,7 @@ def build(b):
 
     # The system libraries (sdk.libraries: name, module, manifest and, for a
     # native-backed library, the native payloads pack() takes), each packed as
-    # <name>.wlp into /boot/system/lib, the first directory the loader
+    # <name>.wlp into /wasmos/system/lib, the first directory the loader
     # searches (docs/architecture/41-dynamic-libraries.md).
     for name, module, manifest, *native in b.exports.get("sdk.libraries", []):
         wlp = pack(

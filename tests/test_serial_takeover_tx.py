@@ -1,8 +1,6 @@
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -54,13 +52,12 @@ SCRIPT = (
 )
 
 
-def _esp_for_takeover(esp_dir: str, into: str) -> str:
-    """A copy of `esp_dir` whose boot rules hand the serial driver to the
+def _tree_for_takeover(tree: str) -> None:
+    """Rewrites the system tree's device rules to hand the serial driver to the
     supervisor, so `svc kill` restarts it (the shipped rules spawn it
-    unsupervised), and which carries the restart script at its root."""
-    copy = os.path.join(into, "esp")
-    shutil.copytree(esp_dir, copy)
-    path = os.path.join(copy, RULES)
+    unsupervised), and puts the restart script at its root
+    (QemuConfig.volume_prepare)."""
+    path = os.path.join(tree, RULES)
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     if not any(run in text for run in DRIVERS):
@@ -69,9 +66,8 @@ def _esp_for_takeover(esp_dir: str, into: str) -> str:
         text = text.replace(run, SUPERVISED + run)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
-    with open(os.path.join(copy, SCRIPT_NAME), "w", encoding="utf-8") as handle:
+    with open(os.path.join(tree, SCRIPT_NAME), "w", encoding="utf-8") as handle:
         handle.write(SCRIPT)
-    return copy
 
 
 def _around(out: bytes, prefix: bytes, number) -> str:
@@ -96,7 +92,7 @@ class SerialTakeoverTxTest(unittest.TestCase):
     lock the driver shares. A driver restart runs init() against that writer, so
     this floods the console, restarts the driver under the flood, and requires
     every line to arrive exactly once and unaltered. The shipped rules do not
-    supervise the serial driver, so this boots a private copy of the ESP whose
+    supervise the serial driver, so this boots a private system volume whose
     rule does. On aarch64 the driver is the PL011 backend, whose init() lost
     nothing here before #739's fix either; the case guards it all the same.
 
@@ -110,10 +106,9 @@ class SerialTakeoverTxTest(unittest.TestCase):
 
     def test_output_survives_driver_restarts(self) -> None:
         cfg = default_config()
-        work_dir = tempfile.mkdtemp(prefix="wasmos-serial-takeover-")
-        self.addCleanup(shutil.rmtree, work_dir, ignore_errors=True)
-        esp = _esp_for_takeover(cfg.esp_dir, work_dir)
-        session = QemuSession(replace(cfg, esp_dir=esp), timeout_s=300, echo=False)
+        session = QemuSession(
+            replace(cfg, volume_prepare=_tree_for_takeover), timeout_s=300, echo=False
+        )
         try:
             session.start()
             session.require_prompt()
@@ -135,7 +130,7 @@ class SerialTakeoverTxTest(unittest.TestCase):
             )
             self.assertTrue(session.expect_from(start, b"wamos> ", timeout_s=30))
 
-            flood = session.send_command(f"source /boot/{SCRIPT_NAME}", timeout_s=20)
+            flood = session.send_command(f"source /wasmos/{SCRIPT_NAME}", timeout_s=20)
             # The script's closing line is console output like any other: when
             # it never arrives, the lines checked below say what else was lost.
             finished = session.expect_from(flood, DONE, timeout_s=300)

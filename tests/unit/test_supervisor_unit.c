@@ -112,11 +112,11 @@ static uint32_t list(sv_table_t* t, wasmos_supervisor_unit_record_t* out, uint32
 }
 
 static void test_a_spec_parses_into_its_policy(void) {
-    sv_unit_t u = parse_ok("cli@tty1 /boot/system/services/cli.wap restart=always "
+    sv_unit_t u = parse_ok("cli@tty1 /wasmos/system/services/cli.wap restart=always "
                            "class=required tty=1 -- -x  \"/user/My Music\" two  ",
                            100);
     CHECK(strcmp(u.name, "cli@tty1") == 0, "name");
-    CHECK(strcmp(u.path, "/boot/system/services/cli.wap") == 0, "path");
+    CHECK(strcmp(u.path, "/wasmos/system/services/cli.wap") == 0, "path");
     CHECK(u.restart == SV_RESTART_ALWAYS, "restart");
     CHECK(u.cls == SV_CLASS_REQUIRED, "class");
     CHECK(u.tty == 2u, "tty is slot + 1");
@@ -129,7 +129,7 @@ static void test_a_spec_parses_into_its_policy(void) {
 }
 
 static void test_a_bare_spec_takes_the_defaults(void) {
-    sv_unit_t u = parse_ok("  logger\t/boot/system/services/logger.wap  ", 0);
+    sv_unit_t u = parse_ok("  logger\t/wasmos/system/services/logger.wap  ", 0);
     CHECK(strcmp(u.name, "logger") == 0, "name");
     CHECK(u.restart == SV_RESTART_ON_FAILURE, "default restart is on-failure");
     CHECK(u.cls == SV_CLASS_OPTIONAL, "default class is optional");
@@ -216,7 +216,7 @@ static void test_a_module_unit_names_its_boot_module(void) {
     CHECK(u.cls == SV_CLASS_CRITICAL, "class");
     CHECK(sv_unit_module(&u) != 0 && strcmp(sv_unit_module(&u), "fs-manager") == 0,
           "the module is the app name after the prefix");
-    sv_unit_t f = parse_ok("logger /boot/system/services/logger.wap", 0);
+    sv_unit_t f = parse_ok("logger /wasmos/system/services/logger.wap", 0);
     CHECK(sv_unit_module(&f) == 0, "a file unit names no module");
 }
 
@@ -854,7 +854,7 @@ static uint32_t caps_v2(uint8_t* buf, uint32_t flags, uint16_t ranges) {
 
 static void test_a_unit_keeps_the_caps_it_was_submitted_with(void) {
     uint8_t buf[SUPERVISOR_CAPS_MAX];
-    sv_unit_t u = parse_ok("kbd@acpi:0 /boot/system/drivers/keyboard.wap", 0);
+    sv_unit_t u = parse_ok("kbd@acpi:0 /wasmos/system/drivers/keyboard.wap", 0);
     uint32_t len = caps_v2(buf, DEVMGR_CAP_IO_PORT | DEVMGR_CAP_IRQ, WASMOS_REGION_LIMIT);
     CHECK(u.caps_len == 0u, "a parsed unit has no caps");
     CHECK(sv_unit_set_caps(&u, buf, len) == 0, "I/O and IRQ caps are taken");
@@ -982,7 +982,7 @@ static void test_listing_is_open_to_everyone(void) {
 
 static void test_a_spec_names_its_parent(void) {
     sv_unit_t u =
-        parse_ok("fs-wfs@vda /boot/system/drivers/fs-wfs.wap parent=virtio-blk@pci:00:04.0", 0);
+        parse_ok("fs-wfs@vda /wasmos/system/drivers/fs-wfs.wap parent=virtio-blk@pci:00:04.0", 0);
     CHECK(strcmp(u.parent, "virtio-blk@pci:00:04.0") == 0, "parent");
     CHECK(u.stop == SV_STOP_NONE, "nothing pending");
     sv_unit_t b = parse_ok("b /p", 0);
@@ -1415,7 +1415,7 @@ static void test_the_longest_escaped_name_fits(void) {
  * an instance has ended, then the reason and status of the last end. */
 static void test_a_unit_renders_its_state_policy_pid_and_exit(void) {
     char out[64];
-    sv_unit_t u = parse_ok("probe /boot/apps/probe.wap restart=always", 0);
+    sv_unit_t u = parse_ok("probe /wasmos/apps/probe.wap restart=always", 0);
     CHECK(sv_unit_render(&u, SV_SYSFS_STATE, out, sizeof(out)) == 10 &&
               strcmp(out, "spawn-due\n") == 0,
           "state");
@@ -1437,7 +1437,7 @@ static void test_a_unit_renders_its_state_policy_pid_and_exit(void) {
 
 static void test_a_unit_value_that_does_not_fit_is_refused(void) {
     char out[4];
-    sv_unit_t u = parse_ok("probe /boot/apps/probe.wap", 0);
+    sv_unit_t u = parse_ok("probe /wasmos/apps/probe.wap", 0);
     CHECK(sv_unit_render(&u, SV_SYSFS_STATE, out, sizeof(out)) == WASMOS_ERR_SYSFS_BAD_REQUEST,
           "a cut value is refused");
     CHECK(sv_unit_render(&u, 0u, out, sizeof(out)) == WASMOS_ERR_SYSFS_NODE_GONE &&

@@ -315,8 +315,8 @@ static void publish_after_rules_reports_the_match(void) {
 
 /* Regression: 2026-08-28-block-rule-match-silent-on-rescan.
  *
- * The override rule set lives on /boot, so it cannot load until the boot volume
- * is mounted -- which is itself the result of the first rule. A second disk that
+ * The system rule set lives on /wasmos, so it cannot load until the system
+ * volume is mounted -- which is itself the result of a bootstrap rule. A second disk that
  * publishes inside that window is registered with no rule to match, and only the
  * re-scan run at rule-load time can match it. Both halves are asserted: that the
  * rule is queued (the matcher was never broken) and that the match is REPORTED
@@ -332,7 +332,7 @@ static void rescan_after_late_rules_reports_the_match(void) {
 
     check(!out_has("driver=ata unit=1"), "a device with no rule yet is not reported as matched");
 
-    /* /boot is mounted; the override set naming unit 1 loads and the devices
+    /* /wasmos is mounted; the system set naming unit 1 loads and the devices
      * already registered are re-scanned. */
     add_block_fs_rule((uint8_t)BLOCK_BACKEND_ATA, 1u, "user");
     queue_block_fs_rules_for_known_devices();
@@ -1088,14 +1088,14 @@ static const uint8_t OTHER_VOLUME_UUID[16] = {
     "SUBSYSTEM==\"volume\", ATTR{fstype}==\"wfs\", ATTR{system}==\"1\", "                          \
     "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n"
 
-/* The boot rules as they arrive once /boot is mounted: another volume rule
- * first, so the copy of the system-volume rule sits at index 1, not at the
+/* A replacement rule table carrying a copy of the armed rule: another volume
+ * rule first, so the copy of the system-volume rule sits at index 1, not at the
  * index the initfs rule was armed at. */
 #define BOOT_RULES_WITH_SYSTEM_COPY                                                                \
     "SUBSYSTEM==\"volume\", ATTR{label}==\"GAMES\", ENV{MOUNT}=\"/games\", "                       \
     "ENV{FSTYPE}=\"wfs\"\n" SYSTEM_VOLUME_RULE
 
-/* The boot-rules reload as poll_boot_rules_async runs it: the block table is
+/* A rule-table reload as poll_system_rules_async runs it: the block table is
  * replaced, its rules re-queued for the devices already known, and the queue
  * re-driven. */
 static void reload_boot_rules(void) {
@@ -1105,8 +1105,7 @@ static void reload_boot_rules(void) {
 }
 
 /* The system volume's rule armed from the initfs table, its mount request not
- * yet sent: next_spawn_target holds it while /boot is mounted and the boot
- * rules are loading. */
+ * yet sent: next_spawn_target holds it while a replacement table loads. */
 static void arm_the_initfs_system_volume_rule(void) {
     harness_reset();
     (void)snprintf(g_test_env_system_volume,
@@ -1126,7 +1125,7 @@ static void arm_the_initfs_system_volume_rule(void) {
           "the initfs system-volume rule is armed for the system volume");
 }
 
-/* A boot-rules reload while the initfs rule is armed but unsent disarms it, and
+/* A reload while the initfs rule is armed but unsent disarms it, and
  * the new table's copy is armed for the same volume -- instead of a spawn with
  * no row that is retried to a give-up naming no path. */
 static void a_reload_rearms_an_armed_block_rule_from_the_new_table(void) {
@@ -1157,6 +1156,22 @@ static void a_refusal_after_a_reload_rearms_from_the_new_table(void) {
               g_dm.active_rule_spawn_index == 1 && g_dm.rule_spawn_retries == 0u,
           "the refusal arms the boot copy of the rule");
     check(!out_has("gave up"), "and gives nothing up");
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* The system rules load from /wasmos, and loading them replaces the bootstrap
+ * volume rules, so they are due only once BOTH bootstrap mounts are live: with
+ * /wasmos mounted first the /boot rule has not run, and the replace would drop
+ * it (DEVMGR_RULES_SYSTEM_ROOT). The completed rule marks its mount ready. */
+static void the_system_rules_wait_for_both_bootstrap_mounts(void) {
+    arm_the_initfs_system_volume_rule();
+    check(!dm_system_rules_due(), "nothing is due before a bootstrap mount completes");
+    rule_spawn_complete(1);
+    check(g_dm.system_mount_ready && !g_dm.boot_mount_ready,
+          "the completed /wasmos rule marks the system mount ready");
+    check(!dm_system_rules_due(), "the system rules wait for /boot as well");
+    g_dm.boot_mount_ready = 1;
+    check(dm_system_rules_due(), "and are due once /boot is mounted too");
     g_test_env_system_volume[0] = '\0';
 }
 
@@ -1935,6 +1950,7 @@ int main(void) {
     a_publisher_cannot_claim_the_system_flag();
     a_reload_rearms_an_armed_block_rule_from_the_new_table();
     a_refusal_after_a_reload_rearms_from_the_new_table();
+    the_system_rules_wait_for_both_bootstrap_mounts();
     an_empty_label_matcher_selects_the_blank_label();
     an_empty_label_matcher_outside_a_volume_rule_is_refused();
     an_empty_partition_name_matcher_is_refused();

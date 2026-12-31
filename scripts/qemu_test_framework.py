@@ -49,6 +49,19 @@ class QemuConfig:
     # the pristine image. Empty: WASMOS_SYSTEM_IMAGE, else
     # out/default/wasmos.img; absent, the guest has no /wasmos.
     system_image: str = ""
+    # Whether the system image gets a snapshot=on overlay. A test that has to
+    # prove a write reached /wasmos -- a saved configuration surviving a reboot
+    # -- clears it and attaches its own image (prepare_system_image), because
+    # writes then land in the file named by system_image and stay there.
+    system_snapshot: bool = True
+    # Called with the path of a private copy of the staged system tree
+    # (wasmos/ beside system_image) before the session boots, to rearrange what
+    # a test is about: keys, rules, fonts, packages, sysinit. The session then
+    # boots a private wasmos.img formatted from the copy under the uuid the
+    # ESP's kernel.cmdline names, so the initfs rule mounts it at /wasmos in
+    # place of the shared image (docs/architecture/42-system-volumes-and-
+    # search-paths.md, "Test Harness").
+    volume_prepare: Optional[Callable[[str], None]] = None
     # Whether the WFS drive gets a throwaway copy-on-write overlay. True keeps
     # the suite repeatable; a test that has to prove a write REACHED the media --
     # the clean-unmount flag surviving a halt, say -- sets it False and must then
@@ -593,7 +606,7 @@ def switched_off_packages(build_dir: str = "out/default") -> set:
 
 
 # Where the CLI looks up a bare command name: its default PATH
-# (src/services/cli/cli.c).
+# (src/services/cli/cli.c), each relative to /wasmos.
 COMMAND_DIRS = ("apps", "examples", "system/services", "system/drivers", "system/utils")
 
 
@@ -601,7 +614,7 @@ def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
     """Raise unittest.SkipTest when the command `line` runs a package the tree
     under test switched off: its command word (the first, or the one after the
     CLI's `spawn`/`exec`) names one through the CLI's command lookup
-    (COMMAND_DIRS), or any word names one by its /boot path, with or without
+    (COMMAND_DIRS), or any word names one by its /wasmos path, with or without
     the .wap suffix."""
     off = switched_off_packages(build_dir)
     if not off:
@@ -609,8 +622,8 @@ def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
     words = line.split()
     named = set()
     for w in words:
-        if w.startswith("/boot/"):
-            named |= {w[len("/boot/") :], w[len("/boot/") :] + ".wap"}
+        if w.startswith("/wasmos/"):
+            named |= {w[len("/wasmos/") :], w[len("/wasmos/") :] + ".wap"}
     if words and words[0] in ("spawn", "exec"):
         words = words[1:]
     if words and "/" not in words[0]:
@@ -783,6 +796,63 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
         nic_model=nic_model,
         netdev=netdev,
     )
+
+
+# wasmos.img's size from its tree, as scripts/system/BUILD.py wasmos_image
+# computes it: the tree plus a tenth plus the headroom, at least the minimum.
+SYSTEM_IMAGE_MIN_MIB = 32
+SYSTEM_IMAGE_HEADROOM_MIB = 16
+
+
+def system_volume_uuid(esp_dir: str) -> str:
+    """The system volume's uuid as the ESP's kernel.cmdline names it
+    (`system.volume=<uuid>`), the identity the initfs rule mounts at /wasmos."""
+    with open(os.path.join(esp_dir, "kernel.cmdline"), "r", encoding="ascii") as f:
+        for option in f.read().split():
+            if option.startswith("system.volume="):
+                return option[len("system.volume=") :]
+    raise RuntimeError(f"{esp_dir}/kernel.cmdline names no system.volume")
+
+
+def prepare_system_image(
+    cfg: "QemuConfig",
+    into: str,
+    prepare: Optional[Callable[[str], None]] = None,
+) -> str:
+    """A private system image for one session or test: copies the staged tree
+    beside cfg.system_image (out/<dir>/wasmos) to `into`/wasmos, lets `prepare`
+    rearrange the copy, and formats `into`/wasmos.img from it with the build's
+    mkfs_wfs (WASMOS_MKFS_WFS, else beside the image) under the uuid the ESP's
+    kernel.cmdline names, so the initfs rule mounts it at /wasmos. Returns the
+    image's path."""
+    build_dir = os.path.dirname(os.path.abspath(cfg.system_image))
+    tree = os.path.join(into, "wasmos")
+    shutil.copytree(os.path.join(build_dir, "wasmos"), tree, symlinks=True)
+    if prepare:
+        prepare(tree)
+    kib = 0
+    for parent, _, names in os.walk(tree):
+        for name in names:
+            kib += (os.lstat(os.path.join(parent, name)).st_size + 1023) // 1024
+    mib = max(
+        SYSTEM_IMAGE_MIN_MIB, (kib + kib // 10) // 1024 + SYSTEM_IMAGE_HEADROOM_MIB
+    )
+    image = os.path.join(into, "wasmos.img")
+    mkfs = os.environ.get("WASMOS_MKFS_WFS") or os.path.join(build_dir, "mkfs_wfs")
+    subprocess.run(
+        [
+            mkfs,
+            "--quiet",
+            "--uuid",
+            system_volume_uuid(cfg.esp_dir),
+            "--populate",
+            tree,
+            image,
+            f"{mib}M",
+        ],
+        check=True,
+    )
+    return image
 
 
 def guest_arch() -> str:
@@ -1137,10 +1207,12 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
         ]
     if cfg.system_image and os.path.exists(cfg.system_image):
         # Pinned like every other disk, and snapshot=on like the WFS drive: a
-        # guest write never reaches the shared build image.
+        # guest write never reaches the shared build image. cfg.system_snapshot
+        # turns it off for a test that supplies its own image.
+        snapshot = "snapshot=on," if cfg.system_snapshot else ""
         cmd += [
             "-drive",
-            f"if=none,id=systemdisk,format=raw,snapshot=on,file={cfg.system_image}",
+            f"if=none,id=systemdisk,format=raw,{snapshot}file={cfg.system_image}",
             "-device",
             f"virtio-blk-pci,drive=systemdisk,id=systemdiskdev,addr={SYSTEM_VIRTIO_BLK_ADDR}",
         ]
@@ -1626,6 +1698,7 @@ class QemuSession:
         self.selector: Optional[selectors.BaseSelector] = None
         self.buf = b""
         self._esp_runtime_dir: Optional[str] = None
+        self._system_runtime_dir: Optional[str] = None
         self.monitor: Optional[QemuMonitor] = None
         self._monitor_tmp_dir: Optional[str] = None
         # The diagnosis doorbell's socket directory and connection (aarch64;
@@ -1637,6 +1710,12 @@ class QemuSession:
         self.diag_doorbell_absent = ""
         # Cleared until the first CLI prompt has been waited out; see _cli_ready.
         self._cli_settled = False
+
+    def _cleanup_system_runtime_dir(self) -> None:
+        if not self._system_runtime_dir:
+            return
+        shutil.rmtree(self._system_runtime_dir, ignore_errors=True)
+        self._system_runtime_dir = None
 
     def _cleanup_esp_runtime_dir(self) -> None:
         if not self._esp_runtime_dir:
@@ -1768,6 +1847,16 @@ class QemuSession:
             )
             self._esp_runtime_dir = temp_root
             atexit.register(self._cleanup_esp_runtime_dir)
+        if runtime_cfg.volume_prepare:
+            # The ESP above is final, so the uuid is read from the kernel.cmdline
+            # this session boots.
+            temp_root = tempfile.mkdtemp(prefix="wasmos-sys-")
+            image = prepare_system_image(
+                runtime_cfg, temp_root, runtime_cfg.volume_prepare
+            )
+            runtime_cfg = replace(runtime_cfg, system_image=image, volume_prepare=None)
+            self._system_runtime_dir = temp_root
+            atexit.register(self._cleanup_system_runtime_dir)
 
         # Auto-generate a QMP socket path when monitor is enabled but no path given.
         # /tmp is used to keep the path short (Unix socket path limit is 104 bytes on
@@ -1863,6 +1952,7 @@ class QemuSession:
                         pass
             self.proc = None
             self._cleanup_esp_runtime_dir()
+            self._cleanup_system_runtime_dir()
 
     def __enter__(self):
         self.start()

@@ -1,7 +1,7 @@
 """The desktop: the compositor's bottom window layer and the workbench's
 desktop window on it.
 
-/boot/examples/desktop_layer (examples/c/desktop_layer) opens a BOTTOM window D
+/wasmos/examples/desktop_layer (examples/c/desktop_layer) opens a BOTTOM window D
 and an ordinary window N overlapping it, checks that BOTTOM is refused
 together with TOPMOST and with SYSTEM_MODAL and that D can be focused, and
 prints where to click. The pointer then clicks the overlap, D alone, and the
@@ -20,7 +20,7 @@ The workbench opens its desktop at start: Computer, User files (the desktop
 directory is on the user volume, which ships one), then the entries of
 /user/desktop. A folder made in /user/desktop appears and opens the same way.
 A document made there opens in the app whose manifest claims its extension:
-/boot/examples/launch_probe claims `.lpd` (#527), and is started on it. A
+/wasmos/examples/launch_probe claims `.lpd` (#527), and is started on it. A
 symbolic link to a folder (on a tmpfs over /user/desktop: FAT holds no links)
 opens in the explorer like a folder (#629).
 
@@ -159,7 +159,7 @@ class DesktopTest(unittest.TestCase):
     def test_a_bottom_window_stays_below(self):
         self.monitor()
         start = self.session.send_command(
-            "spawn /boot/examples/desktop_layer", timeout_s=60
+            "spawn /wasmos/examples/desktop_layer", timeout_s=60
         )
         self.expect(
             start, b"[test] desktop layer refuses topmost", "BOTTOM with TOPMOST"
@@ -250,7 +250,8 @@ class DesktopTest(unittest.TestCase):
         corner = self.corner()
         mark = self.session.mark()
         self.session.send_command(
-            "spawn /boot/examples/open_probe write /user/desktop/note.lpd", timeout_s=60
+            "spawn /wasmos/examples/open_probe write /user/desktop/note.lpd",
+            timeout_s=60,
         )
         self.expect(
             mark, b"[test] open_probe wrote /user/desktop/note.lpd", "no document made"
@@ -384,17 +385,17 @@ class DesktopTest(unittest.TestCase):
         mark = self.session.mark()
         for line, made in (
             (
-                "spawn /boot/examples/open_probe copy /boot/examples/reg_unsigned.wap "
+                "spawn /wasmos/examples/open_probe copy /wasmos/examples/reg_unsigned.wap "
                 "/user/desktop/unsig.wap",
                 b"[test] open_probe copied /user/desktop/unsig.wap",
             ),
             (
-                "spawn /boot/examples/open_probe copy /boot/examples/reg_altered.wap "
+                "spawn /wasmos/examples/open_probe copy /wasmos/examples/reg_altered.wap "
                 "/user/desktop/altered.wap",
                 b"[test] open_probe copied /user/desktop/altered.wap",
             ),
             (
-                "spawn /boot/examples/open_probe write /user/desktop/bogus.wap",
+                "spawn /wasmos/examples/open_probe write /user/desktop/bogus.wap",
                 b"[test] open_probe wrote /user/desktop/bogus.wap",
             ),
         ):
@@ -424,7 +425,7 @@ class DesktopTest(unittest.TestCase):
         # is described afresh: the registry's listing does not change for it.
         mark = self.session.mark()
         line = (
-            "spawn /boot/examples/open_probe copy /boot/examples/reg_altered.wap "
+            "spawn /wasmos/examples/open_probe copy /wasmos/examples/reg_altered.wap "
             "/user/desktop/unsig.wap"
         )
         self.session.send_command(line, timeout_s=60)

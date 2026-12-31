@@ -18,14 +18,14 @@ static void test_a_spec_names_the_device_and_its_policy(void) {
     char out[SUPERVISOR_SPEC_MAX + 1];
     int32_t n = dm_unit_spec("system/drivers/rtc.wap",
                              "acpi:0070",
-                             "/boot/system/drivers/rtc.wap",
+                             "/wasmos/system/drivers/rtc.wap",
                              "on-failure",
                              "io=0070 irq=08",
                              out,
                              sizeof(out));
     assert(n > 0 && (uint32_t)n == strlen(out));
     assert(strcmp(out,
-                  "rtc@acpi:0070 /boot/system/drivers/rtc.wap restart=on-failure -- "
+                  "rtc@acpi:0070 /wasmos/system/drivers/rtc.wap restart=on-failure -- "
                   "io=0070 irq=08") == 0);
     n = dm_unit_spec(
         "keyboard.wap", "acpi:0060", "/boot/keyboard.wap", "always", "", out, sizeof(out));
@@ -47,7 +47,7 @@ static void test_a_spec_that_does_not_fit_is_refused(void) {
     char out[SUPERVISOR_SPEC_MAX + 1];
     char small[24];
     const char* rtc = "system/drivers/rtc.wap";
-    const char* path = "/boot/system/drivers/rtc.wap";
+    const char* path = "/wasmos/system/drivers/rtc.wap";
     assert(dm_unit_spec(rtc, "acpi:0070", path, "never", 0, small, sizeof(small)) == -1);
     assert(dm_unit_spec("system/drivers/a_driver_name_far_too_long_for_a_unit.wap",
                         "acpi:0070",

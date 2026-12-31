@@ -1,10 +1,10 @@
-# /boot/system/keyboard - the keyboard layout the vt loads at boot.
+# /wasmos/etc/keyboard - the keyboard layout the vt loads at boot.
 #
 # The first line that is not a comment names it:
 #
 #     layout <name>
 #
-# <name> is a file of /boot/system/keymaps without ".kmap" (`keymap list`).
+# <name> is a file of /wasmos/system/keymaps without ".kmap" (`keymap list`).
 # With no such line, or one naming a layout that is not installed, the vt
 # loads the build's default layout. `keymap set <name> --save` writes this
 # file (docs/architecture/19-virtual-terminal.md, "Keyboard layouts").

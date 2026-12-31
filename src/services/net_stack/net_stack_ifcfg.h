@@ -1,4 +1,4 @@
-/* net_stack_ifcfg.h - parser for the /boot/system/net/interfaces config file.
+/* net_stack_ifcfg.h - parser for the /wasmos/system/net/interfaces config file.
  *
  * Minimal Debian /etc/network/interfaces subset: a single `iface <name> inet
  * <dhcp|static>` stanza, plus indented `address`/`netmask`/`gateway` lines for

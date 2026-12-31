@@ -72,10 +72,10 @@ const builtin_font_t = struct {
     label: []const u8,
 };
 const BUILTIN_FONTS = [_]builtin_font_t{
-    .{ .path = "/boot/system/fonts/roboto.ttf", .font_id = c.FONT_ID_ROBOTO, .label = "roboto" },
-    .{ .path = "/boot/system/fonts/roboto_mono.ttf", .font_id = c.FONT_ID_ROBOTO_MONO, .label = "roboto-mono" },
-    .{ .path = "/boot/system/fonts/roboto_serif.ttf", .font_id = c.FONT_ID_NOTO_SERIF, .label = "roboto-serif" },
-    .{ .path = "/boot/system/fonts/icons.ttf", .font_id = c.FONT_ID_ICONS, .label = "icons" },
+    .{ .path = "/wasmos/system/fonts/roboto.ttf", .font_id = c.FONT_ID_ROBOTO, .label = "roboto" },
+    .{ .path = "/wasmos/system/fonts/roboto_mono.ttf", .font_id = c.FONT_ID_ROBOTO_MONO, .label = "roboto-mono" },
+    .{ .path = "/wasmos/system/fonts/roboto_serif.ttf", .font_id = c.FONT_ID_NOTO_SERIF, .label = "roboto-serif" },
+    .{ .path = "/wasmos/system/fonts/icons.ttf", .font_id = c.FONT_ID_ICONS, .label = "icons" },
 };
 // Initial size of the handle table; it doubles whenever every slot is taken.
 const HANDLES_INITIAL: usize = 16;

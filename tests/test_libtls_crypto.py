@@ -1,7 +1,7 @@
 """The crypto API of libtls.wlp (wasmos/crypto.h; docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries").
 
 examples/c/libtls_probe is a position-independent main module that needs
-libtls.wlp from /boot/system/lib, a native-backed library whose native payload
+libtls.wlp from /wasmos/system/lib, a native-backed library whose native payload
 is mbedTLS 3.6 behind the PSA Crypto API. The probe runs the published
 known-answer vector of every primitive -- the FIPS 180-4 and FIPS 202 hashes,
 HMAC (RFC 4231), HKDF (RFC 5869), AES-GCM (the GCM specification's test cases
@@ -216,7 +216,7 @@ class LibtlsCryptoTest(unittest.TestCase):
         cls.session = QemuSession(cls.cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -287,7 +287,7 @@ class LibtlsLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -351,7 +351,7 @@ class LibtlsNoEntropyTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

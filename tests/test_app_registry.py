@@ -22,15 +22,13 @@ The fixtures (examples/c/launch_probe, examples/c/BUILD.py _registry_fixtures):
   probe's icon: invalid, until
   `trust allow` lets it start, and a refresh then lists it as allowed.
 
-`trust allow` writes /boot/system/keys/allow.lst, so the test boots its own
-copy of the ESP, without an allowlist, as tests/test_app_verify.py does.
+`trust allow` writes /wasmos/system/keys/allow.lst, so the test boots its own
+system volume, without an allowlist, as tests/test_app_verify.py does.
 """
 
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -51,7 +49,7 @@ GENERATION = re.compile(rb"generation (\d+)")
 OPENER = re.compile(
     rb"^(editor|viewer)\t(\w+)\t([^\t\r\n]*)\t(/[^\t\r\n]*)((?:\t\w+)*)\r?$", re.M
 )
-PKG = "/boot/system/utils/pkg"
+PKG = "/wasmos/system/utils/pkg"
 
 
 @requires_package(
@@ -65,14 +63,13 @@ PKG = "/boot/system/utils/pkg"
 class AppRegistryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = tempfile.mkdtemp(prefix="wasmos-appreg-")
-        esp = os.path.join(cls.root, "esp")
-        shutil.copytree(default_config().esp_dir, esp)
-        allow = os.path.join(esp, "system", "keys", "allow.lst")
-        if os.path.exists(allow):
-            os.remove(allow)
+        def without_allow_list(tree):
+            allow = os.path.join(tree, "system", "keys", "allow.lst")
+            if os.path.exists(allow):
+                os.remove(allow)
+
         cls.session = QemuSession(
-            replace(default_config(), esp_dir=esp, isolate_esp=False),
+            replace(default_config(), volume_prepare=without_allow_list),
             timeout_s=200,
             echo=True,
         )
@@ -84,7 +81,6 @@ class AppRegistryTest(unittest.TestCase):
         if cls.session:
             cls.session.send("halt")
             cls.session.close()
-        shutil.rmtree(cls.root, ignore_errors=True)
 
     def run_pkg(self, args: str) -> bytes:
         """Run `pkg <args>` and return what it printed, up to the next prompt.
@@ -132,29 +128,29 @@ class AppRegistryTest(unittest.TestCase):
 
     def test_each_package_is_listed_with_its_trust(self):
         entries = self.listing()
-        probe = entries.get("/boot/examples/launch_probe.wap")
+        probe = entries.get("/wasmos/examples/launch_probe.wap")
         self.assertEqual(
             probe, [("publisher", "Tests", "Launch Probe", ("icon",))], entries
         )
-        player = entries.get("/boot/system/utils/player.wap")
+        player = entries.get("/wasmos/system/utils/player.wap")
         self.assertTrue(player, entries)
         self.assertEqual(
             [(e[0], e[2], e[3]) for e in player],
             [("system", "Media Player", ("icon",))],
         )
         self.assertNotIn(
-            "/boot/apps/hello_c.wap", entries, "a package without launchers"
+            "/wasmos/apps/hello_c.wap", entries, "a package without launchers"
         )
 
     def test_an_unverified_package_never_takes_a_verified_app_s_name(self):
         entries = self.listing()
         self.assertEqual(
-            entries.get("/boot/examples/reg_unsigned.wap"),
+            entries.get("/wasmos/examples/reg_unsigned.wap"),
             [("unsigned", "Tests", "reg_unsigned", ("renamed", "withheld"))],
             "renamed, and without an icon",
         )
         named = [p for p, es in entries.items() for e in es if e[2] == "Media Player"]
-        self.assertEqual(named, ["/boot/system/utils/player.wap"])
+        self.assertEqual(named, ["/wasmos/system/utils/player.wap"])
 
     def test_an_unverified_opener_never_takes_a_verified_app_s_name(self):
         self.assertEqual(
@@ -164,14 +160,14 @@ class AppRegistryTest(unittest.TestCase):
                     "viewer",
                     "system",
                     "Media Player",
-                    "/boot/system/utils/player.wap",
+                    "/wasmos/system/utils/player.wap",
                     (),
                 ),
                 (
                     "viewer",
                     "unsigned",
                     "reg_unsigned",
-                    "/boot/examples/reg_unsigned.wap",
+                    "/wasmos/examples/reg_unsigned.wap",
                     ("renamed",),
                 ),
             ],
@@ -183,7 +179,7 @@ class AppRegistryTest(unittest.TestCase):
                     "editor",
                     "publisher",
                     "Launch Probe",
-                    "/boot/examples/launch_probe.wap",
+                    "/wasmos/examples/launch_probe.wap",
                     (),
                 )
             ],
@@ -203,47 +199,47 @@ class AppRegistryTest(unittest.TestCase):
     def test_a_described_package_is_verified_and_named(self):
         # Before test_a_refresh_sees_a_trust_change, which allows reg_altered.
         self.assertEqual(
-            self.describe("/boot/examples/launch_probe.wap"),
+            self.describe("/wasmos/examples/launch_probe.wap"),
             ("publisher", "Launch Probe", ("icon",)),
         )
         self.assertEqual(
-            self.describe("/boot/examples/reg_unsigned.wap"),
+            self.describe("/wasmos/examples/reg_unsigned.wap"),
             ("unsigned", "reg_unsigned", ("renamed", "withheld")),
             "the naming rule holds for a described package",
         )
         self.assertEqual(
-            self.describe("/boot/examples/reg_altered.wap"),
+            self.describe("/wasmos/examples/reg_altered.wap"),
             ("invalid", "Registry Altered", ("withheld",)),
         )
         # Packages without launchers, which the listing does not hold.
         entries = self.listing()
-        for path in ("/boot/apps/hello_c.wap", "/boot/examples/aotunsig.wap"):
+        for path in ("/wasmos/apps/hello_c.wap", "/wasmos/examples/aotunsig.wap"):
             self.assertNotIn(path, entries)
-        self.assertEqual(self.describe("/boot/apps/hello_c.wap")[0], "publisher")
-        self.assertEqual(self.describe("/boot/examples/aotunsig.wap")[0], "unsigned")
+        self.assertEqual(self.describe("/wasmos/apps/hello_c.wap")[0], "publisher")
+        self.assertEqual(self.describe("/wasmos/examples/aotunsig.wap")[0], "unsigned")
 
     def test_a_describe_refuses_what_is_not_a_package(self):
-        for path in ("/boot/system/sysinit.rc", "/boot/apps/no_such_package.wap"):
+        for path in ("/wasmos/system/sysinit.rc", "/wasmos/apps/no_such_package.wap"):
             out = self.run_pkg(f"describe {path}")
             self.assertIn(b"pkg: describe failed: appreg.NOT_A_PACKAGE", out, out)
 
     def test_a_refresh_sees_a_trust_change(self):
         entries = self.listing()
         self.assertEqual(
-            entries.get("/boot/examples/reg_altered.wap"),
+            entries.get("/wasmos/examples/reg_altered.wap"),
             [("invalid", "Tests", "Registry Altered", ("withheld",))],
             "a verified app's icon, under a name of its own",
         )
         unchanged = self.refresh()
         self.assertEqual(self.refresh(), unchanged, "a pass that changed nothing")
         start = self.session.send_command(
-            "trust allow /boot/examples/reg_altered.wap", timeout_s=30
+            "trust allow /wasmos/examples/reg_altered.wap", timeout_s=30
         )
         if not self.session.expect_from(start, b"may now start", timeout_s=30):
             self.fail(f"trust allow failed\n--- tail ---\n{self.session.tail()}")
         self.assertEqual(self.refresh(), unchanged + 1, "the change was not seen")
         self.assertEqual(
-            self.listing().get("/boot/examples/reg_altered.wap"),
+            self.listing().get("/wasmos/examples/reg_altered.wap"),
             [("allowed", "Tests", "Registry Altered", ("withheld",))],
         )
 
@@ -255,7 +251,7 @@ class AppRegistryTest(unittest.TestCase):
         if not self.session.expect_from(start, watching, timeout_s=60):
             self.fail(f"`pkg watch` did not start\n--- tail ---\n{self.session.tail()}")
         before = int(watching.search(bytes(self.session.buf)[start:]).group(1))
-        out = self.run_pkg("install /boot/examples/launch_probe.wap")
+        out = self.run_pkg("install /wasmos/examples/launch_probe.wap")
         self.assertIn(b"installed /user/apps/launch_probe.wap", out, out)
         if not self.session.expect_from(start, changed, timeout_s=60):
             self.fail(f"the watcher was not told\n--- tail ---\n{self.session.tail()}")

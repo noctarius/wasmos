@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
 
 RESTARTS = 2
-BOOT_FILE = "/boot/system/devmgr/rules/default.rules"
+BOOT_FILE = "/wasmos/system/devmgr/rules/default.rules"
 BOOT_TEXT = b'SUBSYSTEM=="boot", ENV{MOUNT}="/home/user"'
 WFS_FILE = "/wfs/hello.txt"
 WFS_TEXT = b"hello from the WFS volume"

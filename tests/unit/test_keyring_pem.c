@@ -110,7 +110,7 @@ static void test_an_allowlist_line_reads_back_as_its_digest(void) {
     static const char head[] = "# packages allowed to start anyway\n\n";
     memcpy(text, head, sizeof(head) - 1u);
     len += (uint32_t)sizeof(head) - 1u;
-    static const char path[] = "/boot/apps/a\nb.wap";
+    static const char path[] = "/wasmos/apps/a\nb.wap";
     int32_t n = keyring_allow_line(
         digest, path, (uint32_t)sizeof(path) - 1u, text + len, (uint32_t)sizeof(text) - len);
     CHECK(n == (int32_t)(2u * KEYRING_DIGEST_LEN + 1u + sizeof(path) - 1u + 1u), "line length");
@@ -133,7 +133,7 @@ static void test_an_allowlist_line_reads_back_as_its_digest(void) {
     CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == 1 &&
               memcmp(got, digest, sizeof(got)) == 0,
           "the written line reads back");
-    CHECK(strcmp(got_path, "/boot/apps/a?b.wap") == 0, "with its path, the newline replaced");
+    CHECK(strcmp(got_path, "/wasmos/apps/a?b.wap") == 0, "with its path, the newline replaced");
     CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == -1,
           "a malformed line is reported");
     CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == 1 &&

@@ -20,7 +20,7 @@
 
 static void test_name_is_the_module_stem_at_the_mount(void) {
     char name[SUPERVISOR_UNIT_NAME_MAX + 1];
-    assert(fsmgr_unit_name("/boot/system/drivers/fs_wfs.wap", "/wfs", name, sizeof(name)) ==
+    assert(fsmgr_unit_name("/wasmos/system/drivers/fs_wfs.wap", "/wfs", name, sizeof(name)) ==
            (int32_t)strlen("fs_wfs@/wfs"));
     assert(strcmp(name, "fs_wfs@/wfs") == 0);
     assert(fsmgr_unit_name("/init/system/drivers/fs_tmpfs.wap", "/home/user", name, sizeof(name)) >
@@ -59,12 +59,12 @@ static void test_a_name_past_the_buffer_is_refused(void) {
 static void test_spec_carries_policy_and_args(void) {
     char spec[SUPERVISOR_SPEC_MAX + 1];
     int32_t len = fsmgr_unit_spec("fs_wfs@/wfs",
-                                  "/boot/system/drivers/fs_wfs.wap",
+                                  "/wasmos/system/drivers/fs_wfs.wap",
                                   "id=block:ata:2 mount=/wfs",
                                   spec,
                                   sizeof(spec));
     const char* want =
-        "fs_wfs@/wfs /boot/system/drivers/fs_wfs.wap restart=on-failure -- id=block:ata:2 "
+        "fs_wfs@/wfs /wasmos/system/drivers/fs_wfs.wap restart=on-failure -- id=block:ata:2 "
         "mount=/wfs";
     assert(len == (int32_t)strlen(want));
     assert(strcmp(spec, want) == 0);

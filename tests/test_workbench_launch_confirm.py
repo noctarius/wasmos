@@ -4,7 +4,7 @@ user says so (#557).
 The workbench holds the console user's capabilities (svc.control,
 keyring.admin, fs.inspect, system.control) so it can start the terminal from
 its menu. A process asking it to start a package (WORKBENCH_IPC_LAUNCH_REQ)
-could otherwise borrow that authority: /boot/examples/launch_request
+could otherwise borrow that authority: /wasmos/examples/launch_request
 (examples/c/launch_request) holds ipc.basic only, and asks for
 
   launch_probe.wap  declares nothing beyond ipc.basic: started at once, no
@@ -45,7 +45,7 @@ from qemu_test_framework import (
     requires_package,
 )
 
-TERMINAL = "/boot/system/utils/terminal.wap"
+TERMINAL = "/wasmos/system/utils/terminal.wap"
 # abi/errors.yaml workbench (36).CANCELLED (4), packed: what a declined
 # requester is answered.
 WORKBENCH_CANCELLED = -((36 << 16) | 4)
@@ -91,7 +91,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
 
     def ask_for_terminal(self):
         start = self.session.send_command(
-            f"spawn /boot/examples/launch_request {TERMINAL}"
+            f"spawn /wasmos/examples/launch_request {TERMINAL}"
         )
         self.expect(
             start,
@@ -111,7 +111,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
 
     def test_1_an_unprivileged_package_starts_at_once(self):
         start = self.session.send_command(
-            "spawn /boot/examples/launch_request /boot/examples/launch_probe.wap"
+            "spawn /wasmos/examples/launch_request /wasmos/examples/launch_probe.wap"
         )
         self.expect(
             start, b"[test] launch_request pid=", "launch_probe was not started"
@@ -166,7 +166,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         process, so the requester could answer the question itself with a
         forged Enter and start the terminal with the console user's authority."""
         start = self.session.send_command(
-            f"spawn /boot/examples/launch_request --forge {TERMINAL}"
+            f"spawn /wasmos/examples/launch_request --forge {TERMINAL}"
         )
         self.expect(
             start,
@@ -215,7 +215,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
             b"[workbench] badge Launch Probe:", out, "a verified app was marked"
         )
         start = self.session.send_command(
-            "spawn /boot/examples/launch_request /boot/examples/reg_privileged.wap"
+            "spawn /wasmos/examples/launch_request /wasmos/examples/reg_privileged.wap"
         )
         self.expect(
             start,

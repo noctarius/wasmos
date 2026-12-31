@@ -31,7 +31,7 @@ class SerialTypeaheadTest(unittest.TestCase):
     Regression: 2026-11-28-serial-typeahead-lost -- the 16550 driver's init
     wrote FCR 0xC7, clearing the receive FIFO, so whatever was typed before it
     started was discarded; only the bytes typed after it reached the shell
-    ("cd /boot/apps" arrived as "pps"). With one CPU under WARP the driver
+    ("cd /wasmos/apps" arrived as "pps"). With one CPU under WARP the driver
     starts after the first prompt, so the first command of a session was
     lost, as test_hello_go's "never echoed" on out/default (x86_64 WARP, one
     CPU) showed. The PL011 half (its init clears the pending receive

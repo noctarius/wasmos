@@ -43,7 +43,7 @@ from qemu_test_framework import (
 
 def requires_rsa_test_key(test):
     """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
-    off): it installs /boot/system/keys/rsa-test.pem only when that is on. A
+    off): it installs /wasmos/system/keys/rsa-test.pem only when that is on. A
     tree configured with it and missing the key lacks a build output
     (requires_build_output)."""
     if not build_config_enabled("WASMOS_TEST_SIGNING_KEYS"):
@@ -186,7 +186,7 @@ class SignedPackagesTest(unittest.TestCase):
 
     def _ring0_refused(self, image: str) -> None:
         syslog_start = len(self.session.syslog_tail(1 << 20))
-        command = f"/boot/examples/{image}.wap"
+        command = f"/wasmos/examples/{image}.wap"
         start = self.session.send_command(command, timeout_s=20)
         log = self._wait_for(start, syslog_start, RING0_REFUSED)
         tail = f"--- tail ---\n{self.session.tail()}\n"

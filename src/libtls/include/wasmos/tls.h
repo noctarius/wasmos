@@ -58,7 +58,7 @@
 /* The CA bundle the system trust store comes from: the keyring reads it at its
  * start and answers its roots (KEYRING_IPC_CA_ROOTS_REQ); net-stack verifies
  * against the same file. */
-#define WASMOS_TLS_SYSTEM_TRUST "/boot/system/net/certificates/ca-certs.pem"
+#define WASMOS_TLS_SYSTEM_TRUST "/wasmos/system/net/certificates/ca-certs.pem"
 
 /* Each direction's ciphertext buffer of a session, in bytes: 2^14 + 2048, the
  * largest TLSCiphertext fragment TLS 1.2 allows (RFC 5246, 6.2.3), which is

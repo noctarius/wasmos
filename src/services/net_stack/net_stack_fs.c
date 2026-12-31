@@ -216,7 +216,7 @@ static uint32_t net_stack_path_req(uint8_t* out, uint32_t cap, const char* path,
 /* The interfaces file's READ_PATH ended: its bytes are in a slice of the
  * channel's result buffer, given back once parsed. A file read is applied or
  * found invalid, and either way the loader is done; a failure (the file not
- * there yet, /boot not mounted yet, fs-manager gone) is retried a bounded
+ * there yet, /wasmos not mounted yet, fs-manager gone) is retried a bounded
  * number of times. */
 static void net_stack_ifcfg_read_done(void* user, wasmos_sys_chan_op_t* op) {
     net_stack_fs_t* fs = (net_stack_fs_t*)user;

@@ -1,9 +1,11 @@
-# WASMOS device-manager persistent rules (boot FAT), aarch64 (QEMU virt).
-# virtio-blk is not here: it carries /boot and is a bootstrap rule (initfs).
+# WASMOS device-manager system rules (the system volume, /wasmos), aarch64
+# (QEMU virt). virtio-blk is not here: it carries /boot and /wasmos and is a
+# bootstrap rule (initfs).
 # The PS/2 input, CMOS rtc, 16550 serial and bochs framebuffer rules of the
 # x86_64 set have no device on this machine; virtio-input stands in for PS/2.
-# Loaded from /boot/system/devmgr/rules after storage is online.
-# Entries here are intended to override or extend initfs bootstrap rules.
+# Loaded from /wasmos/system/devmgr/rules once /wasmos and /boot are mounted;
+# they replace the initfs bootstrap rules of each kind they hold, so the /boot
+# and /wasmos rules, which have run by then, are not repeated here.
 # /user is one specific FAT volume, wherever it is. The rule names no disk, no
 # unit, no backend, no partition and no position in the table: move the image to
 # another controller, add a disk ahead of it, repartition around it, and the
@@ -28,9 +30,9 @@
 # since a partition label only exists where there is a partition table.
 SUBSYSTEM=="volume", ATTR{uuid}=="49d6938d", ENV{MOUNT}="/user", ENV{FSTYPE}="fat"
 # The partition and volume managers are NOT spawned here. They live in the initfs
-# bootstrap rules, because this file loads from /boot and /boot is itself selected
-# by a volume -- a manager spawned from here could never publish the volume that
-# mounts the filesystem it was spawned from.
+# bootstrap rules, because this file loads from /wasmos and /wasmos is itself
+# selected by a volume -- a manager spawned from here could never publish the
+# volume that mounts the filesystem it was spawned from.
 # /wfs is one specific WFS volume, wherever it is. The rule names no disk, no
 # unit, no backend, no partition and no transport: the volume manager recognises
 # the filesystem from its superblock and publishes a volume, and this matches
@@ -61,11 +63,6 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7669-7274-696f-2
 # The games volume (GAMES_UUID in scripts/system/BUILD.py): the doom example's
 # game data, attached by the interactive run targets and by the doom test.
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-6761-6d65-732d-766f6c756d65", ENV{MOUNT}="/games", ENV{FSTYPE}="wfs"
-# /wasmos, the system volume, as the initfs rules name it: loading this file
-# replaces their volume rules, so a system volume that registers after /boot is
-# mounted is selected by this copy. One that mounted before is skipped here,
-# since the mount point is already active.
-SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"
 # Supervised as virtio_net@pci:<function>. net-stack keeps eth0 -- its address
 # and its sockets -- across the restart and rebinds it to the successor, which
 # registers the same net.ifc instance; a frame sent while the driver is down is

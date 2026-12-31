@@ -176,10 +176,15 @@ class NetStackHttpsE2ETest(unittest.TestCase):
         skip_unless_built(
             cfg.esp_dir, reason="ESP dir missing; build the project first"
         )
-        # Install the test CA into the ESP trust store so net-stack trusts it.
-        ca_dst_dir = os.path.join(cfg.esp_dir, "system", "net", "certificates")
-        os.makedirs(ca_dst_dir, exist_ok=True)
-        shutil.copyfile(ca, os.path.join(ca_dst_dir, "ca-certs.pem"))
+
+        # The test CA is the trust store of the session's private system
+        # volume, so net-stack trusts it and the build's image is not written.
+        def install_ca(tree: str) -> None:
+            ca_dst_dir = os.path.join(tree, "system", "net", "certificates")
+            os.makedirs(ca_dst_dir, exist_ok=True)
+            shutil.copyfile(ca, os.path.join(ca_dst_dir, "ca-certs.pem"))
+
+        cfg.volume_prepare = install_ca
 
         kernel_src = default_kernel_path()
         kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
@@ -226,7 +231,7 @@ class NetStackHttpsE2ETest(unittest.TestCase):
         )
         target = "https://10.0.2.2:%d/hello" % _PORT
         mark = session.mark()
-        session.send("spawn /boot/system/utils/curl " + target)
+        session.send("spawn /wasmos/system/utils/curl " + target)
         self.assertTrue(
             session.expect_from(mark, _BODY, timeout_s=60),
             "curl did not print the HTTPS body to stdout",

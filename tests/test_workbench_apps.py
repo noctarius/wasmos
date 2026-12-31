@@ -28,7 +28,7 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, requires_package
 
-PROBE_LINE = b"Tests\tLaunch Probe\t/boot/examples/launch_probe.wap"
+PROBE_LINE = b"Tests\tLaunch Probe\t/wasmos/examples/launch_probe.wap"
 PROMPT = b"wamos> "
 REGISTRY_LISTING = re.compile(
     rb"\[workbench\] applications: \d+ \(registry generation \d+\)"

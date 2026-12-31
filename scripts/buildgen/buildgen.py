@@ -492,7 +492,7 @@ def load_manifest(graph: Graph, mdir: Path):
     switches its component on. Switched off, the manifest runs against a
     scratch graph: nothing is built, and the ESP paths it would install are
     appended to the export "esp.files.off", from which the system image drops
-    them (scripts/system/BUILD.py) and leaves out the boot rules that run them.
+    them (scripts/system/BUILD.py) and leaves out the system rules that run them.
     Builder.component does the same for one part of a manifest."""
     path = mdir / "BUILD.py"
     if not path.is_file():

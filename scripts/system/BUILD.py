@@ -466,7 +466,7 @@ def initfs_paths(b):
 
 
 def boot_rules(b):
-    """The architecture's boot-FAT rules file without the rules whose package a
+    """The architecture's system rules file (/wasmos/system/devmgr/rules) without the rules whose package a
     switched-off component would have installed (the export "esp.files.off",
     scripts/buildgen/buildgen.py load_manifest), and with the Kconfig-selected
     rules (CONFIG_RULES) appended, staged as default.rules. A RUN+= package that neither the
@@ -514,7 +514,7 @@ def boot_rules(b):
 
 
 def net_interfaces(b):
-    """/boot/system/net/interfaces from Kconfig's "Networking" menu, in the
+    """/wasmos/system/net/interfaces from Kconfig's "Networking" menu, in the
     /etc/network/interfaces subset net-stack parses (net_stack_ifcfg.c): the
     first `iface eth0 inet <dhcp|static>` stanza applies."""
     lines = ["# Generated from Kconfig (Networking).\n"]
@@ -639,9 +639,9 @@ def soundfont(b):
     ]
 
 
-# The ESP directories of the app registry's default search path
+# The staged directories of the app registry's default search path
 # (APPREG_DEFAULT_PATH in src/services/appreg/appreg.c), which the app catalog
-# covers. ESP path X is guest path /boot/X.
+# covers. Staged path X is guest path /wasmos/X, on the system volume.
 APP_CATALOG_DIRS = ("apps", "examples", "system/utils")
 
 
@@ -668,11 +668,11 @@ def app_catalog(b, files):
     out = "apps.catalog"
     cmd = [f"./{packer}", "--catalog", "--sign", seed, "--out", out]
     for d in APP_CATALOG_DIRS:
-        cmd += ["--dir", f"/boot/{d}"]
+        cmd += ["--dir", f"/wasmos/{d}"]
     for _, src in keys:
         cmd += ["--key", src]
     for dest, src in packages:
-        cmd += ["--entry", f"/boot/{dest}={src}"]
+        cmd += ["--entry", f"/wasmos/{dest}={src}"]
     b.command(
         [out],
         cmd,
@@ -691,7 +691,7 @@ def esp(b, initfs_img):
         ("kernel.cmdline", kernel_cmdline(b)),
         ("initfs.img", initfs_img),
         ("system/sysinit.rc", system / "sysinit.rc"),
-        # The boot rules, per architecture like the initfs set plus the
+        # The system rules, per architecture like the initfs set plus the
         # configured RTC rule; installed under the one name the device manager
         # reads.
         ("system/devmgr/rules/default.rules", boot_rules(b)),
@@ -798,7 +798,8 @@ def esp(b, initfs_img):
 
     # The system volume's tree (doc 42, "Images and Attachment"): what the ESP
     # holds under the same relative paths, without the boot loader and the
-    # BOOTSTRAP_FILES. Nothing reads it from /wasmos yet; the ESP keeps its copy.
+    # BOOTSTRAP_FILES. The system runs from /wasmos; the ESP keeps its copy until
+    # doc 42 step 3 trims it.
     # Pruned: wasmos.img is all of the tree, and only the plan writes it.
     system_files = [
         (d, s)

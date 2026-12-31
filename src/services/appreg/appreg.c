@@ -14,7 +14,7 @@
  * watcher is told (APPREG_IPC_WATCH_REQ, APPREG_IPC_CHANGED).
  *
  * The passes before the first APPREG_IPC_REFRESH_REQ take the packages the
- * build installed from its app catalog, /boot/system/apps.catalog
+ * build installed from its app catalog, /wasmos/system/apps.catalog
  * (appreg_catalog.h): the service reads it once, at start, through the
  * process manager (PROC_IPC_SIGNED_FILE_READ), which hands over its payload
  * only after verifying its signature, and uses it only when the system key
@@ -78,7 +78,7 @@
 #include "wasmos/signed_file.h"
 #include "wasmos/startup.h"
 
-#define APPREG_DEFAULT_PATH "/boot/apps:/boot/examples:/boot/system/utils"
+#define APPREG_DEFAULT_PATH "/wasmos/apps:/wasmos/examples:/wasmos/system/utils"
 #define APPREG_USER_APPS "/user/apps"
 #define APPREG_USER_MOUNT "/user"
 /* How long a parked loop waits while a pass runs, to drive the scan's timers. */
@@ -96,7 +96,7 @@
 /* The build's app catalog, and the data area its first read asks for; a
  * payload larger than that is asked for again with its own size, up to
  * APPREG_CATALOG_MAX_BYTES. */
-#define APPREG_CATALOG_PATH "/boot/system/apps.catalog"
+#define APPREG_CATALOG_PATH "/wasmos/system/apps.catalog"
 #define APPREG_CATALOG_FIRST_BYTES (64u * 1024u)
 #define APPREG_CATALOG_MAX_BYTES (2u * 1024u * 1024u)
 

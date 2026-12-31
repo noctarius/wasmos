@@ -3,13 +3,13 @@
 
 filechooser is a supervised libui process whose window stays hidden until an
 app asks (FILECHOOSER_IPC_OPEN_REQ, a request in a buffer the app owns). The
-client here is /boot/examples/filechooser_probe (examples/zig/filechooser_probe);
+client here is /wasmos/examples/filechooser_probe (examples/zig/filechooser_probe);
 the test answers the dialog by typing into it, after the chooser logs that it
 shows the directory -- an event, never a delay.
 
   bad request   a request whose buffer the app never lent is refused
                 FILECHOOSER.BAD_REQUEST without a dialog
-  a file        the dialog starts in /boot/system/sounds, listing what the
+  a file        the dialog starts in /wasmos/system/sounds, listing what the
                 filters allow; typing a name and Enter chooses it, and the app
                 reads the absolute path back from its own buffer
   a folder      in directory mode, typing a folder's name opens it, and Enter
@@ -34,7 +34,7 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, requires_package
 
-PROBE = "/boot/examples/filechooser_probe.wap"
+PROBE = "/wasmos/examples/filechooser_probe.wap"
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
@@ -90,19 +90,21 @@ class FileChooserTest(unittest.TestCase):
         start = self.session.send_command(f"spawn {PROBE} file")
         self._expect(start, b"[test] filechooser bad request refused")
         self._expect(start, b"[test] filechooser asked")
-        self._showing(start, "/boot/system/sounds")
+        self._showing(start, "/wasmos/system/sounds")
         self._type("tone523.ogg\n")
-        self._expect(start, b"[test] filechooser chose /boot/system/sounds/tone523.ogg")
+        self._expect(
+            start, b"[test] filechooser chose /wasmos/system/sounds/tone523.ogg"
+        )
         self._expect(start, b"[test] filechooser done")
 
     def test_b_a_folder_is_opened_then_chosen(self):
         start = self.session.send_command(f"spawn {PROBE} folder")
         self._expect(start, b"[test] filechooser asked")
-        self._showing(start, "/boot/system")
+        self._showing(start, "/wasmos/system")
         self._type("sounds\n")
-        self._showing(start, "/boot/system/sounds")
+        self._showing(start, "/wasmos/system/sounds")
         self._type("\n")
-        self._expect(start, b"[test] filechooser chose /boot/system/sounds")
+        self._expect(start, b"[test] filechooser chose /wasmos/system/sounds")
         self._expect(start, b"[test] filechooser done")
 
     def test_c_an_app_that_ends_withdraws_its_dialog(self):
@@ -115,9 +117,11 @@ class FileChooserTest(unittest.TestCase):
         self._await_log(start, "[filechooser] withdrawn", 90)
         # The chooser serves the next request as before.
         start = self.session.send_command(f"spawn {PROBE} file")
-        self._showing(start, "/boot/system/sounds")
+        self._showing(start, "/wasmos/system/sounds")
         self._type("tone587.mp3\n")
-        self._expect(start, b"[test] filechooser chose /boot/system/sounds/tone587.mp3")
+        self._expect(
+            start, b"[test] filechooser chose /wasmos/system/sounds/tone587.mp3"
+        )
 
     @requires_package("system/utils/ln.wap")
     def test_d_a_link_to_a_folder_is_a_folder(self):
@@ -125,8 +129,8 @@ class FileChooserTest(unittest.TestCase):
         STAT that follows it decides), one to a file as a file."""
         for line in (
             "mkdir -p /tmp/fclinks/inner",
-            "ln -s /boot/system /tmp/fclinks/system",
-            "ln -s /boot/system/sysinit.rc /tmp/fclinks/rc",
+            "ln -s /wasmos/system /tmp/fclinks/system",
+            "ln -s /wasmos/system/sysinit.rc /tmp/fclinks/rc",
         ):
             at = self.session.send_command(line, timeout_s=30)
             self.assertTrue(
@@ -134,7 +138,7 @@ class FileChooserTest(unittest.TestCase):
                 f"{line} never ended\n--- tail ---\n{self.session.tail()}\n",
             )
         start = self.session.send_command(f"spawn {PROBE} folder")
-        self._showing(start, "/boot/system")
+        self._showing(start, "/wasmos/system")
         self._type("/tmp/fclinks\n")
         self._showing(start, "/tmp/fclinks")
         shown = re.compile(
@@ -150,7 +154,7 @@ class FileChooserTest(unittest.TestCase):
         self.assertEqual(
             (int(match.group(1)), int(match.group(2))),
             (3, 2),
-            "inner and the link to /boot/system are folders, the link to a file is not",
+            "inner and the link to /wasmos/system are folders, the link to a file is not",
         )
         self._type("\n")
         self._expect(start, b"[test] filechooser chose /tmp/fclinks")

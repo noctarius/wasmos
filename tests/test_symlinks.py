@@ -82,14 +82,14 @@ class SymlinkTest(unittest.TestCase):
     def test_a_link_into_another_mount_reads_the_target(self):
         """A tmpfs link to a FAT directory reads the FAT file behind it."""
         self._ok("mkdir -p /tmp/sl_cross")
-        self._ok("ln -s /boot/system /tmp/sl_cross/sys")
+        self._ok("ln -s /wasmos/system /tmp/sl_cross/sys")
         out = self._run("cat /tmp/sl_cross/sys/sysinit.rc")
         self.assertIn(SYSINIT_FIRST_LINE, out, f"read through the link\n{out!r}")
 
     def test_a_relative_target_resolves_from_the_links_directory(self):
         """`../b/f` in /tmp/sl_rel/a names /tmp/sl_rel/b/f, not a path from the cwd."""
         self._ok("mkdir -p /tmp/sl_rel/a /tmp/sl_rel/b")
-        self._ok("ln -s /boot/system/sysinit.rc /tmp/sl_rel/b/f")
+        self._ok("ln -s /wasmos/system/sysinit.rc /tmp/sl_rel/b/f")
         self._ok("ln -s ../b/f /tmp/sl_rel/a/rel")
         self._ok("cd /")
         out = self._run("cat /tmp/sl_rel/a/rel")
@@ -98,18 +98,18 @@ class SymlinkTest(unittest.TestCase):
     def test_ls_marks_a_link_and_names_its_target(self):
         """`ls` shows `name@ -> target`, a dangling link included."""
         self._ok("mkdir -p /tmp/sl_ls")
-        self._ok("ln -s /boot/system /tmp/sl_ls/sys")
+        self._ok("ln -s /wasmos/system /tmp/sl_ls/sys")
         self._ok("ln -s /nowhere/at/all /tmp/sl_ls/dangling")
         # '@' is legal in names: the listing marks a link with "/@", which no
         # name can contain, so neither of these is mistaken for the other.
         self._ok("mkdir /tmp/sl_ls/mail@")
-        self._ok("ln -s /boot/system /tmp/sl_ls/at@")
+        self._ok("ln -s /wasmos/system /tmp/sl_ls/at@")
         self._ok("cd /tmp/sl_ls")
         listing = self._run("ls")
-        self.assertIn(b"sys@ -> /boot/system", listing, f"listing\n{listing!r}")
+        self.assertIn(b"sys@ -> /wasmos/system", listing, f"listing\n{listing!r}")
         self.assertIn(b"dangling@ -> /nowhere/at/all", listing, f"listing\n{listing!r}")
         self.assertIn(b"\nmail@/\n", b"\n" + listing, f"listing\n{listing!r}")
-        self.assertIn(b"at@@ -> /boot/system", listing, f"listing\n{listing!r}")
+        self.assertIn(b"at@@ -> /wasmos/system", listing, f"listing\n{listing!r}")
 
     def test_a_dangling_link_is_not_found(self):
         """Following a link whose target is missing is NOT_FOUND for the target.
@@ -138,10 +138,10 @@ class SymlinkTest(unittest.TestCase):
     def test_cd_through_a_link_keeps_the_logical_path(self):
         """`pwd` shows the path as walked, `pwd -P` where it leads, `..` returns."""
         self._ok("mkdir -p /tmp/sl_cd")
-        self._ok("ln -s /boot/system /tmp/sl_cd/sys")
+        self._ok("ln -s /wasmos/system /tmp/sl_cd/sys")
         self._ok("cd /tmp/sl_cd/sys")
         self.assertIn(b"/tmp/sl_cd/sys\n", self._run("pwd"))
-        self.assertIn(b"/boot/system\n", self._run("pwd -P"))
+        self.assertIn(b"/wasmos/system\n", self._run("pwd -P"))
         # fs-manager stands in the physical directory: a relative path from
         # here is resolved there.
         out = self._run("cat sysinit.rc")
@@ -152,7 +152,7 @@ class SymlinkTest(unittest.TestCase):
         self.assertIn(b"/tmp/sl_cd\n", self._run("pwd -P"))
         # `cd -P` adopts the physical path.
         self._ok("cd -P sys")
-        self.assertIn(b"/boot/system\n", self._run("pwd"))
+        self.assertIn(b"/wasmos/system\n", self._run("pwd"))
         self._ok("cd /")
 
     def test_fat_refuses_to_create_a_link(self):
@@ -200,7 +200,7 @@ class SymlinkTest(unittest.TestCase):
     def _probe(self, args: str, done: bytes) -> bytes:
         """Spawn open_probe with `args` and return its line starting `done`."""
         start = self.session.send_command(
-            f"spawn /boot/examples/open_probe {args}", timeout_s=30
+            f"spawn /wasmos/examples/open_probe {args}", timeout_s=30
         )
         if not self.session.expect_from(start, done, timeout_s=30):
             self.fail(

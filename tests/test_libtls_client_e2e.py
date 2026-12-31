@@ -54,10 +54,10 @@ that record too:
 The client drives the session in both of its modes: as event-loop code
 (wasmos_tls_net_pump) and through the blocking helpers of wasmos/tls_net.h.
 
-The trust store is hermetic: the session boots a private copy of the ESP
-(QemuConfig.esp_prepare) whose system bundle, system/net/certificates/
+The trust store is hermetic: the session boots a private system volume
+(QemuConfig.volume_prepare) whose system bundle, system/net/certificates/
 ca-certs.pem, holds the test CA alone, so the keyring publishes that one
-root and the tree's own ESP is never written.
+root and the tree's own system image is never written.
 
 A handshake needs randomness from random_get, which an aarch64 host CPU
 under HVF may lack (tests/test_random_get.py; #649). The client then fails
@@ -431,8 +431,8 @@ class _ClientSession:
             cls.tmpdir = None
             raise unittest.SkipTest("could not generate test PKI: %r" % exc)
 
-        def install_ca(esp: str) -> None:
-            ca_dir = os.path.join(esp, "system", "net", "certificates")
+        def install_ca(tree: str) -> None:
+            ca_dir = os.path.join(tree, "system", "net", "certificates")
             os.makedirs(ca_dir, exist_ok=True)
             shutil.copyfile(pki["ca.pem"], os.path.join(ca_dir, "ca-certs.pem"))
 
@@ -442,13 +442,13 @@ class _ClientSession:
                 pki[cert + ".pem"], pki[cert + ".key"], version, mode
             )
         cls.session = QemuSession(
-            replace(cfg, esp_prepare=install_ca), timeout_s=180, echo=True
+            replace(cfg, volume_prepare=install_ca), timeout_s=180, echo=True
         )
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)
         if not cls.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90):
             raise RuntimeError("net-stack interface not ready")
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def shutdown(cls) -> None:

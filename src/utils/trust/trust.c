@@ -25,7 +25,7 @@
  *               into the kernel, cannot be withdrawn.
  *
  * A withdrawal refuses the next start; a process already running keeps what it
- * was granted. Every change is kept in /boot/system/keys by the keyring service,
+ * was granted. Every change is kept in /wasmos/system/keys by the keyring service,
  * which answers only once the change is written there; changes need
  * keyring.admin, which the console shell holds, and `list` needs nothing
  * (docs/architecture/10, "Signed Packages").

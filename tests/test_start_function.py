@@ -155,7 +155,7 @@ class StartFunctionTest(unittest.TestCase):
         self._assert_start_trap_ends_process("startfn_pie_recurse", DL_INSTANTIATE)
 
     def _dlopen(self, library: str) -> str:
-        return f"startfn_dlopen /boot/examples/{library}.wlp"
+        return f"startfn_dlopen /wasmos/examples/{library}.wlp"
 
     def test_dlopen_runs_a_library_start_function_before_its_constructors(
         self,

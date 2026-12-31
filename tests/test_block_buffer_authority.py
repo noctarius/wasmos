@@ -79,7 +79,7 @@ class BlockBufferAuthorityTest(unittest.TestCase):
         assert self.session is not None
         mark = self.session.mark()
         self.session.send(
-            f"spawn /boot/examples/block_dma_probe victim {tag} {VICTIM_MS}"
+            f"spawn /wasmos/examples/block_dma_probe victim {tag} {VICTIM_MS}"
         )
         pattern = _victim_phys(tag)
         if not self.session.expect_from(mark, pattern, timeout_s=60):
@@ -107,7 +107,7 @@ class BlockBufferAuthorityTest(unittest.TestCase):
         """
         assert self.session is not None
         mark, phys = self._start_victim("hc")
-        self.session.send(f"spawn /boot/examples/block_dma_probe hostcall {phys:x}")
+        self.session.send(f"spawn /wasmos/examples/block_dma_probe hostcall {phys:x}")
         if not self.session.expect_from(mark, b"[bdp] hostcall done", timeout_s=60):
             self.fail(f"the attacker never finished{self._tail()}")
         output = bytes(self.session.buf[mark:])
@@ -152,7 +152,7 @@ class BlockBufferAuthorityTest(unittest.TestCase):
         partition = f"{layout.boot_disk}p1"
         mark, phys = self._start_victim("dma")
         self.session.send(
-            f"spawn /boot/examples/block_dma_probe dma {phys:x} {disk} {partition}"
+            f"spawn /wasmos/examples/block_dma_probe dma {phys:x} {disk} {partition}"
         )
         if not self.session.expect_from(mark, b"[bdp] dma done", timeout_s=60):
             self.fail(f"the attacker never finished{self._tail()}")
@@ -192,7 +192,7 @@ class BlockBufferAuthorityTest(unittest.TestCase):
         assert self.session is not None
         mark = self.session.mark()
         self.session.send(
-            f"spawn /boot/examples/block_dma_probe lender {tag} {VICTIM_MS} "
+            f"spawn /wasmos/examples/block_dma_probe lender {tag} {VICTIM_MS} "
             + " ".join(ids)
         )
         head = re.compile(
@@ -243,7 +243,7 @@ class BlockBufferAuthorityTest(unittest.TestCase):
         """Run one attacker role and require block_dev.NOT_LENT from every target."""
         assert self.session is not None
         mark = self.session.mark()
-        self.session.send(f"spawn /boot/examples/block_dma_probe {role} {args}")
+        self.session.send(f"spawn /wasmos/examples/block_dma_probe {role} {args}")
         done = f"[bdp] {role} done".encode()
         if not self.session.expect_from(mark, done, timeout_s=60):
             self.fail(f"the {role} attacker never finished{self._tail()}")

@@ -84,8 +84,8 @@ static int renamed(const app_entry_t* e) {
 
 static void test_an_unverified_package_takes_its_file_name(void) {
     reset();
-    add("Media Player", "/boot/system/utils/player.wap", APP_TRUST_SYSTEM);
-    app_entry_t* u = add("Media Player", "/boot/apps/fake.wap", APP_TRUST_UNSIGNED);
+    add("Media Player", "/wasmos/system/utils/player.wap", APP_TRUST_SYSTEM);
+    app_entry_t* u = add("Media Player", "/wasmos/apps/fake.wap", APP_TRUST_UNSIGNED);
     appreg_naming_rule(&g_catalog);
     expect(strcmp(u->name, "fake") == 0 && renamed(u), "the unsigned one is its file name");
     expect(strcmp(g_items[0].name, "Media Player") == 0 && !renamed(&g_items[0]),
@@ -94,7 +94,7 @@ static void test_an_unverified_package_takes_its_file_name(void) {
 
 static void test_case_does_not_hide_a_collision(void) {
     reset();
-    add("Terminal", "/boot/system/utils/terminal.wap", APP_TRUST_SYSTEM);
+    add("Terminal", "/wasmos/system/utils/terminal.wap", APP_TRUST_SYSTEM);
     app_entry_t* u = add("TERMINAL", "/user/apps/shell.wap", APP_TRUST_ALLOWED);
     appreg_naming_rule(&g_catalog);
     expect(strcmp(u->name, "shell") == 0 && renamed(u), "a name differing in case is renamed");
@@ -102,7 +102,7 @@ static void test_case_does_not_hide_a_collision(void) {
 
 static void test_a_file_name_that_collides_falls_back_to_the_path(void) {
     reset();
-    add("Terminal", "/boot/system/utils/terminal.wap", APP_TRUST_PUBLISHER);
+    add("Terminal", "/wasmos/system/utils/terminal.wap", APP_TRUST_PUBLISHER);
     app_entry_t* u = add("Terminal", "/user/apps/terminal.wap", APP_TRUST_INVALID);
     appreg_naming_rule(&g_catalog);
     expect(strcmp(u->name, "/user/apps/terminal.wap") == 0 && renamed(u),
@@ -113,8 +113,8 @@ static void test_only_collisions_with_verified_names_rename(void) {
     reset();
     add("Notes", "/user/apps/notes.wap", APP_TRUST_UNSIGNED);
     app_entry_t* u = add("Notes", "/user/apps/notes2.wap", APP_TRUST_UNSIGNED);
-    add("Calculator", "/boot/apps/calculator.wap", APP_TRUST_PUBLISHER);
-    app_entry_t* v = add("Calculator", "/boot/apps/calc2.wap", APP_TRUST_SYSTEM);
+    add("Calculator", "/wasmos/apps/calculator.wap", APP_TRUST_PUBLISHER);
+    app_entry_t* v = add("Calculator", "/wasmos/apps/calc2.wap", APP_TRUST_SYSTEM);
     appreg_naming_rule(&g_catalog);
     expect(strcmp(u->name, "Notes") == 0 && !renamed(u) && !renamed(&g_items[0]),
            "two unverified packages may share a name");
@@ -124,7 +124,7 @@ static void test_only_collisions_with_verified_names_rename(void) {
 
 static void test_a_renamed_entry_loses_its_icon(void) {
     reset();
-    app_entry_t* v = add("Media Player", "/boot/system/utils/player.wap", APP_TRUST_SYSTEM);
+    app_entry_t* v = add("Media Player", "/wasmos/system/utils/player.wap", APP_TRUST_SYSTEM);
     set_icon(v, "player icon");
     app_entry_t* u = add("Media Player", "/user/apps/fake.wap", APP_TRUST_UNSIGNED);
     set_icon(u, "another icon");
@@ -136,7 +136,7 @@ static void test_a_renamed_entry_loses_its_icon(void) {
 
 static void test_a_verified_app_s_icon_is_withheld_under_any_name(void) {
     reset();
-    set_icon(add("Files", "/boot/apps/explorer.wap", APP_TRUST_PUBLISHER), "folder icon");
+    set_icon(add("Files", "/wasmos/apps/explorer.wap", APP_TRUST_PUBLISHER), "folder icon");
     app_entry_t* copy = add("Totally Files", "/user/apps/f.wap", APP_TRUST_ALLOWED);
     set_icon(copy, "folder icon");
     app_entry_t* own = add("Notes", "/user/apps/notes.wap", APP_TRUST_UNSIGNED);
@@ -149,7 +149,7 @@ static void test_a_verified_app_s_icon_is_withheld_under_any_name(void) {
 
 static void test_document_records_follow_the_rule(void) {
     reset();
-    add_doc("Text Editor", "/boot/apps/edit.wap", APP_TRUST_SYSTEM);
+    add_doc("Text Editor", "/wasmos/apps/edit.wap", APP_TRUST_SYSTEM);
     app_doc_t* u = add_doc("text editor", "/user/apps/edit2.wap", APP_TRUST_UNSIGNED);
     app_entry_t* l = add("Text Editor", "/user/apps/other.wap", APP_TRUST_UNSIGNED);
     app_doc_t* own = add_doc("Hex View", "/user/apps/hex.wap", APP_TRUST_UNSIGNED);
@@ -183,7 +183,7 @@ static void test_an_icon_past_the_cap_is_not_served(void) {
 static void test_a_described_package_follows_the_rule(void) {
     reset();
     set_icon(add("Media Player", "/boot/utils/player.wap", APP_TRUST_SYSTEM), "PLAYER");
-    add_doc("Notes", "/boot/apps/notes.wap", APP_TRUST_PUBLISHER);
+    add_doc("Notes", "/wasmos/apps/notes.wap", APP_TRUST_PUBLISHER);
     app_entry_t e = {0};
     e.name = dup_s("media player");
     e.path = dup_s("/user/Downloads/claim.wap");

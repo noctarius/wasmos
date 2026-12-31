@@ -52,7 +52,7 @@ class HostcallRefusedTest(unittest.TestCase):
     def test_a_bad_pointer_fails_without_a_panic(self):
         """The call answers BAD_POINTER; the guest finishes and the kernel lives."""
         mark = self.session.mark()
-        self.session.send("spawn /boot/examples/hostcall_refused")
+        self.session.send("spawn /wasmos/examples/hostcall_refused")
         ended = self.session.expect_from(mark, DONE, timeout_s=60)
         output = bytes(self.session.buf[mark:])
         self.assertNotIn(

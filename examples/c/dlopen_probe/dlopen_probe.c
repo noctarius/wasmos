@@ -1,7 +1,7 @@
 /* dlopen_probe - a position-independent main module that loads libraries into
  * itself while it runs (docs/architecture/41-dynamic-libraries.md, "dlopen").
  *
- * It loads /boot/examples/libdla.wlp by path. libdla needs libdlb.wlp, which
+ * It loads /wasmos/examples/libdla.wlp by path. libdla needs libdlb.wlp, which
  * dlopen finds next to it and loads first. Then it calls into libdla through
  * dlsym's function pointers and reads libdla's data, and checks the failures:
  * a missing library, a package that is not a library, a library with an
@@ -78,7 +78,7 @@ static int32_t failure(const char* what) {
  * final NUL. */
 #define WIN_BYTES (14 * 4096)
 #define WIN_FILL 0xE5u
-#define WIN_LIBDLA "/boot/examples/libdla.wlp"
+#define WIN_LIBDLA "/wasmos/examples/libdla.wlp"
 /* make_bad_library.py's PLACEHOLDER, the absolute offset of libdlabs.wlp's
  * segment (`i32.const`, a five-byte signed LEB128), and PAGES_PLACEHOLDER, its
  * memory import's minimum (after the import's kind and flags, a five-byte
@@ -175,10 +175,10 @@ static int run_window(const char* which, int32_t owner_ep) {
     const int lng = strcmp(which, "long") == 0;
     const char* soname = abs ? "libdlabs.wlp" : lng ? "libdllong.wlp" : "libdla.wlp";
     char path[64];
-    (void)snprintf(path, sizeof(path), "/boot/examples/%s", soname);
+    (void)snprintf(path, sizeof(path), "/wasmos/examples/%s", soname);
     /* libdla needs libdlb: loaded first, so dl_load asks libdla only for its
      * data block. */
-    void* dlb = dlopen("/boot/examples/libdlb.wlp", RTLD_NOW);
+    void* dlb = dlopen("/wasmos/examples/libdlb.wlp", RTLD_NOW);
     int32_t off = dlb ? win_map(owner_ep) : WASMOS_ERR_DL_NOT_FOUND;
     uint32_t size = 0;
     int32_t bid = off >= 0 ? win_read_package(path, abs ? (uint32_t)off : 0u, &size) : off;
@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
     if (argc > 2 && strcmp(argv[1], "window") == 0) {
         return run_window(argv[2], argc > 3 ? (int32_t)strtol(argv[3], NULL, 10) : 0);
     }
-    void* dla = dlopen("/boot/examples/libdla.wlp", RTLD_NOW);
+    void* dla = dlopen("/wasmos/examples/libdla.wlp", RTLD_NOW);
     if (!dla) {
         failure("dlopen libdla.wlp");
         return 1;
@@ -268,7 +268,7 @@ int main(int argc, char** argv) {
 
     int missing =
         dlopen("libdlnone.wlp", RTLD_NOW) == NULL && failure("missing") == WASMOS_ERR_DL_NOT_FOUND;
-    int not_library = dlopen("/boot/examples/dlopen_probe.wap", RTLD_NOW) == NULL &&
+    int not_library = dlopen("/wasmos/examples/dlopen_probe.wap", RTLD_NOW) == NULL &&
                       failure("not a library") == WASMOS_ERR_DL_NOT_LIBRARY;
     int unresolved =
         dlopen("libdlc.wlp", RTLD_NOW) == NULL && failure("unresolved") == WASMOS_ERR_DL_UNRESOLVED;

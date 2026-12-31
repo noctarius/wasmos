@@ -2,11 +2,11 @@
 
 Regression: 2026-11-28-start-anyway -- a package signed by a publisher this
 system does not know could never be started, and a publisher's key could only
-be trusted by placing its PEM file in /boot/system/keys before boot. macOS and
+be trusted by placing its PEM file in /wasmos/system/keys before boot. macOS and
 Windows let a user open an app from an unidentified developer anyway.
 
 `trust allow <package>` sends the package's SHA-512 digest to the keyring, which
-registers it with the kernel and appends it to /boot/system/keys/allow.lst: the
+registers it with the kernel and appends it to /wasmos/system/keys/allow.lst: the
 package then starts from bytecode with ipc.basic only. `trust add-key <pem>`
 makes a publisher's key trusted and writes it beside the build's keys. Both need
 keyring.admin, which the console shell holds; trust_noadmin is the same utility
@@ -14,19 +14,18 @@ without it, and the keyring refuses its requests.
 
 hello_untrusted is hello_c signed with a key the kernel does not trust;
 priv_rsa_untrusted is priv_probe signed with an RSA key the keyring does not
-hold, whose public half the build installs as /boot/examples/rsa-untrusted.pem.
+hold, whose public half the build installs as /wasmos/examples/rsa-untrusted.pem.
 
 `trust list` shows both; `trust remove-key <id>` and `trust disallow <digest>`
 withdraw them again, named by the leading hex digits the listing shows.
 Regression: 2026-11-28-trust-withdraw -- once trusted, a key or a package stayed
 trusted until its file was deleted by hand and the system restarted.
 
-TrustSurvivesRestartTest boots twice on one ESP copy of its own: what the first
-boot allowed and trusted is in force from the second boot's start. A withdrawal
-is checked inside the guest instead (the key file is gone, allow.lst no longer
-names the package): QEMU's `fat:rw:` ESP writes new files back to the host
-directory but not deletions or truncations, so a second boot over that directory
-would see them again however the guest's filesystem left them.
+TrustSurvivesRestartTest boots twice on one system image of its own, attached
+without a snapshot (prepare_system_image): what the first boot allowed and
+trusted is in force from the second boot's start, and the second boot finds the
+key file and allow.lst on /wasmos. A withdrawal is checked inside the guest
+(the key file is gone, allow.lst no longer names the package).
 """
 
 import os
@@ -36,7 +35,6 @@ import sys
 import tempfile
 import time
 import unittest
-from dataclasses import replace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -45,7 +43,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, build_config_enabled, default_config
+from qemu_test_framework import (
+    QemuSession,
+    build_config_enabled,
+    default_config,
+    prepare_system_image,
+)
 
 PROMPT = b"wamos> "
 HELLO_OK = b"Hello from C"
@@ -64,7 +67,7 @@ PUBLISHER_PROBE = (
     b"and the image is a publisher's"
 )
 ADDED_KEY = re.compile(rb"\[keyring\] trusted RSA key [0-9a-f]{32}: ([0-9a-f]{8}\.pem)")
-# The key files the build installs in /boot/system/keys.
+# The key files the build installs in /wasmos/system/keys.
 BUILD_KEY_FILES = ("system.pem", "apps.pem", "rsa-test.pem")
 LISTED_KEY = re.compile(rb"key (Ed25519|RSA) ([0-9a-f]{32}) (\S+)")
 LISTED_ALLOW = re.compile(rb"allow ([0-9a-f]{32}) (\S+)")
@@ -124,20 +127,21 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         log = self._run("hello_untrusted", REFUSED_HELLO)
         self.assertNotIn(HELLO_OK, log)
         self._run(
-            "trust allow /boot/examples/hello_untrusted.wap",
-            b"trust: /boot/examples/hello_untrusted.wap may now start",
+            "trust allow /wasmos/examples/hello_untrusted.wap",
+            b"trust: /wasmos/examples/hello_untrusted.wap may now start",
         )
         self._run("hello_untrusted", ALLOWED_HELLO, HELLO_OK)
         # The digest is recorded for the next boot, with the package it names.
         self._run(
-            "cat /boot/system/keys/allow.lst", b" /boot/examples/hello_untrusted.wap"
+            "cat /wasmos/system/keys/allow.lst",
+            b" /wasmos/examples/hello_untrusted.wap",
         )
 
     def test_a_key_added_at_run_time_makes_its_packages_a_publishers(self):
         self._run("priv_rsa_untrusted", REFUSED_PROBE)
         log = self._run(
-            "trust add-key /boot/examples/rsa-untrusted.pem",
-            b"trust: /boot/examples/rsa-untrusted.pem is trusted: the packages it signs now start",
+            "trust add-key /wasmos/examples/rsa-untrusted.pem",
+            b"trust: /wasmos/examples/rsa-untrusted.pem is trusted: the packages it signs now start",
         )
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
@@ -148,7 +152,7 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self._run("priv_rsa_untrusted", PUBLISHER_PROBE)
         # The key is written beside the build's keys, for the next boot.
         self._run(
-            f"cat /boot/system/keys/{added.group(1).decode()}",
+            f"cat /wasmos/system/keys/{added.group(1).decode()}",
             b"-----BEGIN PUBLIC KEY-----",
         )
 
@@ -161,7 +165,7 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         # Another case may have added the key already; adding it again is
         # answered without a log line, so its file is taken from the listing.
         before, _allowed = self._listing()
-        self._run("trust add-key /boot/examples/rsa-untrusted.pem", b"is trusted")
+        self._run("trust add-key /wasmos/examples/rsa-untrusted.pem", b"is trusted")
         keys, _allowed = self._listing()
         added = [f for f in keys if f not in BUILD_KEY_FILES]
         self.assertEqual(
@@ -174,13 +178,13 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         keys, _allowed = self._listing()
         self.assertNotIn(key_file, keys)
         # The key's file is deleted, so the next boot does not trust it either.
-        log = self._run(f"cat /boot/system/keys/{key_file}", PROMPT)
+        log = self._run(f"cat /wasmos/system/keys/{key_file}", PROMPT)
         self.assertNotIn(b"-----BEGIN PUBLIC KEY-----", log)
 
     def test_a_withdrawn_package_is_refused_again(self):
-        self._run("trust allow /boot/examples/hello_untrusted.wap", b"may now start")
+        self._run("trust allow /wasmos/examples/hello_untrusted.wap", b"may now start")
         _keys, allowed = self._listing()
-        path = "/boot/examples/hello_untrusted.wap"
+        path = "/wasmos/examples/hello_untrusted.wap"
         self.assertIn(path, allowed)
         self._run(
             f"trust disallow {allowed[path][:8]}", b"is no longer allowed to start"
@@ -189,9 +193,9 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self.assertNotIn(HELLO_OK, log)
         _keys, allowed = self._listing()
         self.assertNotIn(path, allowed)
-        log = self._run("cat /boot/system/keys/allow.lst", PROMPT)
+        log = self._run("cat /wasmos/system/keys/allow.lst", PROMPT)
         self.assertNotIn(
-            path.encode(), log.split(b"cat /boot/system/keys/allow.lst", 1)[-1]
+            path.encode(), log.split(b"cat /wasmos/system/keys/allow.lst", 1)[-1]
         )
 
     def test_a_key_trusted_already_is_not_written_again(self):
@@ -202,8 +206,8 @@ class TrustTest(_SessionMixin, unittest.TestCase):
             self.skipTest("WASMOS_TEST_SIGNING_KEYS is off")
         keys, _allowed = self._listing()
         self.assertIn("rsa-test.pem", keys, "the staged RSA test key is not listed")
-        self._run("trust add-key /boot/system/keys/rsa-test.pem", b"is trusted")
-        second = f"/boot/system/keys/{keys['rsa-test.pem'][:8]}.pem"
+        self._run("trust add-key /wasmos/system/keys/rsa-test.pem", b"is trusted")
+        second = f"/wasmos/system/keys/{keys['rsa-test.pem'][:8]}.pem"
         log = self._run(f"cat {second}", PROMPT)
         self.assertNotIn(b"-----BEGIN PUBLIC KEY-----", log, f"{second} was written")
 
@@ -218,8 +222,8 @@ class TrustTest(_SessionMixin, unittest.TestCase):
 
     def test_a_sender_without_keyring_admin_changes_nothing(self):
         log = self._run(
-            "trust_noadmin allow /boot/apps/hello_c.wap",
-            b"allow /boot/apps/hello_c.wap failed, the keyring refused it",
+            "trust_noadmin allow /wasmos/apps/hello_c.wap",
+            b"allow /wasmos/apps/hello_c.wap failed, the keyring refused it",
         )
         self.assertIn(b"NOT_AUTHORIZED", log)
         self.assertNotIn(b"may now start", log)
@@ -228,11 +232,11 @@ class TrustTest(_SessionMixin, unittest.TestCase):
 class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="wasmos-trust-")
-        esp = os.path.join(self.root, "esp")
-        shutil.copytree(default_config().esp_dir, esp)
-        # The two boots share this copy, so the first one's writes reach the
-        # second; nothing else boots it.
-        self.cfg = replace(default_config(), esp_dir=esp, isolate_esp=False)
+        # The two boots share this image, attached without a snapshot, so the
+        # first one's writes reach the second; nothing else boots it.
+        self.cfg = default_config()
+        self.cfg.system_image = prepare_system_image(self.cfg, self.root)
+        self.cfg.system_snapshot = False
         self.session = None
 
     def tearDown(self):
@@ -254,8 +258,10 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
 
     def test_what_was_allowed_and_trusted_is_in_force_after_a_restart(self):
         self._boot()
-        self._run("trust allow /boot/examples/hello_untrusted.wap", b"may now start")
-        log = self._run("trust add-key /boot/examples/rsa-untrusted.pem", b"is trusted")
+        self._run("trust allow /wasmos/examples/hello_untrusted.wap", b"may now start")
+        log = self._run(
+            "trust add-key /wasmos/examples/rsa-untrusted.pem", b"is trusted"
+        )
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
             added, f"the keyring did not log the key.\n{log[-2000:]!r}"
@@ -263,14 +269,12 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
         key_file = added.group(1).decode()
         self._halt()
 
-        keys_path = os.path.join(self.cfg.esp_dir, "system", "keys")
-        self.assertTrue(
-            os.path.exists(os.path.join(keys_path, key_file)), os.listdir(keys_path)
-        )
-        with open(os.path.join(keys_path, "allow.lst"), "rb") as f:
-            self.assertIn(b" /boot/examples/hello_untrusted.wap\n", f.read())
-
         session = self._boot()
+        self._run("ls /wasmos/system/keys", key_file.encode())
+        self._run(
+            "cat /wasmos/system/keys/allow.lst",
+            b" /wasmos/examples/hello_untrusted.wap",
+        )
         boot = session.buf.decode("utf-8", "replace") + session.syslog_tail(1 << 20)
         self.assertIn("[keyring] 1 package(s) allowed to start anyway: allow.lst", boot)
         self.assertIn(f": {key_file}", boot)

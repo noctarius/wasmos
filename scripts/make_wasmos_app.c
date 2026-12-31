@@ -1000,7 +1000,7 @@ static int emit_pubkey_c(const char* seed_path, const char* out_path) {
 }
 
 /* Write the public key of a seed as a PEM "PUBLIC KEY" (DER SubjectPublicKeyInfo,
- * RFC 8410), the form the keyring reads from /boot/system/keys. */
+ * RFC 8410), the form the keyring reads from /wasmos/system/keys. */
 static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
     static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     uint8_t secret[64];

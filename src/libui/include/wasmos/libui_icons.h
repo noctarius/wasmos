@@ -3,7 +3,7 @@
 
 /* libui_icons.h - the built-in icon set: Lucide icons (https://lucide.dev, ISC
  * licence), each named by its codepoint in the icon font the font service
- * loads as FONT_ID_ICONS (/boot/system/fonts/icons.ttf). Pass one to
+ * loads as FONT_ID_ICONS (/wasmos/system/fonts/icons.ttf). Pass one to
  * ui_draw_icon().
  *
  * This header is also the list of icons that font contains:

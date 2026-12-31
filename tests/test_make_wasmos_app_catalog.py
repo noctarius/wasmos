@@ -189,11 +189,11 @@ class MakeWasmosAppCatalogTest(unittest.TestCase):
 
     def catalog(self, names, out="apps.catalog", keys=("apps.pem", "rsa.pem")):
         args = ["--catalog", "--sign", self.td / "system.hex", "--out", self.td / out]
-        args += ["--dir", "/boot/examples", "--dir", "/boot/apps"]
+        args += ["--dir", "/wasmos/examples", "--dir", "/wasmos/apps"]
         for k in keys:
             args += ["--key", self.td / k]
         for n in names:
-            args += ["--entry", f"/boot/examples/{n}.wap={self.td / (n + '.wap')}"]
+            args += ["--entry", f"/wasmos/examples/{n}.wap={self.td / (n + '.wap')}"]
         self.run_packer(*args)
         return (self.td / out).read_bytes()
 
@@ -226,7 +226,7 @@ class MakeWasmosAppCatalogTest(unittest.TestCase):
             wap = (self.td / f"{name}.wap").read_bytes()
             hdr = struct.unpack_from(WAP_HEADER, wap, 0)
             sig_size, asset_count, asset_offset, asset_size = hdr[13:17]
-            self.assertEqual(e["path"], f"/boot/examples/{name}.wap")
+            self.assertEqual(e["path"], f"/wasmos/examples/{name}.wap")
             self.assertEqual(e["size"], len(wap), name)
             self.assertEqual(e["reserved"], 0)
             if asset_count:
@@ -247,7 +247,7 @@ class MakeWasmosAppCatalogTest(unittest.TestCase):
         self.assertEqual(cat["magic"], b"WASMOSSF")
         self.assertEqual((cat["version"], cat["kind"]), (1, 1))
         self.assertEqual((cat["catalog_version"], cat["reserved"]), (1, 0))
-        self.assertEqual(cat["dirs"], ["/boot/apps", "/boot/examples"])
+        self.assertEqual(cat["dirs"], ["/wasmos/apps", "/wasmos/examples"])
         self.assertEqual((cat["sig_alg"], cat["sig_len"]), (1, ED25519_SIG))
         self.assertEqual(cat["sig_size"], SIG_HEAD + ED25519_SIG)
         self.assertEqual(
@@ -269,9 +269,9 @@ class MakeWasmosAppCatalogTest(unittest.TestCase):
             "--out",
             self.td / "bad.catalog",
             "--dir",
-            "/boot/apps",
+            "/wasmos/apps",
             "--entry",
-            f"/boot/examples/sys_app.wap={self.td / 'sys_app.wap'}",
+            f"/wasmos/examples/sys_app.wap={self.td / 'sys_app.wap'}",
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)

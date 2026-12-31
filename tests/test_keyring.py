@@ -1,6 +1,6 @@
 """The keyring registers the trusted package-signing keys at boot.
 
-The keyring service (src/services/keyring) lists /boot/system/keys, reads each
+The keyring service (src/services/keyring) lists /wasmos/system/keys, reads each
 PEM file and registers its Ed25519 or RSA key with the kernel; only then does it
 register its name, which sysinit waits for before starting anything signed with
 a publisher's key. The build installs its system key (system.pem), its app key
@@ -16,7 +16,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -37,7 +36,7 @@ from qemu_test_framework import (
 
 def requires_rsa_test_key(test):
     """Skip a case the build has no RSA test key for: it installs
-    /boot/system/keys/rsa-test.pem only with WASMOS_TEST_SIGNING_KEYS, which
+    /wasmos/system/keys/rsa-test.pem only with WASMOS_TEST_SIGNING_KEYS, which
     needs the priv_probe fixtures (WASMOS_PROBE_PRIV_PROBE). A tree configured
     with it and missing the key lacks a build output (requires_build_output)."""
     if not build_config_enabled("WASMOS_TEST_SIGNING_KEYS"):
@@ -99,7 +98,7 @@ class KeyringTest(unittest.TestCase):
     def test_an_app_signed_with_the_app_key_runs(self):
         # hello_c asks only for ipc.basic, so the build signs it with the app
         # key; without the keyring the kernel would refuse it.
-        start = self.session.send_command("spawn /boot/apps/hello_c", timeout_s=30)
+        start = self.session.send_command("spawn /wasmos/apps/hello_c", timeout_s=30)
         self.assertTrue(
             self.session.expect_from(start, HELLO_OK, timeout_s=30),
             f"hello_c did not run\n--- tail ---\n{self.session.tail()}",
@@ -110,18 +109,17 @@ class KeyringTest(unittest.TestCase):
 
 
 class KeyringWithoutKeysTest(unittest.TestCase):
-    """Regression: PR #102 review -- without /boot/system/keys the keyring ended
+    """Regression: PR #102 review -- without /wasmos/system/keys the keyring ended
     before registering its name, so the required unit failed and sysinit's
     `wait-svc keyring` held the boot for its whole timeout. The keys are
     optional: the keyring now offers its service with none."""
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="wasmos-nokeys-")
-        esp = os.path.join(self.root, "esp")
-        shutil.copytree(default_config().esp_dir, esp)
-        shutil.rmtree(os.path.join(esp, "system", "keys"))
+        def without_keys(tree):
+            shutil.rmtree(os.path.join(tree, "system", "keys"))
+
         self.session = QemuSession(
-            replace(default_config(), esp_dir=esp, isolate_esp=False),
+            replace(default_config(), volume_prepare=without_keys),
             timeout_s=180,
             echo=True,
         )
@@ -132,7 +130,6 @@ class KeyringWithoutKeysTest(unittest.TestCase):
         except RuntimeError:
             pass  # the guest is already gone; its failure is the test's result
         self.session.close()
-        shutil.rmtree(self.root, ignore_errors=True)
 
     def test_the_keyring_is_ready_without_a_key_directory(self):
         self.session.start()
@@ -140,7 +137,7 @@ class KeyringWithoutKeysTest(unittest.TestCase):
         log = self.session.buf.decode("utf-8", "replace") + self.session.syslog_tail(
             1 << 20
         )
-        self.assertIn("[keyring] no /boot/system/keys directory", log)
+        self.assertIn("[keyring] no /wasmos/system/keys directory", log)
         self.assertIn("[keyring] ready, 0 key(s) registered", log)
 
 

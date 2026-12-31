@@ -1,6 +1,6 @@
 """GFX_IPC_SET_WINDOW_PARENT: a window transient for another.
 
-/boot/examples/window_parent (examples/zig/window_parent) opens two windows of its
+/wasmos/examples/window_parent (examples/zig/window_parent) opens two windows of its
 own and makes the second transient for the first, the shape a dialog of one
 process takes over another's window (the file chooser over the app that asked
 for it; docs/architecture/20-graphics-framebuffer-and-compositor.md). Each
@@ -60,7 +60,7 @@ class WindowParentTest(unittest.TestCase):
 
     def test_a_transient_window_stays_with_its_parent(self):
         start = self.session.send_command(
-            "spawn /boot/examples/window_parent", timeout_s=60
+            "spawn /wasmos/examples/window_parent", timeout_s=60
         )
         for needle in (
             b"[test] window parent self refused",

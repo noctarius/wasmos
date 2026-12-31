@@ -17,9 +17,7 @@ the configuration a machine with a second serial port needs.
 """
 
 import os
-import shutil
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -32,11 +30,10 @@ COM1_ONLY = 'ATTR{io}=="0x3F8", RUN+="system/drivers/uart16550.wap"'
 EVERY_UART = 'RUN+="system/drivers/uart16550.wap"'
 
 
-def _esp_binding_every_uart(esp_dir: str, into: str) -> str:
-    """A copy of `esp_dir` whose boot rules bind `serial` to every 16550."""
-    copy = os.path.join(into, "esp")
-    shutil.copytree(esp_dir, copy)
-    path = os.path.join(copy, RULES)
+def _rules_binding_every_uart(tree: str) -> None:
+    """Rewrites the system tree's device rules to bind `serial` to every 16550
+    (QemuConfig.volume_prepare)."""
+    path = os.path.join(tree, RULES)
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     if COM1_ONLY not in text:
@@ -45,25 +42,21 @@ def _esp_binding_every_uart(esp_dir: str, into: str) -> str:
         )
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text.replace(COM1_ONLY, EVERY_UART))
-    return copy
 
 
 @requires_arch("x86_64", reason="x86_64 hardware: a second 16550 COM port")
 class SerialSecondUartTest(unittest.TestCase):
     session: QemuSession | None = None
-    work_dir: str | None = None
 
     @classmethod
     def setUpClass(cls) -> None:
         cfg = default_config()
-        cls.work_dir = tempfile.mkdtemp(prefix="wasmos-second-uart-")
-        esp = _esp_binding_every_uart(cfg.esp_dir, cls.work_dir)
         # The second 16550 this test is about. Nothing else attaches one: the
         # kernel log goes to the virtio console, so COM2 has no other user.
         cls.session = QemuSession(
             replace(
                 cfg,
-                esp_dir=esp,
+                volume_prepare=_rules_binding_every_uart,
                 klog_port="virtio",
                 extra_args=(*cfg.extra_args, "-serial", "null"),
             ),
@@ -78,9 +71,6 @@ class SerialSecondUartTest(unittest.TestCase):
             cls.session.force_stop()
             cls.session.close()
             cls.session = None
-        if cls.work_dir:
-            shutil.rmtree(cls.work_dir, ignore_errors=True)
-            cls.work_dir = None
 
     def test_each_uart_is_served_on_its_own_port_and_irq(self) -> None:
         assert self.session is not None

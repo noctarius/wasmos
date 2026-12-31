@@ -3,7 +3,7 @@ menu "Drivers"
 # Every driver has a switch, defined beside it in its directory's Kconfig and
 # named by CONFIG in its BUILD.py (docs/BUILD_SYSTEM.md Section 7), grouped by
 # device class as src/drivers/ is. A driver switched off is neither built nor
-# installed, and the boot rules that run its package are dropped
+# installed, and the system rules that run its package are dropped
 # (scripts/system/BUILD.py boot_rules). A driver for one architecture's
 # hardware depends on that architecture and is neither shown nor built for
 # the other. The drivers the boot needs on the target architecture are
@@ -14,7 +14,7 @@ menu "Drivers"
 # boot disk and the virtio-blk transport of the /wasmos system disk
 # (docs/architecture/42-system-volumes-and-search-paths.md), the console and
 # kernel-log ports, the firmware framebuffer the compositor starts on, the
-# x86_64 clock, and WFS, which the boot rules mount and the test disks carry.
+# x86_64 clock, and WFS, which /wasmos and the test disks carry.
 config WASMOS_REQUIRED_DRIVERS
     def_bool y
     select WASMOS_DRV_CHARDEV

@@ -657,7 +657,7 @@ def emit_kconfig(entries):
         "",
         'menu "Keyboard layouts"',
         "",
-        'comment "Each layout installs /boot/system/keymaps/<layout>[-<variant>].kmap"',
+        'comment "Each layout installs /wasmos/system/keymaps/<layout>[-<variant>].kmap"',
         "",
     ]
     for layout, variant, desc in entries:
@@ -674,7 +674,7 @@ def emit_kconfig(entries):
         '\tprompt "Default keyboard layout"',
         f"\tdefault {layouts.kconfig_default_symbol(layouts.DEFAULT_LAYOUT)}",
         "\thelp",
-        "\t  The layout the vt loads at boot when /boot/system/keyboard names",
+        "\t  The layout the vt loads at boot when /wasmos/etc/keyboard names",
         "\t  none, names one that is not installed, or cannot be read. Only",
         "\t  the layouts switched on above are offered.",
         "",

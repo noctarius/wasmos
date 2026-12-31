@@ -35,7 +35,7 @@ PROMPT = b"/ wamos> "
 # What the vt prints when a log line arrives while the prompt line is open
 # (src/services/vt/vt_outmux.c): erase the line, the log line, the repaint.
 REPAINT = (
-    b"\r\x1b[K[device-manager] grant /boot/system/drivers/virtio_rng.wap\r\n" + PROMPT
+    b"\r\x1b[K[device-manager] grant /wasmos/system/drivers/virtio_rng.wap\r\n" + PROMPT
 )
 
 

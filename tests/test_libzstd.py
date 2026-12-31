@@ -1,7 +1,7 @@
 """libzstd.wlp (wasmos/libzstd.h and zstd's API; docs/architecture/41-dynamic-libraries.md).
 
 examples/c/libzstd_probe is a position-independent main module that needs
-libzstd.wlp from /boot/system/lib: frames CPython's compression.zstd and the
+libzstd.wlp from /wasmos/system/lib: frames CPython's compression.zstd and the
 zstd CLI wrote, their content size and length, concatenated and skippable
 frames, round trips at a negative, the default and a strong level, streams
 moved in small steps, a stream's window cap refusing a wider frame, the refusal of a truncated, corrupt,
@@ -89,7 +89,7 @@ class LibzstdProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -148,7 +148,7 @@ class LibzstdLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

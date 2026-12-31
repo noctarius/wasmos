@@ -29,9 +29,9 @@ LSIPC_LINE = re.compile(
 )
 # WASMOS_ERR_FS_NOT_FOUND: domain fs (4), code 5 (abi/errors.yaml), packed.
 FS_NOT_FOUND = -((4 << 16) | 5)
-CLI_SCRIPT = "/boot/examples/cli_script_smoke.rc"
-CLI_SOURCE_SCRIPT = "/boot/examples/cli_source_smoke.rc"
-CLI_TTY_WAIT_SCRIPT = "script /boot/examples/cli_tty_wait.rc"
+CLI_SCRIPT = "/wasmos/examples/cli_script_smoke.rc"
+CLI_SOURCE_SCRIPT = "/wasmos/examples/cli_source_smoke.rc"
+CLI_TTY_WAIT_SCRIPT = "script /wasmos/examples/cli_tty_wait.rc"
 
 
 class CliIntegrationTests(unittest.TestCase):
@@ -238,17 +238,17 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_cd_nested_services(self):
         self._cmd_expect("cd /", b"/ wamos>")
-        self._cmd_expect("cd boot", b"/boot wamos>")
-        self._cmd_expect("cd system", b"/boot/system wamos>")
-        self._cmd_expect("cd services", b"/boot/system/services wamos>")
+        self._cmd_expect("cd wasmos", b"/wasmos wamos>")
+        self._cmd_expect("cd system", b"/wasmos/system wamos>")
+        self._cmd_expect("cd services", b"/wasmos/system/services wamos>")
         self._cmd_expect("ls", b"cli.wap")
         self._cmd_expect("cd /", b"/ wamos>")
 
     def test_cd_nested_drivers(self):
         self._cmd_expect("cd /", b"/ wamos>")
-        self._cmd_expect("cd boot", b"/boot wamos>")
-        self._cmd_expect("cd system", b"/boot/system wamos>")
-        self._cmd_expect("cd drivers", b"/boot/system/drivers wamos>")
+        self._cmd_expect("cd wasmos", b"/wasmos wamos>")
+        self._cmd_expect("cd system", b"/wasmos/system wamos>")
+        self._cmd_expect("cd drivers", b"/wasmos/system/drivers wamos>")
         # The boot disk's driver, which every image installs: ATA on x86_64,
         # virtio-blk on aarch64 (a driver is installed only for its
         # architecture's hardware).
@@ -434,12 +434,12 @@ class CliIntegrationTests(unittest.TestCase):
     @requires_option("WASMOS_BOOT_SELFTESTS")
     def test_path_lookup_for_exec(self):
         self._cmd_expect("cd /", b"/ wamos>")
-        self._cmd_expect("export PATH=/boot/examples", b"wamos> ")
+        self._cmd_expect("export PATH=/wasmos/examples", b"wamos> ")
         self._cmd_expect("init_smoke", b"init-smoke: init start")
         self._cmd_expect("export PATH=", b"wamos> ")
         self._cmd_expect("init_smoke", b"no such command found: init_smoke")
         self._cmd_expect(
-            "export PATH=/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils",
+            "export PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils",
             b"wamos> ",
         )
 

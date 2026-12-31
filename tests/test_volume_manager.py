@@ -221,7 +221,7 @@ class VolumeManagerTest(unittest.TestCase):
 
         The kernel's broker self-test returned PROCESS_RUN_YIELDED until
         `font-service` was ready, re-reading the process table on every dispatch
-        -- roughly 10^6 of them across a boot. font-service starts from /boot, so
+        -- roughly 10^6 of them across a boot. font-service starts from /wasmos, so
         the wait lasted the whole of storage bring-up, and the polling was itself
         load on the bring-up it was waiting for.
 

@@ -1,7 +1,7 @@
 """A program that loads libraries while it runs (docs/architecture/41-dynamic-libraries.md, "dlopen").
 
 examples/c/dlopen_probe is a position-independent main module in
-/boot/examples. It dlopens /boot/examples/libdla.wlp, which needs libdlb.wlp:
+/wasmos/examples. It dlopens /wasmos/examples/libdla.wlp, which needs libdlb.wlp:
 dl_load answers that libdlb is missing, and dlopen loads it first from the
 directory libdla was read from. libdla's constructor reads libdlb's data and
 calls into the main module, so compute(1) = 2 * (2 * 10 + 1 + 1) = 44 only
@@ -67,7 +67,7 @@ class DlopenProbeTest(unittest.TestCase):
                 )
 
     def test_a_program_loads_a_library_and_what_it_needs(self):
-        self.session.send_command("cd /boot/examples", timeout_s=30)
+        self.session.send_command("cd /wasmos/examples", timeout_s=30)
         self._run_probe()
 
     def test_libraries_load_again_after_the_process_exits(self):
@@ -75,7 +75,7 @@ class DlopenProbeTest(unittest.TestCase):
         # stubs, table pages, package copies) and tears them down at exit; a
         # teardown that left a mapping or freed a frame still in use faults a
         # later run.
-        self.session.send_command("cd /boot/examples", timeout_s=30)
+        self.session.send_command("cd /wasmos/examples", timeout_s=30)
         for _ in range(10):
             self._run_probe()
 
@@ -84,7 +84,7 @@ class DlopenProbeTest(unittest.TestCase):
         "the tree does not load AOT binaries of link sets",
     )
     def test_loaded_libraries_run_from_their_aot_binaries(self):
-        self.session.send_command("cd /boot/examples", timeout_s=30)
+        self.session.send_command("cd /wasmos/examples", timeout_s=30)
         self._run_probe()
         log = self.session.syslog_tail(1 << 20)
         for member in ("libdla.wlp", "libdlb.wlp"):

@@ -31,7 +31,7 @@ from qemu_test_framework import (
     requires_package,
 )
 
-PROBE = "/boot/examples/fp_preempt"
+PROBE = "/wasmos/examples/fp_preempt"
 TAGS = (11, 22, 33)
 ROUNDS = 300
 

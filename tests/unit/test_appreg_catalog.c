@@ -58,11 +58,11 @@ static uint32_t entry(const char* path, uint32_t trust, const char* prefix) {
 /* The catalog the cases start from: two directories, three entries. */
 static void valid(void) {
     header(2, 3);
-    dir("/boot/apps");
-    dir("/boot/system/utils");
-    entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "PREFIX-A");
-    entry("/boot/apps/b.wap", APP_TRUST_UNSIGNED, "");
-    entry("/boot/system/utils/c.wap", APP_TRUST_PUBLISHER, "C");
+    dir("/wasmos/apps");
+    dir("/wasmos/system/utils");
+    entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "PREFIX-A");
+    entry("/wasmos/apps/b.wap", APP_TRUST_UNSIGNED, "");
+    entry("/wasmos/system/utils/c.wap", APP_TRUST_PUBLISHER, "C");
 }
 
 /* Parse g_buf's first `len` bytes from a heap copy of exactly that size. */
@@ -86,9 +86,9 @@ static int test_a_valid_catalog_is_read_and_looked_up(void) {
     valid();
     if (parse(&c) != WASMOS_ERR_NONE || c.dir_count != 2u || c.entry_count != 3u)
         return __LINE__;
-    const appreg_catalog_entry_t* a = appreg_catalog_find(&c, "/boot/apps/a.wap");
-    const appreg_catalog_entry_t* b = appreg_catalog_find(&c, "/boot/apps/b.wap");
-    const appreg_catalog_entry_t* u = appreg_catalog_find(&c, "/boot/system/utils/c.wap");
+    const appreg_catalog_entry_t* a = appreg_catalog_find(&c, "/wasmos/apps/a.wap");
+    const appreg_catalog_entry_t* b = appreg_catalog_find(&c, "/wasmos/apps/b.wap");
+    const appreg_catalog_entry_t* u = appreg_catalog_find(&c, "/wasmos/system/utils/c.wap");
     if (!a || a->trust != APP_TRUST_SYSTEM || a->size != 1000u || a->prefix_len != 8u ||
         memcmp(a->prefix, "PREFIX-A", 8) != 0 || a->key_id[0] != 0xABu)
         return __LINE__;
@@ -97,11 +97,13 @@ static int test_a_valid_catalog_is_read_and_looked_up(void) {
     if (!u || u->trust != APP_TRUST_PUBLISHER || u->prefix_len != 1u)
         return __LINE__;
     /* Not in it: another name, a prefix of a name, a name it is a prefix of. */
-    if (appreg_catalog_find(&c, "/boot/apps/z.wap") || appreg_catalog_find(&c, "/boot/apps/a.wa") ||
-        appreg_catalog_find(&c, "/boot/apps/a.wapx") || appreg_catalog_find(&c, "/user/apps/a.wap"))
+    if (appreg_catalog_find(&c, "/wasmos/apps/z.wap") ||
+        appreg_catalog_find(&c, "/wasmos/apps/a.wa") ||
+        appreg_catalog_find(&c, "/wasmos/apps/a.wapx") ||
+        appreg_catalog_find(&c, "/user/apps/a.wap"))
         return __LINE__;
     appreg_catalog_clear(&c);
-    if (c.entry_count != 0u || appreg_catalog_find(&c, "/boot/apps/a.wap"))
+    if (c.entry_count != 0u || appreg_catalog_find(&c, "/wasmos/apps/a.wap"))
         return __LINE__;
     return 0;
 }
@@ -164,8 +166,8 @@ static int test_counts_past_the_limits_are_refused(void) {
 static int test_lengths_past_the_payload_are_refused(void) {
     appreg_catalog_t c;
     header(1, 1);
-    dir("/boot/apps");
-    const uint32_t at = entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "P");
+    dir("/wasmos/apps");
+    const uint32_t at = entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "P");
     wasmos_app_catalog_entry_t e;
     memcpy(&e, g_buf + at, sizeof(e));
     e.prefix_len = 0x7FFFFFF0u; /* within no payload, and past the prefix limit */
@@ -192,8 +194,8 @@ static int test_lengths_past_the_payload_are_refused(void) {
 static int test_a_prefix_past_the_limit_is_refused(void) {
     appreg_catalog_t c;
     header(1, 1);
-    dir("/boot/apps");
-    const uint32_t at = entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "");
+    dir("/wasmos/apps");
+    const uint32_t at = entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "");
     wasmos_app_catalog_entry_t e;
     memcpy(&e, g_buf + at, sizeof(e));
     e.prefix_len = WASMOS_APP_CATALOG_MAX_PREFIX + 1u;
@@ -204,33 +206,33 @@ static int test_a_prefix_past_the_limit_is_refused(void) {
 static int test_paths_out_of_order_or_outside_the_directories_are_refused(void) {
     appreg_catalog_t c;
     header(1, 2);
-    dir("/boot/apps");
-    entry("/boot/apps/b.wap", APP_TRUST_SYSTEM, "");
-    entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "");
+    dir("/wasmos/apps");
+    entry("/wasmos/apps/b.wap", APP_TRUST_SYSTEM, "");
+    entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "");
     if (parse(&c) != WASMOS_ERR_APPREG_BAD_CATALOG)
         return __LINE__;
     header(1, 2);
-    dir("/boot/apps");
-    entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "");
-    entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "");
+    dir("/wasmos/apps");
+    entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "");
+    entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "");
     if (parse(&c) != WASMOS_ERR_APPREG_BAD_CATALOG)
         return __LINE__;
     static const char* const outside[] = {
-        "/boot/examples/a.wap",
-        "/boot/apps/sub/a.wap",
-        "/boot/apps/",
-        "/boot/appsx/a.wap",
+        "/wasmos/examples/a.wap",
+        "/wasmos/apps/sub/a.wap",
+        "/wasmos/apps/",
+        "/wasmos/appsx/a.wap",
         "boot/apps/a.wap",
     };
     for (uint32_t i = 0; i < sizeof(outside) / sizeof(outside[0]); ++i) {
         header(1, 1);
-        dir("/boot/apps");
+        dir("/wasmos/apps");
         entry(outside[i], APP_TRUST_SYSTEM, "");
         if (parse(&c) != WASMOS_ERR_APPREG_BAD_CATALOG)
             return __LINE__;
     }
     /* A directory that is not absolute or ends in '/'. */
-    static const char* const bad_dirs[] = {"boot/apps", "/boot/apps/", "/"};
+    static const char* const bad_dirs[] = {"wasmos/apps", "/wasmos/apps/", "/"};
     for (uint32_t i = 0; i < sizeof(bad_dirs) / sizeof(bad_dirs[0]); ++i) {
         header(1, 0);
         dir(bad_dirs[i]);
@@ -243,13 +245,13 @@ static int test_paths_out_of_order_or_outside_the_directories_are_refused(void) 
 static int test_an_unknown_trust_or_reserved_bits_are_refused(void) {
     appreg_catalog_t c;
     header(1, 1);
-    dir("/boot/apps");
-    entry("/boot/apps/a.wap", APP_TRUST_ALLOWED, "");
+    dir("/wasmos/apps");
+    entry("/wasmos/apps/a.wap", APP_TRUST_ALLOWED, "");
     if (parse(&c) != WASMOS_ERR_APPREG_BAD_CATALOG)
         return __LINE__;
     header(1, 1);
-    dir("/boot/apps");
-    const uint32_t at = entry("/boot/apps/a.wap", APP_TRUST_SYSTEM, "");
+    dir("/wasmos/apps");
+    const uint32_t at = entry("/wasmos/apps/a.wap", APP_TRUST_SYSTEM, "");
     wasmos_app_catalog_entry_t e;
     memcpy(&e, g_buf + at, sizeof(e));
     e.reserved0 = 1u;

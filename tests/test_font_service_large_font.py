@@ -16,7 +16,6 @@ instance. Every built-in face must load.
 import os
 import shutil
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -41,19 +40,17 @@ BUILTIN_FACES = 4
 class FontServiceLargeFontTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Cleanups are registered as soon as each resource exists, so a boot
-        # that fails in setUpClass still removes the ESP copy and stops QEMU
-        # (tearDownClass does not run then).
-        root = tempfile.mkdtemp(prefix="wasmos-bigfont-")
-        cls.addClassCleanup(shutil.rmtree, root, ignore_errors=True)
-        esp = os.path.join(root, "esp")
-        shutil.copytree(default_config().esp_dir, esp)
-        shutil.copyfile(
-            LARGE_FONT, os.path.join(esp, "system", "fonts", "roboto_serif.ttf")
-        )
+        # The cleanup is registered as soon as the session exists, so a boot
+        # that fails in setUpClass still stops QEMU and removes its private
+        # system image (tearDownClass does not run then).
+        def install_large_font(tree):
+            shutil.copyfile(
+                LARGE_FONT, os.path.join(tree, "system", "fonts", "roboto_serif.ttf")
+            )
+
         cls.size = os.path.getsize(LARGE_FONT)
         cls.session = QemuSession(
-            replace(default_config(), esp_dir=esp, isolate_esp=False),
+            replace(default_config(), volume_prepare=install_large_font),
             timeout_s=180,
             echo=True,
         )

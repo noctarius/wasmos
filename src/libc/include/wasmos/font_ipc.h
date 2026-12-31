@@ -11,7 +11,7 @@
 #include "../../../../abi/generated/c/wasmos_status.h"
 
 /* Selectors for the faces the font service loads at startup from
- * /boot/system/fonts: roboto.ttf (proportional sans), roboto_mono.ttf (fixed
+ * /wasmos/system/fonts: roboto.ttf (proportional sans), roboto_mono.ttf (fixed
  * pitch), roboto_serif.ttf (serif — the id name predates the file) and
  * icons.ttf (the Lucide icons libui_icons.h names, at their Private Use Area
  * codepoints). The build generates all four (scripts/fetch_fonts.py). A face

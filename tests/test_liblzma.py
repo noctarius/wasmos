@@ -1,7 +1,7 @@
 """liblzma.wlp (wasmos/liblzma.h and liblzma's API; docs/architecture/41-dynamic-libraries.md).
 
 examples/c/liblzma_probe is a position-independent main module that needs
-liblzma.wlp from /boot/system/lib: the stream the xz CLI wrote at its
+liblzma.wlp from /wasmos/system/lib: the stream the xz CLI wrote at its
 defaults (preset 6, whose 8 MiB dictionary the decoder holds), two streams
 with stream padding between them and trailing bytes, round trips at preset
 0 (CRC64) and preset 1 (SHA-256), streams moved in small steps, a stream's
@@ -84,7 +84,7 @@ class LiblzmaProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -143,7 +143,7 @@ class LiblzmaLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

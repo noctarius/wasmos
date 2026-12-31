@@ -391,7 +391,7 @@ class PartitionRescanTest(unittest.TestCase):
         check.
         """
         assert self.session is not None
-        probe = "/boot/examples/fsc_probe.wap"
+        probe = "/wasmos/examples/fsc_probe.wap"
         log = self.session.syslog_tail(1 << 20)
         before = {t: log.count(f"[fsc] epflood tag={t} running") for t in FLOOD_TAGS}
         before_done = {t: log.count(f"[fsc] epflood tag={t} done") for t in FLOOD_TAGS}

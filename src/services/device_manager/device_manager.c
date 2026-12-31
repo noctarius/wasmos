@@ -38,11 +38,11 @@ static device_manager_state_t g_dm = {
     .idle_logged = 0,
     .rules_init_fail_logged = 0,
     .rules_init_loaded = 0,
-    .rules_boot_loaded = 0,
-    .rules_boot_retry_delay = 0,
-    .rules_boot_failures = 0,
+    .rules_system_loaded = 0,
+    .rules_system_retry_delay = 0,
+    .rules_system_failures = 0,
     .rules_init_active = 0,
-    .rules_boot_active = 0,
+    .rules_system_active = 0,
     .rule_spawn_pending = 0,
     .rule_spawn_retries = 0,
     .rule_spawn_path = {0},
@@ -68,6 +68,7 @@ static device_manager_state_t g_dm = {
     .acpi_match_rules = {0},
     .acpi_match_rule_count = 0,
     .boot_mount_ready = 0,
+    .system_mount_ready = 0,
     .user_mount_ready = 0,
 };
 
@@ -132,7 +133,7 @@ static void log_rule_roots_once(void) {
     }
     g_dm.rules_roots_logged = 1;
     console_write("[device-manager] rule roots: " DEVMGR_RULES_INIT_ROOT
-                  " (bootstrap), " DEVMGR_RULES_BOOT_ROOT " (override)\n");
+                  " (bootstrap), " DEVMGR_RULES_SYSTEM_ROOT " (system)\n");
     /* TODO: a rule's action field is parsed but never consulted — only its match
      * and spawn_path drive behaviour, so bind/unbind/mount actions are ignored. */
 }
@@ -142,8 +143,8 @@ static int ensure_fs_endpoint(void);
 static int query_module_meta_by_path(const char* path, uint32_t source, int32_t* out_index);
 static int pci_rule_matches_record(const pci_match_rule_t* rule, const pci_device_record_t* rec);
 static void load_pci_rule_metadata(void);
-static void kick_boot_rules_read_async(void);
-static void poll_boot_rules_async(void);
+static void kick_system_rules_read_async(void);
+static void poll_system_rules_async(void);
 static void queue_always_spawn_rules(void);
 static void queue_pci_match_rule_spawns(void);
 static void queue_acpi_match_rule_spawns(void);
@@ -413,13 +414,13 @@ static char g_rule_text[DEVMGR_RULE_TEXT_CAP + 2];
 
 /* The rules read in flight: a FS_IPC_READ_PATH_REQ of the libsys fs layer's
  * callback form on g_dm_rules_loop's fs channel (wasmos/libsys.h, "The libsys
- * fs layer"), reading the init or the boot rule file into g_rule_text. One runs
+ * fs layer"), reading the init or the system rule file into g_rule_text. One runs
  * at a time, which keeps the two loaders from overlapping on g_rule_text.
- * `which` is DM_RULES_READ_INIT or DM_RULES_READ_BOOT while one is in flight or
+ * `which` is DM_RULES_READ_INIT or DM_RULES_READ_SYSTEM while one is in flight or
  * ended but not taken, DM_RULES_READ_NONE otherwise. */
 #define DM_RULES_READ_NONE 0u
 #define DM_RULES_READ_INIT 1u
-#define DM_RULES_READ_BOOT 2u
+#define DM_RULES_READ_SYSTEM 2u
 static wasmos_sys_wasm_fs_request_t g_dm_rules_req;
 static struct {
     uint8_t which;
@@ -509,29 +510,36 @@ static uint32_t rules_text_take(const char* path, int32_t read_len) {
     return len;
 }
 
-static void kick_boot_rules_read_async(void) {
+/* Whether the system rules are due: /wasmos, which holds them, is mounted, and
+ * so is /boot, whose bootstrap rule loading them would drop from the table
+ * before it ran (DEVMGR_RULES_SYSTEM_ROOT). */
+static int dm_system_rules_due(void) {
+    return g_dm.system_mount_ready && g_dm.boot_mount_ready;
+}
+
+static void kick_system_rules_read_async(void) {
     char path[96];
-    if (g_dm.rules_boot_loaded || dm_rules_read_busy()) {
+    if (g_dm.rules_system_loaded || dm_rules_read_busy()) {
         return;
     }
-    if (g_dm.rules_boot_retry_delay > 0) {
-        g_dm.rules_boot_retry_delay--;
+    if (g_dm.rules_system_retry_delay > 0) {
+        g_dm.rules_system_retry_delay--;
         return;
     }
-    if (!g_dm.boot_mount_ready) {
+    if (!dm_system_rules_due()) {
         return;
     }
     if (ensure_fs_endpoint() != 0) {
         return;
     }
     path[0] = '\0';
-    str_copy(path, sizeof(path), DEVMGR_RULES_BOOT_ROOT);
+    str_copy(path, sizeof(path), DEVMGR_RULES_SYSTEM_ROOT);
     wasmos_sys_str_append(path, sizeof(path), "/");
     wasmos_sys_str_append(path, sizeof(path), DEVMGR_RULE_FILE);
-    if (dm_rules_read_start(DM_RULES_READ_BOOT, path) != 0) {
-        g_dm.rules_boot_loaded = 1;
-        g_dm.rules_boot_active = 0;
-        console_write("[device-manager] boot rules request send failed; skipping\n");
+    if (dm_rules_read_start(DM_RULES_READ_SYSTEM, path) != 0) {
+        g_dm.rules_system_loaded = 1;
+        g_dm.rules_system_active = 0;
+        console_write("[device-manager] system rules request send failed; skipping\n");
     }
 }
 
@@ -546,29 +554,29 @@ static void dm_report_dropped_rules(const char* kind, uint32_t dropped) {
                  kind);
 }
 
-static void poll_boot_rules_async(void) {
+static void poll_system_rules_async(void) {
     int32_t read_len = 0;
     int32_t status = 0;
     char* text = g_rule_text;
     char msg[128];
-    if (!dm_rules_read_take(DM_RULES_READ_BOOT, &status, &read_len)) {
+    if (!dm_rules_read_take(DM_RULES_READ_SYSTEM, &status, &read_len)) {
         return;
     }
     if (status != 0) {
-        if (g_dm.rules_boot_failures < 255u) {
-            g_dm.rules_boot_failures++;
+        if (g_dm.rules_system_failures < 255u) {
+            g_dm.rules_system_failures++;
         }
-        if (g_dm.rules_boot_failures >= 8u) {
-            g_dm.rules_boot_loaded = 1;
-            g_dm.rules_boot_active = 0;
-            console_write("[device-manager] boot rules unavailable; using bootstrap rules\n");
+        if (g_dm.rules_system_failures >= 8u) {
+            g_dm.rules_system_loaded = 1;
+            g_dm.rules_system_active = 0;
+            console_write("[device-manager] system rules unavailable; using bootstrap rules\n");
             return;
         }
-        g_dm.rules_boot_retry_delay = 64;
+        g_dm.rules_system_retry_delay = 64;
         return;
     }
-    g_dm.rules_boot_failures = 0;
-    (void)rules_text_take(DEVMGR_RULES_BOOT_ROOT "/" DEVMGR_RULE_FILE, read_len);
+    g_dm.rules_system_failures = 0;
+    (void)rules_text_take(DEVMGR_RULES_SYSTEM_ROOT "/" DEVMGR_RULE_FILE, read_len);
     dm_rules_load_always_spawn(&g_dm, text);
     dm_rules_load_block_fs(&g_dm, text);
     dm_report_dropped_rules("pci", dm_rules_load_pci_match(&g_dm, text));
@@ -581,28 +589,28 @@ static void poll_boot_rules_async(void) {
     g_dm.pci_rule_meta_dirty = 1;
     dm_report_dropped_rules("acpi", dm_rules_load_acpi_match(&g_dm, text));
     dm_records_clear_rule_state(0, 1);
-    g_dm.rules_boot_active = count_loaded_active_rules();
+    g_dm.rules_system_active = count_loaded_active_rules();
     if (g_dm.always_spawn_rule_count > 0) {
-        console_write("[device-manager] boot rules loaded always_spawn\n");
+        console_write("[device-manager] system rules loaded always_spawn\n");
         queue_always_spawn_rules();
         queue_block_fs_rule_spawns();
     }
     if (g_dm.pci_match_rule_count > 0) {
-        console_write("[device-manager] boot rules loaded pci_match\n");
+        console_write("[device-manager] system rules loaded pci_match\n");
     }
     if (g_dm.block_fs_rule_count > 0) {
-        console_write("[device-manager] boot rules loaded block_fs\n");
+        console_write("[device-manager] system rules loaded block_fs\n");
         queue_block_fs_rules_for_known_devices();
     }
     if (g_dm.acpi_match_rule_count > 0) {
-        console_write("[device-manager] boot rules loaded acpi_match\n");
+        console_write("[device-manager] system rules loaded acpi_match\n");
         queue_acpi_match_rule_spawns();
     }
-    g_dm.rules_boot_loaded = 1;
+    g_dm.rules_system_loaded = 1;
     snprintf(msg,
              sizeof(msg),
-             "[device-manager] loaded boot rules: %d active\n",
-             (int)g_dm.rules_boot_active);
+             "[device-manager] loaded system rules: %d active\n",
+             (int)g_dm.rules_system_active);
     console_write(msg);
 }
 
@@ -665,8 +673,8 @@ static void load_rules_if_available(void) {
             console_write("[device-manager] init rules read failed (will retry)\n");
         }
     }
-    kick_boot_rules_read_async();
-    poll_boot_rules_async();
+    kick_system_rules_read_async();
+    poll_system_rules_async();
 }
 
 static int proc_running(const char* name) {
@@ -1058,7 +1066,7 @@ static int build_pci_spawn_args(const pci_device_record_t* rec, char* out, uint3
  * extension stripped, then that basename with underscores turned into dashes
  * (manifest names use dashes where file names use underscores).  Returns the
  * index, or -1 when the rule names something not among the boot modules -- which
- * a caller may legitimately handle by loading it from /boot instead. */
+ * a caller may legitimately handle by loading it from /wasmos instead. */
 static int32_t rule_module_index(const char* rule_path) {
     int32_t module_index = -1;
     if (!rule_path || rule_path[0] == '\0' || rule_path[0] == '/') {
@@ -1106,12 +1114,12 @@ static int hw_spawn_rule_target(const char* rule_path) {
     }
     module_index = rule_module_index(rule_path);
     if (module_index < 0) {
-        /* Rule paths may target drivers only available on /boot. */
-        char boot_path[96];
-        boot_path[0] = '\0';
-        str_copy(boot_path, sizeof(boot_path), "/boot/");
-        wasmos_sys_str_append(boot_path, sizeof(boot_path), rule_path);
-        if (hw_spawn_driver_path(boot_path) == 0) {
+        /* A package that is not an initfs module lives on the system volume. */
+        char system_path[96];
+        system_path[0] = '\0';
+        str_copy(system_path, sizeof(system_path), DEVMGR_SYSTEM_PREFIX);
+        wasmos_sys_str_append(system_path, sizeof(system_path), rule_path);
+        if (hw_spawn_driver_path(system_path) == 0) {
             return 0;
         }
         return hw_spawn_driver_path(rule_path);
@@ -1123,10 +1131,10 @@ static int hw_spawn_rule_target(const char* rule_path) {
  *
  * Startup args ride only on the PATH spawn opcode, never on the index one, so a
  * rule that has something to tell its driver must name the package by path.
- * A relative rule path is tried under /init/ first and /boot/ second, the same
- * order and for the same reason as the capability-carrying spawn: a boot-time
- * package lives in the initfs, and /boot is the volume a storage driver has to
- * bring up before anything can be read from it.
+ * A relative rule path is tried under /init/ first and /wasmos/ second, the
+ * same order and for the same reason as the capability-carrying spawn: a
+ * boot-time package lives in the initfs, and /wasmos is the volume a storage
+ * driver has to bring up before anything can be read from it.
  *
  * No capabilities are granted. A boot rule targets no device, so there is nothing
  * to grant -- what it can carry is a mount, which is placement rather than
@@ -1150,7 +1158,7 @@ static int hw_spawn_rule_target_args(const char* rule_path, const char* args) {
         return 0;
     }
     candidate[0] = '\0';
-    str_copy(candidate, sizeof(candidate), "/boot/");
+    str_copy(candidate, sizeof(candidate), DEVMGR_SYSTEM_PREFIX);
     wasmos_sys_str_append(candidate, sizeof(candidate), rule_path);
     return hw_spawn_driver_path_args(candidate, args);
 }
@@ -1697,7 +1705,7 @@ static uint32_t queue_block_fs_rules_for_record(const block_device_record_t* rec
      * paths and both must be visible: the live publish, and the re-scan of
      * already-registered devices that runs when a later rule set is loaded. A
      * device publishing BEFORE the override rules arrive -- which is ordinary
-     * when /boot mounts slowly -- is matched only by the re-scan, and reporting
+     * when /wasmos mounts slowly -- is matched only by the re-scan, and reporting
      * from the publish path alone made that outcome silent while the mount
      * itself succeeded. Name the device a rule was queued FOR, since a rule
      * matching the wrong backend is otherwise invisible until a filesystem
@@ -2827,8 +2835,8 @@ static void dm_on_meta_file_reply(void* user, const wasmos_ipc_message_t* msg) {
 
 /* Asks the process manager to describe the first rule's driver that is not a
  * boot module and still waits for metadata, unless a request is already in
- * flight. The driver is read from where it would be spawned: /boot once that is
- * mounted, the initfs before. A request that cannot be sent leaves that rule
+ * flight. The driver is read from where it would be spawned: /wasmos once that
+ * is mounted, the initfs before. A request that cannot be sent leaves that rule
  * without metadata and moves on, so no rule waits forever. */
 static void dm_meta_file_next(void) {
     static uint8_t req[sizeof(wasmos_module_meta_file_desc_t) + 104];
@@ -2859,7 +2867,7 @@ static void dm_meta_file_next(void) {
             continue;
         }
         path[0] = '\0';
-        str_copy(path, sizeof(path), g_dm.boot_mount_ready ? "/boot/" : "/init/");
+        str_copy(path, sizeof(path), g_dm.system_mount_ready ? DEVMGR_SYSTEM_PREFIX : "/init/");
         wasmos_sys_str_append(path, sizeof(path), spawn_path);
         path_len = (uint32_t)strlen(path);
         memset(&desc, 0, sizeof(desc));
@@ -2991,8 +2999,8 @@ static void consume_pci_inventory(void) {
  *
  * `ok` says whether the action succeeded: a spawn that the process manager
  * accepted, or a mount fs-manager placed. Both arrive here, because what a
- * completed rule leaves behind -- the rule marked spawned, /boot or /user noted
- * as ready, the armed slot cleared -- does not depend on which of the two the
+ * completed rule leaves behind -- the rule marked spawned, /boot, /wasmos or
+ * /user noted as ready, the armed slot cleared -- does not depend on which of the two the
  * rule asked for.
  *
  * A mount completion is DEFERRED: the request is sent from the spawn phase and
@@ -3373,6 +3381,9 @@ static void rule_spawn_complete(int32_t ok) {
                 rule->queued = 0;
                 if (wasmos_sys_streq(rule->mount, "/boot")) {
                     g_dm.boot_mount_ready = 1;
+                    queue_always_spawn_rules();
+                } else if (wasmos_sys_streq(rule->mount, "/wasmos")) {
+                    g_dm.system_mount_ready = 1;
                     queue_always_spawn_rules();
                 } else if (wasmos_sys_streq(rule->mount, "/user")) {
                     g_dm.user_mount_ready = 1;
@@ -3917,14 +3928,14 @@ static hw_spawn_target_t next_spawn_target(void) {
     }
     if (g_dm.rule_spawn_pending &&
         (g_dm.rule_spawn_path[0] != '\0' || g_dm.active_rule_fstype[0] != '\0')) {
-        /* If /boot is mounted but boot rules haven't been fully loaded yet,
-         * don't start any new rule-derived spawn.  Boot rules loading resets
-         * all rule tables (including active_rule_spawn_index), so allowing a
-         * spawn to begin before rules_boot_loaded=1 creates a window where
-         * poll_boot_rules_async can corrupt the active spawn's tracking state.
+        /* While the system rules are due but not loaded yet, no new
+         * rule-derived spawn starts. Loading them resets all rule tables
+         * (including active_rule_spawn_index), so allowing a spawn to begin
+         * before rules_system_loaded=1 creates a window where
+         * poll_system_rules_async can corrupt the active spawn's tracking state.
          * Stay in HW_PHASE_IDLE and let load_rules_if_available() complete the
          * async rules fetch before transitioning back to HW_PHASE_SPAWN. */
-        if (g_dm.boot_mount_ready && !g_dm.rules_boot_loaded) {
+        if (dm_system_rules_due() && !g_dm.rules_system_loaded) {
             return HW_SPAWN_NONE;
         }
         /* A rule naming a restart policy belongs to the supervisor. While the
@@ -4037,7 +4048,7 @@ static void handle_query_message_fields(const wasmos_ipc_message_t* msg) {
  * TODO: a WASMOS_ERR_FS_MOUNT_PENDING refusal -- fs-manager already has a mount in flight
  * -- spends one of those retries even though nothing was attempted, and the
  * retries are immediate, so a run of them can exhaust the budget and drop the
- * mount within microseconds. Harmless today: only boot rules reach here, and they
+ * mount within microseconds. Harmless today: only bring-up rules reach here, and they
  * fire during bring-up before any shell exists to issue a competing `mount`. It
  * stops being harmless when block rules join this path, because a disk can arrive
  * at any time. */
@@ -4123,8 +4134,8 @@ static void drain_reply_endpoint_nonblocking(int32_t budget) {
  * mount_reply),
  * registers services "devmgr.inv" and "devmgr.query", loads init rules,
  * then runs the hw_phase state machine and never returns.
- * NOTE: boot rules (DEVMGR_RULES_BOOT_ROOT) must be fully loaded before new
- * rule-driven spawns begin — poll_boot_rules_async must not be called while
+ * NOTE: system rules (DEVMGR_RULES_SYSTEM_ROOT) must be fully loaded before new
+ * rule-driven spawns begin — poll_system_rules_async must not be called while
  * a rule spawn is active or it will corrupt active_rule_spawn_* state. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     int32_t proc_endpoint = wasmos_startup_proc_endpoint();
@@ -4386,20 +4397,21 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                     char spawn_args[DM_RULE_SPAWN_ARGS_MAX];
                     const char* args = 0;
                     /* Read the package from where it actually lives. A rule
-                     * naming a boot module must spawn from initfs: /boot is the
-                     * FAT volume the storage driver itself brings up, so
-                     * spawning that driver from /boot cannot work. For a PCI
+                     * naming a boot module must spawn from initfs: /wasmos is
+                     * the volume the storage driver itself brings up, so
+                     * spawning that driver from /wasmos cannot work. For a PCI
                      * rule, meta_from_module already records that its target resolved
                      * to a boot module.
                      *
-                     * For a BLOCK_FS rule the question is whether /boot EXISTS
-                     * yet. Before it does the initfs is the only source, which is
-                     * the driver that brings /boot up. After it does, a later
-                     * filesystem driver reads from /boot and need not be
-                     * duplicated into the initfs. Testing the rule KIND instead
-                     * forced /init/ onto drivers that are not there at all. */
+                     * For a BLOCK_FS rule the question is whether /wasmos EXISTS
+                     * yet. Before it does the initfs is the only source, which
+                     * holds the drivers that bring /boot and /wasmos up. After
+                     * it does, a later filesystem driver reads from /wasmos and
+                     * need not be duplicated into the initfs. Testing the rule
+                     * KIND instead forced /init/ onto drivers that are not there
+                     * at all. */
                     int from_initfs = (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
-                                       !g_dm.boot_mount_ready);
+                                       !g_dm.system_mount_ready);
                     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_PCI_MATCH &&
                         g_dm.active_rule_spawn_index >= 0 &&
                         g_dm.active_rule_spawn_index < (int32_t)g_dm.pci_match_rule_count &&
@@ -4409,7 +4421,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                     /* An absolute rule path names the package itself. */
                     spawn_path[0] = '\0';
                     if (g_dm.rule_spawn_path[0] != '/') {
-                        str_copy(spawn_path, sizeof(spawn_path), from_initfs ? "/init/" : "/boot/");
+                        str_copy(spawn_path,
+                                 sizeof(spawn_path),
+                                 from_initfs ? "/init/" : DEVMGR_SYSTEM_PREFIX);
                     }
                     wasmos_sys_str_append(spawn_path, sizeof(spawn_path), g_dm.rule_spawn_path);
                     const dm_record_t* armed = dm_record_get(g_dm.active_rule_spawn_generation);
@@ -4541,7 +4555,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
              * housekeeping tick as well. An orphan's hold ends with no message
              * at all, so the wait ends at the earliest hold instead. */
             int32_t settled =
-                g_dm.rules_init_loaded && g_dm.rules_boot_loaded && g_dm.boot_mount_ready &&
+                g_dm.rules_init_loaded && g_dm.rules_system_loaded && g_dm.system_mount_ready &&
                 !dm_rules_read_busy() && !g_dm.mount_req_pending && !g_dm.submit_req_pending &&
                 !g_dm.watch_spawn_pending && !dm_driver_next(0u, DM_DRIVER_STOP_DUE, 0u);
             uint32_t hold_end = 0;

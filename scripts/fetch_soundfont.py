@@ -10,7 +10,7 @@ fails and says so; it never stages an unverified font.
 
 The build runs it for the font WASMOS_MIDI_SOUNDFONT_* selects
 (scripts/system/BUILD.py) and installs the result as
-/boot/system/sounds/gm.sf2, with the license beside it as gm.sf2.license
+/wasmos/system/sounds/gm.sf2, with the license beside it as gm.sf2.license
 (docs/architecture/39-audio.md, "Music").
 
 Sources:

@@ -13,9 +13,9 @@ from scripts.qemu_test_framework import (
 
 @requires_package("system/drivers/virtio_net.wap")
 class NetStackDhcpE2ETest(unittest.TestCase):
-    """Verify net-stack honors `iface eth0 inet dhcp` in /boot/system/net/interfaces.
+    """Verify net-stack honors `iface eth0 inet dhcp` in /wasmos/system/net/interfaces.
 
-    Builds a throwaway copy of the ESP with the interfaces file overridden to
+    Boots a private system volume with the interfaces file overridden to
     DHCP, boots it, and asserts net-stack requests a lease and comes up with the
     address handed out by QEMU's built-in SLIRP DHCP server (10.0.2.15). This
     exercises the DHCP code path (lwIP dhcp_start) rather than the static apply,
@@ -28,20 +28,27 @@ class NetStackDhcpE2ETest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cfg = default_config()
-        # Self-contained ESP copy so we can rewrite the interfaces file without
-        # disturbing the shared <build-dir>/esp tree used by other tests.
+        # A self-contained ESP copy carries the tree's kernel without
+        # disturbing the shared <build-dir>/esp, and a private system volume
+        # the rewritten interfaces file.
         cls._esp_tmp = tempfile.mkdtemp(prefix="wasmos-dhcp-esp-")
         esp_dir = os.path.join(cls._esp_tmp, "esp")
         shutil.copytree(cfg.esp_dir, esp_dir)
         kernel_src = default_kernel_path()
         if os.path.exists(kernel_src):
             shutil.copyfile(kernel_src, os.path.join(esp_dir, "kernel.elf"))
-        net_dir = os.path.join(esp_dir, "system", "net")
-        os.makedirs(net_dir, exist_ok=True)
-        with open(os.path.join(net_dir, "interfaces"), "w", encoding="utf-8") as handle:
-            handle.write("iface eth0 inet dhcp\n")
+
+        def dhcp_interfaces(tree: str) -> None:
+            net_dir = os.path.join(tree, "system", "net")
+            os.makedirs(net_dir, exist_ok=True)
+            with open(
+                os.path.join(net_dir, "interfaces"), "w", encoding="utf-8"
+            ) as handle:
+                handle.write("iface eth0 inet dhcp\n")
+
         cfg.esp_dir = esp_dir
         cfg.isolate_esp = False
+        cfg.volume_prepare = dhcp_interfaces
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
 

@@ -1,7 +1,7 @@
 """A German keyboard types Unicode: the shell receives UTF-8 and the screen
 shows the characters, on a text slot and in the graphical terminal.
 
-The boot uses a copy of the ESP whose every layout file
+The boot uses a private system volume whose every layout file
 (system/keymaps/*.kmap, among them the one the build's vt reads) holds the
 German de(nodeadkeys) layout, so any keymap choice runs it. The monitor's
 `sendkey` names keys by their US position; the German layout decodes them:
@@ -54,7 +54,7 @@ from qemu_test_framework import (
 KEYMAPS = os.path.join(ROOT, "scripts", "system", "keymaps")
 FONT = os.path.join(ROOT, "src", "drivers", "gpu", "framebuffer", "font_console16.h")
 LOADED = re.compile(
-    rb"\[vt\] keymap loaded: /boot/system/keymaps/[\w-]+\.kmap \(\d+ rows\)"
+    rb"\[vt\] keymap loaded: /wasmos/system/keymaps/[\w-]+\.kmap \(\d+ rows\)"
 )
 SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
 FOCUS_BORDER = (0x7E, 0xC8, 0xFF)
@@ -167,19 +167,20 @@ class UnicodeKeyboardTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        # Screendumps (_screen) are written here.
         cls.tmpdir = tempfile.mkdtemp(prefix="wasmos-unicode-kbd-")
-        base = default_config()
-        esp = os.path.join(cls.tmpdir, "esp")
-        shutil.copytree(base.esp_dir, esp)
-        # Whichever layout file the build's vt reads holds the German layout.
-        installed = os.path.join(esp, "system", "keymaps")
-        for name in os.listdir(installed):
-            if name.endswith(".kmap"):
-                shutil.copyfile(
-                    os.path.join(KEYMAPS, "de-nodeadkeys.kmap"),
-                    os.path.join(installed, name),
-                )
-        cfg = replace(base, esp_dir=esp, isolate_esp=False)
+
+        def german_everywhere(tree):
+            # Whichever layout file the build's vt reads holds the German layout.
+            installed = os.path.join(tree, "system", "keymaps")
+            for name in os.listdir(installed):
+                if name.endswith(".kmap"):
+                    shutil.copyfile(
+                        os.path.join(KEYMAPS, "de-nodeadkeys.kmap"),
+                        os.path.join(installed, name),
+                    )
+
+        cfg = replace(default_config(), volume_prepare=german_everywhere)
         cfg.nographic = False
         cfg.display = "none"
         cfg.enable_monitor = True

@@ -119,10 +119,10 @@ kind = "wasmos_app"
 path = "system/services/device_manager.wap"
 source = "device_manager.wap"
 
-# The partition and volume managers are in the INITFS, not on the ESP, because
-# /boot is mounted from a volume and a volume does not exist until they have run.
-# On the ESP they could only be spawned by the boot rules, which load after /boot
-# is already mounted -- the circle this placement breaks.
+# The partition and volume managers are in the INITFS, not on a volume, because
+# /boot and /wasmos are mounted from volumes and a volume does not exist until
+# they have run. On /wasmos they could only be spawned by the system rules,
+# which load after /wasmos is already mounted -- the circle this placement breaks.
 #
 # Both are Zig, which the build already requires: the native gfx-compositor and
 # font-service are Zig too, so nothing configures without it.

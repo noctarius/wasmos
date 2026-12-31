@@ -288,7 +288,7 @@ export const WASMOS_ERR_VT_PTY_BAD_WINSIZE: i32 = -0x00080017; // the window-siz
 export const WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED: i32 = -0x00080018; // the sender does not hold keymap.set, which changing the keyboard layout needs
 export const WASMOS_ERR_VT_KEYMAP_BAD_REQUEST: i32 = -0x00080019; // the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with
 export const WASMOS_ERR_VT_KEYMAP_BAD_NAME: i32 = -0x0008001A; // the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)
-export const WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: i32 = -0x0008001B; // no layout file of that name is installed under /boot/system/keymaps
+export const WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: i32 = -0x0008001B; // no layout file of that name is installed under /wasmos/system/keymaps
 export const WASMOS_ERR_VT_KEYMAP_MALFORMED: i32 = -0x0008001C; // the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept
 export const WASMOS_ERR_VT_KEYMAP_BUSY: i32 = -0x0008001D; // the vt is reading a layout already; it reads one at a time
 export const WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: i32 = -0x0008001E; // the keyboard configuration file's first setting is not a layout line (layout <name>)
@@ -483,7 +483,7 @@ export const WASMOS_ERR_KEYRING_NOT_AUTHORIZED: i32 = -0x001C0005; // the sender
 export const WASMOS_ERR_KEYRING_BAD_REQUEST: i32 = -0x001C0006; // the request's payload cannot be read from the caller's buffer, or its size is wrong for the request
 export const WASMOS_ERR_KEYRING_NOT_A_KEY: i32 = -0x001C0007; // the payload holds no PEM "PUBLIC KEY" block of an Ed25519 or RSA key
 export const WASMOS_ERR_KEYRING_BUSY: i32 = -0x001C0008; // the keyring is serving as many requests as it queues; the request was not taken
-export const WASMOS_ERR_KEYRING_PERSIST: i32 = -0x001C0009; // the change is in force but could not be written to /boot/system/keys, so it does not survive a restart
+export const WASMOS_ERR_KEYRING_PERSIST: i32 = -0x001C0009; // the change is in force but could not be written to /wasmos/system/keys, so it does not survive a restart
 export const WASMOS_ERR_KEYRING_NO_MATCH: i32 = -0x001C000A; // no trusted key or allowed package has an id or digest starting with the given hex digits
 export const WASMOS_ERR_KEYRING_AMBIGUOUS: i32 = -0x001C000B; // more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them
 export const WASMOS_ERR_KEYRING_FULL: i32 = -0x001C000C; // the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed
@@ -1015,7 +1015,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED: return "the sender does not hold keymap.set, which changing the keyboard layout needs";
     case WASMOS_ERR_VT_KEYMAP_BAD_REQUEST: return "the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with";
     case WASMOS_ERR_VT_KEYMAP_BAD_NAME: return "the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)";
-    case WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: return "no layout file of that name is installed under /boot/system/keymaps";
+    case WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: return "no layout file of that name is installed under /wasmos/system/keymaps";
     case WASMOS_ERR_VT_KEYMAP_MALFORMED: return "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept";
     case WASMOS_ERR_VT_KEYMAP_BUSY: return "the vt is reading a layout already; it reads one at a time";
     case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: return "the keyboard configuration file's first setting is not a layout line (layout <name>)";
@@ -1210,7 +1210,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KEYRING_BAD_REQUEST: return "the request's payload cannot be read from the caller's buffer, or its size is wrong for the request";
     case WASMOS_ERR_KEYRING_NOT_A_KEY: return "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key";
     case WASMOS_ERR_KEYRING_BUSY: return "the keyring is serving as many requests as it queues; the request was not taken";
-    case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart";
+    case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /wasmos/system/keys, so it does not survive a restart";
     case WASMOS_ERR_KEYRING_NO_MATCH: return "no trusted key or allowed package has an id or digest starting with the given hex digits";
     case WASMOS_ERR_KEYRING_AMBIGUOUS: return "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them";
     case WASMOS_ERR_KEYRING_FULL: return "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed";

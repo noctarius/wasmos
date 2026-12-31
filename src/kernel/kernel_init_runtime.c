@@ -1,6 +1,7 @@
 #include "kernel_init_runtime.h"
 
 #include "ipc.h"
+#include "kenv.h"
 #include "klog.h"
 #include "kpanic.h"
 #include "memory.h"
@@ -24,21 +25,29 @@ static const uint8_t g_skip_wasm_boot = 0;
 
 /* How many times init re-asks PM to spawn sysinit by path before giving up.
  *
- * sysinit ships on the ESP rather than in the initfs and is spawned only once
- * fs-manager has reported /boot mounted, so a healthy boot needs exactly one
- * attempt; a retry means the read failed with the volume mounted, and this
- * bound only decides how long the system waits to find out. Before it existed
- * the retry was unbounded, and a boot that never got /boot retried 17,081 times
+ * sysinit ships on the system volume rather than in the initfs and is spawned
+ * only once fs-manager has reported /wasmos mounted, so a healthy boot needs
+ * exactly one attempt; a retry means the read failed with the volume mounted,
+ * and this bound only decides how long the system waits to find out. Before it
+ * existed the retry was unbounded, and a boot that never got its volume retried 17,081 times
  * over 14 minutes, logging each one, pegging a CPU and reaching no prompt
  * (#164). */
 #define INIT_SYSINIT_MAX_ATTEMPTS 512u
 
 /* How long init waits, from the supervisor's spawn, for fs-manager to report
- * /boot mounted. The boot chain's start, enumeration, the boot volume's driver
- * and its registration all fall inside it; a loaded CI runner is entitled to be slow, so it is
- * generous. Past it the boot panics naming the missing mount, because sysinit
- * -- and so every service -- lives on that volume. */
-#define INIT_BOOT_MOUNT_TIMEOUT_MS 60000u
+ * /wasmos mounted. The boot chain's start, enumeration, the system volume's
+ * driver and its registration all fall inside it; a loaded CI runner is entitled to be slow, so it
+ * is generous. Past it the boot panics naming the missing mount, because sysinit
+ * -- and so every service -- lives on that volume
+ * (docs/architecture/42-system-volumes-and-search-paths.md, "Mounting /wasmos,
+ * and Failing To"). */
+#define INIT_SYSTEM_MOUNT_TIMEOUT_MS 60000u
+/* The mount init waits for, and the package it spawns from it. */
+#define INIT_SYSTEM_MOUNT "/wasmos"
+#define INIT_SYSINIT_PATH INIT_SYSTEM_MOUNT "/system/services/sysinit.wap"
+/* The kenv key carrying the system volume's uuid (kernel.cmdline
+ * `system.volume=<uuid>`); device-manager marks the volume carrying it. */
+#define INIT_SYSTEM_VOLUME_KEY "system.volume"
 /* The longest init parks between looks at its deadline while it waits. */
 #define INIT_WAIT_SLICE_MS 100u
 /* init's tag on its "fs.vfs" name subscription (SVC_IPC_NAME_EVENT arg1). */
@@ -71,7 +80,7 @@ void kernel_init_state_reset(init_state_t* state, const boot_info_t* boot_info) 
     state->smoke_index = 0xFFFFFFFFu;
     state->supervisor_index = 0xFFFFFFFFu;
     state->sysinit_attempts = 0;
-    state->boot_mount_deadline = 0;
+    state->system_mount_deadline = 0;
     state->fsmgr_endpoint = IPC_ENDPOINT_NONE;
     memset(&state->name_sub_buf, 0, sizeof(state->name_sub_buf));
     memset(&state->mount_wait_buf, 0, sizeof(state->mount_wait_buf));
@@ -170,28 +179,37 @@ static int init_send_spawn_path(process_t* process, init_state_t* state, const c
     return 0;
 }
 
-/* ------------------------------------------------------------ /boot wait */
+/* ---------------------------------------------------------- /wasmos wait */
 
-/* The wait for /boot cannot finish, so neither can the boot: sysinit and every
- * service live on that volume. A named panic, like init_no_sysinit, rather than
- * a kernel parked with nothing on top. */
-__attribute__((noreturn)) static void init_boot_mount_failed(const char* why) {
-    klog_printf("[init] waiting for /boot: %s\n"
-                "[init] sysinit lives on /boot, so this system has no userspace and no "
-                "prompt is coming.\n",
-                why);
-    kpanic("init_no_boot_mount", 0, 0);
+/* The wait for /wasmos cannot finish, so neither can the boot: sysinit and
+ * every service live on that volume, and there is no rescue shell (doc 42,
+ * Decision 9). A named panic, like init_no_sysinit, rather than a kernel parked
+ * with nothing on top. The log names the uuid the command line gave as
+ * `system.volume`, or its absence, so a volume that never appeared reads
+ * differently from a mount fs-manager refused (whose reason it logs). */
+__attribute__((noreturn)) static void init_system_mount_failed(const char* why) {
+    char uuid[KENV_VAL_MAX];
+    if (kenv_get(INIT_SYSTEM_VOLUME_KEY, uuid, sizeof(uuid), 0) != WASMOS_OK) {
+        str_copy(uuid, sizeof(uuid), "(unset: kernel.cmdline names no system volume)");
+    }
+    klog_printf("[init] waiting for " INIT_SYSTEM_MOUNT ": %s\n"
+                "[init] looked for the volume " INIT_SYSTEM_VOLUME_KEY "=%s\n"
+                "[init] sysinit lives on " INIT_SYSTEM_MOUNT
+                ", so this system has no userspace and no prompt is coming.\n",
+                why,
+                uuid);
+    kpanic("init_no_system_mount", 0, 0);
 }
 
 /* Takes the next message for init's reply endpoint. Returns 1 with *out
  * filled; 0 when nothing came within INIT_WAIT_SLICE_MS, and the caller yields
- * and asks again. Past the /boot deadline it panics. */
+ * and asks again. Past the /wasmos deadline it panics. */
 static int init_take(process_t* process, init_state_t* state, ipc_message_t* out) {
     if (ipc_recv_for(process->context_id, state->reply_endpoint, out) == IPC_OK) {
         return 1;
     }
-    if ((int64_t)(timer_ticks() - state->boot_mount_deadline) >= 0) {
-        init_boot_mount_failed("fs-manager did not report /boot mounted in time");
+    if ((int64_t)(timer_ticks() - state->system_mount_deadline) >= 0) {
+        init_system_mount_failed("fs-manager did not report " INIT_SYSTEM_MOUNT " mounted in time");
     }
     (void)ipc_endpoint_wait_for(process->context_id, state->reply_endpoint, INIT_WAIT_SLICE_MS);
     return 0;
@@ -329,13 +347,15 @@ static int init_send_mount_wait(process_t* process, init_state_t* state, const c
  * advances at most one step and yields, so the whole sequence — spawning the
  * process manager, resolving boot modules, spawning the supervisor (which starts
  * fs-manager, fs-tmpfs, fs-init and device-manager itself), then sysinit by path
- * once fs-manager reports /boot mounted — plays out over many dispatches.  Steps that depend on a
+ * once fs-manager reports /wasmos mounted — plays out over many dispatches.  Steps that depend on a
  * service that is not up yet simply yield and retry on the next dispatch.
  *
  * Returns PROCESS_RUN_YIELDED for "call me again", PROCESS_RUN_IDLE for a NULL
  * process, state or boot_info, and PROCESS_RUN_EXITED with a non-zero exit
  * status when the process manager cannot be spawned or a reply arrives with a
- * mismatched request id.
+ * mismatched request id. TODO(#1271): that status is a bare -1 at every
+ * failure exit of this function, so a reader of it learns that init failed but
+ * not why.
  *
  * Once the chain completes, init has no work left and parks on its reply
  * endpoint with a bounded wait rather than returning PROCESS_RUN_BLOCKED, which
@@ -518,8 +538,8 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
             /* Nobody restarts the supervisor and nobody else halts the system
              * when a critical unit dies, so its own death is a panic. */
             process_set_critical((uint32_t)msg.arg0);
-            state->boot_mount_deadline =
-                timer_ticks() + timer_ms_to_ticks(INIT_BOOT_MOUNT_TIMEOUT_MS);
+            state->system_mount_deadline =
+                timer_ticks() + timer_ms_to_ticks(INIT_SYSTEM_MOUNT_TIMEOUT_MS);
             state->request_id++;
             state->pending_kind = 0;
             state->phase = 6;
@@ -531,16 +551,17 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
         return PROCESS_RUN_YIELDED;
     }
 
-    /* Phases 6-9 wait for /boot, the volume sysinit lives on. The milestone is
-     * fs-manager's: it owns the mount table, and it answers
-     * FSMGR_IPC_MOUNT_WAIT_REQ once a backend serving /boot has registered.
+    /* Phases 6-9 wait for /wasmos, the volume sysinit lives on. The milestone
+     * is fs-manager's: it owns the mount table, and it answers
+     * FSMGR_IPC_MOUNT_WAIT_REQ once a backend serving /wasmos has registered.
+     * /boot is not waited for: nothing init starts reads the ESP.
      * Device-manager's READY is not that signal -- it says its endpoints are
      * live, not that any volume is mounted. fs-manager is found by its name,
      * subscribed to before it is looked up so a registration in between is not
      * lost (SVC_IPC_SUBSCRIBE_NAME_REQ). */
     if (state->phase == 6) {
         if (init_send_name_subscribe(process, state) != 0) {
-            init_boot_mount_failed("cannot subscribe to the name fs.vfs");
+            init_system_mount_failed("cannot subscribe to the name fs.vfs");
         }
         state->phase = 7;
         return PROCESS_RUN_YIELDED;
@@ -555,11 +576,11 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
         }
         (void)xfer_buffer_release_owned(&state->name_sub_buf);
         if (msg.type != SVC_IPC_SUBSCRIBE_NAME_RESP) {
-            init_boot_mount_failed("the subscription to the name fs.vfs was refused");
+            init_system_mount_failed("the subscription to the name fs.vfs was refused");
         }
         state->request_id++;
         if (init_send_lookup_fsvfs(process, state) != 0) {
-            init_boot_mount_failed("cannot look up fs.vfs");
+            init_system_mount_failed("cannot look up fs.vfs");
         }
         state->phase = 8;
         return PROCESS_RUN_YIELDED;
@@ -584,8 +605,8 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
         state->fsmgr_endpoint = endpoint;
         state->request_id++;
         init_send_name_unsubscribe(process, state);
-        if (init_send_mount_wait(process, state, "/boot") != 0) {
-            init_boot_mount_failed("cannot ask fs-manager to wait for /boot");
+        if (init_send_mount_wait(process, state, INIT_SYSTEM_MOUNT) != 0) {
+            init_system_mount_failed("cannot ask fs-manager to wait for " INIT_SYSTEM_MOUNT);
         }
         state->phase = 9;
         return PROCESS_RUN_YIELDED;
@@ -603,17 +624,18 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
         }
         (void)xfer_buffer_release_owned(&state->mount_wait_buf);
         if (msg.type != FSMGR_IPC_MOUNT_WAIT_RESP) {
-            init_boot_mount_failed("fs-manager refused the wait for /boot");
+            init_system_mount_failed("fs-manager refused the wait for " INIT_SYSTEM_MOUNT);
         }
-        klog_write("[init] /boot is mounted; spawning sysinit\n");
+        klog_write("[init] " INIT_SYSTEM_MOUNT " is mounted; spawning sysinit\n");
         state->request_id++;
         state->phase = 10;
     }
 
     if (state->phase == 10) {
-        /* sysinit is not a boot-volume prerequisite, so it is NOT in the initfs
-         * (which holds only what's needed to mount the boot volume). It ships on
-         * the ESP and is spawned by path once /boot is mounted.
+        /* sysinit is not a system-volume prerequisite, so it is NOT in the
+         * initfs (which holds only what's needed to mount /boot and /wasmos).
+         * It ships on the system volume and is spawned by path once /wasmos is
+         * mounted.
          *
          * Bounded, because a boot where that read never succeeds used to retry
          * forever: 17,081 attempts over 14 minutes in one CI capture, a log line
@@ -627,17 +649,18 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
              * dead enough to be useless -- which is the state this whole bug
              * has been hiding in. Linux calls the same thing "Attempted to kill
              * init". */
-            klog_printf("[init] cannot spawn /boot/system/services/sysinit.wap after %u "
+            klog_printf("[init] cannot spawn " INIT_SYSINIT_PATH " after %u "
                         "attempts\n"
                         "[init] sysinit starts every service, so this system has no userspace "
                         "and no prompt is coming.\n"
-                        "[init] /boot is mounted but sysinit could not be read: the last "
+                        "[init] " INIT_SYSTEM_MOUNT
+                        " is mounted but sysinit could not be read: the last "
                         "[pm] spawn_path line above says why.\n",
                         (unsigned)INIT_SYSINIT_MAX_ATTEMPTS);
             kpanic("init_no_sysinit", (uintptr_t)state->sysinit_attempts, 0);
         }
         state->sysinit_attempts++;
-        if (init_send_spawn_path(process, state, "/boot/system/services/sysinit.wap") != 0) {
+        if (init_send_spawn_path(process, state, INIT_SYSINIT_PATH) != 0) {
             return PROCESS_RUN_YIELDED;
         }
         return PROCESS_RUN_YIELDED;
@@ -652,7 +675,7 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
         if (recv_rc != IPC_OK) {
             return PROCESS_RUN_YIELDED;
         }
-        /* A straggler of the /boot wait (a lookup answer, a name bind, the
+        /* A straggler of the /wasmos wait (a lookup answer, a name bind, the
          * unsubscribe's answer) is not the spawn's reply. */
         if (msg.type != PROC_IPC_RESP && msg.type != PROC_IPC_ERROR) {
             return PROCESS_RUN_YIELDED;
@@ -680,7 +703,7 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
      * process.c) — a spin that keeps the run queue non-empty, so the idle
      * thread's sti;hlt never runs and the host vCPU sits at full load.  The
      * timeout keeps a low-rate heartbeat. */
-    /* Anything still queued -- a late answer from the /boot wait, a bind of
+    /* Anything still queued -- a late answer from the /wasmos wait, a bind of
      * fs.vfs after a restart -- is dropped first: the wait returns at once on a
      * non-empty endpoint, so a message left there would turn the park into a
      * spin. */

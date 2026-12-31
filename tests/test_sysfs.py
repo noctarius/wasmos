@@ -61,9 +61,9 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-PROBE = "/boot/examples/sysfs_probe.wap"
+PROBE = "/wasmos/examples/sysfs_probe.wap"
 UNIT = "sysfs-probe"
-DEV_PROBE = "/boot/examples/dev_probe.wap"
+DEV_PROBE = "/wasmos/examples/dev_probe.wap"
 # The unit dev_probe reads the probe's echo stream as.
 READER = "echo-reader"
 # The unit dev_probe opens /dev/tty as: a service, with no terminal.

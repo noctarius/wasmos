@@ -1,7 +1,7 @@
 """The app registry lists the build's packages from the signed app catalog, and
 a launch of a package shown as verified is checked when it starts (#974).
 
-The build ships /boot/system/apps.catalog (make_wasmos_app --catalog,
+The build ships /wasmos/system/apps.catalog (make_wasmos_app --catalog,
 scripts/system/BUILD.py), signed with the system key: every package it installs
 in the registry's search path with its trust and the prefix the registry lists
 it from. Until the first refresh the registry lists those packages from the
@@ -13,8 +13,8 @@ longer verifies so (docs/architecture/09-process-and-ipc.md, "Watched Spawn");
 the workbench then asks the registry afresh and puts the question to the user
 with what it says now.
 
-The test boots its own copy of the ESP in which
-/boot/examples/launch_probe.wap (signed with the build's app key) has one byte
+The test boots its own system volume (QemuConfig.volume_prepare) in which
+/wasmos/examples/launch_probe.wap (signed with the build's app key) has one byte
 of its module changed after the build (scripts/tamper_byte.py), as a package
 replaced on disk would be:
 
@@ -29,10 +29,8 @@ replaced on disk would be:
 
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -51,7 +49,7 @@ from qemu_test_framework import (
 )
 
 PROMPT = b"wamos> "
-PROBE = "/boot/examples/launch_probe.wap"
+PROBE = "/wasmos/examples/launch_probe.wap"
 LINE = re.compile(
     rb"^(\w+)\t([^\t\r\n]*)\t([^\t\r\n]*)\t(/[^\t\r\n]*)((?:\t\w+)*)\r?$", re.M
 )
@@ -71,21 +69,20 @@ WORKBENCH_CANCELLED = -((36 << 16) | 4)
 class AppCatalogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = tempfile.mkdtemp(prefix="wasmos-catalog-")
-        esp = os.path.join(cls.root, "esp")
-        shutil.copytree(default_config().esp_dir, esp)
-        probe = os.path.join(esp, PROBE.removeprefix("/boot/"))
-        subprocess.run(
-            [
-                sys.executable,
-                os.path.join(SCRIPTS, "tamper_byte.py"),
-                probe,
-                probe + ".altered",
-            ],
-            check=True,
-        )
-        os.replace(probe + ".altered", probe)
-        cfg = replace(default_config(), esp_dir=esp, isolate_esp=False)
+        def tamper_probe(tree):
+            probe = os.path.join(tree, PROBE.removeprefix("/wasmos/"))
+            subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(SCRIPTS, "tamper_byte.py"),
+                    probe,
+                    probe + ".altered",
+                ],
+                check=True,
+            )
+            os.replace(probe + ".altered", probe)
+
+        cfg = replace(default_config(), volume_prepare=tamper_probe)
         # The workbench's question is a window: the compositor needs a display.
         cfg.nographic = False
         cfg.display = "none"
@@ -100,7 +97,6 @@ class AppCatalogTest(unittest.TestCase):
         if cls.session:
             cls.session.send("halt")
             cls.session.close()
-        shutil.rmtree(cls.root, ignore_errors=True)
 
     def expect(self, start, needle, what):
         if not self.session.expect_from(start, needle, timeout_s=60):
@@ -135,7 +131,7 @@ class AppCatalogTest(unittest.TestCase):
 
     def test_2_a_launch_shown_verified_asks_again(self):
         start = self.session.send_command(
-            f"spawn /boot/examples/launch_request {PROBE}"
+            f"spawn /wasmos/examples/launch_request {PROBE}"
         )
         self.expect(
             start,

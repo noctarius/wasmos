@@ -1,4 +1,4 @@
 config WASMOS_UTIL_PLAY
-    bool "play (play a sound file; installs the sample sounds under /boot/system/sounds)"
+    bool "play (play a sound file; installs the sample sounds under /wasmos/system/sounds)"
     default y
     depends on WASMOS_SVC_AUDIO

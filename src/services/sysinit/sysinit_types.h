@@ -17,7 +17,7 @@
  * deadlines and the spacing of spawn resends after PROC_PM_BUSY. */
 #define SYSINIT_TICK_MS 50
 /* Script file read at boot to drive the service startup sequence. */
-#define SYSINIT_SCRIPT_PATH "/boot/system/sysinit.rc"
+#define SYSINIT_SCRIPT_PATH "/wasmos/system/sysinit.rc"
 
 /* Minimal service state; only the IPC endpoints needed by script callbacks.
  * spawn_request_id seeds the event loop's request-id counter. */

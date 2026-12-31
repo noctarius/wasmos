@@ -14,8 +14,9 @@ extern "C" {
  * kernel committed for a transfer-buffer mapping (xfer_buffer_map) are never
  * part of it: the heap resumes above them. Blocks
  * carry an inline header, so a pointer handed to free/realloc must be one this
- * allocator returned; adjacent free blocks are coalesced on free. Allocations
- * are pointer-aligned (not 16-byte aligned), and the heap is not thread-safe. */
+ * allocator returned; adjacent free blocks are coalesced on free. Every block
+ * is aligned to alignof(max_align_t), 16 bytes (C11 7.22.3), and the heap is
+ * not thread-safe. */
 
 /* Returns a block of at least `size` bytes, or NULL when linear memory cannot
  * grow. size == 0 allocates one byte rather than returning NULL, so the result

@@ -6,7 +6,12 @@
  * walk, which visits free blocks only: free coalesces with the two address
  * neighbours alone, and a new block is appended at the list's tail. A block
  * header is the only per-block state, so walking it touches one cache line
- * per block. */
+ * per block.
+ *
+ * Every payload is aligned to HEAP_ALIGN, the max_align_t alignment C11
+ * 7.22.3 requires of malloc, calloc and realloc: a block starts on a HEAP_ALIGN
+ * boundary, its header is a multiple of HEAP_ALIGN long, and its payload size
+ * is one too, so the next block in memory starts on a boundary again. */
 #include "stdlib.h"
 
 #include <stddef.h>
@@ -33,20 +38,30 @@ extern uint8_t __heap_end;
 #define HEAP_MEMORY_GROW(pages) __builtin_wasm_memory_grow(0, (pages))
 #endif
 
+/* The alignment of every payload: alignof(max_align_t), 16 for clang's wasm32
+ * target. Also used where max_align_t is smaller (the host build of the unit
+ * tests), so every build hands out the same layout. A power of two. */
+#define HEAP_ALIGN 16u
+_Static_assert(HEAP_ALIGN >= _Alignof(max_align_t), "malloc must align to max_align_t");
+_Static_assert((HEAP_ALIGN & (HEAP_ALIGN - 1u)) == 0, "HEAP_ALIGN is a power of two");
+
 /* One block of the heap, followed by its payload. `size` is the payload's
- * length, a multiple of heap_align's unit. `next`/`prev` link every block in
+ * length, a multiple of HEAP_ALIGN. The header itself is aligned to, and so
+ * padded to a multiple of, HEAP_ALIGN (32 bytes on wasm32, 48 on a 64-bit
+ * host), which puts the payload on a HEAP_ALIGN boundary. `next`/`prev` link every block in
  * address order (two neighbours in the list are adjacent in memory unless
  * memory grown for someone else lies between them, heap_extend);
  * `free_next`/`free_prev` link the free blocks and are meaningful only while
  * `free` is set. */
 typedef struct heap_block {
-    size_t size;
+    _Alignas(HEAP_ALIGN) size_t size;
     int free;
     struct heap_block* next;
     struct heap_block* prev;
     struct heap_block* free_next;
     struct heap_block* free_prev;
 } heap_block_t;
+_Static_assert(sizeof(heap_block_t) % HEAP_ALIGN == 0, "a header keeps its payload aligned");
 
 #if defined(__wasm__) && defined(__PIC__)
 /* libc.wlp only (docs/architecture/41-dynamic-libraries.md, "Consumers in
@@ -93,9 +108,10 @@ void wasmos_heap_test_reset(void) {
 }
 #endif
 
+/* Rounds `v` up to a multiple of HEAP_ALIGN. The caller keeps `v` at most
+ * SIZE_MAX - (HEAP_ALIGN - 1). */
 static size_t heap_align(size_t v) {
-    const size_t a = sizeof(void*);
-    return (v + (a - 1u)) & ~(a - 1u);
+    return (v + (HEAP_ALIGN - 1u)) & ~(size_t)(HEAP_ALIGN - 1u);
 }
 
 /* The heap owns linear memory from __heap_base to g_heap_limit, and nothing
@@ -135,7 +151,7 @@ static int heap_extend(uintptr_t* start, uintptr_t total) {
     for (;;) {
         uint64_t mem_end = (uint64_t)HEAP_MEMORY_SIZE() * 65536u;
         if (mem_end > limit) {
-            uint64_t resume = (mem_end + (sizeof(void*) - 1u)) & ~(uint64_t)(sizeof(void*) - 1u);
+            uint64_t resume = (mem_end + (HEAP_ALIGN - 1u)) & ~(uint64_t)(HEAP_ALIGN - 1u);
             if (resume > UINTPTR_MAX)
                 return -1;
             at = resume;
@@ -218,14 +234,17 @@ static void heap_absorb_next(heap_block_t* blk) {
         g_heap_tail = blk;
 }
 
-/* Bump-allocate a new block of at least payload_size bytes from the heap and
- * append it to the address list. */
+/* Bump-allocate a new block for payload_size bytes, a multiple of HEAP_ALIGN,
+ * from the heap and append it to the address list. The block starts at the
+ * cursor rounded up to HEAP_ALIGN (the heap base need not be aligned). */
 static heap_block_t* heap_request_block(size_t payload_size) {
     if (payload_size > (size_t)(-1) - sizeof(heap_block_t))
         return NULL;
-    const size_t total = heap_align(sizeof(heap_block_t) + payload_size);
+    const size_t total = sizeof(heap_block_t) + payload_size;
     uintptr_t start =
-        (g_heap_cursor + (uintptr_t)(sizeof(void*) - 1u)) & ~(uintptr_t)(sizeof(void*) - 1u);
+        (g_heap_cursor + (uintptr_t)(HEAP_ALIGN - 1u)) & ~(uintptr_t)(HEAP_ALIGN - 1u);
+    if (start < g_heap_cursor)
+        return NULL;
     if ((uint64_t)start + total - 1u > UINTPTR_MAX)
         return NULL;
     if (heap_extend(&start, (uintptr_t)total) != 0)
@@ -244,12 +263,13 @@ static heap_block_t* heap_request_block(size_t payload_size) {
     return blk;
 }
 
-/* Shrink the in-use `blk` to `want` payload bytes when the rest can hold a
- * block of its own; the rest becomes a free block, merged with a free block
- * after it. */
+/* Shrink the in-use `blk` to `want` payload bytes (a multiple of HEAP_ALIGN)
+ * when the rest can hold a block of its own with a payload of at least
+ * HEAP_ALIGN; the rest becomes a free block, merged with a free block after
+ * it. Both sizes stay multiples of HEAP_ALIGN, so the rest starts aligned. */
 static void heap_split_block(heap_block_t* blk, size_t want) {
     const size_t aligned_want = heap_align(want);
-    if (blk->size <= aligned_want + sizeof(heap_block_t) + sizeof(void*))
+    if (blk->size < aligned_want + sizeof(heap_block_t) + HEAP_ALIGN)
         return;
     uint8_t* base = (uint8_t*)(void*)blk;
     heap_block_t* rest = (heap_block_t*)(void*)(base + sizeof(heap_block_t) + aligned_want);
@@ -266,7 +286,7 @@ void* malloc(size_t size) {
     if (app_heap())
         return g_app_malloc(size);
     heap_init();
-    if (size > (size_t)(-1) - sizeof(void*))
+    if (size > (size_t)(-1) - (HEAP_ALIGN - 1u))
         return NULL;
     size = heap_align(size);
 
@@ -328,7 +348,7 @@ void* realloc(void* ptr, size_t size) {
     }
     if (app_heap())
         return g_app_realloc(ptr, size);
-    if (size > (size_t)(-1) - sizeof(void*))
+    if (size > (size_t)(-1) - (HEAP_ALIGN - 1u))
         return NULL;
     heap_block_t* blk = (heap_block_t*)(void*)((uint8_t*)ptr - sizeof(heap_block_t));
     size = heap_align(size);

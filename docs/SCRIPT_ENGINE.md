@@ -12,7 +12,7 @@ differ by host:
 
 | Command    | sysinit | CLI | `wamos-script` |
 |------------|---------|-----|----------------|
-| `start`    | waits for the child's ready notification, at most 30 s; a failure fails the script | continues at a service's or driver's READY (or its exit), at the spawn reply for an app; a failure is ignored | spawns only; a failure is ignored |
+| `start`    | waits for the child's ready notification, at most 30 s; resends while the process manager answers busy; a failure fails the script | continues at a service's or driver's READY (or its exit), at the spawn reply for an app; a failure is ignored | spawns only; a failure is ignored |
 | `spawn`    | continues once the process manager accepted the spawn; resends while it answers busy | as `start`: continues at a service's or driver's READY (or its exit), at the spawn reply for an app; a failure is ignored | spawns |
 | `wait-svc` | waits at most 30 s, then logs and continues | waits at most 5 s, then continues | up to 256 lookups, then continues |
 | `service`  | submits the unit to the supervisor | ignored | ignored |

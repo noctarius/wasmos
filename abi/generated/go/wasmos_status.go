@@ -119,6 +119,8 @@ const (
 	WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM int32 = -0x0001001D // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
 	WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED int32 = -0x0001001E // the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created
 	WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE int32 = -0x0001001F // the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
+	WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT int32 = -0x00010020 // a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running
+	WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY int32 = -0x00010021 // a spawn answered at the child's READY ended because the child exited or was killed before it reported ready
 	WASMOS_ERR_PROC_PM_BUSY int32 = -0x00020001 // PM already has an incompatible in-flight operation
 	WASMOS_ERR_PROC_PM_BAD_ENDPOINT int32 = -0x00020002 // source endpoint owner lookup failed
 	WASMOS_ERR_PROC_PM_NO_CALLER int32 = -0x00020003 // source endpoint owner has no live process
@@ -463,6 +465,8 @@ const (
 	WASMOS_ERR_BLOCK_DEV_GONE int32 = -0x0019000C // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
 	WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND int32 = -0x0019000D // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
 	WASMOS_ERR_BLOCK_DEV_NOT_LENT int32 = -0x0019000E // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
+	WASMOS_ERR_BLOCK_DEV_NO_MEMORY int32 = -0x0019000F // a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed
+	WASMOS_ERR_BLOCK_DEV_BUSY int32 = -0x00190010 // the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33)
 	WASMOS_ERR_SUPERVISOR_BAD_DESC int32 = -0x001A0001 // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 	WASMOS_ERR_SUPERVISOR_BAD_SPEC int32 = -0x001A0002 // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 	WASMOS_ERR_SUPERVISOR_EXISTS int32 = -0x001A0003 // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -952,6 +956,10 @@ func WasmosStrerror(c int32) string {
 		return "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created"
 	case WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE:
 		return "the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created"
+	case WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT:
+		return "a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running"
+	case WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY:
+		return "a spawn answered at the child's READY ended because the child exited or was killed before it reported ready"
 	case WASMOS_ERR_PROC_PM_BUSY:
 		return "PM already has an incompatible in-flight operation"
 	case WASMOS_ERR_PROC_PM_BAD_ENDPOINT:
@@ -1640,6 +1648,10 @@ func WasmosStrerror(c int32) string {
 		return "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names"
 	case WASMOS_ERR_BLOCK_DEV_NOT_LENT:
 		return "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names"
+	case WASMOS_ERR_BLOCK_DEV_NO_MEMORY:
+		return "a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed"
+	case WASMOS_ERR_BLOCK_DEV_BUSY:
+		return "the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33)"
 	case WASMOS_ERR_SUPERVISOR_BAD_DESC:
 		return "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor"
 	case WASMOS_ERR_SUPERVISOR_BAD_SPEC:

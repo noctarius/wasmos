@@ -25,7 +25,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 
 *(no codes)*
 
-### `proc_spawn` (domain 1) — process-manager path-spawn failures (was PROC_SPAWN_ERR_*)
+### `proc_spawn` (domain 1) — process-manager spawn failures: a refused spawn of a path or a boot module (was PROC_SPAWN_ERR_*), and a spawn answered at the child's READY that ended without it
 
 | Code | Value | Description |
 |---|---|---|
@@ -60,6 +60,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM` | -0x0001001D | the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED` | -0x0001001E | the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE` | -0x0001001F | the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created |
+| `WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT` | -0x00010020 | a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running |
+| `WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY` | -0x00010021 | a spawn answered at the child's READY ended because the child exited or was killed before it reported ready |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -525,6 +527,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BLOCK_DEV_GONE` | -0x0019000C | the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered |
 | `WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND` | -0x0019000D | the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names |
 | `WASMOS_ERR_BLOCK_DEV_NOT_LENT` | -0x0019000E | the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names |
+| `WASMOS_ERR_BLOCK_DEV_NO_MEMORY` | -0x0019000F | a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed |
+| `WASMOS_ERR_BLOCK_DEV_BUSY` | -0x00190010 | the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33) |
 
 ### `supervisor` (domain 26) — Supervisor refusals of a request, as a SUPERVISOR_IPC_ERROR reply's arg0. A refused submission recorded no unit and spawned nothing; a refused kill killed nothing.
 

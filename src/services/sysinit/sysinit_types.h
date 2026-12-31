@@ -4,7 +4,8 @@
 
 #include <stdint.h>
 
-/* Max retries for a single PROC_IPC_SPAWN_PATH before giving up. */
+/* Resends of a `spawn` (PROC_IPC_SPAWN_PATH) or `start` (PROC_IPC_SPAWN_PATH_SYNC)
+ * the process manager answered WASMOS_ERR_PROC_PM_BUSY, before giving up. */
 #define SYSINIT_MAX_SPAWN_ATTEMPTS 128u
 /* Timeout in ms sent as PROC_IPC_SPAWN_PATH_SYNC arg3 for 'start' commands: how
  * long the PM waits for the child's PROC_IPC_NOTIFY_READY before erroring. */

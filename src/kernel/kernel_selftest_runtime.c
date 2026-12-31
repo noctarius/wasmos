@@ -136,6 +136,10 @@ static const char* kernel_selftest_spawn_error_name(int32_t err) {
         return "WASMOS_ERR_PROC_SPAWN_BROKER_PLAN";
     case WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED:
         return "WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED";
+    case WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT:
+        return "WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT";
+    case WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY:
+        return "WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY";
     case WASMOS_ERR_PROC_PM_BUSY:
         return "WASMOS_ERR_PROC_PM_BUSY";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT:
@@ -490,8 +494,8 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
          * only once pm_spawn_from_buffer has succeeded, then answers right
          * after the unpark through the request's reserved reply, which cannot
          * fail. A ready-gated host would be answered by the sync-spawn poll
-         * instead, whose child-died PROC_IPC_ERROR carries no pid to hand
-         * over. */
+         * instead, whose PROC_IPC_ERROR names a child left behind in arg2,
+         * and the failure path below would have to hand that pid over too. */
         msg.type = PROC_IPC_SPAWN_PATH;
         msg.source = state->reply_endpoint;
         msg.destination = proc_ep;
@@ -531,6 +535,15 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
         state->phase = 4u;
         return PROCESS_RUN_YIELDED;
     }
+    /* Retried: refusals that created no child, and a busy process manager, for
+     * which a repeat of the request is the same request. Not retried:
+     * WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT leaves the broker running, and a
+     * broker registers its subsystem before it reports ready, so a second one
+     * would be refused the duplicate registration and exit
+     * (wasmos_subsystem_registry_register_broker), turning a slow boot into a
+     * different failure; WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY is the broker
+     * failing its own start (endpoint or registration), which a repeat meets
+     * again. Both end the test with their name. */
     if (msg.type == PROC_IPC_ERROR && state->attempts < BROKER_TEST_MAX_ATTEMPTS &&
         ((uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_FS_READ ||
          (uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED ||

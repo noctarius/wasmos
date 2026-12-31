@@ -1,0 +1,3 @@
+config WASMOS_PROBE_READY_THEN_EXIT
+    bool "ready_then_exit"
+    default y

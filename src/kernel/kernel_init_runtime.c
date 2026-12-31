@@ -478,12 +478,14 @@ process_run_result_t kernel_init_entry(process_t* process, void* arg) {
         if (msg.type == PROC_IPC_ERROR) {
             uint32_t op = msg.arg0;
             uint32_t err = msg.arg1;
-            if (op == PROC_IPC_SPAWN && (err == (uint32_t)-1 || err == (uint32_t)-2)) {
-                /* PM spawn can transiently fail while slots/services churn
-                 * during strict ring3 threading smoke; retry same phase.
-                 * FIXME: -1/-2 are bare codes on an IPC boundary, so this
-                 * retry is matched by magic number instead of by a packed
-                 * WASMOS_ERR_PROC_* from abi/errors.yaml. */
+            if (op == PROC_IPC_SPAWN && err == (uint32_t)WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC) {
+                /* The one transient refusal of PROC_IPC_SPAWN
+                 * (pm_handle_spawn): no app record is idle until a process
+                 * that held one is reaped, which churn such as the strict
+                 * ring-3 threading smoke delays; the same phase is retried.
+                 * A full process table is answered as
+                 * WASMOS_ERR_PROC_PM_INVALID_MODULE, which a bad index also
+                 * is, so it is not retried. */
                 state->request_id++;
                 state->pending_kind = 0;
                 state->phase = 0;

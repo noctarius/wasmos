@@ -1,6 +1,6 @@
 """The fixed-capacity table check of the `lint` gate (scripts/lint_fixed_tables.py).
 
-The check finds every C and Zig array declaration under src/ and tests/ whose
+The check finds every C and Zig array declaration under src/ whose
 size names a capacity constant (an identifier with a MAX, CAP, LIMIT, SLOTS or
 COUNT word) or is a bare integer greater than 1. Each finding must be in
 exactly one of two lists: the allowlist, whose entries name the authority that
@@ -122,15 +122,16 @@ class FindingsTest(unittest.TestCase):
             },
         )
 
-    def test_tests_are_scanned_and_other_trees_are_not(self):
+    def test_only_src_is_scanned(self):
         found = self.listed(
             {
+                "src/drv/d.c": "static int w[8];\n",
                 "tests/unit/t.c": "static int x[8];\n",
                 "libs/dep/d.c": "static int y[8];\n",
                 "src/a.txt": "static int z[8];\n",
             }
         )
-        self.assertEqual(found, {"tests/unit/t.c x [8]"})
+        self.assertEqual(found, {"src/drv/d.c w [8]"})
 
 
 class GateTest(unittest.TestCase):

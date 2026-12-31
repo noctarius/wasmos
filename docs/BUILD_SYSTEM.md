@@ -521,7 +521,9 @@ libsys entry shims, the SDK hello app, the WARP host test and the plugin.
 ### Fixed-capacity tables
 
 `lint` runs `scripts/lint_fixed_tables.py` over every C and Zig file under
-`src/` and `tests/`. It finds each array declaration whose size names a
+`src/`; test code is not checked, since a test's arrays size its own scenario
+and one sized by a system constant stops compiling when that constant goes. It
+finds each array declaration whose size names a
 capacity constant (an identifier with a `MAX`, `CAP`, `LIMIT`, `SLOTS` or
 `COUNT` word: `FOO_MAX`, `MAX_DISKS`, `[MAX]T`) or is a bare integer greater
 than 1 (`T x[8]`, `[8]T`). Each finding, keyed by file, declared name and size

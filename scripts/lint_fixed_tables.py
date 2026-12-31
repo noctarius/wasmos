@@ -43,13 +43,15 @@ import sys
 
 CAPACITY_WORDS = frozenset({"MAX", "CAP", "LIMIT", "SLOTS", "COUNT"})
 
-# First-party source roots, relative to the repository root.
-SCAN_ROOTS = ("src", "tests")
+# First-party system source, relative to the repository root. tests/ is not
+# scanned: a test's arrays size its own scenario, and one sized by a system
+# constant stops compiling when that constant's table becomes growable.
+SCAN_ROOTS = ("src",)
 C_SUFFIXES = (".c", ".h")
 ZIG_SUFFIX = ".zig"
 # Generated or vendored code under the scan roots. libs/ (git-subtree
 # dependencies) and abi/generated are outside them already.
-EXCLUDED_PREFIXES = ("tests/fixtures/",)
+EXCLUDED_PREFIXES = ()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ROOT = os.path.dirname(HERE)

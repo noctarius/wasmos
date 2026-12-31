@@ -47,6 +47,9 @@ class QemuConfig:
     display:         str  = ""     # Display backend (gtk, sdl, cocoa, …)
     syslog_path:     str  = ""     # Kernel-log capture file ("" = one per session)
     klog_port:       str  = ""     # "virtio" (default) or "com2" (x86_64 only)
+    vserial_ports:   tuple = ()    # Named virtserialports on the klog bus, host side a Unix socket
+    vserial_socket_dir: str = ""   # Where those sockets live ("" = a /tmp dir per session)
+    vserial_bus_props: tuple = ()  # Klog bus properties: ("max_ports=1",) = no MULTIPORT
     arch:            str  = ""     # Guest architecture ("" = WASMOS_ARCH)
     qemu_binary:     str  = ""     # "" = WASMOS_QEMU, else qemu-system-<arch>
     isolate_esp:     bool = False  # Copy ESP to a temp dir before launch

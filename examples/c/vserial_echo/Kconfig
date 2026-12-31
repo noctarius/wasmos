@@ -1,0 +1,3 @@
+config WASMOS_PROBE_VSERIAL_ECHO
+    bool "vserial_echo"
+    default y

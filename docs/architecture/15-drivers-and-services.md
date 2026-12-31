@@ -407,25 +407,30 @@ repairs such a clock. The Kconfig choice "Real-time clock
 | `RTC_IPC_SET_RESP`  | `0x8A1` | Set response      |
 | `RTC_IPC_ERROR`     | `0x8FF` | Error response    |
 
-#### `virtio-serial` — VirtIO Console Driver (kernel-log port)
+#### `virtio-serial` — VirtIO Console Driver (kernel-log port, named ports)
 
 - **Kind:** WASM driver
 - **PCI match:** vendor `0x1AF4`, device `0x1003` (transitional) or `0x1043`
   (modern)
-- **Capabilities:** `mmio.map`, `dma.buffer`
+- **Capabilities:** `mmio.map`, `dma.buffer`, `irq.route`
 - **Regions:** region 0 = BAR 4 (`kind = "bar"`), a memory-mapped window
-- **Registers:** nothing; it serves no requests
+- **Registers:** service `virtio-serial` (the named-port protocol,
+  `VIRTIO_SERIAL_IPC_*`)
 - **Entry bindings:** `proc.endpoint`
 
-The kernel-log port ([Virtual Terminal](19-virtual-terminal.md)). The driver
-brings a virtio console up over the virtio 1.x transport with port 0's
-transmit queue only (no MULTIPORT, no interrupt), subscribes to the kmsg ring
-(`kmsg_subscribe`), replays it from the oldest retained byte and then writes
-every new record, using the logger's ring follower (`logger_stage.c`, tagged
-`[virtio-serial]`) so bytes the ring overwrote first are reported in place.
-It is not supervised: a restart would replay the whole retained ring onto a
-port that already carries it. The `VIRTIO_SERIAL_IPC_*` register-access
-opcodes are unserved (doc 21).
+The kernel-log port ([Virtual Terminal](19-virtual-terminal.md)) and the
+guest's way to the console's named ports. The driver brings a virtio console up
+over the virtio 1.x transport, negotiating `VIRTIO_CONSOLE_F_MULTIPORT` when
+offered, subscribes to the kmsg ring (`kmsg_subscribe`), replays it from the
+oldest retained byte and then writes every new record to port 0, using the
+logger's ring follower (`logger_stage.c`, tagged `[virtio-serial]`) so bytes the
+ring overwrote first are reported in place. With MULTIPORT it runs the control
+protocol and serves OPEN / READ / WRITE / CLOSE of named ports through request
+descriptors in client-owned transfer buffers, with deferred READ and WRITE
+replies, on an MSI-X vector or a routed INTx line
+([Virtual Input Testing via Virtio-Serial](21-virtual-input-testing-via-virtio-serial.md),
+"Virtio-Serial Driver"). It is not supervised: a restart would replay the whole
+retained ring onto a port that already carries it.
 
 #### `virtio-rng` — VirtIO Hardware Entropy Driver
 

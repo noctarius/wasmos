@@ -423,6 +423,35 @@ enum {
  * pool is one page). Clients wanting more loop. */
 #define HRNG_MAX_BYTES_PER_REQ 4096u
 
+/* Named-port protocol of the virtio console driver (service name
+ * "virtio-serial"; the virtio_serial opcodes in abi/opcodes.yaml,
+ * docs/architecture/21-virtual-input-testing-via-virtio-serial.md). Every
+ * request names one of these descriptors in a transfer buffer the client owns
+ * and has lent to the driver: arg0 = buffer_id, arg1 = byte offset of the
+ * descriptor, arg2 = sizeof(virtio_serial_request_t). The bytes an operation
+ * moves sit in the same buffer at data_offset:
+ *   OPEN   the port name, data_len bytes without a NUL; handle is 0;
+ *   READ   room for data_len received bytes;
+ *   WRITE  data_len bytes to send;
+ *   CLOSE  nothing (data_offset and data_len are 0).
+ * The driver reads the descriptor once, when it takes the request, so a client
+ * may reuse the descriptor's bytes as soon as the request is sent; the data
+ * range stays the driver's until the reply. Failures are the packed vserial
+ * domain in abi/errors.yaml (WASMOS_ERR_VSERIAL_*). */
+#define VIRTIO_SERIAL_REQUEST_VERSION 1u
+/* The longest port name OPEN matches. A port the device names with more bytes
+ * cannot be opened. */
+#define VIRTIO_SERIAL_NAME_MAX 248u
+
+typedef struct {
+    uint32_t version;     /* VIRTIO_SERIAL_REQUEST_VERSION */
+    uint32_t handle;      /* from OPEN's reply; 0 in an OPEN */
+    uint32_t flags;       /* 0: no flag is defined */
+    uint32_t data_offset; /* byte offset of the operation's bytes in the buffer */
+    uint32_t data_len;    /* byte count at data_offset (see above) */
+} virtio_serial_request_t;
+_Static_assert(sizeof(virtio_serial_request_t) == 20, "virtio_serial_request_t is 20 bytes");
+
 /* Status codes are the packed net domain in abi/errors.yaml:
  * WASMOS_ERR_NONE (0) on success, else a negative WASMOS_ERR_NET_*. */
 

@@ -79,6 +79,20 @@ class QemuConfig:
     #       output. x86_64 only: QEMU virt has a single UART. Override the
     #       default with WASMOS_QEMU_KLOG_PORT.
     klog_port: str = ""
+    # Named ports on the kernel-log port's virtio-serial bus (klogbus, with
+    # klog_port "virtio"): each name becomes a virtserialport whose host side is
+    # a Unix socket QEMU serves (server=on,wait=off), so the port's host side is
+    # closed until a test connects to QemuSession.vserial_socket(name). Port
+    # numbers follow the order given, after the console's port 0.
+    vserial_ports: tuple = ()
+    # The directory holding those sockets. Empty: QemuSession.start creates
+    # one under /tmp (Unix socket paths are limited to 104 bytes on macOS).
+    vserial_socket_dir: str = ""
+    # QEMU properties of that virtio-serial bus device, e.g. ("max_ports=1",),
+    # a device that offers no VIRTIO_CONSOLE_F_MULTIPORT (the console port
+    # alone, no control queues, no named port), or ("vectors=0",), one with no
+    # MSI-X table, which puts the driver on its INTx line.
+    vserial_bus_props: tuple = ()
     # Guest architecture, a key of toolchains.ARCHES; it selects the QEMU
     # binary, machine and firmware layout. Empty: WASMOS_ARCH, else x86_64.
     arch: str = ""
@@ -183,6 +197,13 @@ class QemuConfig:
             raise ValueError(
                 f"klog_port 'com2' needs a second UART; {self.arch} has none"
             )
+        if (
+            self.vserial_ports or self.vserial_bus_props
+        ) and self.klog_port != "virtio":
+            raise ValueError(
+                "vserial_ports and vserial_bus_props apply to the kernel-log port's "
+                "virtio-serial bus, which klog_port 'virtio' adds"
+            )
         if not self.gic_version:
             self.gic_version = os.environ.get("WASMOS_QEMU_GIC_VERSION", "").strip()
         if self.gic_version:
@@ -215,6 +236,11 @@ class QemuConfig:
         env_userfs = os.environ.get("WASMOS_USERFS_IMAGE", "")
         if env_userfs:
             self.userfs_image = env_userfs
+
+
+def vserial_socket_path(socket_dir: str, index: int) -> str:
+    """The host socket of QemuConfig.vserial_ports[index]."""
+    return os.path.join(socket_dir, f"port{index}.sock")
 
 
 def _read_build_tools(build_dir: str) -> dict:
@@ -1038,14 +1064,25 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
     elif cfg.syslog_path:
         # Slot 0x1e keeps the other devices where they are: a virtio-blk
         # disk's identity is derived from its slot (block:virtio-blk:40).
+        bus = ",".join(
+            ("virtio-serial-pci,id=klogbus,addr=0x1e", *cfg.vserial_bus_props)
+        )
         cmd += [
             "-device",
-            "virtio-serial-pci,id=klogbus,addr=0x1e",
+            bus,
             "-chardev",
             f"file,id=klog,path={cfg.syslog_path}",
             "-device",
             "virtconsole,bus=klogbus.0,chardev=klog",
         ]
+        for index, name in enumerate(cfg.vserial_ports):
+            path = vserial_socket_path(cfg.vserial_socket_dir, index)
+            cmd += [
+                "-chardev",
+                f"socket,id=vsport{index},path={path},server=on,wait=off",
+                "-device",
+                f"virtserialport,bus=klogbus.0,chardev=vsport{index},name={name}",
+            ]
     if cfg.diag_doorbell_socket:
         # The second -serial, which virt maps at DIAG_DOORBELL_MMIO.
         cmd += [
@@ -1631,6 +1668,8 @@ class QemuSession:
         # The diagnosis doorbell's socket directory and connection (aarch64;
         # QemuConfig.diag_doorbell), the connection opened by the first ring.
         self._doorbell_tmp_dir: Optional[str] = None
+        self._vserial_tmp_dir: Optional[str] = None
+        self._vserial_socket_dir = ""
         self._doorbell_socket_path = ""
         self._doorbell: Optional[socket.socket] = None
         # Why an aarch64 session has no doorbell, for the stall dump and tests.
@@ -1643,6 +1682,21 @@ class QemuSession:
             return
         shutil.rmtree(self._esp_runtime_dir, ignore_errors=True)
         self._esp_runtime_dir = None
+
+    def _cleanup_vserial_tmp_dir(self) -> None:
+        if not self._vserial_tmp_dir:
+            return
+        shutil.rmtree(self._vserial_tmp_dir, ignore_errors=True)
+        self._vserial_tmp_dir = None
+
+    def vserial_socket(self, name: str) -> str:
+        """The host socket of the named port `name` (QemuConfig.vserial_ports)
+        of the running session."""
+        if name not in self.cfg.vserial_ports or not self._vserial_socket_dir:
+            raise KeyError(f"no virtio-serial port named {name!r} in this session")
+        return vserial_socket_path(
+            self._vserial_socket_dir, self.cfg.vserial_ports.index(name)
+        )
 
     def _cleanup_doorbell_tmp_dir(self) -> None:
         if not self._doorbell_tmp_dir:
@@ -1769,6 +1823,12 @@ class QemuSession:
             self._esp_runtime_dir = temp_root
             atexit.register(self._cleanup_esp_runtime_dir)
 
+        if runtime_cfg.vserial_ports and not runtime_cfg.vserial_socket_dir:
+            self._vserial_tmp_dir = tempfile.mkdtemp(prefix="wasmos-vser-", dir="/tmp")
+            atexit.register(self._cleanup_vserial_tmp_dir)
+            runtime_cfg = replace(runtime_cfg, vserial_socket_dir=self._vserial_tmp_dir)
+        self._vserial_socket_dir = runtime_cfg.vserial_socket_dir
+
         # Auto-generate a QMP socket path when monitor is enabled but no path given.
         # /tmp is used to keep the path short (Unix socket path limit is 104 bytes on
         # macOS) and avoid leaving sockets in unexpected locations.
@@ -1826,6 +1886,7 @@ class QemuSession:
                 pass
             self._doorbell = None
         self._cleanup_doorbell_tmp_dir()
+        self._cleanup_vserial_tmp_dir()
 
         if not self.proc:
             return

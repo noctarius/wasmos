@@ -1,14 +1,15 @@
 ## Virtual Input Testing via Virtio-Serial
 
-> **Documentation status: Mixed reference and proposal.** The driver,
-> keyboard, mouse, and input subscription sections describe the source.
-> "Virtual Input Injection Design" is a proposal: no host-to-guest input channel
-> over virtio-serial exists.
+> **Documentation status: Mixed reference and proposal.** The driver (the
+> kernel-log port, named ports and their protocol), keyboard, mouse, and input
+> subscription sections describe the source. "Virtual Input Injection Design" is
+> a proposal: no virt-input service reads its commands from a named port yet.
 
-This document describes what the virtio-serial driver is today, the keyboard and
-mouse driver IPC contracts, the compositor's and vt's input subscription model, and the
-design for the not-yet-implemented virtual input injection layer that would sit
-on top of those contracts.
+This document describes the virtio-serial driver -- the kernel-log port and the
+named-port protocol a guest program uses to exchange bytes with the host -- the
+keyboard and mouse driver IPC contracts, the compositor's and vt's input
+subscription model, and the design for the not-yet-implemented virtual input
+injection layer that would sit on top of those contracts.
 
 ---
 
@@ -17,14 +18,15 @@ on top of those contracts.
 | Component                                        | State           | Source                                           |
 |--------------------------------------------------|-----------------|--------------------------------------------------|
 | Virtio-serial kernel-log port (port 0 transmit)  | Implemented     | `src/drivers/char/virtio_serial/virtio_serial.c`      |
+| Virtio-serial MULTIPORT, named-port receive/transmit, protocol | Implemented | `src/drivers/char/virtio_serial/virtio_serial.c`, `virtio_serial` in `abi/opcodes.yaml` |
+| Named-port echo client (test probe)              | Implemented     | `examples/c/vserial_echo/vserial_echo.c`         |
 | Device manager match rule for virtio-serial      | Implemented     | `scripts/system/devmgr/rules/default.<arch>.rules`      |
 | PS/2 keyboard driver (IRQ-driven + polling)      | Implemented     | `src/drivers/input/keyboard/keyboard.ts`               |
 | PS/2 mouse driver (IRQ-driven + polling)         | Implemented     | `src/drivers/input/mouse/mouse.ts`                     |
 | virtio-input keyboard + mouse driver (aarch64)   | Implemented     | `src/drivers/input/virtio_input/virtio_input.c`        |
 | Compositor mouse subscription                    | Implemented     | `src/services/gfx_compositor/gfx_compositor.zig` |
 | vt keyboard subscription                         | Implemented     | `src/services/vt/vt_main.c`                      |
-| Python QEMU test framework                       | Implemented     | `scripts/qemu_test_framework.py`                 |
-| Virtio-serial MULTIPORT, receive path, protocol  | **Not started** | —                                                |
+| Python QEMU test framework, named host ports     | Implemented     | `scripts/qemu_test_framework.py` (`vserial_ports`) |
 | Virt-input service (protocol parser + injection) | **Not started** | —                                                |
 
 ---
@@ -33,20 +35,117 @@ on top of those contracts.
 
 **Source**: `src/drivers/char/virtio_serial/virtio_serial.c`
 
-The driver is the system's kernel-log port, not an input channel. It drives a
-virtio console (`1AF4:1003` transitional, `1AF4:1043` modern) over the virtio
-1.x transport, through its BAR 4 window, and uses port 0's transmit queue
-only: it follows the kmsg ring and writes the kernel log to the host
-([Virtual Terminal](19-virtual-terminal.md), kernel-log port). It accepts no
-features beyond VERSION_1, so the device has one port and no control queues,
-it reads nothing from the host, and it serves no IPC requests.
+One driver instance drives one virtio console (`1AF4:1003` transitional,
+`1AF4:1043` modern) over the virtio 1.x transport, through its BAR 4 window.
+It negotiates `VIRTIO_CONSOLE_F_MULTIPORT` when the device offers it and runs
+one event loop: kmsg notifications, interrupt events, client requests and the
+pci-bus exchanges are messages on its service endpoint, and the device's queues
+are serviced after every turn of the loop. No exchange with another process
+waits for its answer.
 
-The virt-input channel below needs what that driver deliberately does not
-negotiate: VIRTIO_CONSOLE_F_MULTIPORT, for the named `wasmos.virtinput` port and
-the control queues that announce it, a receive queue, and a service protocol in
-the reserved `virtio_serial` opcode range (`abi/opcodes.yaml`, which still
-lists the retired register-access requests). The kernel-log port would stay
-port 0.
+#### The kernel-log port
+
+Port 0 carries the kernel log ([Virtual Terminal](19-virtual-terminal.md),
+kernel-log port): the driver follows the kmsg ring, replays it from the oldest
+retained byte and writes every new record to transmitq0. It writes from
+DRIVER_OK on, before the control handshake: QEMU's virtconsole is
+host-connected from realize and delivers transmitq0 whatever the control state
+(`handle_output` checks only that the port exists and its host side is open),
+so the replay loses nothing to the handshake. Without MULTIPORT the device has
+port 0 alone and the kernel log is written the same way. A chunk of log is
+staged only once a transmit buffer is free, so a full queue leaves the rest in
+the ring until the next turn.
+
+#### Queues and the control protocol
+
+Queues follow virtio 1.2 §5.3.2: receiveq0 0, transmitq0 1, control receiveq 2,
+control transmitq 3, and port n ≥ 1 receiveq 2(n+1) and transmitq 2(n+1)+1. The
+driver reads `max_nr_ports` from the device configuration and sets up every
+queue the device has before DRIVER_OK, all rings in one pinned region sized from
+`max_nr_ports` (8 entries per port queue). receiveq0 stays unconfigured: the
+console is never read (#1275).
+
+The control queue carries `struct { le32 id; le16 event; le16 value; }`. The
+driver posts its control receive buffers before DRIVER_OK -- QEMU drops a
+control message it has no buffer for -- then sends DEVICE_READY, answers each
+DEVICE_ADD with PORT_READY, records PORT_NAME (the name follows the header in
+the same buffer, without a NUL, up to `VIRTIO_SERIAL_NAME_MAX` = 248 bytes),
+CONSOLE_PORT and the host side's PORT_OPEN, and on DEVICE_REMOVE fails what a
+client has outstanding on the port with `PORT_REMOVED`. It sends PORT_OPEN(1)
+when a client opens a port and PORT_OPEN(0) when the client closes it or ends.
+Owed control messages are flags per port, so a client opening and closing faster
+than the device answers coalesces into the last state. RESIZE is ignored
+(#1275).
+
+#### Receive and transmit
+
+A named port's receive buffers -- four of 1 KiB, one pinned page -- are
+allocated the first time a client opens the port and stay posted from then on
+(`region_alloc` has no free). QEMU fills them only while the guest side is open.
+A filled buffer stays the driver's until READs have taken all its bytes, so a
+client that stops reading leaves the device without buffers and the host is held
+back (QEMU stops reading the chardev) rather than bytes being dropped. Bytes
+that arrive while no client holds the port go straight back to the device.
+
+Sixteen 4 KiB transmit buffers are shared by every transmit queue: the kernel
+log takes them first, then client WRITEs, one buffer per WRITE.
+
+#### Interrupts
+
+One MSI-X vector (table entry 0) serves the control receive queue and every port
+receive queue, bound through pci-bus with loop intents (`PCI_IPC_MSI_QUERY`,
+`PCI_IPC_MSI_BIND`). Without MSI-X the driver asks pci-bus to arm INTx
+(`PCI_IPC_INTX_ENABLE_REQ`) and routes the line to its endpoint; every
+assertion is acknowledged (ISR read, `irq_ack`), since under QEMU the line can
+be shared with a virtio-blk disk. Transmit queues raise nothing
+(`VIRTIO_MSI_NO_VECTOR`, and the avail-ring hint for INTx): completions are
+reclaimed when a buffer is needed, and a full queue is retried on a 10 ms loop
+tick. A device with neither interrupt kind is polled every 50 ms.
+
+#### The named-port protocol
+
+Clients find the driver by its service name `virtio-serial` (a name await,
+`wasmos_sys_svc_await_start`). Every request carries a
+`virtio_serial_request_t` (`wasmos_driver_abi.h`) in a transfer buffer the
+client owns and has lent to the driver: `arg0 = buffer_id`, `arg1` = the
+descriptor's byte offset, `arg2` = its size. The bytes an operation moves sit
+in the same buffer at the descriptor's `data_offset`. The driver checks the
+grant with `xfer_buffer_lent_by` against the sender's context before it reads
+or writes the buffer.
+
+| Opcode  | Constant                       | Buffer rights | Reply (`VIRTIO_SERIAL_IPC_RESP`)                          |
+|---------|--------------------------------|---------------|-----------------------------------------------------------|
+| `0x830` | `VIRTIO_SERIAL_IPC_OPEN_REQ`   | READ          | `arg0` = handle, `arg1` = host side open (1) or not (0)   |
+| `0x831` | `VIRTIO_SERIAL_IPC_READ_REQ`   | READ, WRITE   | deferred until bytes arrive; `arg0` = bytes written (≥ 1) |
+| `0x832` | `VIRTIO_SERIAL_IPC_WRITE_REQ`  | READ          | deferred while no transmit buffer is free; `arg0` = bytes taken (≤ 4096) |
+| `0x833` | `VIRTIO_SERIAL_IPC_CLOSE_REQ`  | READ          | `arg0` = 0                                                |
+
+Failures answer `VIRTIO_SERIAL_IPC_ERROR` (`0x8BF`) with `arg0` = a packed
+`WASMOS_ERR_VSERIAL_*` code (`abi/errors.yaml`, domain `vserial`), or the
+`xfer_buffer` / `dma` code of the step that failed:
+
+- OPEN: `NO_MULTIPORT` (the device has no named ports), `NO_SUCH_PORT`,
+  `CONSOLE_PORT` (port 0 and any port marked CONSOLE_PORT carry the kernel log
+  and are never opened by clients), `PORT_IN_USE` (one client per port);
+- READ / WRITE: `BAD_HANDLE` (not a port the sender holds), `BUSY` (one READ
+  and one WRITE per handle may be outstanding), `NOT_CONNECTED` (a WRITE while
+  the host side is closed, which the device would discard), `PORT_REMOVED`,
+  `CLOSED` (the handle was closed while the request waited);
+- any: `BAD_REQUEST`, `NOT_LENT`, `NOT_SERVING`.
+
+A READ is not ended by the host closing its side: it waits for bytes. A client's
+handles are closed for it when it ends -- the driver closes every port held by
+the context a `WASMOS_IPC_HANGUP` names -- and the device is told PORT_OPEN(0).
+
+Only the instance that registers `virtio-serial` serves named ports; a second
+console's instance writes its kernel log and answers nothing (#1274).
+
+`examples/c/vserial_echo` is the reference client, and
+`tests/test_virtio_serial_ports.py` checks the protocol against QEMU: a named
+port on the kernel-log bus backed by a host Unix socket echoes what the host
+sends, an ended client's port opens again, the same holds on the INTx line of a
+bus with `vectors=0`, and a bus with `max_ports=1` keeps the kernel log and
+refuses OPEN with `NO_MULTIPORT`.
 
 ---
 
@@ -237,6 +336,9 @@ implemented. The sections below document the intended design.
 -device virtserialport,chardev=virtinput,name=wasmos.virtinput
 ```
 
+The harness builds this shape already for any named port a test asks for
+(`QemuConfig.vserial_ports`, on the kernel-log port's bus).
+
 One named port (`wasmos.virtinput`) is reserved for this channel. Unix domain
 sockets are preferred for local test orchestration.
 
@@ -314,28 +416,26 @@ Validation:
 
 #### Capability and Gating
 
-The virt-input service requires the virtio-serial data plane to be
-implemented before it can read host commands. The service should be started
+The virt-input service reads host commands from the named port through the
+virtio-serial protocol above. The service should be started
 conditionally — either via a Kconfig feature toggle
 (`WASMOS_VIRTINPUT_TESTING`, default off) or a `sysinit.rc` condition
 checking for a device or configuration flag. It must not start in regular
 production boots.
 
 The virt-input service itself needs no I/O-port capability. It communicates
-entirely over IPC with the virtio-serial driver (once the data plane exists)
-and with the vt and the compositor (via synthetic notify messages).
+entirely over IPC with the virtio-serial driver and with the vt and the
+compositor (via synthetic notify messages).
 
 #### Python Test Framework Integration
 
-The existing `scripts/qemu_test_framework.py` provides `QemuConfig` and
-`QemuSession` but has no virtinput fields. To enable virtual input testing,
-`QemuConfig` would need:
-
-```python
-virtinput_socket_path: str = ""
-virtinput_port_name: str = "wasmos.virtinput"
-enable_virtinput: bool = False
-```
+`scripts/qemu_test_framework.py` adds named ports to a session:
+`QemuConfig.vserial_ports` names them, each a virtserialport on the kernel-log
+port's bus whose host side is a Unix socket QEMU serves, and
+`QemuSession.vserial_socket(name)` is the path a test connects to.
+`vserial_bus_props` adds properties to the bus device (`max_ports=1` offers no
+MULTIPORT, `vectors=0` no MSI-X). Virtual
+input testing would add `wasmos.virtinput` to `vserial_ports`.
 
 Environment overrides (proposed):
 - `WASMOS_QEMU_VIRTINPUT=1`
@@ -357,10 +457,10 @@ expected state transitions in serial output.
 
 ### Structural Invariants
 
-1. **Virtio-serial carries the kernel log out, and nothing in.** It transmits
-   on port 0 only and negotiates no MULTIPORT. Any component that depends on
-   reading bytes from the host over virtio-serial (including the virt-input
-   service) needs the multiport receive path described above first.
+1. **Port 0 is the kernel log; named ports are the only way in.** The console
+   port is transmit-only and never opened by clients. Bytes from the host reach
+   the guest only through a named port a client has opened, which needs a
+   device that offers MULTIPORT.
 
 2. **Injected input uses the same IPC path as hardware input.** A virt-input
    service sends `KBD_IPC_KEY_NOTIFY` to the vt and `MOUSE_IPC_MOVE_NOTIFY` to

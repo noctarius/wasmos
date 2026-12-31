@@ -454,6 +454,17 @@ def build(b):
         # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
         # Languages").
         _simple(c, "dylink_c")
+    with b.component(switch("malloc_probe")) as c:
+        # libc's allocator returns max_align_t-aligned blocks, in the
+        # program's own libc.a and in libc.wlp (tests/test_malloc_probe.py).
+        _simple(c, "malloc_probe")
+        _simple(
+            c,
+            "malloc_probe_pie",
+            source="malloc_probe/malloc_probe.c",
+            manifest="malloc_probe/pie.metadata",
+            pie=True,
+        )
     with b.component(switch("libc_files")) as c:
         # A fixed-layout main module whose only library is libc.wlp, which
         # carries the service runtime its file calls run on.

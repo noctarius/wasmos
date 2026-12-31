@@ -94,6 +94,10 @@ static unsigned g_exit_status_sets;
 uint64_t timer_ticks(void) {
     return 0x1234567890ull;
 }
+/* Above 2^32, so a wrapper or dispatch that kept only 32 bits shows. */
+uint64_t timer_now_ns(void) {
+    return 0x123456789ABCull;
+}
 uint64_t timer_ms_to_ticks(uint32_t ms) {
     return (uint64_t)ms;
 }
@@ -388,6 +392,8 @@ static void test_a_missing_caller_is_no_caller(void) {
     CHECK(r.r0 == WASMOS_ERR_KERNEL_NO_CALLER && r.r1 == 0, "xfer_buffer_acquire, result2 0");
     CHECK(g_sn.core_calls == 0 && g_sn.console_len == 0, "no layer ran without a caller");
     CHECK(wasmos_sys_sched_ticks() == 0x34567890, "sched_ticks needs no caller: low 32 tick bits");
+    CHECK(wasmos_sys_clock_monotonic_ns() == 0x123456789ABCll,
+          "clock_monotonic_ns needs no caller: all 64 bits of timer_now_ns");
 }
 
 /* Decision 3 of #175: the context-id parameters of the native API are not

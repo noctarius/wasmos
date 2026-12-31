@@ -17,6 +17,7 @@ from wasmos_rules import (
 SIMPLE = [
     "block_dma_probe",
     "chardev_preempt",
+    "clock_probe",
     "console_flood",
     "console_claim_deny",
     "desktop_layer",

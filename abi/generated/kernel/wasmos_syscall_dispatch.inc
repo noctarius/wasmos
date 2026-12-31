@@ -746,6 +746,10 @@ static int syscall_native_dispatch(syscall_frame_t* frame, uint32_t number,
         *out_result = (uint64_t)sys_native_xfer_buffer_lent_borrow_context(caller, buffer_id, lender_context, flags);
         return 1;
     }
+    case WASMOS_SYSCALL_CLOCK_MONOTONIC_NS: {
+        *out_result = (uint64_t)sys_native_clock_monotonic_ns();
+        return 1;
+    }
     default:
         (void)frame;
         (void)out_result;

@@ -902,3 +902,15 @@ syscalls:
       - { name: buffer_id, kind: handle }
       - { name: lender_context, kind: scalar }
       - { name: flags, kind: scalar }
+
+  - name: clock_monotonic_ns
+    number: 62
+    returns: value
+    caller: false
+    doc: |
+      Returns the nanoseconds since the kernel started its clock during boot
+      (timer_init), the clock the clock_monotonic_ns host call reads:
+      monotonic and the same on every CPU, never set, unrelated to the
+      real-time clock. The value stays below 2^63 (292 years), so it is never
+      negative. Cannot fail.
+    params: []

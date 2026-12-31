@@ -1,7 +1,7 @@
 /* timer.h - Kernel timer abstraction: drives the scheduler tick and provides a
- * monotonic tick counter. The tick hardware is the architecture's
- * (arch/arch_timer.h; x86_64: the PIT in WASMOS_IRQ_MODE 0, the LAPIC timer in
- * modes 1 and 2). */
+ * monotonic tick counter and a monotonic nanosecond clock. The tick hardware
+ * is the architecture's (arch/arch_timer.h; x86_64: the PIT in WASMOS_IRQ_MODE
+ * 0, the LAPIC timer in modes 1 and 2). */
 #ifndef WASMOS_TIMER_H
 #define WASMOS_TIMER_H
 
@@ -31,5 +31,13 @@ uint64_t timer_ticks(void);
 /* Convert a millisecond duration to a tick count at the current hz, rounding UP
  * so a nonzero duration never becomes a zero-tick (immediately expired) wait. */
 uint64_t timer_ms_to_ticks(uint32_t ms);
+
+/* Nanoseconds since timer_init(): monotonic, the same on every CPU (a value
+ * read after another on any CPU is not smaller), never set, and unrelated to
+ * the real-time clock. Its resolution is the architecture's clock counter
+ * (arch_clock_init: aarch64 the generic timer's CNTVCT_EL0, x86_64 an
+ * invariant TSC), or one scheduler tick where there is none. Callable from any
+ * context, interrupts included; takes no lock. */
+uint64_t timer_now_ns(void);
 
 #endif

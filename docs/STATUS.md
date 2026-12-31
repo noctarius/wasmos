@@ -2020,6 +2020,12 @@ linked feature documents for rationale and rollout plans.
   `Sleep`, Doom's `DG_SleepMs` and the xfer_borrow example used as a timer.
   `tests/unit/test_sched_event.c` V20-V23 drive the real deadline sweep;
   `tests/test_sched_sleep.py` (`sleep_probe`) checks the call.
+- Guests and native processes read a monotonic nanosecond clock, the
+  `clock_monotonic_ns` host call and system call over the kernel's
+  `timer_now_ns()`: the generic timer on aarch64, an invariant TSC calibrated
+  against the PIT on x86_64, scheduler ticks on an x86_64 CPU without one
+  (doc 07, "Nanosecond Clock"). `tests/unit/test_timer_clock.c` checks the
+  scaling; `tests/test_clock_monotonic.py` (`clock_probe`) checks the call.
 - Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
   carries one object per C99 function in both precisions
   (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),

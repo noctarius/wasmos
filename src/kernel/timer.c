@@ -1,9 +1,11 @@
 /* timer.c - scheduler clock bookkeeping: the monotonic tick counter, the
- * requested rate and millisecond conversion. The tick hardware is programmed by
- * the architecture (arch_timer_start), whose interrupt handler calls
- * timer_handle_irq() once per tick. */
+ * requested rate and millisecond conversion, and the nanosecond clock. The tick
+ * hardware is programmed by the architecture (arch_timer_start), whose
+ * interrupt handler calls timer_handle_irq() once per tick; the clock counter
+ * is the architecture's too (arch_clock_init, arch_clock_read). */
 #include "timer.h"
 #include "arch/arch_timer.h"
+#include "clock_scale.h"
 #include "klog.h"
 #include "process.h"
 #include "serial.h" /* trace_write */
@@ -21,6 +23,13 @@ static volatile uint8_t g_timer_log_pending;
 static uint64_t g_timer_log_threshold;
 static uint32_t g_timer_hz = 250;
 
+/* The nanosecond clock: clock_scale_mult of the clock counter's frequency, 0
+ * when the platform has no clock counter (timer_now_ns then counts ticks), and
+ * the counter's value at timer_init, which is nanosecond 0. Written once on the
+ * boot CPU before any other CPU starts, read-only afterwards. */
+static uint64_t g_clock_mult;
+static uint64_t g_clock_base;
+
 /* hz is the requested tick rate; 0 is replaced by the 250 Hz default rather than
  * refused, because a zero rate would make timer_ms_to_ticks() answer 0 for every
  * duration and turn every timed wait into a busy retry.  g_timer_hz keeps the
@@ -35,6 +44,10 @@ void timer_init(uint32_t hz) {
     g_timer_log_pending = 0;
     g_timer_log_threshold = 100;
 
+    g_clock_mult = clock_scale_mult(arch_clock_init());
+    if (g_clock_mult) {
+        g_clock_base = arch_clock_read();
+    }
     arch_timer_start(hz);
 }
 
@@ -80,4 +93,17 @@ uint64_t timer_ticks(void) {
  * single tick and the real wait can be up to one tick longer than asked. */
 uint64_t timer_ms_to_ticks(uint32_t ms) {
     return ((uint64_t)ms * g_timer_hz + 999u) / 1000u;
+}
+
+/* With a clock counter, the counter's ticks since timer_init scaled to
+ * nanoseconds. Without one, the scheduler ticks counted so far times the tick
+ * period, split into whole seconds and the rest so the product cannot
+ * overflow; that value advances in steps of one tick. */
+uint64_t timer_now_ns(void) {
+    if (g_clock_mult) {
+        return clock_scale_ns(arch_clock_read() - g_clock_base, g_clock_mult);
+    }
+    const uint64_t ticks = g_timer_ticks;
+    return ticks / g_timer_hz * CLOCK_SCALE_NS_PER_S +
+           ticks % g_timer_hz * CLOCK_SCALE_NS_PER_S / g_timer_hz;
 }

@@ -621,9 +621,10 @@ enum {
 
 /* The rate of the scheduler tick that the sched_ticks host call counts. The
  * kernel programs its timer at exactly this rate (src/kernel/kernel.c), and
- * a guest converts a millisecond window to ticks with it, since sched_ticks
- * is the only monotonic clock a guest can read. One tick is 1000/HZ ms, so
- * every tick-based deadline is quantized to that.
+ * a guest converts a millisecond window to ticks with it for a deadline
+ * kept in sched_ticks. One tick is 1000/HZ ms, so every tick-based deadline
+ * is quantized to that; the clock_monotonic_ns host call is the clock with
+ * the platform counter's resolution.
  */
 enum {
     /* Scheduler timer interrupts per second. */

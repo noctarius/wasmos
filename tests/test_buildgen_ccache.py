@@ -355,7 +355,11 @@ class DebugCompilationDirTest(unittest.TestCase):
     FLAG = "-ffile-compilation-dir=."
 
     def profiles(self, ccache, arch="x86_64"):
-        cfg = FakeConfig({"WASMOS_ARCH_AARCH64": arch == "aarch64"})
+        # Kconfig always selects one kernel optimization level; O2 is the
+        # choice's default.
+        cfg = FakeConfig(
+            {"WASMOS_ARCH_AARCH64": arch == "aarch64", "WASMOS_KERNEL_OPT_O2": True}
+        )
         return toolchains.profiles(ROOT, cfg, {**self.TOOLS, "ccache": ccache})
 
     def test_debug_profiles_are_relocatable_under_ccache(self):

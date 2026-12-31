@@ -945,8 +945,10 @@ None. The two questions the design started with are settled:
    in every language's SDK. They
    depend on the shared table (callbacks into the main module: `qsort`,
    coroutine resume functions, UI handlers) and on direct instance-switching
-   calls (every libc call crosses a module boundary); `memcpy` and `memset`
-   compile to `memory.copy` and `memory.fill` and stay in the caller.
+   calls (every libc call crosses a module boundary, `memcpy`, `memmove` and
+   `memset` included, since the SDK compiles with `-fno-builtin`); inside the
+   library each of those three is one `memory.copy` or `memory.fill`
+   (`src/libc/src/mem.c`).
 8. `dlopen`: the `dl_*` host calls and the libc functions.
 9. Libraries beyond libc and libui, with consumers in each language:
    `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`

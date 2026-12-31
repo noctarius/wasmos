@@ -3,12 +3,25 @@
  * this file into its bridge runtime (native_payload in
  * scripts/buildgen/wasmos_rules.py; docs/architecture/41-dynamic-libraries.md).
  *
- * The functions move eight bytes at a time through a uint64_t in the
- * general-purpose registers, so they compile alike for wasm32 and for a
- * payload's -mgeneral-regs-only. Built with -fno-builtin, which keeps the
- * compiler from turning these loops back into calls to themselves; the
- * eight-byte __builtin_memcpy is a single load or store. Nothing here calls
- * a function outside this file. */
+ * A wasm build with the bulk-memory feature (__wasm_bulk_memory__) implements
+ * memcpy, memmove and memset as one memory.copy or memory.fill instruction
+ * each (WebAssembly 2.0, 4.4.7 "Memory Instructions"), which the runtime
+ * compiles to its own copy loop; memory.copy is defined for overlapping ranges,
+ * so it serves memmove as well. A variable-length __builtin_memcpy,
+ * __builtin_memmove or __builtin_memset lowers to that instruction there and
+ * never to a call.
+ *
+ * Every other build -- a native payload's -mgeneral-regs-only, or wasm without
+ * bulk memory -- uses the loops below, which move eight bytes at a time through
+ * a uint64_t in the general-purpose registers. There a variable-length builtin
+ * would become a call to memcpy itself, so the file is built with
+ * -fno-builtin, which also keeps the compiler from turning the loops back into
+ * such calls; the eight-byte __builtin_memcpy is a single load or store.
+ * Nothing here calls a function outside this file.
+ *
+ * A null destination or source returns without touching memory on both paths.
+ * Address 0 is ordinary linear memory in wasm, so a memory.copy or
+ * memory.fill at 0 would write there without trapping. */
 #include "string.h"
 
 #include <stdint.h>
@@ -25,6 +38,31 @@ void* memcpy(void* dest, const void* src, size_t count);
 void* memmove(void* dest, const void* src, size_t count);
 void* memset(void* dest, int value, size_t count);
 #endif
+
+#if defined(__wasm_bulk_memory__)
+
+void* memcpy(void* dest, const void* src, size_t count) {
+    if (!dest || !src) {
+        return dest;
+    }
+    return __builtin_memcpy(dest, src, count);
+}
+
+void* memmove(void* dest, const void* src, size_t count) {
+    if (!dest || !src) {
+        return dest;
+    }
+    return __builtin_memmove(dest, src, count);
+}
+
+void* memset(void* dest, int value, size_t count) {
+    if (!dest) {
+        return dest;
+    }
+    return __builtin_memset(dest, value, count);
+}
+
+#else
 
 /* Copies 8 bytes, at any alignment, through one 64-bit load and store. */
 static inline void copy8(unsigned char* out, const unsigned char* in) {
@@ -135,6 +173,8 @@ void* memset(void* dest, int value, size_t count) {
     }
     return dest;
 }
+
+#endif /* __wasm_bulk_memory__ */
 
 int memcmp(const void* lhs, const void* rhs, size_t count) {
     const unsigned char* a = (const unsigned char*)lhs;

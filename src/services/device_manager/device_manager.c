@@ -85,9 +85,9 @@ static int32_t g_dm_idle_select_id = -1;
 
 #define DM_SPAWN_TIMEOUT_MS 5000
 /* How long a block-filesystem driver has to latch READY after its watched
- * spawn: it mounts its volume first, which reads the disk. The bound is the
- * span the synchronous spawn it replaces waited through its retries, one
- * DM_SPAWN_TIMEOUT_MS attempt and eight more (rule_spawn_complete). */
+ * spawn: it mounts its volume first, which reads the disk. Nine
+ * DM_SPAWN_TIMEOUT_MS spans, the budget rule_spawn_complete gives a rule's
+ * failed spawns (one attempt and eight retries). */
 #define DM_BLOCK_FS_READY_TIMEOUT_MS (9u * DM_SPAWN_TIMEOUT_MS)
 /* IDLE wait cadence while boot-time rule loading is still in flight (retrying FS
  * reads until the fs service is up, and polling the async boot-rules read).
@@ -1307,10 +1307,12 @@ static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32
     queue_block_fs_rule_spawns();
 }
 
+/* Queue every always-spawn rule that has neither run nor been given up on
+ * (always_spawn_rule_t.given_up). */
 static void queue_always_spawn_rules(void) {
     for (uint32_t i = 0; i < g_dm.always_spawn_rule_count; ++i) {
         always_spawn_rule_t* rule = &g_dm.always_spawn_rules[i];
-        if (!rule->active || rule->spawned) {
+        if (!rule->active || rule->spawned || rule->given_up) {
             continue;
         }
         rule->queued = 1;
@@ -1457,7 +1459,7 @@ static void queue_block_fs_rule_spawns(void) {
     }
     for (uint32_t i = 0; i < g_dm.always_spawn_rule_count; ++i) {
         always_spawn_rule_t* rule = &g_dm.always_spawn_rules[i];
-        if (!rule->active || !rule->queued || rule->spawned) {
+        if (!rule->active || !rule->queued || rule->spawned || rule->given_up) {
             continue;
         }
         str_copy(g_dm.rule_spawn_path, sizeof(g_dm.rule_spawn_path), rule->spawn_path);
@@ -2913,21 +2915,24 @@ static void consume_pci_inventory(void) {
  * this runs later, from poll_mount_request_async, so nothing between the two may
  * assume the armed slot has already been retired. */
 /* Why an armed spawn is given up on (give_up_on_active_spawn). */
-#define DM_GIVE_UP_FAILED 0       /* it never became ready, retries spent */
+#define DM_GIVE_UP_FAILED 0       /* no child became ready, retries spent */
 #define DM_GIVE_UP_DECLINED 1     /* it ended cleanly before READY */
 #define DM_GIVE_UP_KERNEL_OWNED 2 /* the kernel owns the device */
+#define DM_GIVE_UP_UNREADY 3      /* its child missed the READY deadline and still runs */
 
 /* Record that the armed spawn will not be retried, and say so. `why` is a
  * DM_GIVE_UP_* reason: the driver failed, ended cleanly before READY
- * (dm_on_child_exited), or was refused because the kernel owns its device
- * (KERNEL_OWNED_DEVICE, dm_on_watch_spawn_reply).
+ * (dm_on_child_exited), was refused because the kernel owns its device
+ * (KERNEL_OWNED_DEVICE, dm_on_watch_spawn_reply), or missed its READY deadline
+ * (dm_watch_spawn_check_deadline).
  *
  * A PCI- or ACPI-matched device is marked given up on its rule, which both queue
  * walks skip. Without that mark the next walk re-armed the same device with a
  * fresh retry budget, and since only one spawn is in flight at a time, a driver
  * that could never start held the slot for every rule behind it -- the boot never
- * reached the drivers or the CLI. The other kinds need no mark: a block rule is
- * unqueued below, and an always-spawn rule was unqueued on its first failure. */
+ * reached the drivers or the CLI. The other kinds are retired by
+ * rule_spawn_give_up: a block rule is unqueued, an always-spawn rule unqueued
+ * and, unless no child ever ran, marked given up. */
 static void give_up_on_active_spawn(int why) {
     dm_record_t* record = dm_record_get(g_dm.active_rule_spawn_generation);
     int32_t ri = g_dm.active_rule_spawn_index;
@@ -2955,15 +2960,20 @@ static void give_up_on_active_spawn(int why) {
 
 /* Retires the armed rule without spawning it again: its device is marked given
  * up (give_up_on_active_spawn), the rule's tracking is cleared and the queue is
- * re-driven, as for a spawn that succeeded. */
+ * re-driven, as for a spawn that succeeded. An always-spawn rule whose child
+ * ran -- every reason but DM_GIVE_UP_FAILED -- is marked given up, so neither
+ * this re-drive nor a later mount going live queues it again. */
 static void rule_spawn_give_up(int why) {
     give_up_on_active_spawn(why);
     g_dm.rule_spawn_pending = 0;
-    if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS) {
-        if (g_dm.active_rule_spawn_index >= 0 &&
-            g_dm.active_rule_spawn_index < (int32_t)g_dm.block_fs_rule_count) {
-            g_dm.block_fs_rules[g_dm.active_rule_spawn_index].queued = 0;
-        }
+    const int32_t ri = g_dm.active_rule_spawn_index;
+    if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS && ri >= 0 &&
+        ri < (int32_t)g_dm.block_fs_rule_count) {
+        g_dm.block_fs_rules[ri].queued = 0;
+    } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ALWAYS && ri >= 0 &&
+               ri < (int32_t)g_dm.always_spawn_rule_count) {
+        g_dm.always_spawn_rules[ri].queued = 0;
+        g_dm.always_spawn_rules[ri].given_up = why != DM_GIVE_UP_FAILED;
     }
     g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
     g_dm.active_rule_spawn_index = -1;
@@ -3059,6 +3069,17 @@ static void dm_on_stop_reply(void* user, const wasmos_ipc_message_t* msg) {
     const int32_t code = drv->unit[0] != '\0' ? msg->arg0 : msg->arg1;
     if (refused && !(drv->unit[0] == '\0' && code == WASMOS_ERR_PROC_PM_KILL_NOT_CHILD)) {
         char line[192];
+        if (drv->abandoned) {
+            (void)snprintf(line,
+                           sizeof(line),
+                           "[device-manager] stopping a filesystem driver given up on (pid %u) "
+                           "failed: %s\n",
+                           (unsigned)drv->pid,
+                           wasmos_error_code_name((wasmos_error_code_t)code));
+            console_write(line);
+            dm_driver_forget(drv);
+            return;
+        }
         (void)snprintf(line,
                        sizeof(line),
                        "[device-manager] stopping the driver of a removed device (%s%s) failed: "
@@ -3101,7 +3122,7 @@ static int32_t dm_send_stop(dm_driver_t* drv) {
                                     PROC_IPC_KILL,
                                     (int32_t)drv->pid,
                                     0,
-                                    PROC_EXIT_REASON_DEVICE_GONE,
+                                    drv->abandoned ? 0 : PROC_EXIT_REASON_DEVICE_GONE,
                                     0,
                                     dm_on_stop_reply,
                                     user,
@@ -3156,6 +3177,37 @@ static int32_t dm_send_stop(dm_driver_t* drv) {
     }
     drv->state = DM_DRIVER_STOP_SENT;
     return 0;
+}
+
+static void dm_pump_driver_stops(void);
+
+/* Stop the block-filesystem driver `pid`, given up on at its READY deadline
+ * while it still runs: a parent may kill its own child
+ * (docs/architecture/09-process-and-ipc.md, PROC_IPC_KILL), and reason 0
+ * records KILLED, since the volume is still there. Stopping it keeps the
+ * invariant that a volume never has two filesystem backends: a later rule for
+ * the same volume -- the system rules' copy of the /boot rule among them --
+ * spawns its backend through the same PM queue, after this stop. A stop the
+ * loop has no room for stays due and the pump sends it later. */
+static void dm_stop_abandoned_driver(uint32_t pid) {
+    if (dm_driver_add(0u, pid, 0) != WASMOS_OK) {
+        (void)printf("[device-manager] cannot stop %s (pid %u): no memory; its volume may get a "
+                     "second backend\n",
+                     g_dm.rule_spawn_path,
+                     (unsigned)pid);
+        return;
+    }
+    uint32_t after = 0;
+    for (dm_driver_t* drv = dm_driver_next(0u, DM_DRIVER_LIVE, 0u); drv;
+         drv = dm_driver_next(0u, DM_DRIVER_LIVE, after)) {
+        after = drv->header.id;
+        if (drv->generation == 0u && drv->pid == pid && drv->unit[0] == '\0') {
+            drv->abandoned = 1;
+            drv->state = DM_DRIVER_STOP_DUE;
+            break;
+        }
+    }
+    dm_pump_driver_stops();
 }
 
 /* Send every due stop the loops have room for. */
@@ -3717,7 +3769,9 @@ static void dm_on_child_exited(void* user, const wasmos_ipc_message_t* msg) {
 /* A child that neither latches READY nor exits within its deadline
  * (DM_SPAWN_TIMEOUT_MS, DM_BLOCK_FS_READY_TIMEOUT_MS for a block-filesystem
  * driver) is still running, so the rule is given up rather than retried: a
- * retry would start a second driver for the same device. */
+ * retry would start a second driver for the same device. A block-filesystem
+ * driver is also stopped (dm_stop_abandoned_driver), so a later rule for its
+ * volume starts the only backend. */
 static void dm_watch_spawn_check_deadline(void) {
     if (!g_dm.watch_spawn_pending || g_dm.watch_spawn_pid == 0u ||
         (int32_t)((uint32_t)wasmos_sched_ticks() - g_dm.watch_spawn_deadline) < 0) {
@@ -3726,11 +3780,17 @@ static void dm_watch_spawn_check_deadline(void) {
     (void)printf("[device-manager] %s (pid %u) never became ready; giving up on the device\n",
                  g_dm.rule_spawn_path,
                  (unsigned)g_dm.watch_spawn_pid);
-    /* It keeps running with the device's grants, so a removal stops it. */
-    dm_remember_armed_driver(g_dm.watch_spawn_pid, 0);
+    /* A PCI or ACPI driver keeps running with the device's grants, so a removal
+     * stops it. A block-filesystem driver is stopped now: its volume stays, and
+     * a second backend must not be started for it beside this one. */
+    if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS) {
+        dm_stop_abandoned_driver(g_dm.watch_spawn_pid);
+    } else {
+        dm_remember_armed_driver(g_dm.watch_spawn_pid, 0);
+    }
     g_dm.watch_spawn_pending = 0;
     g_dm.watch_spawn_pid = 0;
-    rule_spawn_give_up(DM_GIVE_UP_FAILED);
+    rule_spawn_give_up(DM_GIVE_UP_UNREADY);
 }
 
 /* Spawns the armed rule's driver from `path` with its startup args and every
@@ -4054,8 +4114,18 @@ static void dm_spawn_armed_rule_driver(void) {
      * until /wasmos is mounted (dm_system_rules_due): until then the rule
      * spawning is a bootstrap rule. An always-spawn rule's package is the initfs
      * module when the initfs holds one at the rule's path, else the system
-     * volume's. A later
-     * driver reads from /wasmos and need not be duplicated into the initfs. */
+     * volume's. A later driver reads from /wasmos and need not be duplicated
+     * into the initfs.
+     *
+     * The match is on the initfs PATH only, without rule_module_index's
+     * fallback to a boot module's app name: a spawn by path cannot name a
+     * module found only by name. Every RUN+= in the initfs rules
+     * (scripts/initfs/devmgr/rules/default.<arch>.rules) names its package at
+     * the path the initfs holds it (scripts/initfs.<arch>.toml), and the
+     * system rules' always-spawn rules are ENV{FSTYPE} mounts with no RUN+=,
+     * so no rule reaches this with a name-only module. A rule that did would
+     * be spawned from /wasmos, and before /wasmos is mounted that spawn fails
+     * and goes through the rule's retry policy. */
     int from_initfs = 0;
     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS) {
         from_initfs = !dm_system_rules_due();

@@ -1657,6 +1657,8 @@ static void removal_reset(void) {
     g_test_sender_has_cap = 1;
     g_test_desc = 0;
     g_test_xfer_ok = 0;
+    g_test_mounts = 0;
+    g_test_initfs_holds = 0;
 }
 
 /* The nth (from 0) message of `type` sent since the reset, or NULL. */
@@ -1864,8 +1866,8 @@ static void a_driver_given_up_at_its_deadline_is_stopped_by_a_removal(void) {
 }
 
 /* A block-filesystem driver mounts its volume before it latches READY, so its
- * watched spawn waits DM_BLOCK_FS_READY_TIMEOUT_MS -- the span the retried
- * synchronous spawn it replaces waited -- where another driver waits
+ * watched spawn waits DM_BLOCK_FS_READY_TIMEOUT_MS -- nine DM_SPAWN_TIMEOUT_MS
+ * spans, a rule's whole retry budget -- where another driver waits
  * DM_SPAWN_TIMEOUT_MS. Either is given up at its deadline, not retried. */
 static void a_filesystem_driver_has_the_longer_ready_deadline(void) {
     const uint32_t short_ticks = (DM_SPAWN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
@@ -1930,6 +1932,182 @@ static void an_always_spawn_rule_is_spawned_watched(void) {
     g_test_xfer_ok = 0;
 }
 
+/* An always-spawn rule whose package the initfs holds at the rule's path is
+ * spawned from the initfs, watched as well: before /wasmos is mounted that is
+ * the only copy there is. */
+static void an_always_spawn_rule_spawns_the_initfs_copy_when_there_is_one(void) {
+    static const char path[] = "/init/system/drivers/partition_manager.wap";
+    removal_reset();
+    g_dm.request_id = 1;
+    g_dm_call_select_id = 1;
+    g_test_xfer_ok = 1;
+    g_test_initfs_holds = 1;
+    dm_rules_load_always_spawn(
+        &g_dm, "SUBSYSTEM==\"boot\", RUN+=\"system/drivers/partition_manager.wap\"\n");
+    queue_always_spawn_rules();
+    queue_block_fs_rule_spawns();
+    dm_spawn_armed_rule_driver();
+    check(sent_of(PROC_IPC_MODULE_META_PATH, 0u) && sent_of(PROC_IPC_SPAWN_WATCHED, 0u),
+          "the initfs is asked for the package, and it is spawned watched");
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    check(desc->path_len == (uint32_t)(sizeof(path) - 1u) &&
+              strncmp(
+                  (const char*)g_dm_watch_spawn_req + desc->path_off, path, sizeof(path) - 1u) == 0,
+          "from the initfs, which holds it at the rule's path");
+    g_dm_call_select_id = -1;
+}
+
+/* Arm `rule_line`'s always-spawn rule and send its watched spawn, which the PM
+ * answers with `pid`. */
+static void spawn_an_always_rule_as(const char* rule_line, int32_t pid) {
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = pid};
+    g_dm.system_mount_ready = 1;
+    g_test_xfer_ok = 1;
+    dm_rules_load_always_spawn(&g_dm, rule_line);
+    queue_always_spawn_rules();
+    queue_block_fs_rule_spawns();
+    dm_spawn_armed_rule_driver();
+    dm_on_watch_spawn_reply(0, &answer);
+}
+
+/* What the main loop does with whatever the queue left armed: spawn it. */
+static void spawn_whatever_is_armed(void) {
+    if (g_dm.rule_spawn_pending && !g_dm.watch_spawn_pending) {
+        dm_spawn_armed_rule_driver();
+    }
+}
+
+static uint32_t count_sent(int32_t type) {
+    uint32_t n = 0;
+    while (sent_of(type, n)) {
+        n++;
+    }
+    return n;
+}
+
+/* An always-spawn package that misses its READY deadline is still running, so
+ * its rule is given up and stays given up: neither the queue re-drive that
+ * follows the give-up nor a later mount going live spawns a second instance
+ * (doc 16, "given up, not respawned"). */
+static void an_always_spawn_rule_given_up_at_its_deadline_stays_given_up(void) {
+    static const char rule[] = "SUBSYSTEM==\"boot\", RUN+=\"system/services/net_stack.wap\"\n";
+    removal_reset();
+    spawn_an_always_rule_as(rule, 85);
+    g_test_ticks += (DM_SPAWN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    dm_watch_spawn_check_deadline();
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "the given-up rule is not armed again");
+    dm_note_mount_live("/wasmos");
+    queue_block_fs_rule_spawns();
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "nor after a mount goes live");
+    check(count_sent(PROC_IPC_SPAWN_WATCHED) == 1u, "exactly one instance is spawned");
+}
+
+/* An always-spawn package that exits 0 before READY declined to run: its rule
+ * is given up, not respawned, or a package that always exits 0 would be
+ * spawned for good. */
+static void an_always_spawn_rule_whose_package_exits_before_ready_stays_given_up(void) {
+    static const char rule[] = "SUBSYSTEM==\"boot\", RUN+=\"system/services/net_stack.wap\"\n";
+    wasmos_ipc_message_t exited = {.arg0 = 86, .arg1 = 0};
+    removal_reset();
+    spawn_an_always_rule_as(rule, 86);
+    dm_on_child_exited(0, &exited);
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "the declined rule is not armed again");
+    dm_note_mount_live("/wasmos");
+    queue_block_fs_rule_spawns();
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "nor after a mount goes live");
+    check(count_sent(PROC_IPC_SPAWN_WATCHED) == 1u, "exactly one instance is spawned");
+}
+
+/* The index in g_test_sent of the nth (from 0) message of `type`, or -1. */
+static int32_t sent_index_of(int32_t type, uint32_t nth) {
+    for (uint32_t k = 0; k < g_test_sent_count; ++k) {
+        if (g_test_sent[k].type == type && nth-- == 0u) {
+            return (int32_t)k;
+        }
+    }
+    return -1;
+}
+
+/* A volume never has two filesystem backends. A block-filesystem driver that
+ * misses its READY deadline is stopped (PROC_IPC_KILL, reason 0: KILLED, not
+ * DEVICE_GONE, since the volume is still there), so a later rule for the same
+ * volume -- the system rules' copy of the /boot rule among them -- starts a
+ * backend only after the given-up one's stop is sent. */
+static void a_filesystem_driver_given_up_at_its_deadline_is_stopped(void) {
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = 87};
+    removal_reset();
+    add_block_fs_rule((uint8_t)BLOCK_BACKEND_ATA, 0u, "/boot");
+    publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
+    queue_block_fs_rule_spawns();
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    dm_on_watch_spawn_reply(0, &answer);
+    g_test_ticks += (DM_BLOCK_FS_READY_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    dm_watch_spawn_check_deadline();
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 87 && kill->arg2 == 0,
+          "the given-up driver is killed, with reason KILLED");
+    queue_block_fs_rules_for_known_devices();
+    spawn_whatever_is_armed();
+    const int32_t respawn = sent_index_of(PROC_IPC_SPAWN_WATCHED, 1u);
+    check(respawn < 0 || respawn > sent_index_of(PROC_IPC_KILL, 0u),
+          "and a later backend for the volume is spawned only after that stop");
+}
+
+/* The /boot rule as the system rules carry it. */
+#define BOOT_COPY_RULE                                                                             \
+    "SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "                             \
+    "RUN+=\"system/drivers/fs_fat.wap\"\n"
+
+/* The system rules' copy of the /boot rule matching the boot volume, with
+ * fs-manager's mount listing `mounts`. */
+static void match_the_boot_copy_with_mounts(const char* mounts) {
+    removal_reset();
+    g_dm.system_mount_ready = 1;
+    g_dm.request_id = 1;
+    g_dm_call_select_id = 1;
+    g_test_mounts = mounts;
+    (void)snprintf(g_test_env_boot_partition, sizeof(g_test_env_boot_partition), "%s", "3f:fbfc1");
+    load_boot_partition();
+    check(load_rule(BOOT_COPY_RULE) == 1, "the /boot copy parses");
+    publish_volume_on_partition(
+        (uint8_t)BLOCK_BACKEND_ATA, 0u, 1u, 63u, 1032129u, (uint32_t)FS_TYPE_FAT);
+    g_test_mounts = 0;
+    g_dm_call_select_id = -1;
+}
+
+/* /boot mounted by the bootstrap rule: the copy stands down -- retired as if it
+ * had run, with /boot marked live -- and spawns nothing. */
+static void the_boot_copy_stands_down_when_boot_is_mounted(void) {
+    match_the_boot_copy_with_mounts("/boot fat\n/wasmos wfs\n");
+    check(!g_dm.rule_spawn_pending && g_dm.block_fs_rules[0].spawned &&
+              !g_dm.block_fs_rules[0].queued,
+          "the copy is retired without being armed");
+    check(g_dm.boot_mount_ready, "and /boot is marked live");
+    check(out_has("mount already active; skipping rule mount=/boot"), "which the log says");
+    g_test_env_boot_partition[0] = '\0';
+}
+
+/* /boot not mounted: the copy mounts it, spawning the system volume's fs_fat. */
+static void the_boot_copy_mounts_boot_from_the_system_volume(void) {
+    static const char path[] = "/wasmos/system/drivers/fs_fat.wap";
+    match_the_boot_copy_with_mounts("/wasmos wfs\n");
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS,
+          "the copy is armed for the boot volume");
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    check(sent_of(PROC_IPC_SPAWN_WATCHED, 0u) && desc->path_len == (uint32_t)(sizeof(path) - 1u) &&
+              strncmp(
+                  (const char*)g_dm_watch_spawn_req + desc->path_off, path, sizeof(path) - 1u) == 0,
+          "and spawns fs_fat from /wasmos");
+    g_test_env_boot_partition[0] = '\0';
+}
+
 /* Occupy all but `free_slots` of a loop's intent slots. */
 static void occupy_intents(wasmos_sys_event_loop_t* loop, int32_t free_slots) {
     for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
@@ -1979,6 +2157,12 @@ int main(void) {
     a_driver_given_up_at_its_deadline_is_stopped_by_a_removal();
     a_filesystem_driver_has_the_longer_ready_deadline();
     an_always_spawn_rule_is_spawned_watched();
+    an_always_spawn_rule_spawns_the_initfs_copy_when_there_is_one();
+    an_always_spawn_rule_given_up_at_its_deadline_stays_given_up();
+    an_always_spawn_rule_whose_package_exits_before_ready_stays_given_up();
+    a_filesystem_driver_given_up_at_its_deadline_is_stopped();
+    the_boot_copy_stands_down_when_boot_is_mounted();
+    the_boot_copy_mounts_boot_from_the_system_volume();
     queued_stops_leave_a_slot_and_follow_their_child();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();

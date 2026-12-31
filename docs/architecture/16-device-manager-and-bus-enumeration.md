@@ -81,7 +81,13 @@ target from `next_spawn_target()`, in this order:
    retires the rule. A driver that misses its READY deadline is given up, not
    respawned, since it is still running: `DM_SPAWN_TIMEOUT_MS` (5 s), and
    `DM_BLOCK_FS_READY_TIMEOUT_MS` (45 s) for a block-filesystem driver, which
-   mounts its volume first.
+   mounts its volume first. An always-spawn rule given up that way, or whose
+   package ends cleanly before READY, is marked given up and never queued
+   again (`always_spawn_rule_t.given_up`). A block-filesystem driver given up
+   at its deadline is killed (reason `KILLED`, `dm_stop_abandoned_driver`):
+   a volume never has two filesystem backends, and a later rule for the same
+   volume, such as the system rules' copy of the `/boot` rule, starts the
+   only one.
 
 The manager has no FAT-specific target. A FAT volume comes up through a rule:
 the `/boot` volume through an initfs `volume` rule naming

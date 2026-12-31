@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "wasmos/libsys.h"
+#include "wasmos_driver_abi.h"
 #include "wasmos_opcodes.h"
 #include "stubs_ipc_message.h"
 #include "device_manager_sysfs.h"
@@ -39,8 +40,10 @@ static struct {
 /* What the device-record removal tests control and observe: the context and
  * capability every sender has, the scheduler clock, one request descriptor a
  * sender lent (read back from buffer g_test_desc_bid), and every message sent.
- * Sends of a kill, a retraction or an unpublish answer succeed, and a watched
- * spawn's while g_test_xfer_ok is set; every other send still fails, as above. */
+ * Sends of a kill, a retraction or an unpublish answer succeed, a watched
+ * spawn's while g_test_xfer_ok is set, a QUERY_MOUNTS while g_test_mounts is,
+ * and an initfs module lookup while g_test_initfs_holds is; every other send
+ * still fails, as above. */
 uint32_t g_test_sender_context;
 int32_t g_test_sender_has_cap = 1;
 uint32_t g_test_ticks;
@@ -72,14 +75,67 @@ int32_t wasmos_ipc_notification_take(int32_t endpoint) {
     return 0;
 }
 
+/* fs-manager's mount listing (FSMGR_IPC_QUERY_MOUNTS_RESP's text, one
+ * "/<name> ..." line per mount), or NULL for none. While it is set, a
+ * QUERY_MOUNTS request is taken: the transfer buffer it lends is TEST_XFER_BID,
+ * its answer is queued on the request's reply endpoint, the call's select wait
+ * names that endpoint, a receive there hands the answer out once, and a read of
+ * TEST_XFER_BID returns the listing. */
+const char* g_test_mounts;
+/* Non-zero: the initfs holds every module asked about, at boot-module index
+ * TEST_INITFS_INDEX. A PROC_IPC_MODULE_META_PATH request for the initfs
+ * (PROC_MODULE_SOURCE_INITFS) is taken and answered with that index, through
+ * the same queued answer as QUERY_MOUNTS. */
+int32_t g_test_initfs_holds;
+/* The one queued answer, and the last message a receive handed out. */
+static wasmos_ipc_message_t g_test_reply;
+static int32_t g_test_reply_queued;
+static wasmos_ipc_message_t g_test_last;
+
+/* Queue the answer `server` sends to a request from `client`. */
+static void stub_queue_reply(int32_t server, int32_t client, int32_t type, int32_t request_id,
+                             int32_t arg0) {
+    g_test_reply = (wasmos_ipc_message_t){0};
+    g_test_reply.type = type;
+    g_test_reply.request_id = request_id;
+    g_test_reply.arg0 = arg0;
+    g_test_reply.source = server;
+    g_test_reply.destination = client;
+    g_test_reply_queued = 1;
+}
+
 int32_t wasmos_ipc_drain(int32_t endpoint) {
-    (void)endpoint;
+    if (g_test_reply_queued && endpoint == g_test_reply.destination) {
+        g_test_reply_queued = 0;
+        g_test_last = g_test_reply;
+        return 1;
+    }
     return 0;
 }
 
+/* WASMOS_IPC_FIELD_* order: type 0, request_id 1, arg0 2, arg1 3, source 4,
+ * destination 5, arg2 6, arg3 7. */
 int32_t wasmos_ipc_last_field(int32_t field) {
-    (void)field;
-    return 0;
+    switch (field) {
+    case 0:
+        return g_test_last.type;
+    case 1:
+        return g_test_last.request_id;
+    case 2:
+        return g_test_last.arg0;
+    case 3:
+        return g_test_last.arg1;
+    case 4:
+        return g_test_last.source;
+    case 5:
+        return g_test_last.destination;
+    case 6:
+        return g_test_last.arg2;
+    case 7:
+        return g_test_last.arg3;
+    default:
+        return 0;
+    }
 }
 
 int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message_t* out, int32_t len) {
@@ -177,7 +233,7 @@ int test_fs_complete(void) {
 
 int32_t wasmos_ipc_select_wait(int32_t sel) {
     (void)sel;
-    return -1;
+    return g_test_reply_queued ? g_test_reply.destination : -1;
 }
 
 int32_t wasmos_ipc_select_wait_timeout(int32_t sel, int32_t timeout_ms) {
@@ -192,6 +248,19 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     if (g_test_sent_count < TEST_SENT_MAX) {
         g_test_sent[g_test_sent_count++] =
             (test_sent_t){dest, type, request_id, arg0, arg1, arg2, arg3};
+    }
+    if (g_test_mounts && type == (int32_t)FSMGR_IPC_QUERY_MOUNTS_REQ) {
+        stub_queue_reply(dest,
+                         src,
+                         (int32_t)FSMGR_IPC_QUERY_MOUNTS_RESP,
+                         request_id,
+                         (int32_t)strlen(g_test_mounts));
+        return 0;
+    }
+    if (g_test_initfs_holds && type == (int32_t)PROC_IPC_MODULE_META_PATH &&
+        arg2 == (int32_t)PROC_MODULE_SOURCE_INITFS) {
+        stub_queue_reply(dest, src, (int32_t)PROC_IPC_RESP, request_id, TEST_INITFS_INDEX);
+        return 0;
     }
     if (type == (int32_t)PROC_IPC_KILL || type == (int32_t)SUPERVISOR_IPC_RETRACT_REQ ||
         type == (int32_t)DEVMGR_UNPUBLISH_RESP ||
@@ -212,7 +281,7 @@ int32_t g_test_xfer_ok;
 
 int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
     (void)minimum_size;
-    return g_test_xfer_ok ? TEST_XFER_BID : -1;
+    return g_test_xfer_ok || g_test_mounts ? TEST_XFER_BID : -1;
 }
 
 int32_t wasmos_xfer_buffer_size(void) {
@@ -222,11 +291,20 @@ int32_t wasmos_xfer_buffer_size(void) {
 int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t flags) {
     (void)grantee;
     (void)flags;
-    return g_test_xfer_ok && buffer_id == TEST_XFER_BID ? 0 : -1;
+    return (g_test_xfer_ok || g_test_mounts) && buffer_id == TEST_XFER_BID ? 0 : -1;
 }
 
-/* Reads back the request descriptor a sender lent (g_test_desc). */
+/* Reads back the request descriptor a sender lent (g_test_desc), or the mount
+ * listing a QUERY_MOUNTS answer wrote (g_test_mounts). */
 int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
+    if (g_test_mounts && buffer_id == TEST_XFER_BID) {
+        const int32_t n = (int32_t)strlen(g_test_mounts);
+        if (offset < 0 || len < 0 || offset + len > n) {
+            return -1;
+        }
+        memcpy(dst, g_test_mounts + offset, (size_t)len);
+        return 0;
+    }
     if (g_test_desc && buffer_id == g_test_desc_bid) {
         if (offset < 0 || len < 0 || offset + len > g_test_desc_len) {
             return -1;

@@ -188,11 +188,19 @@ typedef struct {
  * `fstype` names a filesystem TYPE, not an implementation: which module serves
  * it is fs-manager's table (g_fstypes), so a rule states policy and the mount
  * has one owner. That owner is also the spawned backend's PARENT, which is what
- * lets the mount be torn down again -- see docs/architecture/18-filesystem-stack.md. */
+ * lets the mount be torn down again -- see docs/architecture/18-filesystem-stack.md.
+ *
+ * `given_up` marks a rule whose package was started and then given up on: it
+ * missed its READY deadline and still runs, or it ended cleanly before READY
+ * (declined). Such a rule is never queued again from this table; a respawn
+ * would run a second instance beside the first, or restart a package that
+ * declines every time. A rule whose spawn never got a child (its retries
+ * spent) is not marked, and a later mount going live queues it again. */
 typedef struct {
     uint8_t active;
     uint8_t queued;
     uint8_t spawned;
+    uint8_t given_up;
     char spawn_path[96];
     char mount[64];
     char fstype[16];

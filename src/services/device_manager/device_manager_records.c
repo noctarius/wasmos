@@ -235,6 +235,7 @@ int dm_driver_add(uint32_t generation, uint32_t pid, const char* unit) {
     drv->pid = pid;
     drv->state = DM_DRIVER_LIVE;
     drv->stop_bid = -1;
+    drv->abandoned = 0;
     if (has_unit) {
         memcpy(drv->unit, unit, strlen(unit) + 1u);
     }

@@ -14,8 +14,8 @@ sysinit's `start` sends PROC_IPC_SPAWN_PATH_SYNC with a
 SYSINIT_START_TIMEOUT_MS (30 s) deadline and logs a failed start as
 "[sysinit] start failed for <path>: <reason>", the reason being its name for
 the code in the reply, or nothing for a code it cannot name. Each of two boots
-runs an ESP whose sysinit.rc ends in one `start` that fails, last because a
-failed start ends the script:
+runs a system volume whose sysinit.rc ends in one `start` that fails, last
+because a failed start ends the script:
 
 - examples/entry_status, an app whose entry returns at once: an app counts as
   ready at its first receive, and it never receives, so it dies first;
@@ -36,9 +36,7 @@ examples/spawn_reply_probe, run from the shell, prints the reply's words:
 
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -71,8 +69,8 @@ WASMOS_APP_FLAG_SERVICE = 1 << 1  # src/drivers/include/wasmos_wap_format.h
 
 
 class _StartFailure:
-    """Boots an ESP whose sysinit.rc ends in `start <PATH>` and reads the line
-    sysinit logs when that start fails."""
+    """Boots a system volume whose sysinit.rc ends in `start <PATH>` and reads
+    the line sysinit logs when that start fails."""
 
     PATH = ""
     # From the end of boot, which the start follows: the 30 s deadline plus
@@ -85,14 +83,14 @@ class _StartFailure:
     @classmethod
     def setUpClass(cls) -> None:
         cfg = default_config()
-        tmpdir = tempfile.mkdtemp(prefix="wasmos-start-fail-")
-        cls.addClassCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
-        esp = os.path.join(tmpdir, "esp")
-        # A private copy: the real ESP is shared with every other target.
-        shutil.copytree(cfg.esp_dir, esp)
-        with open(os.path.join(esp, SYSINIT_RC), "a", encoding="utf-8") as handle:
-            handle.write(f"\nstart {cls.PATH}\n")
-        cfg.esp_dir = esp
+
+        def append_start(tree: str) -> None:
+            with open(os.path.join(tree, SYSINIT_RC), "a", encoding="utf-8") as rc:
+                rc.write(f"\nstart {cls.PATH}\n")
+
+        # A private system volume: the shared image is booted by every other
+        # target, and sysinit reads its script from /wasmos.
+        cfg.volume_prepare = append_start
         cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.addClassCleanup(cls.session.close)
         cls.session.start()
@@ -117,7 +115,7 @@ class _StartFailure:
 
 @requires_package("examples/entry_status.wap")
 class DiedBeforeReadyTest(_StartFailure, unittest.TestCase):
-    PATH = "/boot/examples/entry_status.wap"
+    PATH = "/wasmos/examples/entry_status.wap"
 
     def test_a_child_dead_before_ready_is_named(self) -> None:
         self._assert_reason(DIED_REASON)
@@ -125,7 +123,7 @@ class DiedBeforeReadyTest(_StartFailure, unittest.TestCase):
 
 @requires_package("examples/ready_never.wap")
 class ReadyTimeoutTest(_StartFailure, unittest.TestCase):
-    PATH = "/boot/examples/ready_never.wap"
+    PATH = "/wasmos/examples/ready_never.wap"
 
     def test_a_missed_ready_deadline_is_named(self) -> None:
         self._assert_reason(TIMEOUT_REASON)
@@ -172,7 +170,7 @@ class ReplyWordsTest(unittest.TestCase):
         return pid
 
     def test_a_timeout_names_the_child_that_runs_on(self) -> None:
-        match = self._reply("--sync 300 /boot/examples/ready_never.wap")
+        match = self._reply("--sync 300 /wasmos/examples/ready_never.wap")
         pid = self._assert_error(match, b"proc_spawn.READY_TIMEOUT")
         start = self.session.send_command("ps", timeout_s=30)
         self.session.expect_from(start, b"wamos> ", timeout_s=30)
@@ -187,16 +185,16 @@ class ReplyWordsTest(unittest.TestCase):
         )
 
     def test_a_child_dead_before_ready_is_named_with_its_pid(self) -> None:
-        match = self._reply("--sync 10000 /boot/examples/entry_status.wap")
+        match = self._reply("--sync 10000 /wasmos/examples/entry_status.wap")
         self._assert_error(match, b"proc_spawn.DIED_BEFORE_READY")
 
     def test_a_child_ready_before_it_ended_is_answered_ready(self) -> None:
-        match = self._reply("--sync 10000 /boot/examples/ready_then_exit.wap")
+        match = self._reply("--sync 10000 /wasmos/examples/ready_then_exit.wap")
         self.assertIsNotNone(match.group(1), f"not answered READY: {match.group(0)!r}")
         self.assertGreater(int(match.group(1)), 0)
 
     def test_a_ready_notification_answer_carries_the_app_flags(self) -> None:
-        match = self._reply("/boot/examples/svc_exit.wap")
+        match = self._reply("/wasmos/examples/svc_exit.wap")
         self.assertIsNotNone(match.group(1), f"not answered READY: {match.group(0)!r}")
         self.assertEqual(
             int(match.group(2)) & WASMOS_APP_FLAG_SERVICE,

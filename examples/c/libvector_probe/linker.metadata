@@ -1,0 +1,28 @@
+version = 1
+
+[package]
+name = "libvector-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+# vello_cpu runs on the caller's shadow stack.
+stack_pages = 64
+heap_pages = 16
+
+# A position-independent main module whose link set is libc.wlp and
+# libvector.wlp. The heap holds the 256 KiB pixmap and vello_cpu's scene and
+# strip buffers.
+[link]
+initial_memory = 2097152
+max_memory = 16777216
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "dma.buffer"
+flags = 0

@@ -1757,6 +1757,30 @@ linked feature documents for rationale and rollout plans.
   `libcbor.a` and `libvg.a`. Each `dylink_*` example round-trips a CBOR map
   and rasterizes an SVG (`tests/test_dylink_probe.py`);
   `tests/unit/test_libcbor.c` and `test_libvg.c` cover the header contracts.
+- 2D vector graphics are a system library written in Rust (#1244, doc 41
+  "Libraries Written in Rust"): `libvector.wlp` (`src/libvector`,
+  `wasmos/libvector.h`, error domain `vector`, id 57) is `vello_cpu` 0.5.0
+  (unpatched, from crates.io) behind a flat C API of canvases (paths, solid
+  and linear-gradient paint, strokes, fill rules, transforms) and fonts
+  (TrueType from memory, glyph runs without shaping). `cargo_wasm_module`
+  builds it with Rust 1.94.0 (`RUST_LIBRARY_TOOLCHAIN`, `RUSTC_BOOTSTRAP=1`
+  for `-Zbuild-std` and `-Zdefault-visibility`) offline from
+  `.cache/cargo-vendor/rust-1.94.0`; it imports only the link set and
+  `libc.wlp`'s allocator (`wasmos-libc-alloc`, `src/shared/rust/libc_alloc`).
+  1.2 MB of wasm, 5.2 MB packed with its aarch64 AOT binary. Behind
+  `WASMOS_LIB_VECTOR` (default y, needs `RUST_ENABLE`); staged for C only
+  (#1301). It renders at `fearless_simd`'s scalar level: the 256x256 scene of
+  `examples/c/libvector_probe` matches a host build of the crate byte for byte
+  and takes 1.2-1.3 ms per frame on aarch64 HVF; the 640x400 Vello playground
+  scene of `examples/c/vello_anim` (text included) about 4 ms, and
+  `ui_canvas_blit` copies it into a libui window in 0.5-0.6 ms (62 fps paced,
+  130-165 fps unpaced). `tests/test_libvector.py` (23 API checks, oracle, import
+  set, AOT), `tests/test_rust_wlp.py` (`librustwlp.wlp`: constructor, statics,
+  function pointers both ways, 16- and 64-byte-aligned boxes, `core::fmt`) and
+  `tests/test_vello_anim.py` (oracle frames, on-screen pixels). A tree without
+  the pinned toolchain fails the build of each Rust library naming what is
+  missing; the tests skip only when the switches are off. libvg (#1302) and
+  libui (#1303) do not draw through it yet.
 - Deflate, zlib and gzip are a system library (#826, doc 41): `libz.wlp` is
   zlib-ng 2.3.3 (`libs/zlib-ng`, unmodified) in zlib-compat mode with
   architecture optimizations off (`scripts/buildgen/zlib_sources.py`), behind

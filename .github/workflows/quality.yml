@@ -65,10 +65,23 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Add Rust wasm32 target + rustfmt
+      # The default toolchain's rustc and rustfmt check the wasmos-rustc
+      # sources; the pinned release (install-rust.sh) formats the Cargo crates
+      # and lints them with clippy.
+      - name: Install Rust
+        id: rust
         run: |
           rustup target add wasm32-unknown-unknown
           rustup component add rustfmt
+          .github/scripts/install-rust.sh
+
+      # clippy reads the Cargo crates' crates.io dependencies offline from the
+      # vendor directory (scripts/fetch_cargo_vendor.py); keyed as in ci.yml.
+      - name: Cache vendored crates
+        uses: actions/cache@v4
+        with:
+          path: .cache/cargo-vendor
+          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
 
       - name: Install Zig
         run: |

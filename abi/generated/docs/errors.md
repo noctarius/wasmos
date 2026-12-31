@@ -958,3 +958,13 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_VSERIAL_PORT_REMOVED` | -0x0038000A | the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back |
 | `WASMOS_ERR_VSERIAL_CLOSED` | -0x0038000B | the handle was closed while the request was outstanding |
 | `WASMOS_ERR_VSERIAL_NOT_SERVING` | -0x0038000C | this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name |
+
+### `vector` (domain 57) — libvector (src/libvector, wasmos/libvector.h; docs/architecture/41-dynamic-libraries.md): 2D vector graphics rendered by Vello's CPU renderer, shared as libvector.wlp. A NULL argument, a non-finite number or an unknown join, cap or fill rule is WASMOS_INVAL; an allocation failure traps the process
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_VECTOR_SIZE` | -0x00390001 | a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX |
+| `WASMOS_ERR_VECTOR_NO_POINT` | -0x00390002 | a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset |
+| `WASMOS_ERR_VECTOR_GRADIENT` | -0x00390003 | a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it |
+| `WASMOS_ERR_VECTOR_FONT_INVALID` | -0x00390004 | the bytes are not an OpenType or TrueType font the library reads |
+| `WASMOS_ERR_VECTOR_TEXT_INVALID` | -0x00390005 | the text is not UTF-8 |

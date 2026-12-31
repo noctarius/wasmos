@@ -75,6 +75,7 @@ pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 pub const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 pub const WASMOS_ERR_DOMAIN_COMPRESS: u16 = 55;
 pub const WASMOS_ERR_DOMAIN_VSERIAL: u16 = 56;
+pub const WASMOS_ERR_DOMAIN_VECTOR: u16 = 57;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -731,6 +732,11 @@ pub const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side 
 pub const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
 pub const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
 pub const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
+pub const WASMOS_ERR_VECTOR_SIZE: i32 = -0x00390001; // a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX
+pub const WASMOS_ERR_VECTOR_NO_POINT: i32 = -0x00390002; // a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset
+pub const WASMOS_ERR_VECTOR_GRADIENT: i32 = -0x00390003; // a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it
+pub const WASMOS_ERR_VECTOR_FONT_INVALID: i32 = -0x00390004; // the bytes are not an OpenType or TrueType font the library reads
+pub const WASMOS_ERR_VECTOR_TEXT_INVALID: i32 = -0x00390005; // the text is not UTF-8
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -817,6 +823,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_CHAN => "chan",
         WASMOS_ERR_DOMAIN_COMPRESS => "compress",
         WASMOS_ERR_DOMAIN_VSERIAL => "vserial",
+        WASMOS_ERR_DOMAIN_VECTOR => "vector",
         else => "unknown",
     };
 }
@@ -1478,6 +1485,11 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VSERIAL_PORT_REMOVED => "vserial.PORT_REMOVED",
         WASMOS_ERR_VSERIAL_CLOSED => "vserial.CLOSED",
         WASMOS_ERR_VSERIAL_NOT_SERVING => "vserial.NOT_SERVING",
+        WASMOS_ERR_VECTOR_SIZE => "vector.SIZE",
+        WASMOS_ERR_VECTOR_NO_POINT => "vector.NO_POINT",
+        WASMOS_ERR_VECTOR_GRADIENT => "vector.GRADIENT",
+        WASMOS_ERR_VECTOR_FONT_INVALID => "vector.FONT_INVALID",
+        WASMOS_ERR_VECTOR_TEXT_INVALID => "vector.TEXT_INVALID",
         else => "unknown",
     };
 }
@@ -2138,6 +2150,11 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VSERIAL_PORT_REMOVED => "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back",
         WASMOS_ERR_VSERIAL_CLOSED => "the handle was closed while the request was outstanding",
         WASMOS_ERR_VSERIAL_NOT_SERVING => "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name",
+        WASMOS_ERR_VECTOR_SIZE => "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX",
+        WASMOS_ERR_VECTOR_NO_POINT => "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset",
+        WASMOS_ERR_VECTOR_GRADIENT => "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it",
+        WASMOS_ERR_VECTOR_FONT_INVALID => "the bytes are not an OpenType or TrueType font the library reads",
+        WASMOS_ERR_VECTOR_TEXT_INVALID => "the text is not UTF-8",
         else => "unknown error",
     };
 }
@@ -4997,8 +5014,39 @@ pub fn vserialErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `vector` domain's codes as Zig errors, `Vector<Code>`.
+pub const VectorError = error{
+    VectorSize,
+    VectorNoPoint,
+    VectorGradient,
+    VectorFontInvalid,
+    VectorTextInvalid,
+};
+/// The `VectorError` a packed `vector` code names, or null for any other code.
+pub fn vectorErrorFromCode(c: i32) ?VectorError {
+    return switch (c) {
+        WASMOS_ERR_VECTOR_SIZE => error.VectorSize,
+        WASMOS_ERR_VECTOR_NO_POINT => error.VectorNoPoint,
+        WASMOS_ERR_VECTOR_GRADIENT => error.VectorGradient,
+        WASMOS_ERR_VECTOR_FONT_INVALID => error.VectorFontInvalid,
+        WASMOS_ERR_VECTOR_TEXT_INVALID => error.VectorTextInvalid,
+        else => null,
+    };
+}
+/// The packed code a `VectorError` stands for, or null for any other error.
+pub fn vectorErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.VectorSize => WASMOS_ERR_VECTOR_SIZE,
+        error.VectorNoPoint => WASMOS_ERR_VECTOR_NO_POINT,
+        error.VectorGradient => WASMOS_ERR_VECTOR_GRADIENT,
+        error.VectorFontInvalid => WASMOS_ERR_VECTOR_FONT_INVALID,
+        error.VectorTextInvalid => WASMOS_ERR_VECTOR_TEXT_INVALID,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError || CompressError || VserialError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError || CompressError || VserialError || VectorError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -5058,6 +5106,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (chanErrorFromCode(c)) |e| return e;
     if (compressErrorFromCode(c)) |e| return e;
     if (vserialErrorFromCode(c)) |e| return e;
+    if (vectorErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -5118,6 +5167,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (chanErrorCode(e)) |c| return c;
     if (compressErrorCode(e)) |c| return c;
     if (vserialErrorCode(e)) |c| return c;
+    if (vectorErrorCode(e)) |c| return c;
     return null;
 }
 

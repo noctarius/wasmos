@@ -244,6 +244,70 @@ def check_zig_version(zig: str) -> None:
         )
 
 
+# The Rust release the Cargo-built libraries (cargo_wasm_module in
+# wasmos_rules.py: libvector.wlp, the rust_wlp example) are built and linted
+# with. Pinned because the build rebuilds core and alloc from the toolchain's
+# rust-src (-Zbuild-std) and reads the standard library's crates.io
+# dependencies from a vendor directory synced against that rust-src's lockfile
+# (scripts/fetch_cargo_vendor.py): another release has another lockfile and
+# other unstable-flag behavior. A stable release with RUSTC_BOOTSTRAP=1 enables
+# the two unstable flags the build uses (-Zbuild-std, -Zdefault-visibility).
+# CI installs the same release (.github/scripts/install-rust.sh reads this
+# line). Modules wasmos-rustc builds use the configured rustc, whatever its
+# release.
+RUST_LIBRARY_TOOLCHAIN = "1.94.0"
+
+
+def _rustc_release(rustc: str) -> str:
+    """The release `rustc --version` names ("1.94.0"), or "" when it does not
+    run."""
+    try:
+        out = subprocess.run(
+            [rustc, "--version"], capture_output=True, text=True, check=True
+        ).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    return out[1] if len(out) > 1 else ""
+
+
+def find_rust_library_toolchain(overrides: dict[str, str], home: str) -> str:
+    """The cargo of RUST_LIBRARY_TOOLCHAIN, whose rustc lies beside it: the
+    --cargo override (refused when its rustc is another release), else the
+    rustup toolchain of that release when rustup has it installed (this never
+    installs one), else the cargo on PATH when its rustc is that release. ""
+    when there is none; cargo_wasm_module then fails the build naming what is
+    missing."""
+    override = overrides.get("cargo")
+    if override:
+        release = _rustc_release(str(Path(override).parent / "rustc"))
+        if release != RUST_LIBRARY_TOOLCHAIN:
+            raise SystemExit(
+                f"buildgen: --cargo={override}: the rustc beside it is "
+                f"{release or 'missing'}, the Rust libraries need "
+                f"{RUST_LIBRARY_TOOLCHAIN} (RUST_LIBRARY_TOOLCHAIN in "
+                "scripts/buildgen/toolchains.py)"
+            )
+        return override
+    rustup = _find("rustup", [f"{home}/.cargo/bin"], required=False)
+    if rustup:
+        listing = subprocess.run(
+            [rustup, "toolchain", "list", "-v"], capture_output=True, text=True
+        ).stdout
+        for line in listing.splitlines():
+            fields = line.split()
+            if fields and fields[0].startswith(f"{RUST_LIBRARY_TOOLCHAIN}-"):
+                cargo = Path(fields[-1]) / "bin" / "cargo"
+                if cargo.is_file():
+                    return str(cargo)
+        return ""
+    cargo = _find("cargo", [f"{home}/.cargo/bin"], required=False)
+    if cargo and _rustc_release(str(Path(cargo).parent / "rustc")) == (
+        RUST_LIBRARY_TOOLCHAIN
+    ):
+        return cargo
+    return ""
+
+
 def checkout_root(srcdir: Path) -> Path:
     """The main working tree of the checkout `srcdir` belongs to: `srcdir`
     itself, or, for a linked git worktree, the tree that holds the repository
@@ -402,6 +466,14 @@ def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
         overrides.get("rustc")
         or _find("rustc", [f"{home}/.cargo/bin"], required=False)
         or ""
+    )
+    # cargo of the pinned release builds and lints the Rust libraries
+    # (cargo_wasm_module in wasmos_rules.py); a module wasmos-rustc builds
+    # needs only rustc. Their crates.io sources are vendored once per checkout
+    # and release into cargo-vendor (scripts/fetch_cargo_vendor.py).
+    tools["cargo"] = find_rust_library_toolchain(overrides, home)
+    tools["cargo-vendor"] = str(
+        checkout_root(srcdir) / ".cache/cargo-vendor" / f"rust-{RUST_LIBRARY_TOOLCHAIN}"
     )
     tools["tinygo"] = (
         overrides.get("tinygo") or _find("tinygo", [], required=False) or ""
@@ -696,6 +768,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-I{srcdir / 'src/liblzma/include'}",
         f"-I{srcdir / 'src/libcompress/include'}",
         f"-I{srcdir / 'src/libterm/include'}",
+        f"-I{srcdir / 'src/libvector/include'}",
         f"-I{libc_inc}",
         f"-I{srcdir / 'src/libsys/wasm/include'}",
         f"-I{srcdir / 'src/drivers/include'}",

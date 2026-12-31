@@ -107,6 +107,8 @@ directory keeps the toolchain it was configured with.
 | `ninja` 1.10+ | executes the build | on `PATH` |
 | `zig` 0.17.x, `asc` | required: core components are written in Zig and AssemblyScript (`WASMOS_CORE_LANGUAGES`) | `--zig=`, `--asc=` |
 | `rustc`, `tinygo` + `wasm-opt` | optional guest languages | `--rustc=`, `--tinygo=`, `--wasm-opt=` |
+| `cargo` of Rust `RUST_LIBRARY_TOOLCHAIN` (`scripts/buildgen/toolchains.py`, 1.94.0) with `rust-src`, `clippy`, `rustfmt` and the `wasm32-unknown-unknown` target | Rust libraries (`libvector.wlp`, `librustwlp.wlp`; `cargo_wasm_module`): core and alloc rebuilt position-independent (`-Zbuild-std`, offline); `cargo fmt` and `cargo clippy` in the quality gates. Found among rustup's toolchains (never installed by configure); without it each Rust library's edge fails naming what is missing, unless `RUST_ENABLE` is off. `.github/scripts/install-rust.sh` installs it | `--cargo=` (its sibling `rustc` must be that release) |
+| `.cache/cargo-vendor/rust-<release>` (`scripts/fetch_cargo_vendor.py`, target `cargo-vendor`) | the crates.io sources of every Cargo crate (`CARGO_CRATES` in `wasmos_rules.py`) and of the release's standard library, read offline; vendored again, with network access, only when the release or a lockfile changes. Shared by the build directories and worktrees of a checkout; CI caches it | none |
 | `qemu-system-x86_64`, OVMF firmware | x86_64 run and test targets | `--qemu=`, `--ovmf-code=`, `--ovmf-vars=` |
 | `qemu-system-aarch64`, edk2 aarch64 firmware | aarch64 run and test targets | `--qemu-aarch64=`, `--aavmf-code=`, `--aavmf-vars=` |
 | a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
@@ -374,6 +376,12 @@ part only when the other is on.
   from `translate_c(b, out, header, includes, target)` (`zig translate-c` on one
   umbrella header, for the module's target); `native_libsys_modules(b, stem,
   target)` returns the `libsys` module with its translated `libsys_c`.
+- `cargo_wasm_module(b, crate, output, libs=())` — link a Cargo crate (a
+  `staticlib`, listed in `CARGO_CRATES`) into the library module `output`
+  NEEDING `libs`, with cargo of the pinned Rust release, offline against the
+  vendor directory (`cargo_vendor(b)`, target `cargo-vendor`); `pack(...,
+  ext="wlp")` packs it. It never returns `None`: a tree without the toolchain
+  gets an edge that fails naming what is missing, and configure warns.
 - `asc_tool(b, name, source, wasm, manifest=None)` — a single-file AssemblyScript tool built
   with `asc` directly (`date`, `sched_info`).
 - `install(b, dest, path)` — stage a file at `dest` on the ESP (`None` stages
@@ -506,7 +514,11 @@ macOS. The WARP host coroutine test builds on x86_64 hosts.
 
 `fmt`, `fmt-check`, `lint` and `quality` run `scripts/quality.sh` with the
 tools the tree resolved and `QUALITY_BUILD_DIR` set to the tree; `lint` builds
-the wasmos clang-tidy plugin first. Run directly, the script reads the same tool
+the wasmos clang-tidy plugin first and fills the cargo vendor directory. The
+sources of a Cargo crate are formatted with `cargo fmt` and linted with
+`cargo clippy -- -Dwarnings` (offline, `--locked`, for
+`wasm32-unknown-unknown`) by the pinned Rust release; every other Rust source
+with `rustfmt` and `rustc`. Run directly, the script reads the same tool
 paths from `$QUALITY_BUILD_DIR/buildgen-tools.json` (default `out/default`).
 
 `compile_commands.json` carries every first-party source with the flags of the

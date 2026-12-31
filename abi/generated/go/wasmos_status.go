@@ -83,6 +83,7 @@ const (
 	WASMOS_ERR_DOMAIN_CHAN uint16 = 54
 	WASMOS_ERR_DOMAIN_COMPRESS uint16 = 55
 	WASMOS_ERR_DOMAIN_VSERIAL uint16 = 56
+	WASMOS_ERR_DOMAIN_VECTOR uint16 = 57
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -742,6 +743,11 @@ const (
 	WASMOS_ERR_VSERIAL_PORT_REMOVED int32 = -0x0038000A // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
 	WASMOS_ERR_VSERIAL_CLOSED int32 = -0x0038000B // the handle was closed while the request was outstanding
 	WASMOS_ERR_VSERIAL_NOT_SERVING int32 = -0x0038000C // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
+	WASMOS_ERR_VECTOR_SIZE int32 = -0x00390001 // a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX
+	WASMOS_ERR_VECTOR_NO_POINT int32 = -0x00390002 // a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset
+	WASMOS_ERR_VECTOR_GRADIENT int32 = -0x00390003 // a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it
+	WASMOS_ERR_VECTOR_FONT_INVALID int32 = -0x00390004 // the bytes are not an OpenType or TrueType font the library reads
+	WASMOS_ERR_VECTOR_TEXT_INVALID int32 = -0x00390005 // the text is not UTF-8
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -900,6 +906,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "compress"
 	case WASMOS_ERR_DOMAIN_VSERIAL:
 		return "vserial"
+	case WASMOS_ERR_DOMAIN_VECTOR:
+		return "vector"
 	default:
 		return "unknown"
 	}
@@ -2215,6 +2223,16 @@ func WasmosStrerror(c int32) string {
 		return "the handle was closed while the request was outstanding"
 	case WASMOS_ERR_VSERIAL_NOT_SERVING:
 		return "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name"
+	case WASMOS_ERR_VECTOR_SIZE:
+		return "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX"
+	case WASMOS_ERR_VECTOR_NO_POINT:
+		return "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset"
+	case WASMOS_ERR_VECTOR_GRADIENT:
+		return "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it"
+	case WASMOS_ERR_VECTOR_FONT_INVALID:
+		return "the bytes are not an OpenType or TrueType font the library reads"
+	case WASMOS_ERR_VECTOR_TEXT_INVALID:
+		return "the text is not UTF-8"
 	default:
 		return "unknown error"
 	}

@@ -477,7 +477,8 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 `libc.wlp`, `libui.wlp`, `libcbor.wlp`, `libvg.wlp`, `libz.wlp`, `libzstd.wlp`, `libbz2.wlp`, `liblzma.wlp` and `libcompress.wlp` are the same libraries built as
 `dylink.0` library packages ([Dynamic Libraries](architecture/41-dynamic-libraries.md));
 they are staged on the ESP under `system/lib`. Linking statically stays the
-default. A C or C++ program opts into the shared libraries by compiling with
+default. `libvector.wlp` (`wasmos/libvector.h`, `-lvector`), built from Rust,
+exists only as a library package. A C or C++ program opts into the shared libraries by compiling with
 `-fPIC` and linking with `-pie`:
 
 ```bash

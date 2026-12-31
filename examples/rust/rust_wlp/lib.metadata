@@ -1,0 +1,9 @@
+version = 1
+
+# librustwlp.wlp, a library written in Rust (src/lib.rs), staged in
+# /boot/system/lib; NEEDS libc.wlp (docs/architecture/41-dynamic-libraries.md).
+[package]
+name = "librustwlp"
+kind = "library"
+native = false
+aot = true

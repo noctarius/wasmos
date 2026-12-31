@@ -46,6 +46,8 @@ adopt_tool GOFMT gofmt
 adopt_tool GO go
 adopt_tool RUSTFMT rustfmt
 adopt_tool RUSTC rustc
+adopt_tool CARGO cargo
+adopt_tool CARGO_VENDOR_DIR cargo-vendor
 adopt_tool ASC asc
 adopt_tool BLACK black
 adopt_tool RUFF ruff
@@ -92,6 +94,11 @@ Environment overrides:
   ZIG                 Path to zig
   RUSTFMT             Path to rustfmt
   RUSTC               Path to rustc
+  CARGO               Path to cargo of the pinned Rust release
+                      (RUST_LIBRARY_TOOLCHAIN, scripts/buildgen/toolchains.py),
+                      which formats and lints the Cargo crates
+  CARGO_VENDOR_DIR    The vendored crates.io sources clippy reads offline
+                      (ninja -C <build-dir> cargo-vendor fills it)
   ASC                 Path to the AssemblyScript compiler
   BLACK               Path to black (Python formatter)
   RUFF                Path to ruff (Python linter)
@@ -123,6 +130,7 @@ declare -a go_files=()
 declare -a zig_files=()
 declare -a rust_format_files=()
 declare -a rust_lint_files=()
+declare -a cargo_crates=()
 declare -a as_files=()
 declare -a as_lint_files=()
 declare -a py_files=()
@@ -210,6 +218,29 @@ require_tool() {
     printf '%s\n' "$tool"
 }
 
+# The directory of the Cargo crate file $1 belongs to: its nearest ancestor
+# holding a Cargo.toml. Fails for a file in no crate.
+cargo_crate_of() {
+    local dir
+    dir="$(dirname "$1")"
+    while [[ "$dir" != "." && "$dir" != "/" ]]; do
+        if [[ -f "$dir/Cargo.toml" ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+
+add_cargo_crate() {
+    local known
+    for known in "${cargo_crates[@]}"; do
+        [[ "$known" == "$1" ]] && return 0
+    done
+    cargo_crates+=("$1")
+}
+
 # True if $1 lives under one of the allowed top-level roots.
 is_allowed_path() {
     local top="${1%%/*}"
@@ -250,6 +281,15 @@ collect_files() {
                 py_files+=("$file")
                 ;;
             *.rs)
+                # A Cargo crate's sources compile only with the crates its
+                # Cargo.toml names and in the edition it states, which a lone
+                # rustc or rustfmt does not know: cargo formats and lints them
+                # (run_cargo_fmt, run_cargo_clippy).
+                local crate
+                if crate="$(cargo_crate_of "$file")"; then
+                    add_cargo_crate "$crate"
+                    continue
+                fi
                 rust_format_files+=("$file")
                 case "$file" in
                     examples/rust/*)
@@ -400,6 +440,32 @@ run_rustfmt() {
         step "Formatting Rust sources (rustfmt)..."
         "$rustfmt" --edition 2021 --config skip_children=true \
             "${rust_format_files[@]}"
+    fi
+}
+
+# cargo of the pinned release, for the Cargo crates.
+require_cargo() {
+    require_tool CARGO "cargo of Rust RUST_LIBRARY_TOOLCHAIN (scripts/buildgen/toolchains.py) is required for the Cargo crates (${cargo_crates[*]}). Install it (rustup toolchain install <release> --component rust-src,clippy,rustfmt --target wasm32-unknown-unknown) and re-run ./configure, or set CARGO."
+}
+
+run_cargo_fmt() {
+    if [[ ${#cargo_crates[@]} -eq 0 ]]; then
+        return 0
+    fi
+    local cargo bin crate
+    cargo="$(require_cargo)"
+    # cargo fmt runs the rustfmt beside it: the pinned release's.
+    bin="$(dirname "$cargo")"
+    if [[ "$check_mode" -eq 1 ]]; then
+        step "Checking Rust formatting of Cargo crates (cargo fmt)..."
+        for crate in "${cargo_crates[@]}"; do
+            PATH="$bin:$PATH" "$cargo" fmt --manifest-path "$crate/Cargo.toml" -- --check
+        done
+    else
+        step "Formatting Rust sources of Cargo crates (cargo fmt)..."
+        for crate in "${cargo_crates[@]}"; do
+            PATH="$bin:$PATH" "$cargo" fmt --manifest-path "$crate/Cargo.toml"
+        done
     fi
 }
 
@@ -756,6 +822,34 @@ run_rust_lint() {
     done
 }
 
+# clippy over every Cargo crate for the target it is built for, offline and
+# --locked against the vendored crates.io sources, every warning an error. The
+# check build uses rustup's prebuilt wasm32 core; position independence is a
+# matter of the real build (cargo_wasm_module), not of the lint.
+run_cargo_clippy() {
+    if [[ ${#cargo_crates[@]} -eq 0 ]]; then
+        return 0
+    fi
+    local cargo bin crate vendor
+    cargo="$(require_cargo)"
+    bin="$(dirname "$cargo")"
+    vendor="${CARGO_VENDOR_DIR:-}"
+    if [[ -z "$vendor" || ! -d "$vendor" ]]; then
+        echo "error: the vendored crates.io sources (${vendor:-CARGO_VENDOR_DIR unset}) are missing; fill them with: ninja -C ${build_dir} cargo-vendor" >&2
+        exit 1
+    fi
+    step "Linting Cargo crates (cargo clippy -Dwarnings)..."
+    for crate in "${cargo_crates[@]}"; do
+        PATH="$bin:$PATH" "$cargo" clippy --quiet --offline --locked \
+            --manifest-path "$crate/Cargo.toml" \
+            --target wasm32-unknown-unknown \
+            --target-dir "${build_dir}/cargo-clippy" \
+            --config 'source.crates-io.replace-with="wasmos-vendor"' \
+            --config "source.wasmos-vendor.directory=\"${vendor}\"" \
+            -- -Dwarnings
+    done
+}
+
 copy_if_needed() {
     local source_file="$1"
     local dest_file="$2"
@@ -933,6 +1027,7 @@ case "$mode" in
         run_gofmt
         run_zig_fmt
         run_rustfmt
+        run_cargo_fmt
         run_python_format
         ;;
     lint)
@@ -940,6 +1035,7 @@ case "$mode" in
         run_go_lint
         run_zig_lint
         run_rust_lint
+        run_cargo_clippy
         run_assemblyscript_lint
         run_python_lint
         run_abi_gen_check

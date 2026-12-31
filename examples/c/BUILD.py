@@ -108,6 +108,7 @@ DATA = {
 # a basic example, or a test probe named after its directory.
 SWITCH = {"doom": "WASMOS_APP_DOOM", "gfx_smoke": "WASMOS_APP_GFX_SMOKE"}
 SWITCH["hello"] = "WASMOS_EXAMPLE_HELLO_C"
+SWITCH["vello_anim"] = "WASMOS_EXAMPLE_VELLO_ANIM"
 
 
 def switch(name):
@@ -448,6 +449,23 @@ def build(b):
         # that takes the library from the sysroot (-lcompress); the codec
         # libraries come with it (its NEEDED list).
         _simple(c, "libcompress_probe", pie=True, libs=["-lcompress"])
+    with b.component(switch("libvector_probe")) as c:
+        # Checks of libvector.wlp's API and a scene rendered with it, a -pie
+        # module that takes the library from the sysroot (-lvector).
+        _simple(c, "libvector_probe", pie=True, libs=["-lvector"])
+    with b.component(switch("vello_anim")) as c:
+        # The Vello playground's welcome scene, rendered by libvector.wlp and
+        # animated in a libui window: a -pie module whose link set is
+        # libc.wlp, libui.wlp and libvector.wlp.
+        wap = guest(
+            c,
+            "vello_anim",
+            [c.src("vello_anim/vello_anim.c"), c.src("vello_anim/vello_scene.c")],
+            manifest=c.src("vello_anim/linker.metadata"),
+            libs=["-lui", "-lvector"],
+            pie=True,
+        )
+        install(c, "examples/vello_anim.wap", wap)
     with b.component(switch("libtls_client")) as c:
         # An HTTPS GET through libtls.wlp's TLS client over a net-stack TCP
         # socket (tests/test_libtls_client_e2e.py).

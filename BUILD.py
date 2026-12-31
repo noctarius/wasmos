@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 import mbedtls_modules
-from wasmos_rules import install
+from wasmos_rules import cargo_vendor, install
 
 
 def build(b):
@@ -181,6 +181,7 @@ def build(b):
         "src/libcompress",
         "src/libterm",
         "src/libui",
+        "src/libvector",
         "src/tools/warp_aot",
         "scripts/sdk",
     )
@@ -207,6 +208,8 @@ QUALITY_TOOLS = {
     "GO": "go",
     "RUSTFMT": "rustfmt",
     "RUSTC": "rustc",
+    "CARGO": "cargo",
+    "CARGO_VENDOR_DIR": "cargo-vendor",
     "ASC": "asc",
     "BLACK": "black",
     "RUFF": "ruff",
@@ -228,6 +231,9 @@ def quality(b):
     # Generated files sources #embed (wasmos_rules.guest): clang-tidy compiles
     # those sources and needs them to exist.
     lint_deps = ([plugin] if plugin else []) + list(b.exports.get("lint.inputs", []))
+    # clippy reads the Cargo crates' crates.io dependencies from the vendor
+    # directory, offline.
+    lint_deps.append(cargo_vendor(b))
     b.run_target(
         "fmt", script + ["format"], env=env, description="quality: format in place"
     )

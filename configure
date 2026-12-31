@@ -66,6 +66,7 @@ TOOL_OPTIONS = [
     "zig",
     "asc",
     "rustc",
+    "cargo",
     "tinygo",
     "wasm-opt",
     "qemu",

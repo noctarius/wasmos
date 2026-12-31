@@ -1,0 +1,46 @@
+# libvector.wlp (src/libvector/BUILD.py): Vello's CPU renderer behind the C API
+# of wasmos/libvector.h, a staticlib that cargo_wasm_module
+# (scripts/buildgen/wasmos_rules.py) links -shared into a dylink.0 library
+# (docs/architecture/41-dynamic-libraries.md). The build is offline: crates.io
+# is read from the vendor directory scripts/fetch_cargo_vendor.py fills, the
+# toolchain is RUST_LIBRARY_TOOLCHAIN (scripts/buildgen/toolchains.py). No
+# vendored crate is patched.
+[package]
+name = "vector"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.wasmos]
+# Files outside src/ the crate compiles in (the build's inputs besides src/).
+inputs = ["../../abi/generated/rust/wasmos_status.rs"]
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# No std (WASMOS has no Rust std), float functions from libm, the u8 pipeline
+# only, glyph runs (glifo, skrifa); no png or multithreading.
+vello_cpu = { version = "=0.5.0", default-features = false, features = ["libm", "u8_pipeline", "text"] }
+# The cmap and the horizontal metrics text is laid out with; the version glifo
+# (vello_cpu's text backend) uses.
+skrifa = { version = "0.50.0", default-features = false, features = ["libm"] }
+fearless_simd = { version = "1.4.0", default-features = false, features = ["libm"] }
+wasmos-libc-alloc = { path = "../shared/rust/libc_alloc" }
+
+[features]
+# A native build for the host oracle only: render at fearless_simd's scalar
+# level, the only level a wasm32 build without simd128 has (WARP compiles no
+# WebAssembly SIMD), so the host renders the bytes WASMOS does.
+fallback = ["fearless_simd/force_support_fallback"]
+
+# Fat LTO folds the crates, core and alloc into one object whose only exported
+# symbols are the crate's #[no_mangle] functions. opt-level 3 renders the
+# 640x400 playground scene in about half the time "z" does, for a module about
+# 16% larger (tests/test_vello_anim.py prints the frame times).
+[profile.release]
+opt-level = 3
+panic = "abort"
+codegen-units = 1
+lto = true

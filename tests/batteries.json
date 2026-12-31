@@ -257,11 +257,12 @@
     },
     {
       "name": "graphical-apps",
-      "description": "Graphical applications end to end: Doom and the Explorer file manager.",
+      "description": "Graphical applications end to end: Doom, the Explorer file manager and the Vello animation drawn by libvector.",
       "needs_qemu": true,
       "files": [
         "test_doom.py",
-        "test_explorer.py"
+        "test_explorer.py",
+        "test_vello_anim.py"
       ]
     },
     {
@@ -457,6 +458,8 @@
         "test_mem_trace.py",
         "test_mem_probe.py",
         "test_malloc_probe.py",
+        "test_libvector.py",
+        "test_rust_wlp.py",
         "test_wasm_atomics.py",
         "test_wasm_atomic_rmw.py",
         "test_warp_lse_aot.py",

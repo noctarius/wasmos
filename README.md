@@ -60,6 +60,8 @@ It defines repository workflow and documentation/update conventions.
 - `qemu-system-x86_64` / `qemu-system-aarch64` and their EDK2 firmware (OVMF, AAVMF) for the run and test targets
 - optional, per guest language: `zig` 0.17.x, `asc` (`npm install`), `rustc` with the
   `wasm32-unknown-unknown` target, `tinygo` + `wasm-opt`
+- for the libraries written in Rust (`libvector`, 2D vector graphics by Vello's CPU renderer):
+  Rust 1.94.0 through rustup (`.github/scripts/install-rust.sh` installs it with its components)
 
 macOS note:
 - use Homebrew LLVM (`appleclang` is not sufficient for the UEFI target)

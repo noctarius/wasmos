@@ -208,8 +208,26 @@ jobs:
           curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${zig}.tar.xz" | tar -xJ
           echo "$PWD/${zig}" >> "$GITHUB_PATH"
 
-      - name: Install Rust wasm target
-        run: rustup target add wasm32-unknown-unknown
+      # The runner's default toolchain builds the wasmos-rustc modules; the
+      # Cargo-built libraries (libvector.wlp, librustwlp.wlp) build with the
+      # pinned release install-rust.sh installs beside it (RUST_LIBRARY_TOOLCHAIN,
+      # scripts/buildgen/toolchains.py).
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup target add wasm32-unknown-unknown
+          .github/scripts/install-rust.sh
+
+      # The crates.io sources the Cargo crates read offline
+      # (scripts/fetch_cargo_vendor.py; the build fills a missing or stale
+      # directory). The key changes with the Rust release, whose standard
+      # library's dependencies are vendored too, and with every crate's lockfile
+      # (CARGO_CRATES, scripts/buildgen/wasmos_rules.py).
+      - name: Cache vendored crates
+        uses: actions/cache@v4
+        with:
+          path: .cache/cargo-vendor
+          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
 
       - name: Install TinyGo
         run: |
@@ -538,8 +556,26 @@ jobs:
           curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${zig}.tar.xz" | tar -xJ
           echo "$PWD/${zig}" >> "$GITHUB_PATH"
 
-      - name: Install Rust wasm target
-        run: rustup target add wasm32-unknown-unknown
+      # The runner's default toolchain builds the wasmos-rustc modules; the
+      # Cargo-built libraries (libvector.wlp, librustwlp.wlp) build with the
+      # pinned release install-rust.sh installs beside it (RUST_LIBRARY_TOOLCHAIN,
+      # scripts/buildgen/toolchains.py).
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup target add wasm32-unknown-unknown
+          .github/scripts/install-rust.sh
+
+      # The crates.io sources the Cargo crates read offline
+      # (scripts/fetch_cargo_vendor.py; the build fills a missing or stale
+      # directory). The key changes with the Rust release, whose standard
+      # library's dependencies are vendored too, and with every crate's lockfile
+      # (CARGO_CRATES, scripts/buildgen/wasmos_rules.py).
+      - name: Cache vendored crates
+        uses: actions/cache@v4
+        with:
+          path: .cache/cargo-vendor
+          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
 
       - name: Install TinyGo
         run: |

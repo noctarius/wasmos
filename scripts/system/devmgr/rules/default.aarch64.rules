@@ -61,6 +61,11 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7669-7274-696f-2
 # The games volume (GAMES_UUID in scripts/system/BUILD.py): the doom example's
 # game data, attached by the interactive run targets and by the doom test.
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-6761-6d65-732d-766f6c756d65", ENV{MOUNT}="/games", ENV{FSTYPE}="wfs"
+# /wasmos, the system volume, as the initfs rules name it: loading this file
+# replaces their volume rules, so a system volume that registers after /boot is
+# mounted is selected by this copy. One that mounted before is skipped here,
+# since the mount point is already active.
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"
 # Supervised as virtio_net@pci:<function>. net-stack keeps eth0 -- its address
 # and its sockets -- across the restart and rebinds it to the successor, which
 # registers the same net.ifc instance; a frame sent while the driver is down is

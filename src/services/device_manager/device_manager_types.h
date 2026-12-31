@@ -269,6 +269,13 @@ typedef struct {
      * ATTR{boot}=="0" can select a volume that is NOT the boot one. */
     uint8_t has_boot;
     uint8_t boot;
+    /* ATTR{system}: the volume whose uuid the kernel command line names as
+     * `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-
+     * paths.md), the system volume mounted at /wasmos. A fact of this boot like
+     * ATTR{boot}, so the rule names no uuid and the initfs that carries it fits
+     * any built image. `system` holds the value matched, as `boot` does. */
+    uint8_t has_system;
+    uint8_t system;
     /* The device that actually matched, filled in when the rule is queued. The
      * filesystem driver is told about THIS, not about the rule's pattern: a
      * wildcard rule has no unit of its own to pass on, and passing the pattern
@@ -366,6 +373,15 @@ typedef struct {
      * spawns the driver itself. */
     char restart[12];
 } acpi_match_rule_t;
+
+/* The rule kind of the armed spawn (device_manager_state_t
+ * active_rule_spawn_kind): active_rule_spawn_index indexes that kind's rule
+ * array. */
+#define RULE_SPAWN_KIND_NONE 0u
+#define RULE_SPAWN_KIND_ALWAYS 1u
+#define RULE_SPAWN_KIND_BLOCK_FS 2u
+#define RULE_SPAWN_KIND_PCI_MATCH 3u
+#define RULE_SPAWN_KIND_ACPI_MATCH 4u
 
 /* Full service state for the device-manager; single static instance. */
 typedef struct {

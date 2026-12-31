@@ -30,3 +30,12 @@ SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1042", ENV{RESTART}="
 # The volume names a PARTITION, so fs_fat is handed the partition device and has
 # no table to parse.
 SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
+# /wasmos is the system volume (docs/architecture/42-system-volumes-and-search-
+# paths.md): the WFS volume whose uuid the kernel command line names as
+# `system.volume=<uuid>`. The build writes the uuid it formats wasmos.img with
+# into kernel.cmdline and device-manager marks the volume carrying it, so this
+# rule names no uuid and the initfs fits any built image -- the argument the
+# /boot rule makes for ATTR{boot}. fs-manager places it from the initfs copy of
+# fs_wfs. A copy of this rule is in the boot rules, which replace this set's
+# volume rules when they load.
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"

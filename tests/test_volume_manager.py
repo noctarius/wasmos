@@ -148,7 +148,8 @@ class VolumeManagerTest(unittest.TestCase):
             )
 
     def test_the_count_matches_what_was_published(self) -> None:
-        """Three: the two FAT partitions and the raw WFS disk.
+        """Four: the two FAT partitions, the raw WFS disk and the system volume
+        (wasmos.img, also a filesystem on the whole disk).
 
         A higher count means a partitioned disk was published as well; a lower one
         means a recogniser or a prefix read failed silently.
@@ -165,8 +166,8 @@ class VolumeManagerTest(unittest.TestCase):
             "delivering -- with an empty startup sweep that means no volumes at all",
         )
         self.assertTrue(
-            self.session.expect(b" volumes=3", timeout_s=90),
-            "the volume manager did not publish exactly three volumes",
+            self.session.expect(b" volumes=4", timeout_s=90),
+            "the volume manager did not publish exactly four volumes",
         )
 
     def test_boot_mounts_from_the_volume_the_firmware_named(self) -> None:

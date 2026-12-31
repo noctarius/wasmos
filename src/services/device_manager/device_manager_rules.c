@@ -324,7 +324,7 @@ static int parse_guid(const char* s, uint8_t* out) {
  * descriptor pads a short identity, so the comparison can be full width.
  *
  * Returns 0 on success. */
-static int parse_volume_uuid(const char* s, uint8_t* out) {
+int dm_parse_volume_uuid(const char* s, uint8_t* out) {
     uint32_t n = 0;
     uint32_t i = 0;
     int hi = -1;
@@ -673,7 +673,7 @@ static int parse_block_fs_rule_line(const char* line, block_fs_rule_t* out_rule)
             continue;
         }
         if (extract_op_value(tok, "ATTR{uuid}", "==", uuid_text, sizeof(uuid_text)) == 0) {
-            if (parse_volume_uuid(uuid_text, rule.uuid) != 0) {
+            if (dm_parse_volume_uuid(uuid_text, rule.uuid) != 0) {
                 return -1;
             }
             rule.has_uuid = 1;
@@ -688,6 +688,17 @@ static int parse_block_fs_rule_line(const char* line, block_fs_rule_t* out_rule)
                 return -1;
             }
             rule.has_boot = 1;
+            continue;
+        }
+        if (extract_op_value(tok, "ATTR{system}", "==", tmp, sizeof(tmp)) == 0) {
+            if (strcmp(tmp, "1") == 0) {
+                rule.system = 1;
+            } else if (strcmp(tmp, "0") == 0) {
+                rule.system = 0;
+            } else {
+                return -1;
+            }
+            rule.has_system = 1;
             continue;
         }
     }
@@ -719,7 +730,7 @@ static int parse_block_fs_rule_line(const char* line, block_fs_rule_t* out_rule)
      * block or partition rule matched a descriptor field no publisher ever set
      * (see architecture/37 section 9), so it silently matched nothing. */
     if (rule.subsystem != (uint8_t)DEVMGR_BLOCK_SUBSYS_VOLUME &&
-        (rule.has_label || rule.has_uuid || rule.has_boot)) {
+        (rule.has_label || rule.has_uuid || rule.has_boot || rule.has_system)) {
         return -1;
     }
     /* A partition matcher on a disk rule is a rule that can never fire: a whole
@@ -758,6 +769,23 @@ void dm_rules_load_block_fs(device_manager_state_t* state, const char* text) {
     uint32_t out_count = 0;
     if (!state || !text) {
         return;
+    }
+    /* The armed spawn's index names a row of the table being replaced. An
+     * armed block rule whose request is not yet sent is disarmed, so the new
+     * table's queue walk re-arms whichever of its rules the device matches; left
+     * armed with no row, it would be sent with no mount and retried to its
+     * give-up. One whose mount request, submission or watched spawn is in flight
+     * stays pending until that answer, which then retires no row
+     * (device_manager.c rule_spawn_complete). */
+    if (state->rule_spawn_pending && state->active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+        !state->mount_req_pending && !state->submit_req_pending && !state->watch_spawn_pending) {
+        state->rule_spawn_pending = 0;
+        state->rule_spawn_retries = 0;
+        state->rule_spawn_path[0] = '\0';
+        state->active_rule_fstype[0] = '\0';
+        state->active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
+        state->active_rule_spawn_generation = 0;
+        state->active_rule_spawn_caps = (spawn_caps_t){0};
     }
     state->active_rule_spawn_index = -1;
     for (uint32_t i = 0; i < BLOCK_FS_RULE_CAP; ++i) {

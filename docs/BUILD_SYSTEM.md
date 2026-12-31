@@ -212,7 +212,7 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Kernel | `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
 | Kernel > Boot command line | `WASMOS_CMDLINE_LOG_UART`, `WASMOS_CMDLINE_LINMEM_SLOTS`, `WASMOS_CMDLINE_EXTRA` | off, 0, `""` | generate `\kernel.cmdline`: `log.serial=com2`, `linmem.slots=N`, extra options verbatim (all land in kenv); the harness appends a session's own options |
 | Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver, the only one of the two built (x86_64 always uses CMOS) |
-| Drivers | `WASMOS_DRV_<NAME>` for every driver, grouped by device class; `WASMOS_REQUIRED_DRIVERS` (no prompt) | `y` | component switches (Section 7). A driver for one architecture's hardware depends on it and is neither shown nor built for the other; the drivers the boot needs (the initfs set and boot disk, console and kernel-log ports, firmware framebuffer, x86_64 clock, WFS) are selected by `WASMOS_REQUIRED_DRIVERS` and show as fixed. The menu is `src/drivers/Kconfig`; each switch is defined beside its driver |
+| Drivers | `WASMOS_DRV_<NAME>` for every driver, grouped by device class; `WASMOS_REQUIRED_DRIVERS` (no prompt) | `y` | component switches (Section 7). A driver for one architecture's hardware depends on it and is neither shown nor built for the other; the drivers the boot needs (the initfs set and boot disk, the virtio-blk system disk transport, console and kernel-log ports, firmware framebuffer, x86_64 clock, WFS) are selected by `WASMOS_REQUIRED_DRIVERS` and show as fixed. The menu is `src/drivers/Kconfig`; each switch is defined beside its driver |
 | System services | `WASMOS_SVC_LOGGER`, `_AUDIO` (needs a sound driver), `_MIDI` (needs `_AUDIO`), `_FONTSVC`, `_WORKBENCH`, `_FILECHOOSER` (both need `_FONTSVC`), `_APPREG` | `y` | component switches (Section 7) for the services sysinit starts only when installed; the initfs services and sysinit's `class=required` units have none. The menu is `src/services/Kconfig` |
 | Utilities | `WASMOS_UTIL_<NAME>` for every tool under `src/utils/` but `mkdir` | `y` | component switches (Section 7); `explorer` and `terminal` depend on `_FONTSVC`, `play` and `player` on `_AUDIO` (`player` also on `_FILECHOOSER`), `apps` on `_WORKBENCH`, `pkg` on `_APPREG`. `play` carries the sample sounds. The menu is `src/utils/Kconfig` |
 | Libraries | `WASMOS_LIB_ZLIB`, `WASMOS_LIB_ZSTD`, `WASMOS_LIB_BZIP2`, `WASMOS_LIB_LZMA`, `WASMOS_LIB_COMPRESS` | `y` | component switches (Section 7) for the system libraries a tree can leave out: off, `libz.wlp` and `libz.a` (`libzstd.wlp` and `libzstd.a`, `libbz2.wlp` and `libbz2.a`, `liblzma.wlp` and `liblzma.a`, `libcompress.wlp` and `libcompress.a`), its SDK headers and bindings (`SWITCHED_LIBRARIES` in `scripts/sdk/BUILD.py`) and the probes that need it are neither built nor installed. The menu is the root `Kconfig`; each switch is defined beside its library. `WASMOS_LIB_COMPRESS` depends on `WASMOS_LIB_ZLIB`, and its methods follow the codec switches: each of `WASMOS_LIB_ZSTD`, `_BZIP2`, `_LZMA` on adds its method and its library to `libcompress.wlp`'s NEEDED (`scripts/buildgen/minizip_sources.py`) |
@@ -432,7 +432,8 @@ complete set of its own; payloads are found by name in the build directory),
 the boot rules `scripts/system/devmgr/rules/default.<arch>.rules` installed as
 `system/devmgr/rules/default.rules`, `esp/` (Section 11), `wfs.img` and `wfs_virtio.img`
 (`mkfs_wfs --populate scripts/wfs`), `user.img` (`make_gpt_image.py` over
-`userfs/`), `games.img` (a WFS volume, with `WASMOS_GAMES_IMAGE`), and `run/`
+`userfs/`), `wasmos.img` (the system volume, Section 11), `games.img` (a WFS
+volume, with `WASMOS_GAMES_IMAGE`), and `run/`
 copies of the images that interactive sessions boot, so a session never mutates the fixtures the tests expect.
 
 **Checks**: `deps-check.stamp` runs `make_wasmos_app --check-deps` over every
@@ -558,9 +559,21 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
     └── sysinit.rc
 ```
 
-`initfs.img` holds the drivers and services needed before `/boot` is mounted
-(`scripts/initfs.<arch>.toml`); hardware drivers live on the ESP and are loaded by
-device-manager afterwards. The TLS trust store is the CA bundle
+`initfs.img` holds the drivers and services needed before `/boot` and
+`/wasmos` are mounted (`scripts/initfs.<arch>.toml`): the disk transports of
+both (ATA and virtio-blk on x86_64, virtio-blk on aarch64), FAT and WFS; the
+other hardware drivers live on the ESP and are loaded by device-manager
+afterwards. `kernel.cmdline` always carries
+`system.volume=<WASMOS_UUID>`.
+
+The same plan, without the boot loader and `BOOTSTRAP_FILES` (`kernel.elf`,
+`kernel.cmdline`, `initfs.img`, `startup.nsh`), stages `<dir>/wasmos/`
+(`wasmos-plan.json`), which `mkfs_wfs --populate` formats into `wasmos.img`
+with `WASMOS_UUID`, sized from the tree when it is built: the system volume
+mounted at `/wasmos`
+([System Volumes](architecture/42-system-volumes-and-search-paths.md)). It
+holds everything under `apps/`, `examples/` and `system/` above, at the same
+paths; nothing reads it yet. The TLS trust store is the CA bundle
 `scripts/fetch_ca_certs.py` downloads (pinned by URL and SHA-256, cached in
 `<repo>/.cache/ca-certs`) when `WASMOS_TLS_CA_BUNDLE_FETCH` is set; with it off,
 the ESP carries `scripts/system/net/certificates/ca-certs.pem` when that file

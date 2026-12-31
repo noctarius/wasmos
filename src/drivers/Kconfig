@@ -10,10 +10,11 @@ menu "Drivers"
 # selected by WASMOS_REQUIRED_DRIVERS and show as fixed. Tests that need a
 # driver skip when its package is absent (qemu_test_framework.requires_package).
 
-# The drivers the boot needs: the initfs set (scripts/initfs.<arch>.toml) and
-# its boot disk, the console and kernel-log ports, the firmware framebuffer the
-# compositor starts on, the x86_64 clock, and WFS, which the boot rules mount
-# and the test disks carry.
+# The drivers the boot needs: the initfs set (scripts/initfs.<arch>.toml), its
+# boot disk and the virtio-blk transport of the /wasmos system disk
+# (docs/architecture/42-system-volumes-and-search-paths.md), the console and
+# kernel-log ports, the firmware framebuffer the compositor starts on, the
+# x86_64 clock, and WFS, which the boot rules mount and the test disks carry.
 config WASMOS_REQUIRED_DRIVERS
     def_bool y
     select WASMOS_DRV_CHARDEV
@@ -28,7 +29,7 @@ config WASMOS_REQUIRED_DRIVERS
     select WASMOS_DRV_ATA if WASMOS_ARCH_X86_64
     select WASMOS_DRV_UART16550 if WASMOS_ARCH_X86_64
     select WASMOS_DRV_RTC_CMOS if WASMOS_ARCH_X86_64
-    select WASMOS_DRV_VIRTIO_BLK if WASMOS_ARCH_AARCH64
+    select WASMOS_DRV_VIRTIO_BLK
     select WASMOS_DRV_PL011 if WASMOS_ARCH_AARCH64
 
 menu "Block devices"

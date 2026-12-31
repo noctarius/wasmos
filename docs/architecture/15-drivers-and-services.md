@@ -1202,7 +1202,7 @@ Recognized keys:
 | `DRIVER`         | block, partition | Backend: `ata` or `virtio-blk`   |
 | `ATTR{scheme}`   | block, partition | Partition table scheme           |
 | `ATTR{type}`, `ATTR{partuuid}`, `ATTR{partlabel}`, `ATTR{name}` | partition | Partition identity ([Partition Manager](36-partition-manager-and-block-identity.md)) |
-| `ATTR{fstype}`, `ATTR{label}`, `ATTR{uuid}`, `ATTR{boot}` | volume | Volume identity ([Volume Manager](37-volume-manager.md)) |
+| `ATTR{fstype}`, `ATTR{label}`, `ATTR{uuid}`, `ATTR{boot}`, `ATTR{system}` | volume | Volume identity ([Volume Manager](37-volume-manager.md)) |
 | `ENV{MOUNT}`     | boot, block, partition, volume | Mount path; required with `ENV{FSTYPE}` |
 | `ENV{FSTYPE}`    | boot, block, partition, volume | Filesystem to mount through fs-manager, instead of `RUN+=` |
 | `ENV{RESTART}`   | pci, acpi  | `never`, `on-failure` or `always`: hand the driver to the supervisor |

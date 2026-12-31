@@ -262,17 +262,18 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
     def test_the_volume_mounts_over_virtio(self):
         """fs_wfs mounted this test's virtio disk, not only the harness's WFS disk.
 
-        Both mounts report the same marker, so this asserts the count: one for
-        /wfs and one for /vwfs. A single occurrence means the
-        virtio rule did not fire or its driver refused the volume.
+        Each instance names its mount on its mount-path line, so this asserts
+        one for /wfs and one for /vwfs. A missing /vwfs line means the virtio
+        rule did not fire or its driver refused the volume.
         """
-        self.assertGreaterEqual(
-            self.session.buf.count(b"[fs-wfs] mounted"),
-            2,
-            "only one WFS mount came up, so the volume mounted over one transport "
-            "and not the other\n"
-            f"--- tail ---\n{self.session.tail()}\n",
-        )
+        for mount in (b"/wfs", b"/vwfs"):
+            self.assertRegex(
+                bytes(self.session.buf),
+                rb"\[fs-wfs\] mounted (from|after) [^\r\n]* at " + mount + rb"\r?\n",
+                f"no WFS mount came up at {mount!r}, so the volume mounted over one "
+                "transport and not the other\n"
+                f"--- tail ---\n{self.session.tail()}\n",
+            )
 
     def test_the_driver_was_told_which_disk_it_is(self):
         """Every block_fs rule carried its driver=/unit= args, this being the third.

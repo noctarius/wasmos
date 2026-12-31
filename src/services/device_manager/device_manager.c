@@ -112,12 +112,6 @@ static uint8_t g_dm_watch_spawn_req[DM_WATCH_SPAWN_MAX];
 static wasmos_sys_svc_watch_set_t g_dm_sv_watches;
 static wasmos_sys_svc_watch_t g_dm_sv_watch;
 
-#define RULE_SPAWN_KIND_NONE 0u
-#define RULE_SPAWN_KIND_ALWAYS 1u
-#define RULE_SPAWN_KIND_BLOCK_FS 2u
-#define RULE_SPAWN_KIND_PCI_MATCH 3u
-#define RULE_SPAWN_KIND_ACPI_MATCH 4u
-
 static void console_write(const char* s) {
     if (!s) {
         return;
@@ -1777,6 +1771,12 @@ static int volume_rule_matches(const block_fs_rule_t* rule,
             return 0;
         }
     }
+    if (rule->has_system) {
+        uint8_t is_system = (desc->flags & VOLUME_DESCRIPTOR_FLAG_SYSTEM) != 0u;
+        if (is_system != rule->system) {
+            return 0;
+        }
+    }
     if (rule->has_uuid) {
         if ((desc->flags & VOLUME_DESCRIPTOR_FLAG_HAS_UUID) == 0u) {
             return 0;
@@ -2231,6 +2231,55 @@ static void mark_volume_if_booted(volume_record_t* rec) {
     rec->desc.flags |= VOLUME_DESCRIPTOR_FLAG_BOOT;
 }
 
+/* The system volume's uuid, as the kernel published `system.volume` from the
+ * command line (docs/architecture/42-system-volumes-and-search-paths.md, "The
+ * Bootstrap Set"): the build writes the uuid it formats wasmos.img with.
+ *
+ * Read once and cached, like boot.partition: it describes this boot.
+ * g_system_volume_known stays 0 when the option is absent or does not parse,
+ * and then no volume is marked. */
+static uint8_t g_system_volume_known;
+static uint8_t g_system_volume_uuid[VOLUME_DESCRIPTOR_UUID_MAX];
+
+static void load_system_volume(void) {
+    char value[96];
+    static const char key[] = "system.volume";
+    g_system_volume_known = 0;
+    if (wasmos_env_get(key, (int32_t)(sizeof(key) - 1u), value, (int32_t)sizeof(value)) <= 0) {
+        console_write("[device-manager] no system.volume; a volume rule cannot select /wasmos\n");
+        return;
+    }
+    if (dm_parse_volume_uuid(value, g_system_volume_uuid) != 0) {
+        (void)printf("[device-manager] system.volume=%s is not a volume uuid; ignored\n", value);
+        return;
+    }
+    g_system_volume_known = 1;
+}
+
+/* Set VOLUME_DESCRIPTOR_FLAG_SYSTEM when this volume carries the uuid
+ * `system.volume` names. Compared over the whole field, as an ATTR{uuid} rule
+ * compares it: a short identity is zero-padded, so a 4-byte FAT serial cannot
+ * alias the first bytes of a 16-byte WFS uuid. A second volume carrying the
+ * same uuid is logged and left unmarked: the first one keeps the mark. */
+static void mark_volume_if_system(volume_record_t* rec) {
+    if (!rec || !g_system_volume_known ||
+        (rec->desc.flags & VOLUME_DESCRIPTOR_FLAG_HAS_UUID) == 0u ||
+        !bytes_equal(g_system_volume_uuid, rec->desc.uuid, VOLUME_DESCRIPTOR_UUID_MAX)) {
+        return;
+    }
+    for (dm_record_t* record = dm_record_next(DEVMGR_RECORD_KIND_VOLUME, 0u); record;
+         record = dm_record_next(DEVMGR_RECORD_KIND_VOLUME, dm_record_generation(record))) {
+        const volume_record_t* other = &record->u.volume;
+        if (other != rec && (other->desc.flags & VOLUME_DESCRIPTOR_FLAG_SYSTEM) != 0u) {
+            (void)printf("[device-manager] %s carries the system volume uuid too; %s keeps it\n",
+                         rec->desc.canonical_id,
+                         other->desc.canonical_id);
+            return;
+        }
+    }
+    rec->desc.flags |= VOLUME_DESCRIPTOR_FLAG_SYSTEM;
+}
+
 static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t publisher) {
     wasmos_volume_descriptor_t desc = *in;
     volume_record_t* rec = 0;
@@ -2248,6 +2297,9 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t p
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
+    /* SYSTEM is this service's verdict, not the publisher's claim
+     * (abi/constants.yaml): only mark_volume_if_system sets it. */
+    desc.flags &= ~(uint32_t)VOLUME_DESCRIPTOR_FLAG_SYSTEM;
     record = dm_publish(DEVMGR_RECORD_KIND_VOLUME, desc.canonical_id, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(desc.canonical_id, status);
@@ -2256,6 +2308,7 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t p
     rec = &record->u.volume;
     rec->desc = desc;
     mark_volume_if_booted(rec);
+    mark_volume_if_system(rec);
     dm_sysfs_publish(record);
 
     char msg[224];
@@ -3365,6 +3418,21 @@ static void rule_spawn_complete(int32_t ok) {
             g_dm.active_rule_spawn_index < (int32_t)g_dm.always_spawn_rule_count) {
             g_dm.always_spawn_rules[g_dm.active_rule_spawn_index].queued = 0;
         }
+        /* A block rule whose table was replaced while its request was in
+         * flight has no row to retry (dm_rules_load_block_fs): its tracking is
+         * cleared and the queue re-driven, which arms the new table's rule
+         * for the device if one matches. */
+        if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+            g_dm.active_rule_spawn_index < 0) {
+            g_dm.rule_spawn_pending = 0;
+            g_dm.rule_spawn_retries = 0;
+            g_dm.active_rule_spawn_kind = RULE_SPAWN_KIND_NONE;
+            g_dm.active_rule_spawn_generation = 0;
+            g_dm.active_rule_spawn_caps = (spawn_caps_t){0};
+            g_dm.active_rule_fstype[0] = '\0';
+            queue_block_fs_rule_spawns();
+            return;
+        }
         g_dm.rule_spawn_retries++;
         if (g_dm.rule_spawn_retries > 8) {
             rule_spawn_give_up(DM_GIVE_UP_FAILED);
@@ -4071,8 +4139,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         console_write("[device-manager] record table unavailable; no device is recorded\n");
     }
     /* Before any volume can be registered: a volume that arrived first would
-     * miss its BOOT mark, and nothing re-examines a registered one. */
+     * miss its BOOT or SYSTEM mark, and nothing re-examines a registered one. */
     load_boot_partition();
+    load_system_volume();
     if (dm_register_ipc_handlers() != 0) {
         g_dm.phase = HW_PHASE_FAILED;
         console_write("[device-manager] ipc handler registration failed\n");

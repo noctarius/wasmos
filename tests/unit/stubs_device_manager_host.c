@@ -264,27 +264,39 @@ int putsn(const char* s, size_t len) {
 
 /* The kernel environment, as a test drives it.
  *
- * Not inert like the rest: `boot.partition` is an INPUT to the block path under
- * test. It decides which volume carries VOLUME_DESCRIPTOR_FLAG_BOOT, and so
- * which one an ATTR{boot} rule selects. A test sets g_test_env_boot_partition to
- * the string the kernel would have published, or leaves it empty for a boot the
- * firmware could not describe -- which is a distinct case, not an absent one. */
+ * Not inert like the rest: `boot.partition` and `system.volume` are INPUTS to
+ * the block path under test. They decide which volume carries
+ * VOLUME_DESCRIPTOR_FLAG_BOOT and VOLUME_DESCRIPTOR_FLAG_SYSTEM, and so which
+ * one an ATTR{boot} or ATTR{system} rule selects. A test sets
+ * g_test_env_boot_partition / g_test_env_system_volume to the string the kernel
+ * would have published, or leaves it empty for a boot whose command line or
+ * firmware named none -- which is a distinct case, not an absent one. */
 char g_test_env_boot_partition[64];
+char g_test_env_system_volume[64];
+
+static int env_key_is(const char* name, int32_t name_len, const char* key) {
+    int32_t len = (int32_t)strlen(key);
+    return name_len == len && strncmp(name, key, (size_t)len) == 0;
+}
 
 int32_t wasmos_env_get(const char* name, int32_t name_len, char* buf, int32_t buf_len) {
-    static const char key[] = "boot.partition";
+    const char* value = 0;
     int32_t n = 0;
     if (!name || !buf || buf_len <= 0) {
         return -1;
     }
-    if (name_len != (int32_t)(sizeof(key) - 1u) || strncmp(name, key, sizeof(key) - 1u) != 0) {
+    if (env_key_is(name, name_len, "boot.partition")) {
+        value = g_test_env_boot_partition;
+    } else if (env_key_is(name, name_len, "system.volume")) {
+        value = g_test_env_system_volume;
+    } else {
         return -1;
     }
-    if (g_test_env_boot_partition[0] == '\0') {
+    if (value[0] == '\0') {
         return -1;
     }
-    while (g_test_env_boot_partition[n] != '\0' && n + 1 < buf_len) {
-        buf[n] = g_test_env_boot_partition[n];
+    while (value[n] != '\0' && n + 1 < buf_len) {
+        buf[n] = value[n];
         ++n;
     }
     buf[n] = '\0';

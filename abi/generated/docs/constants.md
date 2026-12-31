@@ -273,6 +273,12 @@ partitions bootable, on any disk, including one nothing booted from, and
 UEFI ignores the MBR flag entirely. Which volume was booted is a property
 of the BOOT, known only to the bootloader, and travels here from there.
 
+SYSTEM marks the volume whose uuid the kernel command line names as
+`system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-paths.md):
+the system volume mounted at /wasmos. Like BOOT, the device manager sets it
+from a fact of this boot rather than from anything on the volume, and it
+discards a SYSTEM bit a publisher sets.
+
 CLAIMED records that a filesystem service holds the volume. It RECORDS a
 claim and does not enforce one: the volume manager is not in the I/O path,
 so a tool that does not ask is not stopped. It is what `fsck` and `mkfs`
@@ -288,6 +294,7 @@ Flag bits: members are OR-able rather than alternatives.
 | `VOLUME_DESCRIPTOR_FLAG_BOOT` | 0x8 | This system booted from this volume, as reported by the bootloader. |
 | `VOLUME_DESCRIPTOR_FLAG_CLAIMED` | 0x10 | A filesystem service has mounted it; advisory, not enforced. |
 | `VOLUME_DESCRIPTOR_FLAG_READ_ONLY` | 0x20 | The backing device refuses writes. |
+| `VOLUME_DESCRIPTOR_FLAG_SYSTEM` | 0x40 | The volume carries the uuid `system.volume` names on the kernel command line. |
 
 ## svc_class_event
 

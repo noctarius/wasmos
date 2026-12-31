@@ -1,0 +1,124 @@
+"""The system volume: wasmos.img mounts at /wasmos and serves the staged tree.
+
+docs/architecture/42-system-volumes-and-search-paths.md, step 1 of the
+Migration Plan. The build stages wasmos/ beside esp/ with the system packages
+and configuration under the ESP's relative paths, formats it into wasmos.img
+with a fixed uuid and writes that uuid into kernel.cmdline as
+`system.volume=`. device-manager marks the volume carrying it (ATTR{system})
+and the initfs rule mounts it at /wasmos with fs-wfs from the initfs. The
+harness attaches the image over virtio-blk at SYSTEM_VIRTIO_BLK_ADDR on every
+architecture.
+
+Nothing reads /wasmos yet: sysinit still runs from /boot. What this proves is
+the mount and its content -- the system packages are on the volume, readable
+through fs-wfs, under the paths the ESP uses.
+"""
+
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import (
+    SYSTEM_VIRTIO_BLK_ADDR,
+    QemuSession,
+    default_config,
+    skip_unless_built,
+)
+
+# The virtio-blk unit of the system disk: (slot << 3) | function.
+SYSTEM_UNIT = int(SYSTEM_VIRTIO_BLK_ADDR.split(".")[0], 16) << 3
+# Packages every configuration stages under system/services: the vt and sysinit
+# are what init and the console cannot boot without.
+SERVICES = (b"vt.wap", b"sysinit.wap")
+# A console log line: a bracketed tag, then the message.
+LOG_LINE = re.compile(rb"^\[[A-Za-z0-9_.@/-]+\] ")
+
+
+class WasmosVolumeTest(unittest.TestCase):
+    """The system volume mounts at /wasmos and lists the staged packages."""
+
+    session: QemuSession | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cfg = default_config()
+        skip_unless_built(cfg.system_image, reason="the system volume image")
+        cls.session = QemuSession(cfg, timeout_s=150)
+        cls.session.start()
+        cls.session.require_prompt()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls.session:
+            cls.session.force_stop()
+            cls.session.close()
+            cls.session = None
+
+    def _run(self, cmd: str, timeout_s: int = 30) -> bytes:
+        assert self.session is not None
+        start = self.session.send_command(cmd, timeout_s=timeout_s)
+        self.assertTrue(
+            self.session.expect_from(start, b"wamos> ", timeout_s=timeout_s),
+            f"{cmd!r} never returned to the prompt\n--- tail ---\n{self.session.tail()}\n",
+        )
+        return bytes(self.session.buf[start:])
+
+    def test_the_system_volume_is_selected_by_the_command_line_uuid(self):
+        """The /wasmos rule matched the volume on the system disk: the one
+        whose uuid `system.volume=` names, not merely the first WFS volume."""
+        assert self.session is not None
+        needle = (
+            f"volume rule queued mount=/wasmos id=volume:block:virtio-blk:{SYSTEM_UNIT} "
+        ).encode()
+        self.assertIn(
+            needle,
+            bytes(self.session.buf),
+            f"/wasmos was not selected on the system disk (unit {SYSTEM_UNIT})\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_the_system_services_are_on_the_volume(self):
+        """`ls /wasmos/system/services` lists the staged packages: the tree
+        mkfs_wfs populated the image from, read through fs-wfs."""
+        self._run("cd /wasmos/system/services")
+        listing = self._run("ls")
+        self._run("cd /")
+        for name in SERVICES:
+            self.assertIn(
+                name,
+                listing,
+                f"{name!r} missing from /wasmos/system/services\n{listing!r}",
+            )
+
+    def _output(self, cmd: str) -> list[bytes]:
+        """The lines `cmd` printed: the transcript between its echoed line and
+        the prompt line that follows, CRLF folded to LF, without the
+        `[tag] ...` log lines services and the runtime write to the same
+        console (`[warp-driver] start: cat`)."""
+        lines = self._run(cmd).replace(b"\r\n", b"\n").split(b"\n")[1:-1]
+        return [line for line in lines if not LOG_LINE.match(line)]
+
+    def test_configuration_reads_back_from_the_volume(self):
+        """A configuration file holds on /wasmos what it holds on /boot: the
+        net interfaces file the build generates, read through both mounts."""
+        boot = self._output("cat /boot/system/net/interfaces")
+        system = self._output("cat /wasmos/system/net/interfaces")
+        self.assertTrue(
+            any(b"Generated from Kconfig" in line for line in boot),
+            f"/boot copy unreadable\n{boot!r}",
+        )
+        self.assertEqual(
+            boot, system, "/wasmos/system/net/interfaces differs from the /boot copy"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

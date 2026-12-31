@@ -65,7 +65,9 @@ void dm_rules_load_always_spawn(device_manager_state_t* state, const char* text)
 /* Parse block_fs rules (block-device subsystem with mount points) from text.
  * Accepts SUBSYSTEM=="block" lines, honouring ATTR{unit} and ENV{MOUNT}.  Rules
  * are stored queued=0 — they are queued later, when a matching block device is
- * reported — and state->active_rule_spawn_index is reset to -1. */
+ * reported — and state->active_rule_spawn_index is reset to -1. An armed block
+ * rule with nothing in flight for it is disarmed (rule_spawn_pending cleared),
+ * so the caller's queue walk re-arms it from the new table. */
 void dm_rules_load_block_fs(device_manager_state_t* state, const char* text);
 /* Parse pci_match rules (PCI class/vendor/device driver binding) from text.
  * Accepts SUBSYSTEM=="pci" lines with any of ATTR{bus,slot,function,class,
@@ -88,6 +90,14 @@ uint32_t dm_rules_load_acpi_match(device_manager_state_t* state, const char* tex
  * (io_port_base), _HID and console selection match.  Does not consult which
  * rules already spawned for the device. */
 int dm_acpi_rule_matches(const acpi_match_rule_t* rule, const pci_device_record_t* rec);
+
+/* A volume identity in its rule spelling (ATTR{uuid}, and `system.volume` on
+ * the kernel command line): hex pairs in the order the format stores them,
+ * hyphens ignored wherever they fall, one to VOLUME_DESCRIPTOR_UUID_MAX bytes.
+ * Fills `out` (VOLUME_DESCRIPTOR_UUID_MAX bytes) zero-padded. Returns 0, or -1
+ * for a NULL argument, a non-hex character, an odd digit count, no digits or
+ * more than VOLUME_DESCRIPTOR_UUID_MAX bytes; `out` is then unspecified. */
+int dm_parse_volume_uuid(const char* s, uint8_t* out);
 
 /* What of a rule file read into `text` can be parsed. The caller gave the read
  * cap + 1 bytes of room, so `read_len` > cap says the file holds more than cap

@@ -122,8 +122,9 @@ menu "Boot command line"
 
 # The options below become \kernel.cmdline on the ESP (scripts/system/BUILD.py),
 # which the loader hands to the kernel; kernel_apply_cmdline in
-# src/kernel/kernel.c documents each. The test harness appends a session's own
-# options to the file.
+# src/kernel/kernel.c documents each. The file always leads with
+# system.volume=<uuid>, the uuid the build formats wasmos.img with. The test
+# harness appends a session's own options to the file.
 
 config WASMOS_CMDLINE_LOG_UART
     bool "Copy the kernel log to the second UART (log.serial=com2)"

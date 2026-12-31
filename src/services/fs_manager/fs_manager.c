@@ -1761,8 +1761,12 @@ static void fsmgr_chdir_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, i
  *
  * The module path is ABSOLUTE and names the root the module actually ships
  * under, because the two roots do not hold the same set: fs_tmpfs is in initfs
- * only, fs_wfs and fs_sysfs on the ESP only, and fs_fat in both (initfs is preferred for it,
- * since it is always present and needs no disk).
+ * only, fs_sysfs on the ESP only, and fs_fat and fs_wfs in both. initfs is
+ * preferred where both hold a module, since it is always present and needs no
+ * disk; for fs_wfs it is required, because the system volume /wasmos is WFS and
+ * a restarted fs_wfs@/wasmos cannot read its package from the volume it serves
+ * (docs/architecture/42-system-volumes-and-search-paths.md, "The Bootstrap
+ * Set").
  *
  * Naming the root rather than probing for it is deliberate. Probing meant
  * spawning under the first root and treating ANY failure as "wrong root", which
@@ -1785,7 +1789,7 @@ typedef struct {
 static const fsmgr_fstype_t g_fstypes[] = {
     {"tmpfs", "/init/system/drivers/fs_tmpfs.wap", 0},
     {"fat", "/init/system/drivers/fs_fat.wap", 1},
-    {"wfs", "/boot/system/drivers/fs_wfs.wap", 1},
+    {"wfs", "/init/system/drivers/fs_wfs.wap", 1},
     {"sysfs", "/boot/system/drivers/fs_sysfs.wap", 0},
 };
 

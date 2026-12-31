@@ -83,8 +83,10 @@ static void check(int cond, const char* what) {
     }
 }
 
-/* Defined in stubs_device_manager_host.c: what `boot.partition` reads back as. */
+/* Defined in stubs_device_manager_host.c: what `boot.partition` and
+ * `system.volume` read back as. */
 extern char g_test_env_boot_partition[64];
+extern char g_test_env_system_volume[64];
 
 static int out_has(const char* needle) {
     return strstr(g_out, needle) != 0;
@@ -198,8 +200,9 @@ static void publish_partition(uint8_t backend, uint8_t unit, uint32_t slot, cons
  * device is published first and named by FINGERPRINT, because that is how the
  * matcher resolves it: a helper that set `backing_instance` to anything else
  * would exercise a resolution path the service does not have. */
-static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, const char* label,
-                           const uint8_t* uuid, uint32_t uuid_len) {
+static void publish_volume_flagged(uint8_t backend, uint8_t unit, uint32_t fs_type,
+                                   const char* label, const uint8_t* uuid, uint32_t uuid_len,
+                                   uint32_t extra_flags) {
     wasmos_volume_descriptor_t desc;
     char backing_id[64];
 
@@ -216,7 +219,7 @@ static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, cons
     desc.backing_instance = wasmos_block_fingerprint(backing_id);
     desc.sector_bytes = 512u;
     desc.lba_count = 32768u;
-    desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT;
+    desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT | extra_flags;
     if (label) {
         desc.flags |= VOLUME_DESCRIPTOR_FLAG_HAS_LABEL;
         (void)snprintf(desc.label, sizeof(desc.label), "%s", label);
@@ -230,6 +233,11 @@ static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, cons
     }
     (void)snprintf(desc.canonical_id, sizeof(desc.canonical_id), "volume:%s", backing_id);
     registry_add_volume(&desc, TEST_PUBLISHER);
+}
+
+static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, const char* label,
+                           const uint8_t* uuid, uint32_t uuid_len) {
+    publish_volume_flagged(backend, unit, fs_type, label, uuid, uuid_len, 0u);
 }
 
 /* A volume on a PARTITION of `unit`, at a given place on the whole disk.
@@ -929,6 +937,239 @@ static void a_boot_matcher_outside_a_volume_rule_is_refused(void) {
     check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"yes\", "
                     "RUN+=\"system/drivers/fs_fat.wap\"\n") == 0,
           "and so is a boot matcher that is neither 0 nor 1");
+}
+
+/* ATTR{system}: the volume whose uuid the kernel command line names as
+ * `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-
+ * paths.md). The rule names no uuid, so the initfs carrying it fits any built
+ * image; the build writes the uuid it formatted wasmos.img with into
+ * kernel.cmdline, unhyphenated, and only the volume carrying it is selected. */
+static void the_system_volume_is_the_one_the_command_line_names(void) {
+    static const uint8_t SYSTEM_UUID[16] = {0x57,
+                                            0x41,
+                                            0x53,
+                                            0x4d,
+                                            0x4f,
+                                            0x53,
+                                            0x2d,
+                                            0x73,
+                                            0x79,
+                                            0x73,
+                                            0x74,
+                                            0x65,
+                                            0x6d,
+                                            0x2d,
+                                            0x76,
+                                            0x31};
+    static const uint8_t OTHER_UUID[16] = {0x57,
+                                           0x41,
+                                           0x53,
+                                           0x4d,
+                                           0x4f,
+                                           0x53,
+                                           0x2d,
+                                           0x73,
+                                           0x79,
+                                           0x73,
+                                           0x74,
+                                           0x65,
+                                           0x6d,
+                                           0x2d,
+                                           0x76,
+                                           0x32};
+    harness_reset();
+    (void)snprintf(g_test_env_system_volume,
+                   sizeof(g_test_env_system_volume),
+                   "%s",
+                   "5741534d4f532d73797374656d2d7631");
+    load_system_volume();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{fstype}==\"wfs\", ATTR{system}==\"1\", "
+                    "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n") == 1,
+          "the system-volume rule parses");
+
+    publish_volume(
+        (uint8_t)BLOCK_BACKEND_VIRTIO_BLK, 200u, (uint32_t)FS_TYPE_WFS, NULL, OTHER_UUID, 16u);
+    check(g_dm.block_fs_rules[0].queued == 0u, "a WFS volume carrying another uuid is not it");
+
+    publish_volume(
+        (uint8_t)BLOCK_BACKEND_VIRTIO_BLK, 216u, (uint32_t)FS_TYPE_WFS, NULL, SYSTEM_UUID, 16u);
+    check(g_dm.block_fs_rules[0].queued == 1u, "and the volume carrying the named uuid is");
+    check((find_volume_record("volume:block:virtio-blk:216")->desc.flags &
+           VOLUME_DESCRIPTOR_FLAG_SYSTEM) != 0u,
+          "which carries the SYSTEM flag");
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* A boot whose command line names no system volume marks none, so an
+ * ATTR{system} rule selects nothing rather than the first WFS volume to
+ * arrive -- and a value that is not a uuid is the same as none. */
+static void without_a_system_volume_nothing_is_the_system_volume(void) {
+    static const uint8_t SYSTEM_UUID[16] = {0x57,
+                                            0x41,
+                                            0x53,
+                                            0x4d,
+                                            0x4f,
+                                            0x53,
+                                            0x2d,
+                                            0x73,
+                                            0x79,
+                                            0x73,
+                                            0x74,
+                                            0x65,
+                                            0x6d,
+                                            0x2d,
+                                            0x76,
+                                            0x31};
+    static const char* const values[] = {"", "not-a-uuid"};
+    for (uint32_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        harness_reset();
+        (void)snprintf(g_test_env_system_volume, sizeof(g_test_env_system_volume), "%s", values[i]);
+        load_system_volume();
+        check(load_rule("SUBSYSTEM==\"volume\", ATTR{system}==\"1\", "
+                        "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n") == 1,
+              "the system-volume rule parses");
+        publish_volume(
+            (uint8_t)BLOCK_BACKEND_VIRTIO_BLK, 216u, (uint32_t)FS_TYPE_WFS, NULL, SYSTEM_UUID, 16u);
+        check(g_dm.block_fs_rules[0].queued == 0u,
+              "no volume is the system volume when the command line names none");
+    }
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* The uuid `system.volume` names, "WASMOS-system-v1", and one that differs in
+ * its last byte. */
+static const uint8_t SYSTEM_VOLUME_UUID[16] = {
+    'W', 'A', 'S', 'M', 'O', 'S', '-', 's', 'y', 's', 't', 'e', 'm', '-', 'v', '1'};
+static const uint8_t OTHER_VOLUME_UUID[16] = {
+    'W', 'A', 'S', 'M', 'O', 'S', '-', 's', 'y', 's', 't', 'e', 'm', '-', 'v', '2'};
+
+#define SYSTEM_VOLUME_RULE                                                                         \
+    "SUBSYSTEM==\"volume\", ATTR{fstype}==\"wfs\", ATTR{system}==\"1\", "                          \
+    "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n"
+
+/* The boot rules as they arrive once /boot is mounted: another volume rule
+ * first, so the copy of the system-volume rule sits at index 1, not at the
+ * index the initfs rule was armed at. */
+#define BOOT_RULES_WITH_SYSTEM_COPY                                                                \
+    "SUBSYSTEM==\"volume\", ATTR{label}==\"GAMES\", ENV{MOUNT}=\"/games\", "                       \
+    "ENV{FSTYPE}=\"wfs\"\n" SYSTEM_VOLUME_RULE
+
+/* The boot-rules reload as poll_boot_rules_async runs it: the block table is
+ * replaced, its rules re-queued for the devices already known, and the queue
+ * re-driven. */
+static void reload_boot_rules(void) {
+    dm_rules_load_block_fs(&g_dm, BOOT_RULES_WITH_SYSTEM_COPY);
+    queue_block_fs_rules_for_known_devices();
+    queue_block_fs_rule_spawns();
+}
+
+/* The system volume's rule armed from the initfs table, its mount request not
+ * yet sent: next_spawn_target holds it while /boot is mounted and the boot
+ * rules are loading. */
+static void arm_the_initfs_system_volume_rule(void) {
+    harness_reset();
+    (void)snprintf(g_test_env_system_volume,
+                   sizeof(g_test_env_system_volume),
+                   "%s",
+                   "5741534d4f532d73797374656d2d7631");
+    load_system_volume();
+    check(load_rule(SYSTEM_VOLUME_RULE) == 1, "the system-volume rule parses");
+    publish_volume((uint8_t)BLOCK_BACKEND_VIRTIO_BLK,
+                   200u,
+                   (uint32_t)FS_TYPE_WFS,
+                   NULL,
+                   SYSTEM_VOLUME_UUID,
+                   16u);
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+              g_dm.active_rule_spawn_index == 0 && strcmp(g_dm.active_rule_fstype, "wfs") == 0,
+          "the initfs system-volume rule is armed for the system volume");
+}
+
+/* A boot-rules reload while the initfs rule is armed but unsent disarms it, and
+ * the new table's copy is armed for the same volume -- instead of a spawn with
+ * no row that is retried to a give-up naming no path. */
+static void a_reload_rearms_an_armed_block_rule_from_the_new_table(void) {
+    arm_the_initfs_system_volume_rule();
+    reload_boot_rules();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+              g_dm.active_rule_spawn_index == 1 &&
+              strcmp(g_dm.block_fs_rules[1].mount, "/wasmos") == 0 &&
+              strcmp(g_dm.block_fs_rules[1].matched_id, "block:virtio-blk:200") == 0 &&
+              strcmp(g_dm.active_rule_fstype, "wfs") == 0,
+          "after the reload the boot copy of the rule is armed for the system volume");
+    check(g_dm.rule_spawn_retries == 0u, "with a fresh retry budget");
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* A reload while the armed rule's mount request is in flight leaves the spawn
+ * pending for fs-manager's answer. A refusal then retires no row: the copy in
+ * the new table is armed rather than retrying a rule that no longer exists. */
+static void a_refusal_after_a_reload_rearms_from_the_new_table(void) {
+    arm_the_initfs_system_volume_rule();
+    g_dm.mount_req_pending = 1;
+    reload_boot_rules();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_index == -1,
+          "a reload under an in-flight mount request keeps the spawn pending");
+    g_dm.mount_req_pending = 0;
+    rule_spawn_complete(0);
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
+              g_dm.active_rule_spawn_index == 1 && g_dm.rule_spawn_retries == 0u,
+          "the refusal arms the boot copy of the rule");
+    check(!out_has("gave up"), "and gives nothing up");
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* SYSTEM is the device manager's verdict: a publisher setting it on a volume
+ * whose uuid is not the one `system.volume` names has the bit discarded, so an
+ * ATTR{system} rule does not select that volume and the real one is still
+ * marked. */
+static void a_publisher_cannot_claim_the_system_flag(void) {
+    harness_reset();
+    (void)snprintf(g_test_env_system_volume,
+                   sizeof(g_test_env_system_volume),
+                   "%s",
+                   "5741534d4f532d73797374656d2d7631");
+    load_system_volume();
+    check(load_rule(SYSTEM_VOLUME_RULE) == 1, "the system-volume rule parses");
+    publish_volume_flagged((uint8_t)BLOCK_BACKEND_VIRTIO_BLK,
+                           200u,
+                           (uint32_t)FS_TYPE_WFS,
+                           NULL,
+                           OTHER_VOLUME_UUID,
+                           16u,
+                           (uint32_t)VOLUME_DESCRIPTOR_FLAG_SYSTEM);
+    check((find_volume_record("volume:block:virtio-blk:200")->desc.flags &
+           VOLUME_DESCRIPTOR_FLAG_SYSTEM) == 0u,
+          "a SYSTEM bit the publisher set on another uuid is discarded");
+    check(g_dm.block_fs_rules[0].queued == 0u && !g_dm.rule_spawn_pending,
+          "and the system-volume rule does not select that volume");
+    publish_volume((uint8_t)BLOCK_BACKEND_VIRTIO_BLK,
+                   216u,
+                   (uint32_t)FS_TYPE_WFS,
+                   NULL,
+                   SYSTEM_VOLUME_UUID,
+                   16u);
+    check((find_volume_record("volume:block:virtio-blk:216")->desc.flags &
+           VOLUME_DESCRIPTOR_FLAG_SYSTEM) != 0u,
+          "the volume carrying the named uuid is still marked");
+    check(g_dm.block_fs_rules[0].queued == 1u ||
+              (g_dm.rule_spawn_pending && g_dm.active_rule_spawn_index == 0),
+          "and selected by the rule");
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* ATTR{system} lives on a volume, like ATTR{boot}: on a block rule it could
+ * never fire, and a value other than 0 or 1 is no matcher at all. Both are
+ * refused at load. */
+static void a_system_matcher_outside_a_volume_rule_is_refused(void) {
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"block\", ATTR{system}==\"1\", "
+                    "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n") == 0,
+          "a disk rule carrying ATTR{system} is refused");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{system}==\"yes\", "
+                    "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n") == 0,
+          "and so is a system matcher that is neither 0 nor 1");
 }
 
 /* An EMPTY label is a label. A FAT volume may genuinely be named "", which is
@@ -1646,6 +1887,12 @@ int main(void) {
     the_boot_volume_is_the_one_the_firmware_named();
     without_a_boot_partition_nothing_is_the_boot_volume();
     a_boot_matcher_outside_a_volume_rule_is_refused();
+    the_system_volume_is_the_one_the_command_line_names();
+    without_a_system_volume_nothing_is_the_system_volume();
+    a_system_matcher_outside_a_volume_rule_is_refused();
+    a_publisher_cannot_claim_the_system_flag();
+    a_reload_rearms_an_armed_block_rule_from_the_new_table();
+    a_refusal_after_a_reload_rearms_from_the_new_table();
     an_empty_label_matcher_selects_the_blank_label();
     an_empty_label_matcher_outside_a_volume_rule_is_refused();
     an_empty_partition_name_matcher_is_refused();

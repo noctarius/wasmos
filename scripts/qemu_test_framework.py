@@ -326,7 +326,8 @@ def find_echo(buf: bytes, start: int, cmd: str) -> Optional[tuple]:
 # (src/services/vt/vt_outmux.c): the line is erased -- "\r" + CSI K, or for a
 # wrapped line "\r" + CSI n A + CSI J -- the whole log line is printed, and the
 # open line is repainted after it.
-_MERGE_ERASE = re.compile(rb"\r(?:\x1b\[\d+A)?\x1b\[[KJ]")
+_ERASE_AFTER_CR = re.compile(rb"(?:\x1b\[\d+A)?\x1b\[[KJ]")
+_MERGE_ERASE = re.compile(rb"\r" + _ERASE_AFTER_CR.pattern)
 
 
 def find_command_line_end(buf: bytes, echo_end: int, cmd: str) -> tuple:
@@ -383,6 +384,44 @@ def find_command_line_end(buf: bytes, echo_end: int, cmd: str) -> tuple:
         if repaint_end < 0:
             return pos, False
         return pos, True
+
+
+# A console log line as a terminal shows it: a bracketed tag, then the message.
+_LOG_LINE = re.compile(rb"^\[[A-Za-z0-9_.@/-]+\] ")
+
+
+def shown_line(line: bytes) -> bytes:
+    """What a terminal shows for one console line (`line` holds no newline).
+
+    Each carriage return starts the column over. After one, the vt's erase
+    (_MERGE_ERASE) clears the line, so what follows it is all that shows --
+    "/ wamos> \\r\\x1b[K[tag] message" shows the log line alone; without an
+    erase, what follows overwrites the line one byte per column. Bytes stand
+    for columns, which holds for the ASCII the tests compare."""
+    parts = line.split(b"\r")
+    shown = parts[0]
+    for part in parts[1:]:
+        erase = _ERASE_AFTER_CR.match(part)
+        shown = part[erase.end() :] if erase else part + shown[len(part) :]
+    return shown
+
+
+def command_output_lines(transcript: bytes) -> list:
+    """The lines a command printed, as a terminal shows them.
+
+    `transcript` starts at send_command's offset, past the echoed command and
+    its newline, and runs past the next prompt. The output is every line before
+    the line holding that prompt: what follows it -- a second prompt, a log line
+    the vt printed over one -- depends on how much the console had written when
+    the prompt wait returned. Each line is taken as shown_line renders it, and
+    the bracket-tagged log lines services and the runtime write to the same
+    console ("[warp-driver] start: cat") are left out."""
+    at = transcript.find(CLI_PROMPT)
+    if at >= 0:
+        transcript = transcript[: transcript.rfind(b"\n", 0, at) + 1]
+    lines = transcript.replace(b"\r\n", b"\n").split(b"\n")[:-1]
+    shown = [shown_line(line) for line in lines]
+    return [line for line in shown if not _LOG_LINE.match(line)]
 
 
 # Guest-state capture on a stalled command. A wedged guest answers nothing, and

@@ -15,7 +15,6 @@ through fs-wfs, under the paths the ESP uses.
 """
 
 import os
-import re
 import sys
 import unittest
 
@@ -29,6 +28,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import (
     SYSTEM_VIRTIO_BLK_ADDR,
     QemuSession,
+    command_output_lines,
     default_config,
     skip_unless_built,
 )
@@ -38,8 +38,6 @@ SYSTEM_UNIT = int(SYSTEM_VIRTIO_BLK_ADDR.split(".")[0], 16) << 3
 # Packages every configuration stages under system/services: the vt and sysinit
 # are what init and the console cannot boot without.
 SERVICES = (b"vt.wap", b"sysinit.wap")
-# A console log line: a bracketed tag, then the message.
-LOG_LINE = re.compile(rb"^\[[A-Za-z0-9_.@/-]+\] ")
 
 
 class WasmosVolumeTest(unittest.TestCase):
@@ -99,12 +97,10 @@ class WasmosVolumeTest(unittest.TestCase):
             )
 
     def _output(self, cmd: str) -> list[bytes]:
-        """The lines `cmd` printed: the transcript between its echoed line and
-        the prompt line that follows, CRLF folded to LF, without the
+        """The lines `cmd` printed, as a terminal shows them, without the
         `[tag] ...` log lines services and the runtime write to the same
-        console (`[warp-driver] start: cat`)."""
-        lines = self._run(cmd).replace(b"\r\n", b"\n").split(b"\n")[1:-1]
-        return [line for line in lines if not LOG_LINE.match(line)]
+        console (command_output_lines)."""
+        return command_output_lines(self._run(cmd))
 
     def test_configuration_reads_back_from_the_volume(self):
         """A configuration file holds on /wasmos what it holds on /boot: the

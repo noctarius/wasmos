@@ -586,7 +586,7 @@ linked feature documents for rationale and rollout plans.
   (`module:<app name>`, a watched spawn with `SPAWN_WATCH_FLAG_MODULE`,
   descriptor v3), so their deaths are named and end the system (`svc kill
   device-manager` halts it, `tests/test_supervisor.py`). Kernel init spawns
-  only the PM and the supervisor, then waits for /boot and spawns sysinit; the
+  only the PM and the supervisor, then waits for /wasmos and spawns sysinit; the
   boot milestone counts 8 required units (the keyring among them). device-manager sends READY once
   `devmgr.inv` and `devmgr.query` are registered, not after enumeration. A unit arrives as a one-line
   spec in `SUPERVISOR_IPC_SUBMIT_REQ` (`<unit> <path> [restart=never|on-failure|
@@ -845,16 +845,17 @@ linked feature documents for rationale and rollout plans.
   waits for the line after the prompt (`await_boot_complete`, host-tested in
   `tests/test_boot_diagnosis.py`) and raises naming the unit on a failed boot;
   `boot_complete=False` skips it.
-- Kernel init spawns sysinit once fs-manager says /boot is mounted, not once
+- Kernel init spawns sysinit once fs-manager says /wasmos is mounted, not once
   device-manager is READY (which says its endpoints are live, not that any
   volume is mounted). It subscribes to the name `fs.vfs`, looks it up, then
-  sends `FSMGR_IPC_MOUNT_WAIT_REQ` for `/boot` in a buffer it owns and lends
+  sends `FSMGR_IPC_MOUNT_WAIT_REQ` for `/wasmos` in a buffer it owns and lends
   READ to fs-manager; fs-manager answers when a backend serving exactly that
   path registers, or at once if one has (`wasmos_fsmgr_mount_wait_desc_t`, a
   4-slot waiter table, waiters dropped on hangup). One sysinit spawn then
-  reads its module; `[init] /boot is mounted; spawning sysinit` is logged
+  reads its module; `[init] /wasmos is mounted; spawning sysinit` is logged
   once. If fs-manager has not answered within 60 s of device-manager's spawn,
-  the boot panics with `init_no_boot_mount`. Starting sysinit this early
+  the boot panics with `init_no_system_mount`, naming the `system.volume=`
+  uuid it looked for. Starting sysinit this early
   overlaps its spawns with the mounts device-manager still makes, which
   exposed a PM <-> fs-manager wait cycle: fs-manager answered a mount
   request's spawn reply by pulling the backend class from the PM

@@ -131,14 +131,17 @@ mount needs three more things, which the initfs carries (implemented, step 1):
 - **The mount rule.** The `/wasmos` rule is in the initfs rules only (implemented,
   step 2). Loading the system rules (`DEVMGR_RULES_SYSTEM_ROOT`,
   `device_manager_types.h`) REPLACES each rule kind the initfs set holds
-  (`dm_rules_load_block_fs`, `device_manager_rules.c`), so device-manager
-  loads them once BOTH bootstrap mounts are in (`dm_system_rules_due`,
-  `device_manager.c`): `/wasmos`, which holds them, and `/boot`, whose
-  initfs rule the replace would otherwise drop if `/wasmos` mounted first.
-  A rule left mid-flight by the replace is handled as it was for step 1's
-  copy: a rule queued, or armed with its mount request not yet sent, is
-  disarmed by the reload, and a mount request in flight keeps the spawn
-  pending until fs-manager answers (`rule_spawn_complete`).
+  (`dm_rules_load_block_fs`, `device_manager_rules.c`). Device-manager loads
+  them once `/wasmos`, which holds them, is mounted (`dm_system_rules_due`,
+  `device_manager.c`), whether `/boot` is or not: nothing at run time reads
+  `/boot`, so the system configuration does not wait for it. The system
+  rules carry a copy of the `/boot` rule, as step 1's ESP rules carried one of
+  the `/wasmos` rule. The copy stands down when `/boot` is mounted already
+  (`dm_rule_mount_stands_down`) and otherwise mounts it with the system
+  volume's `fs_fat`. A rule left mid-flight by the replace is disarmed by
+  the reload if it is queued, or armed with its request not yet sent; a
+  request in flight keeps the spawn pending until it is answered
+  (`rule_spawn_complete`), and the copy then stands down.
 - **On x86_64, `virtio_blk`** (see "Images and Attachment"), whose PCI rules
   are in the initfs rules, as on aarch64: loading the system rules replaces
   the bootstrap PCI rules, and a copy there would bind the disks again. They follow the `ata` rule, which declares
@@ -334,9 +337,17 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
 - **snapshot=on hides durability bugs**: a write that never reaches the media
   is invisible under an overlay that is discarded anyway. Tests that assert
   persistence own a private, non-snapshot copy, as `test_wfs_clean_unmount.py`
-  and `test_pkg_install.py` do (`wfs_snapshot`, `userfs_snapshot`). Nothing in
-  normal operation writes to `/wasmos` (installs go to `/user`, logs to the
-  tmpfs root), so the overlay costs no system-volume coverage.
+  and `test_pkg_install.py` do (`wfs_snapshot`, `userfs_snapshot`). Three
+  things write to `/wasmos` at run time:
+  - `keymap set --save` writes `/wasmos/etc/keyboard`;
+  - the keyring writes a `trust` change to `/wasmos/system/keys`;
+  - the language hellos write their long-name check file into the working
+    directory, which their tests set to `/wasmos/apps`.
+  Installs go to `/user` and logs to the tmpfs root. Under the overlay a
+  write to `/wasmos` lasts for the one boot and is discarded when QEMU
+  exits. The tests that assert a write survives a restart (`test_keymap.py`,
+  `test_trust.py`) boot a private image without the overlay
+  (`system_snapshot=False`).
 - **`volume_prepare` gives a test its own system volume** (implemented,
   step 2). `QemuConfig.volume_prepare` receives a copy of the staged tree
   (`out/<dir>/wasmos`), rearranges it, and the harness formats a private

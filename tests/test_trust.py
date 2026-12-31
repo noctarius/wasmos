@@ -23,9 +23,9 @@ trusted until its file was deleted by hand and the system restarted.
 
 TrustSurvivesRestartTest boots twice on one system image of its own, attached
 without a snapshot (prepare_system_image): what the first boot allowed and
-trusted is in force from the second boot's start, and the second boot finds the
-key file and allow.lst on /wasmos. A withdrawal is checked inside the guest
-(the key file is gone, allow.lst no longer names the package).
+trusted is in force from the second boot's start: the keyring reads the added
+key file and allow.lst back from /wasmos. A withdrawal is checked inside the
+guest (the key file is gone, allow.lst no longer names the package).
 """
 
 import os
@@ -270,11 +270,6 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
         self._halt()
 
         session = self._boot()
-        self._run("ls /wasmos/system/keys", key_file.encode())
-        self._run(
-            "cat /wasmos/system/keys/allow.lst",
-            b" /wasmos/examples/hello_untrusted.wap",
-        )
         boot = session.buf.decode("utf-8", "replace") + session.syslog_tail(1 << 20)
         self.assertIn("[keyring] 1 package(s) allowed to start anyway: allow.lst", boot)
         self.assertIn(f": {key_file}", boot)

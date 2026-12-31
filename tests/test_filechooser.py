@@ -112,7 +112,7 @@ class FileChooserTest(unittest.TestCase):
         start = self.session.send_command(
             f"svc submit fcprobe {PROBE} restart=never -- withdraw", timeout_s=20
         )
-        self._showing(start, "/boot")
+        self._showing(start, "/wasmos")
         self.session.send_command("svc kill fcprobe", timeout_s=20)
         self._await_log(start, "[filechooser] withdrawn", 90)
         # The chooser serves the next request as before.

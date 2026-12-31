@@ -34,9 +34,10 @@ src/drivers/block/virtio_blk/virtio_blk.zig raw [8] #1278
 src/drivers/char/virtio_rng/virtio_rng.c args [128] #1300
 src/drivers/char/virtio_rng/virtio_rng.c events [8] #1300
 src/drivers/char/virtio_serial/virtio_serial.c args [128] #1300
-src/drivers/char/virtio_serial/virtio_serial.c discarded [8] #1300
-src/drivers/char/virtio_serial/virtio_serial.c g_tx_desc_buf [VIRTIO_CONSOLE_MAX_QUEUE] #1300
+src/drivers/char/virtio_serial/virtio_serial.c desc_buf [VS_QUEUE_MAX] #1300
+src/drivers/char/virtio_serial/virtio_serial.c g_ctrl_tx_free [VS_QUEUE_MAX] #1300
 src/drivers/char/virtio_serial/virtio_serial.c g_tx_free [TX_BUF_COUNT] #1300
+src/drivers/char/virtio_serial/virtio_serial.c name [VIRTIO_SERIAL_NAME_MAX] #1300
 src/drivers/fs/fat/fat_file.h files [FAT_MAX_OPEN_FILES] #1278
 src/drivers/fs/fat/fat_types.h component [FAT_MAX_PATH] #1278
 src/drivers/fs/fat/fat_types.h dir_name [FAT_MAX_PATH] #1278
@@ -558,8 +559,8 @@ src/services/supervisor/supervisor_sysfs.c name [SV_SYSFS_NAME_MAX] #1300
 src/services/supervisor/supervisor_unit.h args [SV_ARGS_MAX] #1300
 src/services/supervisor/supervisor_unit.h ends_at [SV_INTENSITY_SLOTS] #1300
 src/services/supervisor/supervisor_unit.h path [SV_PATH_MAX] #1300
-src/services/sysinit/init.c line [WASMOS_SCRIPT_LINE_MAX+1] #1300
 src/services/sysinit/init.c line [WASMOS_SCRIPT_LINE_MAX+128] #1300
+src/services/sysinit/init.c line [WASMOS_SCRIPT_LINE_MAX+1] #1300
 src/services/sysinit/init.c list [255] #1300
 src/services/sysinit/init.c path [WASMOS_SCRIPT_LINE_MAX] #1300
 src/services/volume_manager/volume_manager.zig g_pending [MAX_VOLUMES] #1278
@@ -737,8 +738,8 @@ src/utils/mount/mount.c type [16] #1300
 src/utils/partprobe/partprobe.c args [96] #1300
 src/utils/pkg/pkg.c g_path [NAME_CAP] #1300
 src/utils/pkg/pkg.c name [128] #1300
-src/utils/play/play.zig frames [2] #1300
 src/utils/play/play.zig frames [256] #1300
+src/utils/play/play.zig frames [2] #1300
 src/utils/play/play.zig g_path [128] #1300
 src/utils/player/player.zig a [12] #1300
 src/utils/player/player.zig b [12] #1300

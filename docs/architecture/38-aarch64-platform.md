@@ -193,9 +193,10 @@ hands them to the vector table before the line table. Either way `msi_alloc`
 keeps its ABI across architectures and GICs; a caller that drives no function
 gets `msi.NO_FUNCTION`. The
 virtio drivers that take interrupts -- block, net, rng, input, gpu, snd -- bind
-MSI-X. The kernel-log console (`char/virtio_serial`) takes none: it disables its
-queue's interrupts, selects `VIRTIO_MSI_NO_VECTOR` and reclaims transmit
-buffers by polling the used ring.
+MSI-X. The virtio console (`char/virtio_serial`) binds one for its control and
+named-port receive queues; its transmit queues, the kernel log's among them,
+select `VIRTIO_MSI_NO_VECTOR` and have their buffers reclaimed from the used
+ring when one is needed.
 
 ### SMP
 

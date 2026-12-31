@@ -86,6 +86,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_LZMA = 53, /* liblzma.wlp (src/liblzma, wasmos/liblzma.h; docs/architecture/41-dynamic-libraries.md): .xz compression and decompression over liblzma (xz-utils), named without liblzma's own lzma_ret codes. A NULL argument, a preset outside 0..9 (with WASMOS_LZMA_EXTREME), an integrity check liblzma does not build, a memory limit of 0 or an unknown step mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_CHAN = 54, /* completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code */
     WASMOS_ERR_DOMAIN_COMPRESS = 55, /* libcompress.wlp (src/libcompress, wasmos/libcompress.h; docs/architecture/41-dynamic-libraries.md): one stream API over every compression method the build carries, format detection, and zip archives (minizip-ng), named without minizip-ng's MZ_* codes or the codec libraries' own domains. A NULL argument, an unknown method, direction, level or step mode, a memory limit below WASMOS_COMPRESS_LIMIT_MIN, an entry index out of range or a call in the wrong archive mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
+    WASMOS_ERR_DOMAIN_VSERIAL = 56, /* virtio console named ports (src/drivers/char/virtio_serial, the virtio_serial opcodes; docs/architecture/21-virtual-input-testing-via-virtio-serial.md): why an OPEN, READ, WRITE or CLOSE failed. A buffer the request names that cannot be read or written keeps its xfer_buffer code, and a receive pool that cannot be allocated keeps its dma code */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -739,6 +740,18 @@ enum {
     WASMOS_ERR_COMPRESS_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 15), /* no entry has the name asked for */
     WASMOS_ERR_COMPRESS_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 16), /* a file could not be opened, created, read, written or sought */
     WASMOS_ERR_COMPRESS_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_COMPRESS, 17), /* minizip-ng or a codec failed for a reason no other code names */
+    WASMOS_ERR_VSERIAL_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 1), /* the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows */
+    WASMOS_ERR_VSERIAL_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 2), /* the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ) */
+    WASMOS_ERR_VSERIAL_NO_MULTIPORT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 3), /* the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port */
+    WASMOS_ERR_VSERIAL_NO_SUCH_PORT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 4), /* no port the device announced carries the name */
+    WASMOS_ERR_VSERIAL_CONSOLE_PORT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 5), /* the name belongs to a console port, which carries the kernel log and is not opened by clients */
+    WASMOS_ERR_VSERIAL_PORT_IN_USE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 6), /* another client holds the port open, or answers owed to the client that closed it are not delivered yet */
+    WASMOS_ERR_VSERIAL_BAD_HANDLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 7), /* the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it */
+    WASMOS_ERR_VSERIAL_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 8), /* a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet */
+    WASMOS_ERR_VSERIAL_NOT_CONNECTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 9), /* the host side of the port is closed, so the device would discard what a WRITE sends */
+    WASMOS_ERR_VSERIAL_PORT_REMOVED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 10), /* the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back */
+    WASMOS_ERR_VSERIAL_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 11), /* the handle was closed while the request was outstanding */
+    WASMOS_ERR_VSERIAL_NOT_SERVING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 12), /* this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -835,6 +848,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
     case WASMOS_ERR_DOMAIN_CHAN: return "chan";
     case WASMOS_ERR_DOMAIN_COMPRESS: return "compress";
+    case WASMOS_ERR_DOMAIN_VSERIAL: return "vserial";
     default: return "unknown";
     }
 }
@@ -1484,6 +1498,18 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_COMPRESS_NOT_FOUND: return "compress.NOT_FOUND";
     case WASMOS_ERR_COMPRESS_IO: return "compress.IO";
     case WASMOS_ERR_COMPRESS_FAILED: return "compress.FAILED";
+    case WASMOS_ERR_VSERIAL_BAD_REQUEST: return "vserial.BAD_REQUEST";
+    case WASMOS_ERR_VSERIAL_NOT_LENT: return "vserial.NOT_LENT";
+    case WASMOS_ERR_VSERIAL_NO_MULTIPORT: return "vserial.NO_MULTIPORT";
+    case WASMOS_ERR_VSERIAL_NO_SUCH_PORT: return "vserial.NO_SUCH_PORT";
+    case WASMOS_ERR_VSERIAL_CONSOLE_PORT: return "vserial.CONSOLE_PORT";
+    case WASMOS_ERR_VSERIAL_PORT_IN_USE: return "vserial.PORT_IN_USE";
+    case WASMOS_ERR_VSERIAL_BAD_HANDLE: return "vserial.BAD_HANDLE";
+    case WASMOS_ERR_VSERIAL_BUSY: return "vserial.BUSY";
+    case WASMOS_ERR_VSERIAL_NOT_CONNECTED: return "vserial.NOT_CONNECTED";
+    case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "vserial.PORT_REMOVED";
+    case WASMOS_ERR_VSERIAL_CLOSED: return "vserial.CLOSED";
+    case WASMOS_ERR_VSERIAL_NOT_SERVING: return "vserial.NOT_SERVING";
     default: return "unknown";
     }
 }
@@ -2133,6 +2159,18 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_COMPRESS_NOT_FOUND: return "no entry has the name asked for";
     case WASMOS_ERR_COMPRESS_IO: return "a file could not be opened, created, read, written or sought";
     case WASMOS_ERR_COMPRESS_FAILED: return "minizip-ng or a codec failed for a reason no other code names";
+    case WASMOS_ERR_VSERIAL_BAD_REQUEST: return "the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows";
+    case WASMOS_ERR_VSERIAL_NOT_LENT: return "the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)";
+    case WASMOS_ERR_VSERIAL_NO_MULTIPORT: return "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port";
+    case WASMOS_ERR_VSERIAL_NO_SUCH_PORT: return "no port the device announced carries the name";
+    case WASMOS_ERR_VSERIAL_CONSOLE_PORT: return "the name belongs to a console port, which carries the kernel log and is not opened by clients";
+    case WASMOS_ERR_VSERIAL_PORT_IN_USE: return "another client holds the port open, or answers owed to the client that closed it are not delivered yet";
+    case WASMOS_ERR_VSERIAL_BAD_HANDLE: return "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it";
+    case WASMOS_ERR_VSERIAL_BUSY: return "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet";
+    case WASMOS_ERR_VSERIAL_NOT_CONNECTED: return "the host side of the port is closed, so the device would discard what a WRITE sends";
+    case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back";
+    case WASMOS_ERR_VSERIAL_CLOSED: return "the handle was closed while the request was outstanding";
+    case WASMOS_ERR_VSERIAL_NOT_SERVING: return "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name";
     default: return "unknown error";
     }
 }

@@ -9,7 +9,7 @@ native = false
 
 [resources]
 stack_pages = 16
-# The transmit ring and buffer pool are region_alloc'd above live data, which
+# The rings and buffer pools are region_alloc'd above live data, which
 # needs the 512-page (2 MiB) reserve the other DMA drivers carry to clear
 # map_auto's 2 MiB low guard. Paired with initial/max memory of 4 MiB below.
 heap_pages = 512
@@ -18,8 +18,12 @@ heap_pages = 512
 initial_memory = 4194304
 max_memory = 4194304
 
+# "pci" is wanted, not needed: without pci-bus the driver runs on INTx as the
+# firmware left the function, or polls. Clients await "virtio-serial" for the
+# named-port protocol.
 [deps]
-needs = ["pci"]
+wants = ["pci"]
+provides = ["virtio-serial"]
 
 # The virtio-modern registers are device memory (BAR 4, region 0 below); the
 # driver touches no I/O port.
@@ -27,11 +31,19 @@ needs = ["pci"]
 name = "mmio.map"
 flags = 0
 
-# flags = DMA budget in pages: the transmit ring (2) and 16 one-page buffers,
-# with headroom.
+# flags = DMA budget in pages: the rings of every queue and the control
+# receive buffers (one region, 7 pages for QEMU's default of 31 ports and 66 for
+# its maximum of 511), the kernel log's 16 one-page transmit buffers, and two
+# pages (receive and transmit buffers) per named port a client has opened.
 [[capabilities]]
 name = "dma.buffer"
-flags = 20
+flags = 128
+
+# The INTx line, when the function has no MSI-X: routed to the service
+# endpoint, and acknowledged on every assertion.
+[[capabilities]]
+name = "irq.route"
+flags = 0
 
 # Region 0: BAR 4, where the device places its virtio-modern structures (common
 # config, notify, ISR, device config). device-manager resolves it to a

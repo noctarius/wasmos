@@ -998,3 +998,20 @@ domains:
       - { name: NOT_FOUND,          description: "no entry has the name asked for" }
       - { name: IO,                 description: "a file could not be opened, created, read, written or sought" }
       - { name: FAILED,             description: "minizip-ng or a codec failed for a reason no other code names" }
+
+  vserial:
+    id: 56
+    description: "virtio console named ports (src/drivers/char/virtio_serial, the virtio_serial opcodes; docs/architecture/21-virtual-input-testing-via-virtio-serial.md): why an OPEN, READ, WRITE or CLOSE failed. A buffer the request names that cannot be read or written keeps its xfer_buffer code, and a receive pool that cannot be allocated keeps its dma code"
+    codes:
+      - { name: BAD_REQUEST,   description: "the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows" }
+      - { name: NOT_LENT,      description: "the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)" }
+      - { name: NO_MULTIPORT,  description: "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port" }
+      - { name: NO_SUCH_PORT,  description: "no port the device announced carries the name" }
+      - { name: CONSOLE_PORT,  description: "the name belongs to a console port, which carries the kernel log and is not opened by clients" }
+      - { name: PORT_IN_USE,   description: "another client holds the port open, or answers owed to the client that closed it are not delivered yet" }
+      - { name: BAD_HANDLE,    description: "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it" }
+      - { name: BUSY,          description: "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet" }
+      - { name: NOT_CONNECTED, description: "the host side of the port is closed, so the device would discard what a WRITE sends" }
+      - { name: PORT_REMOVED,  description: "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back" }
+      - { name: CLOSED,        description: "the handle was closed while the request was outstanding" }
+      - { name: NOT_SERVING,   description: "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name" }

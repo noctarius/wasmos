@@ -115,7 +115,8 @@
         "test_cli.py",
         "test_dmesg.py",
         "test_logger.py",
-        "test_syslog_port.py"
+        "test_syslog_port.py",
+        "test_virtio_serial_ports.py"
       ]
     },
     {

@@ -65,6 +65,7 @@ SIMPLE = [
     "sv_probe",
     "svc_exit",
     "sysfs_probe",
+    "vserial_echo",
     "wfs_write_smoke",
     "window_resize_churn",
     "xfer_borrow",

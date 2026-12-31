@@ -74,6 +74,7 @@ pub const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 pub const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 pub const WASMOS_ERR_DOMAIN_COMPRESS: u16 = 55;
+pub const WASMOS_ERR_DOMAIN_VSERIAL: u16 = 56;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -718,6 +719,18 @@ pub const WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY: i32 = -0x0037000E; // the zip e
 pub const WASMOS_ERR_COMPRESS_NOT_FOUND: i32 = -0x0037000F; // no entry has the name asked for
 pub const WASMOS_ERR_COMPRESS_IO: i32 = -0x00370010; // a file could not be opened, created, read, written or sought
 pub const WASMOS_ERR_COMPRESS_FAILED: i32 = -0x00370011; // minizip-ng or a codec failed for a reason no other code names
+pub const WASMOS_ERR_VSERIAL_BAD_REQUEST: i32 = -0x00380001; // the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows
+pub const WASMOS_ERR_VSERIAL_NOT_LENT: i32 = -0x00380002; // the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)
+pub const WASMOS_ERR_VSERIAL_NO_MULTIPORT: i32 = -0x00380003; // the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port
+pub const WASMOS_ERR_VSERIAL_NO_SUCH_PORT: i32 = -0x00380004; // no port the device announced carries the name
+pub const WASMOS_ERR_VSERIAL_CONSOLE_PORT: i32 = -0x00380005; // the name belongs to a console port, which carries the kernel log and is not opened by clients
+pub const WASMOS_ERR_VSERIAL_PORT_IN_USE: i32 = -0x00380006; // another client holds the port open, or answers owed to the client that closed it are not delivered yet
+pub const WASMOS_ERR_VSERIAL_BAD_HANDLE: i32 = -0x00380007; // the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it
+pub const WASMOS_ERR_VSERIAL_BUSY: i32 = -0x00380008; // a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet
+pub const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side of the port is closed, so the device would discard what a WRITE sends
+pub const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
+pub const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
+pub const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -806,6 +819,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_LZMA => "lzma",
         WASMOS_ERR_DOMAIN_CHAN => "chan",
         WASMOS_ERR_DOMAIN_COMPRESS => "compress",
+        WASMOS_ERR_DOMAIN_VSERIAL => "vserial",
         _ => "unknown",
     }
 }
@@ -1454,6 +1468,18 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_COMPRESS_NOT_FOUND => "no entry has the name asked for",
         WASMOS_ERR_COMPRESS_IO => "a file could not be opened, created, read, written or sought",
         WASMOS_ERR_COMPRESS_FAILED => "minizip-ng or a codec failed for a reason no other code names",
+        WASMOS_ERR_VSERIAL_BAD_REQUEST => "the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows",
+        WASMOS_ERR_VSERIAL_NOT_LENT => "the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)",
+        WASMOS_ERR_VSERIAL_NO_MULTIPORT => "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port",
+        WASMOS_ERR_VSERIAL_NO_SUCH_PORT => "no port the device announced carries the name",
+        WASMOS_ERR_VSERIAL_CONSOLE_PORT => "the name belongs to a console port, which carries the kernel log and is not opened by clients",
+        WASMOS_ERR_VSERIAL_PORT_IN_USE => "another client holds the port open, or answers owed to the client that closed it are not delivered yet",
+        WASMOS_ERR_VSERIAL_BAD_HANDLE => "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it",
+        WASMOS_ERR_VSERIAL_BUSY => "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet",
+        WASMOS_ERR_VSERIAL_NOT_CONNECTED => "the host side of the port is closed, so the device would discard what a WRITE sends",
+        WASMOS_ERR_VSERIAL_PORT_REMOVED => "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back",
+        WASMOS_ERR_VSERIAL_CLOSED => "the handle was closed while the request was outstanding",
+        WASMOS_ERR_VSERIAL_NOT_SERVING => "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name",
         _ => "unknown error",
     }
 }

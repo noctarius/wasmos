@@ -84,13 +84,6 @@ typedef struct {
     _Alignas(16) uint8_t fp_state[AARCH64_FP_STATE_SIZE];
 } process_context_t;
 
-/* context_switch.S. Records x19..x30, d8..d15, sp, DAIF, SP_EL0 and TTBR0 into
- * `resume` at entry -- x30 is then the return address into the caller, which
- * is what makes a later restore return from this call -- and tail-calls
- * arch_call_on_stack. */
-uint64_t arch_call_on_stack_resumable(process_context_t* resume, uintptr_t stack_top,
-                                      arch_stack_fn_t fn, uint64_t a0, uint64_t a1, uint64_t a2);
-
 _Static_assert(offsetof(process_context_t, sp) == 248, "process_context_t sp offset mismatch");
 _Static_assert(offsetof(process_context_t, pc) == 256, "process_context_t pc offset mismatch");
 _Static_assert(offsetof(process_context_t, pstate) == 264,
@@ -134,6 +127,16 @@ static inline void arch_context_init_kernel_entry(process_context_t* ctx, uint64
     ctx->pstate = AARCH64_SPSR_EL1H | AARCH64_SPSR_DAIF_SERR_DBG;
 }
 
+/* sp = stack_top: AAPCS64 needs no return-address slot, and x29 = x30 = 0
+ * leave the function no frame record to return through. PSTATE carries the
+ * caller's DAIF mask, as context_switch records it for a saved context. */
+static inline void arch_context_init_kernel_call(process_context_t* ctx, uint64_t pc,
+                                                 uintptr_t stack_top) {
+    arch_context_clear(ctx);
+    arch_context_init_kernel_entry(ctx, pc, (uint64_t)stack_top);
+    ctx->pstate = AARCH64_SPSR_EL1H | arch_read_flags();
+}
+
 /* A user context starts with every FP/SIMD register zero and FPCR = 0
  * (round to nearest, no trapped exceptions, flush-to-zero off). */
 static inline void arch_context_set_user_entry(process_context_t* ctx, uint64_t pc,
@@ -146,14 +149,6 @@ static inline void arch_context_set_user_entry(process_context_t* ctx, uint64_t 
 
 static inline void arch_context_set_kernel_sp(process_context_t* ctx, uint64_t sp) {
     ctx->sp = sp;
-}
-
-static inline void arch_context_set_pc(process_context_t* ctx, uint64_t pc) {
-    ctx->pc = pc;
-}
-
-static inline void arch_context_set_return(process_context_t* ctx, uint64_t value) {
-    ctx->x[0] = value;
 }
 
 static inline uint64_t arch_context_pc(const process_context_t* ctx) {

@@ -219,12 +219,13 @@ typedef struct thread {
 
 #### 4. Worker scheduling in process_schedule_once_impl
 
-A kernel worker (`is_kernel_worker`) has no trampoline.  Every dispatch calls its
-entry function from the start on the worker's own kernel stack
-(`process_run_worker_on_stack`); a worker that needs to continue where it left off
-keeps that state in its argument, not on its stack.  Any other thread is resumed
-with `context_switch` from `thread->ctx`.  Workers are dequeued like any other
-thread.
+A kernel worker (`is_kernel_worker`) is never resumed where it left off.  Every
+dispatch rebuilds its `thread->ctx` to enter `process_worker_trampoline` on the
+top of the worker's own kernel stack and switches to it with `context_switch`, as
+for any other thread; the trampoline calls the entry function from the start.  A
+worker that needs to continue where it left off keeps that state in its argument,
+not on its stack.  Any other thread is resumed with `context_switch` from
+`thread->ctx`.  Workers are dequeued like any other thread.
 
 ---
 

@@ -216,7 +216,19 @@ typedef struct process {
      * native image, the kernel's own). Reported as
      * /sys/proc/<pid>/ring (docs/architecture/40-sysfs.md). */
     uint8_t user_mode;
-    char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]; /* "KERNEL", "WARP", ... */
+    /* The subsystem the process belongs to: the registered runtime_tag of the
+     * broker that realised it for a brokered spawn ("WSCRIPT"), else its own
+     * package's subsystem tag ("WARP", "NATIVE"); "KERNEL" for the kernel's
+     * own. Reported by `ps` and /sys/proc/<pid>/runtime. */
+    char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+    /* The execution environment that runs the process's code: the subsystem
+     * tag of the package the process manager started ("WARP", "NATIVE") --
+     * for a brokered spawn, the broker's host executor -- so it equals
+     * runtime_tag for every process no broker realised; "KERNEL" for the
+     * kernel's own. The dispatcher compares it
+     * against "WARP" to decide whether linear memory needs re-syncing.
+     * Reported by /sys/proc/<pid>/host (docs/architecture/40-sysfs.md). */
+    char host_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
     /* Template context filled at spawn and copied into the main thread; also
      * refreshed from the interrupted frame on preemption. The context the
      * scheduler actually saves and restores is thread_t::ctx, and the canaries
@@ -268,6 +280,10 @@ typedef struct {
     /* NOT NUL-terminated: exactly WASMOS_APP_SUBSYSTEM_TAG_LEN bytes copied out
      * of the process's runtime_tag, which is one byte longer. */
     char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN];
+    /* The process's host_tag, on the same terms as runtime_tag. Kernel-only:
+     * the guest record proc_info_stats writes (wasmos_proc_stats_t) does not
+     * carry it. */
+    char host_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN];
     uint32_t thread_count;
     uint32_t live_thread_count;
     /* Thread running on the CALLING CPU if it belongs to this process, else 0 —
@@ -610,11 +626,16 @@ uint32_t process_next_reportable_pid(uint32_t after);
  * call. Returns 0, or -1 for an unknown pid. Takes effect from the next
  * dispatch; it does not affect a call already in progress. */
 int process_set_runtime_lock_required(uint32_t pid, uint8_t required);
-/* Set the subsystem tag reported by `ps` ("KERNEL", "WARP", "NATIVE", ...),
- * also used by the dispatcher to decide whether linear memory needs
- * re-syncing. Returns 0, or -1 for an unknown pid, a NULL tag, or a tag longer
- * than WASMOS_APP_SUBSYSTEM_TAG_LEN (which leaves it truncated). */
+/* Set the subsystem tag reported by `ps` and /sys/proc/<pid>/runtime
+ * ("KERNEL", "WARP", "NATIVE", a broker's "WSCRIPT", ...). Returns 0, or -1
+ * for an unknown pid, a NULL tag, or a tag longer than
+ * WASMOS_APP_SUBSYSTEM_TAG_LEN (which leaves it truncated). */
 int process_set_runtime_tag(uint32_t pid, const char* tag);
+/* Set the host tag reported by /sys/proc/<pid>/host: the subsystem of the
+ * package that runs the process ("KERNEL", "WARP", "NATIVE", ...), also used by
+ * the dispatcher to decide whether linear memory needs re-syncing. Same
+ * returns as process_set_runtime_tag. */
+int process_set_host_tag(uint32_t pid, const char* tag);
 /* Set the scheduler priority band (SCHED_PRIO_*) of a process's main thread.
  * Only valid before the child is first scheduled (e.g. on a freshly parked
  * process, before unpark): the thread must not yet be enqueued in a runqueue.

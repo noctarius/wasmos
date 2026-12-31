@@ -296,9 +296,12 @@ typedef struct {
 8-byte alignment, so the record stays 80 bytes and a binary that declares it
 without `ring` reads the same size.
 
-`runtime_tag` is an 8-byte, NUL-padded runtime label. Package-backed processes
-report the resolved subsystem runtime (`WARP` or `NATIVE`),
-while internal kernel-managed processes use `KERNEL`.
+`runtime_tag` is an 8-byte, NUL-padded subsystem label. Package-backed processes
+report the resolved subsystem runtime (`WARP` or `NATIVE`), a process a broker
+realises reports the broker's registered subsystem (`WSCRIPT`), and internal
+kernel-managed processes use `KERNEL`. The execution environment behind a
+brokered process is not in the record; `/sys/proc/<pid>/host` reports it
+([sysfs](40-sysfs.md)).
 
 #### `lsipc` (standalone tool)
 

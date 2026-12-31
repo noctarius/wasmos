@@ -19,6 +19,7 @@ as far as matching a partition's label, and a formatted disk with no table at al
 is outside what that can name. See architecture/37-volume-manager.md.
 """
 
+import re
 import unittest
 
 from scripts.qemu_test_framework import QemuSession, default_config, storage_layout
@@ -234,6 +235,32 @@ class VolumeManagerTest(unittest.TestCase):
             self.session.expect(b"[test] broker spawn delegation ok", timeout_s=120),
             "the broker self-test never completed -- it is waiting on a service "
             "that never came up, or its wake was lost",
+        )
+
+    def test_a_brokered_script_reports_its_subsystem_and_its_host(self) -> None:
+        """Regression: #1265 -- a process a subsystem broker realises reported the
+        host package's runtime tag, so `/sys/proc/<pid>/runtime` and `ps` showed
+        the executor's WARP for a `#!wamos-script` script and nothing told which
+        subsystem it ran under.
+
+        The broker self-test spawns hello.rc through wamos_script_broker
+        (registered runtime_tag WSCRIPT, executor wamos_script.wap under WARP)
+        and logs the child's process tags before releasing it to the reaper:
+        `runtime` is the broker's subsystem tag, `host` the executor's.
+        """
+        assert self.session is not None
+        self.assertTrue(
+            self.session.expect(b"[test] broker spawn delegation ok", timeout_s=120),
+            "the broker self-test never completed",
+        )
+        line = re.search(rb"\[test\] broker child [^\r\n]*", self.session.buf)
+        self.assertIsNotNone(line, "the broker self-test logged no child tags")
+        assert line is not None
+        self.assertEqual(
+            line.group(0),
+            b"[test] broker child runtime=WSCRIPT host=WARP",
+            "a brokered child must report the broker's subsystem as its runtime "
+            "and the executor's runtime as its host",
         )
 
     def test_the_inventory_receives_what_the_class_advertises(self) -> None:

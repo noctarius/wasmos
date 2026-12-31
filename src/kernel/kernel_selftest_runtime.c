@@ -50,6 +50,10 @@ typedef struct {
     uint32_t request_id;
     uint32_t attempts;
     uint8_t phase;
+    /* Phase 4: the brokered child whose reap this self-test hands over, and
+     * how many times it has re-asserted auto-reap on it. */
+    uint32_t child_pid;
+    uint32_t reap_attempts;
     /* Per-spawn caller buffer owned by this self-test context: it stages the
      * path for PM to read and must stay live until PM has consumed it. Released
      * before the next acquire and finally reclaimed on process exit. */
@@ -86,6 +90,27 @@ static uint32_t broker_selftest_stage_path(broker_spawn_request_state_t* state, 
 }
 
 static broker_spawn_request_state_t g_broker_spawn_request_state;
+
+/* Logs the tags of the brokered child `pid` -- what /sys/proc/<pid>/runtime
+ * and /sys/proc/<pid>/host report. Nothing reaps the child before phase 4
+ * hands it over (it was spawned without AUTOREAP and nothing waits on it), so
+ * the read cannot race its reap. */
+static void broker_selftest_report_child(uint32_t pid) {
+    const char* name = 0;
+    process_stats_t stats;
+    char runtime[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+    char host[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
+
+    if (process_stats_for_pid(pid, &name, &stats) != 0) {
+        klog_printf("[test] broker child pid=%u not found\n", (unsigned)pid);
+        return;
+    }
+    memcpy(runtime, stats.runtime_tag, WASMOS_APP_SUBSYSTEM_TAG_LEN);
+    runtime[WASMOS_APP_SUBSYSTEM_TAG_LEN] = '\0';
+    memcpy(host, stats.host_tag, WASMOS_APP_SUBSYSTEM_TAG_LEN);
+    host[WASMOS_APP_SUBSYSTEM_TAG_LEN] = '\0';
+    klog_printf("[test] broker child runtime=%s host=%s\n", runtime, host);
+}
 
 static const char* kernel_selftest_spawn_error_name(int32_t err) {
     switch (err) {
@@ -177,6 +202,10 @@ static const char* kernel_selftest_spawn_error_name(int32_t err) {
  * to come up. A heartbeat, not a latency budget: what it waits for arrives
  * seconds away, and the only cost of a late notice is a late self-test. */
 #define BROKER_TEST_READY_WAIT_MS 100u
+/* How many times phase 4 re-asserts auto-reap on the brokered child, one
+ * BROKER_TEST_READY_WAIT_MS apart, before it gives the child up: about a
+ * minute for a script that prints three lines. */
+#define BROKER_TEST_REAP_ATTEMPTS 600u
 
 static int kernel_selftest_process_ready_named(const char* name) {
     uint32_t active = 0u;
@@ -363,6 +392,33 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
         state->attempts = 0u;
     }
 
+    if (state->phase == 4u) {
+        /* Hands the child to the reaper. One auto-reap set on a live child can
+         * be lost to the dispatcher's end-of-dispatch retry (#1266), so it is
+         * re-asserted, parked on this self-test's own endpoint between tries
+         * as in the font-service wait below, until the pid is gone: a call
+         * that finds the child a zombie with no dispatch in progress reaps it
+         * directly. */
+        const char* child_name = 0;
+        process_stats_t child_stats;
+        if (process_stats_for_pid(state->child_pid, &child_name, &child_stats) != 0) {
+            process_set_exit_status(process, 0);
+            return PROCESS_RUN_EXITED;
+        }
+        if (state->reap_attempts >= BROKER_TEST_REAP_ATTEMPTS) {
+            klog_printf("[test] broker child pid=%u still present after %u reap attempts\n",
+                        (unsigned)state->child_pid,
+                        (unsigned)state->reap_attempts);
+            process_set_exit_status(process, -1);
+            return PROCESS_RUN_EXITED;
+        }
+        state->reap_attempts++;
+        (void)process_set_auto_reap(state->child_pid, 1u);
+        (void)ipc_endpoint_wait_for(
+            process->context_id, state->reply_endpoint, BROKER_TEST_READY_WAIT_MS);
+        return PROCESS_RUN_YIELDED;
+    }
+
     proc_ep = process_manager_endpoint();
     if (proc_ep == IPC_ENDPOINT_NONE || process_manager_fs_endpoint() == IPC_ENDPOINT_NONE ||
         !kernel_selftest_process_ready_named("font-service")) {
@@ -424,11 +480,23 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
             process_set_exit_status(process, -1);
             return PROCESS_RUN_EXITED;
         }
+        /* Not AUTOREAP: the child stays in the process table, as a zombie
+         * once it exits, until broker_selftest_report_child has read its tags
+         * and phase 4 hands the reap over.
+         *
+         * No PROC_IPC_ERROR this request can draw follows a child AUTOREAP
+         * would have reaped: the plan's host, wamos_script.wap, is kind "app",
+         * so it is not ready-gated, and pm_spawn_path_complete applies AUTOREAP
+         * only once pm_spawn_from_buffer has succeeded, then answers right
+         * after the unpark through the request's reserved reply, which cannot
+         * fail. A ready-gated host would be answered by the sync-spawn poll
+         * instead, whose child-died PROC_IPC_ERROR carries no pid to hand
+         * over. */
         msg.type = PROC_IPC_SPAWN_PATH;
         msg.source = state->reply_endpoint;
         msg.destination = proc_ep;
         msg.request_id = state->request_id;
-        msg.arg0 = PROC_SPAWN_PATH_FLAG_AUTOREAP;
+        msg.arg0 = 0u;
         msg.arg1 = arg1;
         msg.arg2 = 0u;
         msg.arg3 = 0u;
@@ -456,9 +524,12 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
         return PROCESS_RUN_YIELDED;
     }
     if (state->phase == 3u && msg.type == PROC_IPC_RESP) {
+        broker_selftest_report_child(msg.arg0);
         klog_write("[test] broker spawn delegation ok\n");
-        process_set_exit_status(process, 0);
-        return PROCESS_RUN_EXITED;
+        state->child_pid = msg.arg0;
+        state->reap_attempts = 0u;
+        state->phase = 4u;
+        return PROCESS_RUN_YIELDED;
     }
     if (msg.type == PROC_IPC_ERROR && state->attempts < BROKER_TEST_MAX_ATTEMPTS &&
         ((uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_FS_READ ||
@@ -617,6 +688,8 @@ int kernel_selftest_spawn_script_broker(uint32_t init_pid) {
     g_broker_spawn_request_state.request_id = 1u;
     g_broker_spawn_request_state.attempts = 0u;
     g_broker_spawn_request_state.phase = 0u;
+    g_broker_spawn_request_state.child_pid = 0u;
+    g_broker_spawn_request_state.reap_attempts = 0u;
 
     uint32_t broker_request_pid = 0;
     if (process_spawn_as(init_pid,

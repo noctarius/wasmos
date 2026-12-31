@@ -64,8 +64,8 @@ static process_t* g_idle_process;
  * let one CPU's context switch suppress preemption on every other CPU. */
 static uint64_t g_ctx_watch_logged;
 
-static void process_clear_runtime_tag(process_t* proc);
-static int process_copy_runtime_tag(process_t* proc, const char* tag);
+static void process_clear_tags(process_t* proc);
+static void process_set_kernel_tags(process_t* proc);
 static uint64_t g_ctx_watch_last_logged_rip;
 static uint64_t g_ctx_watch_last_logged_rsp;
 static uint64_t g_ctx_watch_last_logged_rflags;
@@ -982,7 +982,7 @@ static void process_reset_slot(process_t* proc) {
     proc->needs_runtime_lock = 0;
     proc->ready = 0;
     proc->require_explicit_ready = 0;
-    process_clear_runtime_tag(proc);
+    process_clear_tags(proc);
     proc->ctx = (process_context_t){0};
     proc->ctx_canary_pre = 0;
     proc->ctx_canary_post = 0;
@@ -1020,27 +1020,41 @@ static int process_copy_name(process_t* proc, const char* name) {
     return name[i] == '\0' ? 0 : -1;
 }
 
-static void process_clear_runtime_tag(process_t* proc) {
-    if (!proc) {
-        return;
-    }
-    for (uint32_t i = 0; i < sizeof(proc->runtime_tag); ++i) {
-        proc->runtime_tag[i] = '\0';
+/* A process tag field: runtime_tag or host_tag, WASMOS_APP_SUBSYSTEM_TAG_LEN
+ * bytes and a NUL. */
+static void process_tag_clear(char field[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]) {
+    for (uint32_t i = 0; i < WASMOS_APP_SUBSYSTEM_TAG_LEN + 1u; ++i) {
+        field[i] = '\0';
     }
 }
 
-static int process_copy_runtime_tag(process_t* proc, const char* tag) {
-    if (!proc || !tag) {
+/* Stores `tag` in `field`. Returns 0, or -1 for a NULL tag (field left as it
+ * was) or a tag longer than WASMOS_APP_SUBSYSTEM_TAG_LEN (field holds its
+ * prefix). */
+static int process_tag_copy(char field[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1], const char* tag) {
+    if (!tag) {
         return -1;
     }
-    process_clear_runtime_tag(proc);
+    process_tag_clear(field);
     for (uint32_t i = 0; i < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++i) {
         if (tag[i] == '\0') {
             return 0;
         }
-        proc->runtime_tag[i] = tag[i];
+        field[i] = tag[i];
     }
     return tag[WASMOS_APP_SUBSYSTEM_TAG_LEN] == '\0' ? 0 : -1;
+}
+
+static void process_clear_tags(process_t* proc) {
+    process_tag_clear(proc->runtime_tag);
+    process_tag_clear(proc->host_tag);
+}
+
+/* A freshly spawned process is the kernel's own until the process manager
+ * names the package that runs it. */
+static void process_set_kernel_tags(process_t* proc) {
+    (void)process_tag_copy(proc->runtime_tag, "KERNEL");
+    (void)process_tag_copy(proc->host_tag, "KERNEL");
 }
 
 /* Claiming a slot is a test-then-write race, so this MUST run under
@@ -1642,8 +1656,7 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     slot->ctx_canary_pre = PROCESS_CTX_CANARY_VALUE;
     slot->ctx_canary_post = PROCESS_CTX_CANARY_VALUE;
     slot->needs_runtime_lock = 0;
-    process_clear_runtime_tag(slot);
-    (void)process_copy_runtime_tag(slot, "KERNEL");
+    process_set_kernel_tags(slot);
     slot->entry = entry;
     slot->arg = arg;
     if (process_copy_name(slot, name ? name : "") != 0) {
@@ -1857,8 +1870,7 @@ int process_spawn_idle(const char* name, process_entry_t entry, void* arg, uint3
     slot->ctx_canary_pre = PROCESS_CTX_CANARY_VALUE;
     slot->ctx_canary_post = PROCESS_CTX_CANARY_VALUE;
     slot->needs_runtime_lock = 0;
-    process_clear_runtime_tag(slot);
-    (void)process_copy_runtime_tag(slot, "KERNEL");
+    process_set_kernel_tags(slot);
     slot->entry = entry;
     slot->arg = arg;
     if (process_copy_name(slot, name ? name : "") != 0) {
@@ -2643,7 +2655,14 @@ void process_frame_violation_kill_point(void) {
  * Must not be enabled for a process the caller intends to PROC_IPC_WAIT on:
  * process_has_waiters only sees kernel-side waiters (threads blocked in
  * process_wait), not PM's IPC wait list, so auto-reap would free the slot before
- * the status reply is built. */
+ * the status reply is built.
+ *
+ * TODO(#1266): on a LIVE process the plain auto_reap store and the
+ * reap_requested hand-off race the dispatcher's end-of-dispatch retry
+ * (store-buffering, no seq_cst pairing): each side can miss the other's flag,
+ * the reap is lost, and the process's zombie is never reaped. Callers that set
+ * it on a running process (the kernel self-tests) re-assert it or accept the
+ * leak; the PM sets it before unpark, while no dispatch can exist. */
 int process_set_auto_reap(uint32_t pid, uint8_t enabled) {
     process_t* proc = process_find_by_pid(pid);
     if (!proc || proc->state == PROCESS_STATE_UNUSED) {
@@ -3085,9 +3104,8 @@ static int process_schedule_once_impl(void) {
         arch_context_set_kernel_sp(&thread->ctx, 0);
         cpu_local()->last_run_result = process_run_worker_on_stack(proc, thread);
     } else {
-        if (proc->runtime_tag[0] == 'W' && proc->runtime_tag[1] == 'A' &&
-            proc->runtime_tag[2] == 'R' && proc->runtime_tag[3] == 'P' &&
-            proc->runtime_tag[4] == '\0' && run_ctx->root_table != 0 &&
+        if (proc->host_tag[0] == 'W' && proc->host_tag[1] == 'A' && proc->host_tag[2] == 'R' &&
+            proc->host_tag[3] == 'P' && proc->host_tag[4] == '\0' && run_ctx->root_table != 0 &&
             run_ctx->root_table != paging_get_root_table()) {
             (void)warp_sync_linmem_for_pid(proc->pid, run_ctx->root_table);
         }
@@ -3893,6 +3911,7 @@ static void process_fill_stats(process_t* proc, process_stats_t* out_stats) {
     out_stats->state = process_reported_state(proc, &out_stats->block_reason);
     for (uint32_t j = 0; j < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++j) {
         out_stats->runtime_tag[j] = proc->runtime_tag[j];
+        out_stats->host_tag[j] = proc->host_tag[j];
     }
     out_stats->thread_count = __atomic_load_n(&proc->thread_count, __ATOMIC_ACQUIRE);
     out_stats->live_thread_count = __atomic_load_n(&proc->live_thread_count, __ATOMIC_ACQUIRE);
@@ -3997,19 +4016,30 @@ int process_set_runtime_lock_required(uint32_t pid, uint8_t required) {
     return 0;
 }
 
-/* Records the runtime that owns this process ("KERNEL", "WARP", ...).  Returns 0
- * on success, -1 for an unknown pid, a NULL tag, or a tag longer than
- * WASMOS_APP_SUBSYSTEM_TAG_LEN — in which case the prefix has already been
- * stored, so the tag is left TRUNCATED rather than unchanged.  The dispatcher
- * compares this against "WARP" to decide whether a linear-memory resync is
- * needed before switching in, so an inaccurate tag is a correctness matter, not
- * just cosmetic. */
+/* Records the subsystem this process belongs to ("KERNEL", "WARP", a broker's
+ * "WSCRIPT", ...).  Returns 0 on success, -1 for an unknown pid, a NULL tag, or
+ * a tag longer than WASMOS_APP_SUBSYSTEM_TAG_LEN — in which case the prefix has
+ * already been stored, so the tag is left TRUNCATED rather than unchanged.
+ * Reporting only: nothing in the kernel decides on it. */
 int process_set_runtime_tag(uint32_t pid, const char* tag) {
     process_t* proc = process_get(pid);
     if (!proc) {
         return -1;
     }
-    return process_copy_runtime_tag(proc, tag);
+    return process_tag_copy(proc->runtime_tag, tag);
+}
+
+/* Records the execution environment that runs this process ("KERNEL", "WARP",
+ * "NATIVE", ...), on process_set_runtime_tag's terms.  The dispatcher compares
+ * this against "WARP" to decide whether a linear-memory resync is needed before
+ * switching in, so an inaccurate tag is a correctness matter, not just
+ * cosmetic. */
+int process_set_host_tag(uint32_t pid, const char* tag) {
+    process_t* proc = process_get(pid);
+    if (!proc) {
+        return -1;
+    }
+    return process_tag_copy(proc->host_tag, tag);
 }
 
 /* Re-bands a process's MAIN thread before it is first scheduled.  Returns 0, or

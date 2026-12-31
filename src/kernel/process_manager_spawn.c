@@ -700,6 +700,23 @@ static int pm_spawn_caps_within_limit(const wasmos_app_desc_t* desc,
     return 1;
 }
 
+/* Applies the resolved subsystem to the parked child `pid`: its runtime lock
+ * and its two tags (process.h). `broker_runtime_tag` is the registered
+ * runtime_tag of the broker that realised the child, or NULL for a package
+ * spawned as itself; the child reports it as its runtime and the package's own
+ * subsystem as its host. Returns 0, or -1 when the process refuses one of the
+ * settings (an unknown pid). */
+static int pm_apply_subsystem(uint32_t pid, const wasmos_app_subsystem_info_t* subsystem,
+                              const char* broker_runtime_tag) {
+    const char* runtime_tag = broker_runtime_tag ? broker_runtime_tag : subsystem->runtime_tag;
+    if (process_set_runtime_lock_required(pid, subsystem->needs_runtime_lock) != 0 ||
+        process_set_runtime_tag(pid, runtime_tag) != 0 ||
+        process_set_host_tag(pid, subsystem->runtime_tag) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 /* Builds a child from boot module `module_index`, parked. Returns 0 with
  * *out_pid set, a WASMOS_ERR_PROC_SPAWN_* code for a refusal or a failed step
  * of its own, or the WASMOS_ERR_PROCESS_* code of the kernel's process
@@ -788,8 +805,7 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
 
     slot->pid = *out_pid;
     pm_mark_from_image(*out_pid);
-    if (process_set_runtime_lock_required(*out_pid, subsystem.needs_runtime_lock) != 0 ||
-        process_set_runtime_tag(*out_pid, subsystem.runtime_tag) != 0) {
+    if (pm_apply_subsystem(*out_pid, &subsystem, 0) != 0) {
         klog_printf("[pm] spawn_module runtime flag failed: %s\n", slot->name);
         preempt_enable();
         pm_slot_reset(slot);
@@ -868,11 +884,17 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
  * package's trust, decided by the admission on the slot's own copy, must be
  * SYSTEM or PUBLISHER, else the spawn is refused
  * WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED -- before an INVALID package's
- * UNTRUSTED, since the spawner's answer to both is to ask the user again. */
+ * UNTRUSTED, since the spawner's answer to both is to ask the user again.
+ *
+ * `broker_runtime_tag`, when not NULL, is the registered runtime_tag of the
+ * broker whose plan named this package as the host executor
+ * (pm_path_job_t.broker_runtime_tag): the child reports it as its runtime and
+ * the package's subsystem as its host (pm_apply_subsystem). */
 static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask,
                                 const uint8_t* blob, uint32_t blob_size, const char* spawn_cli_args,
                                 uint32_t spawn_cli_args_len, uint32_t requested_tty, list_t* libs,
-                                int require_verified, uint32_t* out_pid) {
+                                int require_verified, const char* broker_runtime_tag,
+                                uint32_t* out_pid) {
     if (!blob || blob_size == 0 || !out_pid) {
         return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
@@ -996,8 +1018,7 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     }
     slot->pid = *out_pid;
     pm_mark_from_image(*out_pid);
-    if (process_set_runtime_lock_required(*out_pid, subsystem.needs_runtime_lock) != 0 ||
-        process_set_runtime_tag(*out_pid, subsystem.runtime_tag) != 0) {
+    if (pm_apply_subsystem(*out_pid, &subsystem, broker_runtime_tag) != 0) {
         pm_slot_reset(slot);
         return WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP;
     }
@@ -1297,6 +1318,13 @@ static int pm_inherit_child_cwd(uint32_t pm_context_id, uint32_t parent_context_
  * classifies it and runs the request's own completion, which replies. */
 
 static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, int status);
+
+/* The subsystem tag a job's child reports when a broker realised it
+ * (pm_spawn_from_buffer's broker_runtime_tag), or NULL for a package spawned
+ * as itself. */
+static const char* pm_path_job_broker_tag(const pm_path_job_t* job) {
+    return job->brokered ? job->broker_runtime_tag : 0;
+}
 
 /* A free record, or a new one when every record is in use; NULL only when the
  * list cannot grow. The record is zeroed and claimed. */
@@ -1977,6 +2005,7 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
                                         PROC_SPAWN_PATH_TTY_OF(job->spawn_flags),
                                         &job->libs,
                                         0,
+                                        pm_path_job_broker_tag(job),
                                         &child_pid);
     if (spawn_rc != 0) {
         /* The internal reason, which the packed code cannot carry: several
@@ -2514,6 +2543,7 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
                                       PROC_SPAWN_PATH_TTY_OF(spawn_req_flags),
                                       &job->libs,
                                       0,
+                                      pm_path_job_broker_tag(job),
                                       &pid);
     if (sfb_rc != 0) {
         /* This reply carries one code, the head: SPAWN_FAILED stands for the
@@ -2935,6 +2965,7 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
                                       job->watch.tty,
                                       &job->libs,
                                       (job->watch.flags & SPAWN_WATCH_FLAG_VERIFIED) != 0u,
+                                      pm_path_job_broker_tag(job),
                                       &pid);
     }
     if (sfb_rc != 0) {
@@ -3580,6 +3611,7 @@ static int pm_path_job_start_broker(uint32_t pm_context_id, pm_path_job_t* job,
     }
     job->args_len = plan.host_args_len;
     job->brokered = 1;
+    memcpy(job->broker_runtime_tag, match->handler.runtime_tag, sizeof(job->broker_runtime_tag));
     return pm_path_job_start_read(pm_context_id, job) == 0 ? 0 : WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
 }
 

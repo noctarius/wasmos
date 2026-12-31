@@ -5,7 +5,7 @@
  * from its own tables rather than registering member by member:
  *   services/<name>/{pid,endpoint,classes}   the live entries of the name table
  *   class/<class>/<instance>                 a LINK to ../../services/<name>
- *   proc/<pid>/{name,state,runtime,memory,ipc,ring}  the process table
+ *   proc/<pid>/{name,state,runtime,memory,ipc,ring,host}  the process table
  * A service name outlives its owner in the name table (pm_service_set), so
  * services/ lists only the entries whose owner is alive, and a listing is
  * always the tables as they are when it is asked.
@@ -538,6 +538,17 @@ static void pmsys_render_classes(uint32_t endpoint, char* out, uint32_t cap, uin
     }
 }
 
+/* One process tag of process_stats_t as a line: the tag is
+ * WASMOS_APP_SUBSYSTEM_TAG_LEN bytes, NUL-padded but not NUL-terminated. */
+static void pmsys_put_tag_line(char* out, uint32_t cap, uint32_t* len,
+                               const char tag[WASMOS_APP_SUBSYSTEM_TAG_LEN]) {
+    uint32_t n = 0;
+    while (n < WASMOS_APP_SUBSYSTEM_TAG_LEN && tag[n] != '\0') {
+        ++n;
+    }
+    (void)pmsys_put_line(out, cap, len, tag, n);
+}
+
 /* RENDER of the leaf `token` into out[0..cap); the length through *len.
  * WASMOS_ERR_NONE, or NODE_GONE for a token that names no leaf, or whose
  * service or process has gone. */
@@ -587,15 +598,12 @@ static int pmsys_render(uint64_t token, char* out, uint32_t cap, uint32_t* len) 
             (void)pmsys_put_line(out, cap, len, st, (uint32_t)strlen(st));
             return WASMOS_ERR_NONE;
         }
-        case PMSYS_PROC_RUNTIME: {
-            /* The tag is not NUL-terminated (process_stats_t). */
-            uint32_t n = 0;
-            while (n < WASMOS_APP_SUBSYSTEM_TAG_LEN && stats.runtime_tag[n] != '\0') {
-                ++n;
-            }
-            (void)pmsys_put_line(out, cap, len, stats.runtime_tag, n);
+        case PMSYS_PROC_RUNTIME:
+            pmsys_put_tag_line(out, cap, len, stats.runtime_tag);
             return WASMOS_ERR_NONE;
-        }
+        case PMSYS_PROC_HOST:
+            pmsys_put_tag_line(out, cap, len, stats.host_tag);
+            return WASMOS_ERR_NONE;
         case PMSYS_PROC_MEMORY:
             (void)pmsys_put_u64_line(out, cap, len, stats.mem_total_bytes);
             return WASMOS_ERR_NONE;

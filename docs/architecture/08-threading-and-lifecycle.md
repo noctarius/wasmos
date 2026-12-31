@@ -177,7 +177,8 @@ typedef struct process {
     uint8_t  critical;                /* exit is a kernel panic */
     uint8_t  from_image;              /* created from a package image */
     uint8_t  frame_violation;         /* end the process when it leaves the CPU */
-    char     runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]; /* "KERNEL", "WARP", ... */
+    char     runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1]; /* subsystem: "KERNEL", "WARP", a broker's "WSCRIPT", ... */
+    char     host_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];    /* what runs it: "KERNEL", "WARP", "NATIVE", ... */
     uint64_t ctx_canary_pre;
     process_context_t ctx;            /* template copied into the main thread */
     uint64_t ctx_canary_post;
@@ -497,7 +498,8 @@ Source: `src/kernel/include/process.h` (`process_stats_t`)
 |-----------------------------|----------------------------------------------------------------|
 | `state`                     | Derived from the threads: RUNNING if one is dispatched, READY if one is runnable, else BLOCKED |
 | `block_reason`              | `process_block_reason_t`; when BLOCKED: IPC, wait/join, or event wait (receive, select, futex, sleep) |
-| `runtime_tag`               | Runtime owning the process ("KERNEL", "WARP", ...); not NUL-terminated |
+| `runtime_tag`               | Subsystem the process belongs to ("KERNEL", "WARP", a broker's "WSCRIPT", ...); not NUL-terminated |
+| `host_tag`                  | Execution environment that runs it ("KERNEL", "WARP", "NATIVE", ...); equals `runtime_tag` unless a broker realised the process; not NUL-terminated; not in the guest `proc_info_stats` record |
 | `thread_count`              | Threads created, minus those joined or reaped                  |
 | `live_thread_count`         | Non-zombie threads                                             |
 | `current_tid`               | TID running on the reporting CPU, else 0                       |

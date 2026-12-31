@@ -1,0 +1,10 @@
+version = 1
+
+# libvector.wlp, Vello's CPU renderer behind the API of wasmos/libvector.h as a
+# shared library built from Rust (docs/architecture/41-dynamic-libraries.md):
+# staged in /boot/system/lib, NEEDS libc.wlp.
+[package]
+name = "libvector"
+kind = "library"
+native = false
+aot = true

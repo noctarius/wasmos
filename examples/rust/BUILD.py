@@ -1,6 +1,6 @@
 """Rust example guest modules."""
 
-from wasmos_rules import guest, install
+from wasmos_rules import cargo_wasm_module, guest, install, library_stub, pack
 
 
 def build(b):
@@ -102,3 +102,29 @@ def build(b):
             lang="rust",
         )
         install(c, "examples/libcompress_rust.wap", wap)
+    with b.component("WASMOS_PROBE_RUST_WLP") as c:
+        # A library written in Rust, staged where the loader looks first
+        # (/boot/system/lib), and C main modules that load it: a fixed-layout
+        # one whose manifest names it and a position-independent one linked
+        # against it (docs/architecture/41-dynamic-libraries.md).
+        libc_wlp = c.exports["sdk.libc_wlp"]
+        module = cargo_wasm_module(
+            c, c.src("rust_wlp"), library_stub("librustwlp"), libs=[libc_wlp]
+        )
+        wlp = pack(c, "librustwlp", module, c.src("rust_wlp/lib.metadata"), ext="wlp")
+        install(c, "system/lib/librustwlp.wlp", wlp)
+        probe = c.src("rust_wlp/rust_wlp_probe.c")
+        wap = guest(
+            c, "rust_wlp_probe", [probe], manifest=c.src("rust_wlp/linker.metadata")
+        )
+        pie = guest(
+            c,
+            "rust_wlp_pie",
+            [probe],
+            manifest=c.src("rust_wlp/pie.metadata"),
+            flags=['-DRUST_WLP_NAME="rust_wlp_pie"'],
+            libs=[library_stub("librustwlp")],
+            pie=True,
+        )
+        install(c, "examples/rust_wlp_probe.wap", wap)
+        install(c, "examples/rust_wlp_pie.wap", pie)

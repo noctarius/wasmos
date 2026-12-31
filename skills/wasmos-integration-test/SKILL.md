@@ -36,7 +36,7 @@ runs once PER RUNTIME CONFIGURATION of each architecture — so a CI runner is a
 | `networking` | Sockets and protocols: TCP, UDP, HTTP(S), name resolution | WARP |
 | `net-stack` | virtio-net driver, link, addresses, ARP, DHCP, DNS config | WARP |
 | `display` | Display drivers, compositor, framebuffer gate | WARP |
-| `graphical-apps` | Doom, Explorer | WARP |
+| `graphical-apps` | Doom, Explorer, the Vello animation | WARP |
 | `fonts-and-surfaces` | Font service, window surfaces | WARP |
 | `input-and-terminal` | Hardware input routing, graphical terminal | WARP |
 | `workbench` | Workbench launcher, libui input, app assets | WARP |

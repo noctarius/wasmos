@@ -1,0 +1,4 @@
+config WASMOS_PROBE_LIBVECTOR_PROBE
+    bool "libvector_probe (API checks of libvector.wlp and a scene rendered with it)"
+    default y
+    depends on WASMOS_LIB_VECTOR

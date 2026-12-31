@@ -75,6 +75,7 @@ pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 pub const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 pub const WASMOS_ERR_DOMAIN_COMPRESS: u16 = 55;
 pub const WASMOS_ERR_DOMAIN_VSERIAL: u16 = 56;
+pub const WASMOS_ERR_DOMAIN_VECTOR: u16 = 57;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -541,6 +542,8 @@ pub const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester alrea
 pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 pub const WASMOS_ERR_UI_TVG_INVALID: i32 = -0x00220003; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
+pub const WASMOS_ERR_UI_NO_COMPONENT: i32 = -0x00220004; // the id names no component of the window
+pub const WASMOS_ERR_UI_WRONG_KIND: i32 = -0x00220005; // the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys
 pub const WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: i32 = -0x00230001; // a quote opened in the text is never closed
 pub const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list does not fit the space given for it
 pub const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
@@ -731,6 +734,12 @@ pub const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side 
 pub const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
 pub const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
 pub const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
+pub const WASMOS_ERR_VECTOR_SIZE: i32 = -0x00390001; // a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES
+pub const WASMOS_ERR_VECTOR_NO_POINT: i32 = -0x00390002; // a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset
+pub const WASMOS_ERR_VECTOR_GRADIENT: i32 = -0x00390003; // a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it
+pub const WASMOS_ERR_VECTOR_FONT_INVALID: i32 = -0x00390004; // the bytes are not an OpenType or TrueType font the library reads
+pub const WASMOS_ERR_VECTOR_TEXT_INVALID: i32 = -0x00390005; // the text is not UTF-8
+pub const WASMOS_ERR_VECTOR_RANGE: i32 = -0x00390006; // a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -817,6 +826,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_CHAN => "chan",
         WASMOS_ERR_DOMAIN_COMPRESS => "compress",
         WASMOS_ERR_DOMAIN_VSERIAL => "vserial",
+        WASMOS_ERR_DOMAIN_VECTOR => "vector",
         else => "unknown",
     };
 }
@@ -1288,6 +1298,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_UI_SVG_INVALID => "ui.SVG_INVALID",
         WASMOS_ERR_UI_ICON_UNKNOWN => "ui.ICON_UNKNOWN",
         WASMOS_ERR_UI_TVG_INVALID => "ui.TVG_INVALID",
+        WASMOS_ERR_UI_NO_COMPONENT => "ui.NO_COMPONENT",
+        WASMOS_ERR_UI_WRONG_KIND => "ui.WRONG_KIND",
         WASMOS_ERR_ARGS_UNTERMINATED_QUOTE => "args.UNTERMINATED_QUOTE",
         WASMOS_ERR_ARGS_TOO_LONG => "args.TOO_LONG",
         WASMOS_ERR_WORKBENCH_BAD_REQUEST => "workbench.BAD_REQUEST",
@@ -1478,6 +1490,12 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VSERIAL_PORT_REMOVED => "vserial.PORT_REMOVED",
         WASMOS_ERR_VSERIAL_CLOSED => "vserial.CLOSED",
         WASMOS_ERR_VSERIAL_NOT_SERVING => "vserial.NOT_SERVING",
+        WASMOS_ERR_VECTOR_SIZE => "vector.SIZE",
+        WASMOS_ERR_VECTOR_NO_POINT => "vector.NO_POINT",
+        WASMOS_ERR_VECTOR_GRADIENT => "vector.GRADIENT",
+        WASMOS_ERR_VECTOR_FONT_INVALID => "vector.FONT_INVALID",
+        WASMOS_ERR_VECTOR_TEXT_INVALID => "vector.TEXT_INVALID",
+        WASMOS_ERR_VECTOR_RANGE => "vector.RANGE",
         else => "unknown",
     };
 }
@@ -1948,6 +1966,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_UI_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
         WASMOS_ERR_UI_ICON_UNKNOWN => "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)",
         WASMOS_ERR_UI_TVG_INVALID => "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing",
+        WASMOS_ERR_UI_NO_COMPONENT => "the id names no component of the window",
+        WASMOS_ERR_UI_WRONG_KIND => "the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys",
         WASMOS_ERR_ARGS_UNTERMINATED_QUOTE => "a quote opened in the text is never closed",
         WASMOS_ERR_ARGS_TOO_LONG => "the argument list does not fit the space given for it",
         WASMOS_ERR_WORKBENCH_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it",
@@ -2138,6 +2158,12 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VSERIAL_PORT_REMOVED => "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back",
         WASMOS_ERR_VSERIAL_CLOSED => "the handle was closed while the request was outstanding",
         WASMOS_ERR_VSERIAL_NOT_SERVING => "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name",
+        WASMOS_ERR_VECTOR_SIZE => "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES",
+        WASMOS_ERR_VECTOR_NO_POINT => "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset",
+        WASMOS_ERR_VECTOR_GRADIENT => "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it",
+        WASMOS_ERR_VECTOR_FONT_INVALID => "the bytes are not an OpenType or TrueType font the library reads",
+        WASMOS_ERR_VECTOR_TEXT_INVALID => "the text is not UTF-8",
+        WASMOS_ERR_VECTOR_RANGE => "a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels",
         else => "unknown error",
     };
 }
@@ -4055,6 +4081,8 @@ pub const UiError = error{
     UiSvgInvalid,
     UiIconUnknown,
     UiTvgInvalid,
+    UiNoComponent,
+    UiWrongKind,
 };
 /// The `UiError` a packed `ui` code names, or null for any other code.
 pub fn uiErrorFromCode(c: i32) ?UiError {
@@ -4062,6 +4090,8 @@ pub fn uiErrorFromCode(c: i32) ?UiError {
         WASMOS_ERR_UI_SVG_INVALID => error.UiSvgInvalid,
         WASMOS_ERR_UI_ICON_UNKNOWN => error.UiIconUnknown,
         WASMOS_ERR_UI_TVG_INVALID => error.UiTvgInvalid,
+        WASMOS_ERR_UI_NO_COMPONENT => error.UiNoComponent,
+        WASMOS_ERR_UI_WRONG_KIND => error.UiWrongKind,
         else => null,
     };
 }
@@ -4071,6 +4101,8 @@ pub fn uiErrorCode(e: anyerror) ?i32 {
         error.UiSvgInvalid => WASMOS_ERR_UI_SVG_INVALID,
         error.UiIconUnknown => WASMOS_ERR_UI_ICON_UNKNOWN,
         error.UiTvgInvalid => WASMOS_ERR_UI_TVG_INVALID,
+        error.UiNoComponent => WASMOS_ERR_UI_NO_COMPONENT,
+        error.UiWrongKind => WASMOS_ERR_UI_WRONG_KIND,
         else => null,
     };
 }
@@ -4997,8 +5029,42 @@ pub fn vserialErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `vector` domain's codes as Zig errors, `Vector<Code>`.
+pub const VectorError = error{
+    VectorSize,
+    VectorNoPoint,
+    VectorGradient,
+    VectorFontInvalid,
+    VectorTextInvalid,
+    VectorRange,
+};
+/// The `VectorError` a packed `vector` code names, or null for any other code.
+pub fn vectorErrorFromCode(c: i32) ?VectorError {
+    return switch (c) {
+        WASMOS_ERR_VECTOR_SIZE => error.VectorSize,
+        WASMOS_ERR_VECTOR_NO_POINT => error.VectorNoPoint,
+        WASMOS_ERR_VECTOR_GRADIENT => error.VectorGradient,
+        WASMOS_ERR_VECTOR_FONT_INVALID => error.VectorFontInvalid,
+        WASMOS_ERR_VECTOR_TEXT_INVALID => error.VectorTextInvalid,
+        WASMOS_ERR_VECTOR_RANGE => error.VectorRange,
+        else => null,
+    };
+}
+/// The packed code a `VectorError` stands for, or null for any other error.
+pub fn vectorErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.VectorSize => WASMOS_ERR_VECTOR_SIZE,
+        error.VectorNoPoint => WASMOS_ERR_VECTOR_NO_POINT,
+        error.VectorGradient => WASMOS_ERR_VECTOR_GRADIENT,
+        error.VectorFontInvalid => WASMOS_ERR_VECTOR_FONT_INVALID,
+        error.VectorTextInvalid => WASMOS_ERR_VECTOR_TEXT_INVALID,
+        error.VectorRange => WASMOS_ERR_VECTOR_RANGE,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError || CompressError || VserialError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError || CompressError || VserialError || VectorError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -5058,6 +5124,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (chanErrorFromCode(c)) |e| return e;
     if (compressErrorFromCode(c)) |e| return e;
     if (vserialErrorFromCode(c)) |e| return e;
+    if (vectorErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -5118,6 +5185,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (chanErrorCode(e)) |c| return c;
     if (compressErrorCode(e)) |c| return c;
     if (vserialErrorCode(e)) |c| return c;
+    if (vectorErrorCode(e)) |c| return c;
     return null;
 }
 

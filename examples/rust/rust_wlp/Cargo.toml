@@ -1,0 +1,23 @@
+# librustwlp.wlp (examples/rust/BUILD.py): a staticlib that cargo_wasm_module
+# (scripts/buildgen/wasmos_rules.py) links -shared into a dylink.0 library
+# (docs/architecture/41-dynamic-libraries.md).
+[package]
+name = "rustwlp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-libc-alloc = { path = "../../../src/shared/rust/libc_alloc" }
+
+# Fat LTO folds the crate, core and alloc into one object whose only exported
+# symbols are the crate's #[no_mangle] functions.
+[profile.release]
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+lto = true

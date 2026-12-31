@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import tomllib
 import os
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
-from toolchains import arch
+from toolchains import CARGO_CRATES, RUST_LIBRARY_TOOLCHAIN, arch
 
 # SDK drivers by source language. Every one accepts
 # `--emit-wasm --wasmos-manifest=<m> <sources> -o <x>.wasm`.
@@ -26,9 +29,11 @@ DRIVERS = {
 
 # Kconfig switch and required tools per guest language other than C. Zig and
 # AssemblyScript carry core components, so Kconfig keeps their switches on
-# (WASMOS_CORE_LANGUAGES) and a missing tool is a configure error. Rust and Go
-# carry only examples: without the switch or the tool their modules are not
-# built, and install() reports their packages as switched off.
+# (WASMOS_CORE_LANGUAGES) and a missing tool is a configure error. Modules
+# wasmos-rustc and wasmos-tinygo build are examples: without the switch or the
+# tool they are not built, and install() reports their packages as switched
+# off. The Cargo-built Rust libraries are not gated here: a missing piece of
+# their toolchain fails the build (cargo_wasm_module).
 LANG_GATES = {
     "zig": ("ZIG_ENABLE", ["zig"]),
     "as": ("AS_ENABLE", ["asc"]),
@@ -493,6 +498,222 @@ def native_payload(b, name, sources, flags=(), objs=()):
         f"native/{name}.{target.name}.so", objs, flags=NATIVE_PAYLOAD_LDFLAGS
     )
     return {target.name: elf}
+
+
+# The linker flags of a library (docs/architecture/41-dynamic-libraries.md,
+# "ABI"): position-independent, no entry, constructors exported for the
+# loader, imports left to the link set. The flags src/libvg/BUILD.py links the
+# system libraries with.
+LIBRARY_LDFLAGS = [
+    "-shared",
+    "--experimental-pic",
+    "--no-entry",
+    "--export-if-defined=__wasm_call_ctors",
+    "--unresolved-symbols=import-dynamic",
+    "--strip-debug",
+]
+
+# rustc flags of a Rust library's crates and of the core, alloc and
+# compiler_builtins it rebuilds: position-independent code (rustup's
+# prebuilt wasm32 core is not), and hidden default visibility, so a symbol
+# the crate does not export with #[no_mangle] is neither exported from the
+# library nor reached through a GOT entry.
+RUST_LIBRARY_RUSTFLAGS = "-C relocation-model=pic -Zdefault-visibility=hidden"
+
+_cargo_warned = set()
+
+
+def _refuse(b, outputs, message, description):
+    """An edge that fails, printing `message`, for `outputs`: a piece of the
+    toolchain is missing, so the build stops at whatever needs them instead of
+    leaving them out. The generator prints the message as a warning once,
+    unless the edge belongs to a switched-off component."""
+    if message not in _cargo_warned and not b.switched_off:
+        _cargo_warned.add(message)
+        print(f"buildgen: warning: {message}", file=sys.stderr)
+    b.command(
+        outputs,
+        ["sh", "-c", f"echo {shlex.quote('error: ' + message)} >&2; exit 1"],
+        description=description,
+    )
+
+
+def cargo_problem(b):
+    """Why this tree cannot build or lint the Cargo crates, or None: cargo
+    and rustc of RUST_LIBRARY_TOOLCHAIN (toolchains.py) with the rust-src
+    component."""
+    release = RUST_LIBRARY_TOOLCHAIN
+    if "cargo-vendor-cache" not in b.tools:
+        return (
+            f"{b.out} was configured before the Rust library toolchain and "
+            f"its vendor cache were set up; re-run ./configure {b.out}"
+        )
+    install = (
+        f"rustup toolchain install {release} --profile minimal "
+        "--component rust-src,clippy,rustfmt --target wasm32-unknown-unknown"
+    )
+    cargo = b.tools.get("cargo")
+    if not cargo:
+        return (
+            f"the Rust libraries (libvector.wlp, rust_wlp) need Rust {release} "
+            f"(RUST_LIBRARY_TOOLCHAIN in scripts/buildgen/toolchains.py) and "
+            f"none was found: {install}, then re-run ./configure {b.out}, or "
+            f"pass --cargo=<its cargo>; without Rust, configure with "
+            f"--set RUST_ENABLE=n"
+        )
+    try:
+        sysroot = subprocess.run(
+            [str(Path(cargo).parent / "rustc"), "--print", "sysroot"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return f"{cargo}: the rustc beside it does not run; {install}"
+    if not (Path(sysroot) / "lib/rustlib/src/rust/library/Cargo.lock").is_file():
+        return (
+            f"Rust {release} at {sysroot} has no rust-src component, which "
+            f"-Zbuild-std rebuilds core and alloc from: rustup component add "
+            f"rust-src --toolchain {release}"
+        )
+    return None
+
+
+def cargo_vendor_link(b) -> Path:
+    """The build directory's link to the vendor set its Cargo crates read
+    crates.io from (scripts/fetch_cargo_vendor.py --link)."""
+    return Path(b.out) / "cargo/vendor"
+
+
+def cargo_vendor(b):
+    """The stamp of the vendor set every Cargo crate reads crates.io from
+    (scripts/fetch_cargo_vendor.py: a set in the b.tools "cargo-vendor-cache"
+    directory, which cargo_vendor_link names), and the `cargo-vendor` target
+    that fills it.
+    The step runs on every build: it depends on `cargo-vendor-check`, a phony
+    without inputs that ninja always considers out of date, so a set removed
+    under a current stamp is vendored again; restat keeps the cargo edges
+    behind it from rebuilding while the stamp is unchanged. Defined once per
+    graph."""
+    stamp = b.exports.get("cargo.vendor")
+    if stamp:
+        return stamp
+    stamp = "cargo/vendor.stamp"
+    problem = cargo_problem(b)
+    if problem:
+        _refuse(b, [stamp], problem, "CARGO-VENDOR")
+    else:
+        script = b.root / "scripts/fetch_cargo_vendor.py"
+        crates = [b.root / c for c in CARGO_CRATES]
+        b.alias("cargo-vendor-check")
+        b.command(
+            [stamp],
+            [
+                b.tools["python"],
+                script,
+                "--cargo",
+                b.tools["cargo"],
+                "--cache",
+                b.tools["cargo-vendor-cache"],
+                "--link",
+                cargo_vendor_link(b),
+                "--stamp",
+                stamp,
+                *crates,
+            ],
+            implicit=[
+                script,
+                "cargo-vendor-check",
+                *(c / f for c in crates for f in ("Cargo.toml", "Cargo.lock")),
+            ],
+            restat=True,
+            description="CARGO-VENDOR",
+        )
+    b.alias("cargo-vendor", stamp)
+    b.exports["cargo.vendor"] = stamp
+    return stamp
+
+
+def _crate_inputs(b, crate: Path) -> list[Path]:
+    """The files a build of the Cargo crate in `crate` reads: its manifest,
+    lockfile and sources, the files outside src/ its manifest names
+    ([package.metadata.wasmos] inputs), and those of the crates it names by
+    path."""
+    crate = Path(crate)
+    with open(crate / "Cargo.toml", "rb") as f:
+        manifest = tomllib.load(f)
+    b.regen_on(crate / "Cargo.toml")
+    files = [crate / "Cargo.toml", *b.glob("src/**/*.rs", crate)]
+    extra = manifest.get("package", {}).get("metadata", {}).get("wasmos", {})
+    files += [(crate / p).resolve() for p in extra.get("inputs", [])]
+    if (crate / "Cargo.lock").is_file():
+        files.append(crate / "Cargo.lock")
+    for dep in manifest.get("dependencies", {}).values():
+        if isinstance(dep, dict) and "path" in dep:
+            files += _crate_inputs(b, (crate / dep["path"]).resolve())
+    return files
+
+
+def cargo_wasm_module(b, crate, output, libs=()):
+    """Link the Cargo crate in directory `crate` -- a `staticlib` whose
+    release profile has fat LTO and panic = "abort" -- into the library module
+    `output` (docs/architecture/41-dynamic-libraries.md), NEEDING each library
+    module in `libs` (e.g. b.exports "sdk.libc_wlp"). cargo of
+    RUST_LIBRARY_TOOLCHAIN rebuilds core, alloc and compiler_builtins from its
+    rust-src with the crate (-Zbuild-std; a stable release takes the unstable
+    flag with RUSTC_BOOTSTRAP=1), offline and --locked, reading crates.io from
+    the vendor directory only (cargo_vendor); wasm-ld links the whole archive
+    -shared. A tree without that toolchain gets an edge that fails naming what
+    is missing (cargo_problem), so the library is never left out quietly.
+    Returns `output`."""
+    problem = cargo_problem(b)
+    if problem:
+        _refuse(b, [output], problem, f"CARGO {output}")
+        return output
+    stamp = cargo_vendor(b)
+    crate = Path(crate)
+    with open(crate / "Cargo.toml", "rb") as f:
+        crate_name = tomllib.load(f)["package"]["name"].replace("-", "_")
+    cargo = b.tools["cargo"]
+    target_dir = f"cargo/{Path(output).stem}"
+    staticlib = f"{target_dir}/wasm32-unknown-unknown/release/lib{crate_name}.a"
+    b.command(
+        [staticlib],
+        [
+            "env",
+            "RUSTC_BOOTSTRAP=1",
+            f"RUSTC={Path(cargo).parent / 'rustc'}",
+            f"RUSTFLAGS={RUST_LIBRARY_RUSTFLAGS}",
+            cargo,
+            "build",
+            "--quiet",
+            "--offline",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            crate / "Cargo.toml",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-Zbuild-std=core,alloc,compiler_builtins",
+            "--target-dir",
+            target_dir,
+            "--config",
+            'source.crates-io.replace-with="wasmos-vendor"',
+            "--config",
+            f'source.wasmos-vendor.directory="{cargo_vendor_link(b)}"',
+        ],
+        inputs=_crate_inputs(b, crate),
+        implicit=[stamp],
+        restat=True,
+        description=f"CARGO {staticlib}",
+    )
+    return b.toolchain("wasm32").link(
+        output,
+        [staticlib],
+        flags=[*LIBRARY_LDFLAGS, "--whole-archive"],
+        implicit=list(libs),
+        libs=list(libs),
+    )
 
 
 def library_stub(name):

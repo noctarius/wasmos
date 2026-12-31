@@ -7,7 +7,8 @@
 //! declaration shows up here as a callback that never runs or a garbled
 //! value: an opened window answers on its own endpoint, a canvas's paint
 //! callback receives its bounds and clip by value and its key callback the
-//! packed key and its flags, focus goes only to a kind that takes keys, faces are one per
+//! packed key and its flags, blit copies both pixel layouts in the order the
+//! binding names them, focus goes only to a kind that takes keys, faces are one per
 //! (font, size), a handler registered on the window's loop from Zig hears its
 //! message when the window is pumped, as does the app's hangup hook, a watched
 //! service's bind reaches the app with its endpoint, and an app's close
@@ -22,6 +23,7 @@ extern fn libui_shim_arena_reset() void;
 extern fn libui_shim_canvas_paint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect) void;
 extern fn libui_shim_canvas_key(ctx: *anyopaque, id: i32, key: u32, flags: u32) void;
 extern fn libui_shim_slider_key(ctx: *anyopaque, id: i32, key: u32) void;
+extern fn libui_shim_map_surface(ctx: *anyopaque, pixels: ?[*]u32, width: i32, height: i32) void;
 extern fn stub_ipc_queue(msg_type: i32, request_id: i32, arg0: i32) void;
 extern fn stub_ui_endpoint() i32;
 extern fn stub_hangup_type() i32;
@@ -158,6 +160,32 @@ test "a list view appends, replaces and selects rows from code" {
     const label = try ui.createLabel();
     try std.testing.expect(!ui.listStyleModern(label, 0, false));
     try std.testing.expectEqual(@as(?i32, null), ui.listAppend(label, "x"));
+}
+
+test "blit copies both pixel layouts to the surface, cut to the clip" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var surface: [8]u32 = @splat(0); // 4 x 2
+    libui_shim_map_surface(ui.handle, &surface, 4, 2);
+    defer libui_shim_map_surface(ui.handle, null, 0, 0);
+    const all: libui.Rect = .{ .x = 0, .y = 0, .w = 4, .h = 2 };
+    // Two pixels R, G, B, A: opaque red, then half-transparent blue.
+    const rgba = [_]u8{ 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x80, 0x80 };
+    ui.blit(1, 0, 2, 1, &rgba, 8, .rgba8_premul, all);
+    try std.testing.expectEqual(@as(u32, 0xFFFF0000), surface[1]);
+    try std.testing.expectEqual(@as(u32, 0x80000080), surface[2]);
+    // The surface's own layout copies as it is (a little-endian word per
+    // pixel); the clip keeps row 0 as it was.
+    const bgra = [_]u8{
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xF0, 0x01,
+    };
+    ui.blit(0, 0, 2, 2, &bgra, 8, .bgra8_premul, .{ .x = 0, .y = 1, .w = 4, .h = 1 });
+    try std.testing.expectEqual(@as(u32, 0), surface[0]);
+    try std.testing.expectEqual(@as(u32, 0xFFFF0000), surface[1]);
+    try std.testing.expectEqual(@as(u32, 0xCCBBAA99), surface[4]);
+    try std.testing.expectEqual(@as(u32, 0x01F0EEDD), surface[5]);
+    try std.testing.expectEqual(@as(u32, 0), surface[6]);
 }
 
 test "setCanvas refuses a component that is not a canvas" {

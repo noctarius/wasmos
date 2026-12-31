@@ -87,6 +87,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_CHAN = 54, /* completion channels (wasmos/chan.h; docs/architecture/33-completion-ports.md): why an open, a submission or a completion failed. A peer that ended, a deadline and an exhausted heap keep their transport codes (WASMOS_PEER_GONE, WASMOS_TIMEOUT, WASMOS_NOMEM), and a bad buffer keeps its xfer_buffer code */
     WASMOS_ERR_DOMAIN_COMPRESS = 55, /* libcompress.wlp (src/libcompress, wasmos/libcompress.h; docs/architecture/41-dynamic-libraries.md): one stream API over every compression method the build carries, format detection, and zip archives (minizip-ng), named without minizip-ng's MZ_* codes or the codec libraries' own domains. A NULL argument, an unknown method, direction, level or step mode, a memory limit below WASMOS_COMPRESS_LIMIT_MIN, an entry index out of range or a call in the wrong archive mode is WASMOS_INVAL and an allocation failure WASMOS_NOMEM */
     WASMOS_ERR_DOMAIN_VSERIAL = 56, /* virtio console named ports (src/drivers/char/virtio_serial, the virtio_serial opcodes; docs/architecture/21-virtual-input-testing-via-virtio-serial.md): why an OPEN, READ, WRITE or CLOSE failed. A buffer the request names that cannot be read or written keeps its xfer_buffer code, and a receive pool that cannot be allocated keeps its dma code */
+    WASMOS_ERR_DOMAIN_VECTOR = 57, /* libvector (src/libvector, wasmos/libvector.h; docs/architecture/41-dynamic-libraries.md): 2D vector graphics rendered by Vello's CPU renderer, shared as libvector.wlp. A NULL argument, a non-finite number or an unknown join, cap or fill rule is WASMOS_INVAL; an allocation failure traps the process */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -562,6 +563,8 @@ enum {
     WASMOS_ERR_UI_SVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 1), /* the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size */
     WASMOS_ERR_UI_ICON_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 2), /* the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) */
     WASMOS_ERR_UI_TVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 3), /* the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing */
+    WASMOS_ERR_UI_NO_COMPONENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 4), /* the id names no component of the window */
+    WASMOS_ERR_UI_WRONG_KIND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 5), /* the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys */
     WASMOS_ERR_ARGS_UNTERMINATED_QUOTE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ARGS, 1), /* a quote opened in the text is never closed */
     WASMOS_ERR_ARGS_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ARGS, 2), /* the argument list does not fit the space given for it */
     WASMOS_ERR_WORKBENCH_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
@@ -752,6 +755,12 @@ enum {
     WASMOS_ERR_VSERIAL_PORT_REMOVED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 10), /* the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back */
     WASMOS_ERR_VSERIAL_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 11), /* the handle was closed while the request was outstanding */
     WASMOS_ERR_VSERIAL_NOT_SERVING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 12), /* this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name */
+    WASMOS_ERR_VECTOR_SIZE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 1), /* a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES */
+    WASMOS_ERR_VECTOR_NO_POINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 2), /* a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset */
+    WASMOS_ERR_VECTOR_GRADIENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 3), /* a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it */
+    WASMOS_ERR_VECTOR_FONT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 4), /* the bytes are not an OpenType or TrueType font the library reads */
+    WASMOS_ERR_VECTOR_TEXT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 5), /* the text is not UTF-8 */
+    WASMOS_ERR_VECTOR_RANGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 6), /* a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -849,6 +858,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_CHAN: return "chan";
     case WASMOS_ERR_DOMAIN_COMPRESS: return "compress";
     case WASMOS_ERR_DOMAIN_VSERIAL: return "vserial";
+    case WASMOS_ERR_DOMAIN_VECTOR: return "vector";
     default: return "unknown";
     }
 }
@@ -1320,6 +1330,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_UI_SVG_INVALID: return "ui.SVG_INVALID";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "ui.ICON_UNKNOWN";
     case WASMOS_ERR_UI_TVG_INVALID: return "ui.TVG_INVALID";
+    case WASMOS_ERR_UI_NO_COMPONENT: return "ui.NO_COMPONENT";
+    case WASMOS_ERR_UI_WRONG_KIND: return "ui.WRONG_KIND";
     case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "args.UNTERMINATED_QUOTE";
     case WASMOS_ERR_ARGS_TOO_LONG: return "args.TOO_LONG";
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "workbench.BAD_REQUEST";
@@ -1510,6 +1522,12 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "vserial.PORT_REMOVED";
     case WASMOS_ERR_VSERIAL_CLOSED: return "vserial.CLOSED";
     case WASMOS_ERR_VSERIAL_NOT_SERVING: return "vserial.NOT_SERVING";
+    case WASMOS_ERR_VECTOR_SIZE: return "vector.SIZE";
+    case WASMOS_ERR_VECTOR_NO_POINT: return "vector.NO_POINT";
+    case WASMOS_ERR_VECTOR_GRADIENT: return "vector.GRADIENT";
+    case WASMOS_ERR_VECTOR_FONT_INVALID: return "vector.FONT_INVALID";
+    case WASMOS_ERR_VECTOR_TEXT_INVALID: return "vector.TEXT_INVALID";
+    case WASMOS_ERR_VECTOR_RANGE: return "vector.RANGE";
     default: return "unknown";
     }
 }
@@ -1981,6 +1999,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     case WASMOS_ERR_UI_TVG_INVALID: return "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing";
+    case WASMOS_ERR_UI_NO_COMPONENT: return "the id names no component of the window";
+    case WASMOS_ERR_UI_WRONG_KIND: return "the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys";
     case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "a quote opened in the text is never closed";
     case WASMOS_ERR_ARGS_TOO_LONG: return "the argument list does not fit the space given for it";
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
@@ -2171,6 +2191,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back";
     case WASMOS_ERR_VSERIAL_CLOSED: return "the handle was closed while the request was outstanding";
     case WASMOS_ERR_VSERIAL_NOT_SERVING: return "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name";
+    case WASMOS_ERR_VECTOR_SIZE: return "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES";
+    case WASMOS_ERR_VECTOR_NO_POINT: return "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset";
+    case WASMOS_ERR_VECTOR_GRADIENT: return "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it";
+    case WASMOS_ERR_VECTOR_FONT_INVALID: return "the bytes are not an OpenType or TrueType font the library reads";
+    case WASMOS_ERR_VECTOR_TEXT_INVALID: return "the text is not UTF-8";
+    case WASMOS_ERR_VECTOR_RANGE: return "a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels";
     default: return "unknown error";
     }
 }

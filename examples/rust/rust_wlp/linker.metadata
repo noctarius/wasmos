@@ -1,0 +1,26 @@
+version = 1
+
+[package]
+name = "rust-wlp-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# From the top of the shadow stack to this module's data: the libraries' data
+# and 64 KiB shadow stacks (libc.wlp and librustwlp.wlp).
+library_region = 262144
+initial_memory = 1048576
+max_memory = 1048576
+
+[libraries]
+needed = ["libc.wlp", "librustwlp.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

@@ -13,7 +13,8 @@
 > language,
 > `libtls.wlp`'s crypto API and TLS client (Native-Backed Libraries), and
 > `libterm.wlp`, the terminal emulator, with C and Zig bindings (the vt and
-> the graphical terminal load it).
+> the graphical terminal load it), and `libvector.wlp`, 2D vector graphics
+> built from Rust (Vello's CPU renderer), with a C binding.
 > Proposals: `pkg install` of a library into `/user/lib` and the app
 > registry's `library` kind (Naming and Search), and a per-library
 > shadow-stack size and library assets (Library Packages).
@@ -42,9 +43,10 @@ architecture like any package, so a consumer pays no JIT cost for it.
   `wasm-ld -shared` / `-pie`; a library package kind (`.wlp`); load-time
   linking at spawn and run-time loading with `dlopen`; WARP on x86_64 and
   aarch64, JIT and AOT.
-- **Libraries are written in C or C++.** Programs in every supported language
-  -- C, C++, Rust, Zig, Go (TinyGo) and AssemblyScript -- can load them
-  (Consumers in Other Languages).
+- **Libraries are written in C, C++ or Rust.** Programs in every supported
+  language -- C, C++, Rust, Zig, Go (TinyGo) and AssemblyScript -- can load
+  them (Consumers in Other Languages). A Rust library is a Cargo crate built
+  as a `staticlib` and linked `-shared` (Libraries Written in Rust).
 - **No cross-process sharing.** Every process that loads a library gets its
   own instance and its own copy of the library's code and data; invariant #3
   of [Runtime and Packaging](13-runtime-and-packaging.md) ("No shared runtime
@@ -75,6 +77,10 @@ architecture like any package, so a consumer pays no JIT cost for it.
   `-lterm` as a `-pie` module (the vt, doc 19), and any other names it in its
   manifest (the graphical terminal, doc 20). It has no Kconfig switch, since
   the vt needs it.
+  2D vector graphics (Vello's CPU renderer, `wasmos/libvector.h`) ship as
+  `libvector.wlp` and only so, behind `WASMOS_LIB_VECTOR` (which needs
+  `RUST_ENABLE`): the library carries its own copy of Rust's `core` and
+  `alloc`, which a static archive would duplicate in a Rust consumer.
   `libc.wlp` needs no other
   library: everything it calls, its file layer's event loop and request
   futures included, it defines itself, so any link set that holds it loads.
@@ -286,10 +292,75 @@ contain cycles, as ELF allows; the modules of a cycle are initialised in load
 order. There are no destructors at exit (the SDK builds with
 `-fno-use-cxa-atexit`).
 
+### Libraries Written in Rust
+
+A Rust library is a Cargo crate of crate type `staticlib`, built by
+`cargo_wasm_module` (`scripts/buildgen/wasmos_rules.py`) and packed like any
+other library:
+
+- cargo builds it for `wasm32-unknown-unknown` with `-Zbuild-std=core,alloc,
+  compiler_builtins`, so `core` and `alloc` are compiled from the toolchain's
+  `rust-src` with the crate's flags: `-C relocation-model=pic` (no prebuilt
+  `core` for wasm32 is position-independent) and
+  `-Zdefault-visibility=hidden`, which keeps every symbol but the crate's
+  `#[unsafe(no_mangle)] extern "C"` functions out of the export list and out of
+  `GOT` entries. The release profile is fat LTO, one codegen unit and
+  `panic = "abort"`; the panic handler is `unreachable`, so a panic traps the
+  process;
+- `wasm-ld -shared --whole-archive` links the archive with the flags of a C
+  library, against `libc.wlp`, which becomes its only NEEDED entry;
+- its global allocator is `libc.wlp`'s `malloc` (`wasmos-libc-alloc`,
+  `src/shared/rust/libc_alloc`), the one allocator of the link set (The
+  Link-Set Profile): a layout aligned to at most 16 bytes is one `malloc`
+  block, and a larger alignment takes an over-sized block whose address is
+  kept in the word below the pointer handed out. `alloc_zeroed` is `calloc`.
+  Allocation failure traps (`handle_alloc_error`);
+- the resulting module imports the link set's memory, table, `__stack_pointer`,
+  `__memory_base` and `__table_base`, the `libc.wlp` functions it calls, and
+  the main module's functions it declares; nothing of `core` is imported or
+  exported.
+
+Two unstable flags (`-Zbuild-std`, `-Zdefault-visibility`) are needed. The
+build uses a pinned stable release with `RUSTC_BOOTSTRAP=1`
+(`RUST_LIBRARY_TOOLCHAIN` in `scripts/buildgen/toolchains.py`), as
+Rust-for-Linux does, rather than a pinned nightly: a stable release always
+ships `rust-src`, `clippy` and `rustfmt`, which a given nightly may lack, and
+its behaviour under those two flags does not move until the pin does. Modules
+`wasmos-rustc` builds (Rust main modules) use the configured `rustc` of any
+release.
+
+The crates.io dependencies are read offline (`cargo --offline --locked`) from
+a vendor set, `.cache/cargo-vendor/rust-<release>-<key>`
+(`scripts/fetch_cargo_vendor.py`, ninja target `cargo-vendor`), that the build
+directory links as `cargo/vendor`. A set is named by its key (the release and
+every crate's manifest and lockfile) and never changed once filled, so the
+worktrees of a checkout share sets without disturbing each other. It also
+holds the crates.io dependencies of the release's standard library, which
+`-Zbuild-std` resolves through the same source replacement. A missing
+toolchain piece (the pinned release, `rust-src`, a set to vendor without
+network access) fails the build of each Rust library with a message naming
+it; nothing is left out silently. A tree configured with
+`--set RUST_ENABLE=n` builds no Rust library and needs none of it. CI installs
+the release with `.github/scripts/install-rust.sh` and caches the vendor
+directory under the set's key.
+
+`libvector.wlp` (`src/libvector`, `wasmos/libvector.h`) is the first such
+library: `vello_cpu` 0.5.0 behind a flat C API of canvases (path building,
+solid and linear-gradient paint, stroke, fill rule, transform, render,
+pixels) and fonts (TrueType from memory, advance measurement, filled glyph
+runs: one glyph per character, no shaping or hinting). wasm32 without
+`simd128` selects `fearless_simd`'s scalar level, so a scene renders to the
+same bytes on every architecture and on a host build of the crate at that
+level (`tests/test_libvector.py`). Arguments it refuses answer
+`WASMOS_ERR_VECTOR_*` codes or `WASMOS_INVAL` (Errors). The `rust_wlp`
+example (`examples/rust/rust_wlp`, `librustwlp.wlp`) exercises the rest of
+the profile from Rust: a constructor, a mutable static, function pointers in
+both directions, the allocator at both alignments, and `core::fmt`.
+
 ### Consumers in Other Languages
 
-A library is a C or C++ module; a program in any supported language may load
-it. A consumer that is not C or C++, or a C or C++ program linked without
+A library is a C, C++ or Rust module with a C ABI; a program in any supported
+language may load it. A consumer that is not C or C++, or a C or C++ program linked without
 `-pie`, has a **fixed-layout main module**:
 
 - it is linked without `-pie`, with the library's functions left as `env`
@@ -376,7 +447,9 @@ exports liblzma's (`lzma.h`). `libcompress.wlp` (`wasmos/libcompress.h`,
 the same name) exports its own API only, not minizip-ng's. `libterm.wlp`
 (`wasmos/libterm.h`) is bound as `libterm.zig`, staged for every Zig module
 (TODO(#1207): no Rust, Go or AssemblyScript binding), and exports its own API
-and libtsm's (`libtsm.h`, not staged).
+and libtsm's (`libtsm.h`, not staged). `libvector.wlp` (`wasmos/libvector.h`)
+is staged for C and C++ only (TODO(#1301): no Zig, Rust, Go or
+AssemblyScript binding).
 A library region holds each library's data and its 64 KiB shadow stack:
 `libc.wlp`, `libcbor.wlp` and `libvg.wlp` together take about 244 KiB, and the
 `dylink_*` examples reserve 384 KiB. A region holds the whole link set, the
@@ -878,6 +951,21 @@ session waits for ciphertext or for room to write it), `BAD_SESSION`,
 `ALERT` (the peer's fatal alert), `PROTOCOL`, `CLOSED` (the peer's
 close_notify) and `EOF` (the transport ended without one).
 
+`libvector.wlp` answers packed codes in the `vector` domain (id 57),
+`WASMOS_ERR_VECTOR_<name>`: `SIZE` (a canvas edge of 0 or above
+`WASMOS_VECTOR_MAX_PX`, or more than `WASMOS_VECTOR_MAX_BYTES` of pixels),
+`NO_POINT` (a segment or close with no current point), `GRADIENT` (fewer
+than two stops, or offsets outside 0..1 or not ascending), `FONT_INVALID`
+(font bytes that do not parse as a TrueType or OpenType font),
+`TEXT_INVALID` (text that is not UTF-8) and `RANGE` (a coordinate, radius,
+width, font size or gradient point, or the transformed extent of a fill,
+stroke or text run, beyond `WASMOS_VECTOR_MAX_COORD`, 2^24 pixels). A NULL
+argument, a non-finite number, a negative size and an unknown join, cap or
+fill rule are `WASMOS_INVAL`. A refused call changes nothing. The bounds
+exist because a panic ends the process: kurbo cuts a shape into a number of
+segments that grows with its size, and vello_cpu sizes pixmaps in `usize`,
+so an unbounded finite argument would allocate without end or overflow.
+
 ### ABI
 
 - `WASMOS_APP_FLAG_LIBRARY` in `wasmos_wap_format.h`; packer
@@ -901,7 +989,8 @@ close_notify) and `EOF` (the transport ended without one).
 - Build: `guest(..., shared=True)` in `scripts/buildgen/wasmos_rules.py`
   builds `<name>.wlp`; the module file a consumer links against is named
   `<name>.wlp` as well, so `wasm-ld` writes that name into the consumer's
-  NEEDED list.
+  NEEDED list. `cargo_wasm_module` builds a Rust library's module from its
+  Cargo crate (Libraries Written in Rust).
 
 ### Toolchain
 
@@ -954,4 +1043,6 @@ None. The two questions the design started with are settled:
    `libcbor.wlp` and `libvg.wlp` (#698), then mbedTLS as `libtls.wlp`
    (#835): the crypto API, then the TLS client; `libz.wlp` (#826),
    `libzstd.wlp` (#825), `libbz2.wlp` (#1164), `liblzma.wlp` (#1165) and
-   `libcompress.wlp` (#1166); `libterm.wlp` (#834).
+   `libcompress.wlp` (#1166); `libterm.wlp` (#834); `libvector.wlp`, the
+   first library written in Rust (#1244), then `libvg` (#1302) and `libui`
+   (#1303) drawing through it.

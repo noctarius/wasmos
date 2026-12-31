@@ -65,6 +65,7 @@ extern fn libui_zig_set_canvas_wheel(ctx: *anyopaque, id: i32, wheel: ?WheelCall
 extern fn libui_zig_focus(ctx: *anyopaque, id: i32) callconv(.c) i32;
 extern fn libui_zig_set_default_focus(ctx: *anyopaque, id: i32) callconv(.c) i32;
 extern fn libui_zig_fill(ctx: *anyopaque, x: i32, y: i32, w: i32, h: i32, color: u32, clip: Rect) callconv(.c) void;
+extern fn libui_zig_blit(ctx: *anyopaque, x: i32, y: i32, w: i32, h: i32, pixels: [*]const u8, stride: i32, format: u32, clip: Rect) callconv(.c) void;
 extern fn libui_zig_draw_text(ctx: *anyopaque, face: ?*const Face, x: i32, y: i32, text: [*:0]const u8, color: u32, clip: Rect) callconv(.c) void;
 extern fn libui_zig_measure_text(ctx: *anyopaque, face: ?*const Face, text: [*:0]const u8) callconv(.c) i32;
 
@@ -162,6 +163,15 @@ pub const Icon = struct {
 
 /// A rectangle in window pixels (libui's ui_rect_t).
 pub const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
+
+/// The pixel layouts `Context.blit` reads (ui_pixel_format_t, libui_canvas.h):
+/// four bytes per pixel, alpha premultiplied.
+pub const PixelFormat = enum(u32) {
+    /// R, G, B, A in memory order.
+    rgba8_premul = 0,
+    /// B, G, R, A: the surface's own layout.
+    bgra8_premul = 1,
+};
 
 /// A canvas's paint callback: `bounds` is the canvas in window coordinates and
 /// `clip` the part of it being repainted; draw with fill, drawText and
@@ -327,6 +337,13 @@ pub const Context = struct {
     /// as is) inside `clip`. For a paint callback.
     pub fn fill(self: *Context, x: i32, y: i32, w: i32, h: i32, color: u32, clip: Rect) void {
         libui_zig_fill(self.handle, x, y, w, h, color, clip);
+    }
+
+    /// Copy the `w` x `h` image at `pixels` (`stride` bytes per row, alpha
+    /// premultiplied, layout `format`) to (x, y), clipped to `clip`; the pixels
+    /// replace what is there (ui_canvas_blit, libui_canvas.h).
+    pub fn blit(self: *Context, x: i32, y: i32, w: i32, h: i32, pixels: [*]const u8, stride: i32, format: PixelFormat, clip: Rect) void {
+        libui_zig_blit(self.handle, x, y, w, h, pixels, stride, @backingInt(format), clip);
     }
 
     /// Draw `text` in `face` with its line top at (x, y), blended in `color`

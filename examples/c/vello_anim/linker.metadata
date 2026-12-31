@@ -1,0 +1,30 @@
+version = 1
+
+[package]
+name = "vello-anim"
+entry = "wasmos_main"
+kind = "app"
+wants_gui = true
+native = false
+aot = true
+
+[resources]
+# vello_cpu runs on the caller's shadow stack.
+stack_pages = 64
+heap_pages = 16
+
+# A position-independent main module: libc.wlp, libui.wlp and libvector.wlp
+# are its link set. The heap holds the window's surface pair (2 x 1 MiB at
+# 640x400), the canvas's pixmap, vello_cpu's scene, strip and glyph buffers
+# and two copies of the font.
+[link]
+initial_memory = 8388608
+max_memory = 67108864
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "dma.buffer"
+flags = 0

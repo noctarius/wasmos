@@ -1,0 +1,4 @@
+config WASMOS_EXAMPLE_VELLO_ANIM
+    bool "vello_anim (the Vello playground scene rendered by libvector.wlp, animated in a window)"
+    default y
+    depends on WASMOS_LIB_VECTOR

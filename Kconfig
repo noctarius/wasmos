@@ -218,6 +218,7 @@ rsource "src/libzstd/Kconfig"
 rsource "src/libbz2/Kconfig"
 rsource "src/liblzma/Kconfig"
 rsource "src/libcompress/Kconfig"
+rsource "src/libvector/Kconfig"
 
 endmenu
 
@@ -363,7 +364,7 @@ config AS_ENABLE
     default y
 
 config RUST_ENABLE
-    bool "Rust examples"
+    bool "Rust examples and the libraries written in Rust"
     default y
 
 config GO_ENABLE

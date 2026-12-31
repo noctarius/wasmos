@@ -143,7 +143,10 @@ Declared in `abi/generated/c/wasmos_imports.h` (generated from
 `abi/hostcalls.yaml`), which `src/libc/include/wasmos/api.h` includes. All return `>= 0` on success
 (buffer_id / borrow_id / device address / 0) and a negative PACKED error code on
 failure — `WASMOS_ERR_XFER_BUFFER_*` from `abi/errors.yaml`. Ids are issued from
-1, so zero is never a valid buffer or borrow id. `xfer_buffer_map` may report a
+1, so zero is never a valid buffer or borrow id. A borrow id is never reissued
+(`g_next_borrow_id`), so a lender's `unborrow` of a borrow the kernel already
+revoked -- its grantee exited, say -- is answered `INACTIVE_BORROW` and reaches
+no other grant. `xfer_buffer_map` may report a
 `WASMOS_ERR_LINMEM_*` code instead: placing the overlay is a linear-memory
 operation, and the reason belongs to that domain.
 

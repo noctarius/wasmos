@@ -342,9 +342,10 @@ are:
   waits on the filesystem above (doc 18, "Deferred Replies"), so it serves the
   restarted driver's own module read from `/boot` meanwhile.
 - **A new instance registers.** An ADD naming the disk's instance and another
-  endpoint rebinds the disk to it: the new endpoint is lent the request
+  endpoint rebinds the disk to it: the new endpoint is lent the probe
   buffers, and every held transfer is resent there under a new request id,
-  its zero-copy destination reborrowed to the new driver. The client sees a
+  its request buffer lent to the new driver on the way and its zero-copy
+  destination reborrowed to it. The client sees a
   delay, not an error; a transfer is idempotent per LBA, so resending one the
   ended driver had half done is safe. The table is not read again.
 - **The window closes first.** The window is `WASMOS_BLOCK_HOLD_MS` from the
@@ -360,8 +361,10 @@ are:
   marked gone then, and nothing is sent to an endpoint id another process may
   own next.
 
-The backends lent the request buffers are a table (`backends.zig`, shared with
-the volume manager) that FORGETS a backend when it ends. Grants are per process
+The backends lent the probe buffers are a table (`backends.zig`, shared with
+the volume manager, which lends its request buffers through it) that FORGETS a
+backend when it ends; forgetting one also unborrows the lends of in-flight
+chunks made to it (see "Proxy behaviour"). Grants are per process
 and the kernel revokes an ended process's borrows itself; a table that
 remembered every endpoint it had lent to filled after a few restarts, and the
 next instance was never lent the buffers its requests are read from.
@@ -632,9 +635,10 @@ In-flight requests live in a table (`inflight.zig`) mapping `(upstream
 endpoint, upstream request id)` to the downstream request id. It has no
 capacity of its own: it grows on demand (doc 35, obligation 1), and memory —
 the manager's heap, or the kernel's transfer-buffer memory — is the only bound.
-A transfer that finds it unable to grow is answered
-`WASMOS_ERR_BLOCK_DEV_NO_MEMORY`, never dropped — a dropped reply strands a peer
-that has no timeout.
+A transfer that finds it unable to grow is answered, never dropped — a dropped
+reply strands a peer that has no timeout: `WASMOS_ERR_BLOCK_DEV_NO_MEMORY` when
+the manager's heap is exhausted, the kernel's own `xfer_buffer` code when a
+buffer is refused.
 
 Each table entry also owns a descriptor slot in a downstream request buffer
 (`req_buffer`, `req_offset`), and a forwarded transfer stages its rewritten
@@ -647,17 +651,28 @@ and `/user` both partitions, `/boot`'s FAT read was served from `/user`'s disk
 into its one-sector cache, and every later `/boot` lookup failed against that
 cached sector.
 
-The table is a list of chunks, each one request buffer and the entries whose
-slots lie in it, one `wasmos_block_request_t` stride apart. When every entry is
-live the manager acquires a buffer with room for as many entries again, in
-whole pages, adds it as a chunk, and lends it READ to every backend it has
-lent to; a backend recorded later is lent every chunk then (`grantBackend`).
-Each chunk is its own transfer-buffer object, so lending it to a backend is
-that backend's one borrow of it, never a second one refused `ALREADY_BORROWED`.
-A chunk is never moved, shrunk or freed: an entry's address and slot stay fixed
-while the table grows around it, so growing for one transfer never alters the
-bytes another live or held transfer's message points at, and a slot passes to
-another transfer only once its own is released.
+The table is a list of chunks, each one request buffer of one transfer-buffer
+page and the entries whose slots lie in it, one `wasmos_block_request_t`
+stride apart. When every entry is live the manager adds a chunk. Every chunk is
+the same size, so growth never needs a larger contiguous buffer than one page
+(a transfer buffer is one contiguous allocation, doc 12), and the number of
+chunks has no bound. A chunk is never moved, shrunk or freed: an entry's
+address and slot stay fixed while the table grows around it, so growing for one
+transfer never alters the bytes another live or held transfer's message points
+at, and a slot passes to another transfer only once its own is released.
+
+A chunk's buffer is lent where it is needed: before each send, `forward` makes
+sure the slot's chunk is lent READ to the endpoint it sends to, and lends it
+then if it is not. Each chunk records the lends it has made as (endpoint, borrow
+id) pairs, so it is lent once per backend. A lend the kernel refuses is not
+recorded; the transfer that needed it is answered with the kernel's code, and
+the next transfer to that backend lends again. When the manager stops serving a
+backend — its process ended, or the last disk it served lost it — every lend
+made to it is unborrowed and forgotten. A lend whose grantee ended was already
+revoked by the kernel and its unborrow is answered `INACTIVE_BORROW`; one whose
+process lives on (a disk instance REMOVEd without the process ending) is
+unborrowed, so the ADD that follows lends afresh rather than being refused
+`ALREADY_BORROWED`.
 
 The manager is an **async service** (`entry = "async_initialize"`), not a
 drain-and-select loop: the runner polls only when the root task parks, so there

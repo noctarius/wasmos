@@ -18,22 +18,58 @@
 //! Growth
 //! ------
 //! The table has no capacity of its own. It is a list of CHUNKS, each one
-//! downstream request buffer plus the entries whose slots lie in it, and it
-//! grows by a chunk when every entry is live (`grow`); running out of memory
-//! for one is the only refusal. A chunk is never moved, shrunk or freed, which
-//! is what keeps the contract: an entry's address -- what `claim` hands out --
-//! and its slot stay fixed while the table grows around them, so growing for a
-//! new transfer never touches the bytes a live or held transfer's message
-//! points at. A slot passes to another transfer only when its entry is released
-//! (`in_use` cleared), which the driver does once the reply has arrived or the
-//! transfer has been answered with a failure.
+//! downstream request buffer of `chunk_bytes` -- one transfer-buffer page --
+//! plus the entries whose slots lie in it, and `claim` adds a chunk when every
+//! entry is live. Chunks are all the same size, so growing never needs a larger
+//! contiguous buffer than the last one did, and the number of chunks has no
+//! bound: memory -- this module's heap for the entries, the kernel's
+//! transfer-buffer memory for the buffers -- is the only refusal.
 //!
-//! The table does not obtain buffers: the driver acquires each chunk's buffer
-//! and lends it to every disk driver before handing it to `grow`. That seam is
-//! what keeps this file pure, so the contract is tested on the host
-//! (tests/unit/test_partition_inflight.zig): staging one transfer must never
-//! alter the bytes another live transfer's message points at.
+//! A chunk is never moved, shrunk or freed, which is what keeps the contract:
+//! an entry's address -- what `claim` hands out -- and its slot stay fixed while
+//! the table grows around them, so growing for a new transfer never touches the
+//! bytes a live or held transfer's message points at. A slot passes to another
+//! transfer only when its entry is released (`in_use` cleared), which the
+//! driver does once the reply has arrived or the transfer has been answered
+//! with a failure.
+//!
+//! Lends
+//! -----
+//! A disk driver refuses a request read from a buffer its sender did not lend
+//! it, so a chunk's buffer must be lent READ to every backend a transfer staged
+//! in it is sent to. It is lent where that need arises -- `lendTo`, called by
+//! the driver before each send -- and each chunk records the lends it has made
+//! as (endpoint, borrow id) pairs. A lend is made once per chunk and endpoint;
+//! one the kernel refuses is not recorded, fails the transfer that needed it
+//! with the kernel's code, and is made again by the next transfer to that
+//! endpoint. When the driver stops serving an endpoint -- its process ended, or
+//! its last disk lost it -- `forgetEndpoint` unborrows every lend made to it
+//! and drops the records, so a later lend to the same process is a first one,
+//! never refused ALREADY_BORROWED (docs/architecture/12-dma-transfers.md, one
+//! borrow per object per borrower).
+//!
+//! Pure and separate from the driver so all of this is tested on the host
+//! (tests/unit/test_partition_inflight.zig). The transfer-buffer calls are
+//! injected (`Buffers`); the table makes no host call of its own.
 const std = @import("std");
+
+/// The transfer-buffer operations the table needs, injected by its user: the
+/// wasmos host calls on the guest, a model of the kernel's registry on the
+/// host. Each answers as the host call does: a non-negative id or 0 on
+/// success, a negative packed code (abi/errors.yaml) on failure.
+pub const Buffers = struct {
+    ctx: ?*anyopaque = null,
+    /// xfer_buffer_acquire: a buffer of at least `bytes` bytes owned by the
+    /// caller.
+    acquire: *const fn (ctx: ?*anyopaque, bytes: u32) i32,
+    /// xfer_buffer_release.
+    release: *const fn (ctx: ?*anyopaque, buffer_id: i32) void,
+    /// xfer_buffer_borrow with READ: lend `buffer_id` to the process owning
+    /// `endpoint`, answering the borrow id.
+    lend: *const fn (ctx: ?*anyopaque, endpoint: i32, buffer_id: i32) i32,
+    /// xfer_buffer_unborrow of a lend this process made.
+    unlend: *const fn (ctx: ?*anyopaque, borrow_id: i32) i32,
+};
 
 pub const Inflight = struct {
     /// The requesting client's endpoint, and the request id it will match a
@@ -75,85 +111,161 @@ pub const Inflight = struct {
     /// share a slot.
     req_buffer: i32 = -1,
     req_offset: u32 = 0,
+    /// The chunk holding this entry, whose lends `lendTo` consults.
+    chunk: ?*Chunk = null,
     in_use: bool = false,
 };
 
-/// One downstream request buffer and the entries whose descriptor slots lie in
-/// it, entry `i` at byte `i * desc_bytes`.
+/// A lend of a chunk's buffer: the endpoint it was made to and the borrow id
+/// the kernel answered, which only this process may unborrow.
+pub const Lend = struct {
+    endpoint: i32,
+    borrow_id: i32,
+};
+
+/// One downstream request buffer, the entries whose descriptor slots lie in
+/// it (entry `i` at byte `i * desc_bytes`), and the lends made of it.
 pub const Chunk = struct {
     buffer_id: i32,
     entries: []Inflight,
+    lends: std.ArrayList(Lend) = .empty,
     next: ?*Chunk = null,
+
+    fn lendIndex(chunk: *const Chunk, endpoint: i32) ?usize {
+        for (chunk.lends.items, 0..) |l, i| {
+            if (l.endpoint == endpoint) return i;
+        }
+        return null;
+    }
+
+    /// True once this chunk's buffer is lent to `endpoint`.
+    pub fn lentTo(chunk: *const Chunk, endpoint: i32) bool {
+        return chunk.lendIndex(endpoint) != null;
+    }
 };
 
 pub const Table = struct {
+    allocator: std.mem.Allocator,
+    buffers: Buffers,
     /// Bytes one request descriptor takes: the stride between slots.
     desc_bytes: u32,
+    /// Bytes of every chunk's buffer: one transfer-buffer page, the granularity
+    /// the kernel allocates them in, so no slot of an acquired page is wasted.
+    chunk_bytes: u32,
     first: ?*Chunk = null,
     last: ?*Chunk = null,
     /// Entries across every chunk, live or not.
     capacity: usize = 0,
+    /// The kernel's code for the last refusal `claim` or `lendTo` reported as
+    /// error.Refused.
+    refusal: i32 = 0,
 
-    /// An empty table whose slots are `desc_bytes` apart. It holds nothing
-    /// until the first `grow`.
-    pub fn init(desc_bytes: u32) Table {
-        return .{ .desc_bytes = desc_bytes };
+    pub const Error = error{
+        /// This module's heap has no memory for the entries or a lend record.
+        OutOfMemory,
+        /// The kernel refused a buffer call; `refusal` holds its code.
+        Refused,
+    };
+
+    /// An empty table whose chunks are `chunk_bytes` buffers holding slots
+    /// `desc_bytes` apart. It holds nothing until the first `claim`.
+    pub fn init(allocator: std.mem.Allocator, buffers: Buffers, desc_bytes: u32, chunk_bytes: u32) Table {
+        std.debug.assert(desc_bytes > 0 and chunk_bytes >= desc_bytes);
+        return .{
+            .allocator = allocator,
+            .buffers = buffers,
+            .desc_bytes = desc_bytes,
+            .chunk_bytes = chunk_bytes,
+        };
     }
 
-    /// Bytes the next chunk's buffer needs at least: room for as many entries
-    /// as the table holds already, or for one in an empty table. Each growth
-    /// therefore doubles the table, so the chunks a scan walks stay few however
-    /// many transfers are in flight. A larger buffer is welcome; `grow` carves
-    /// every whole slot it holds.
-    pub fn nextChunkBytes(self: *const Table) u32 {
-        const entries: u32 = @intCast(@max(self.capacity, 1));
-        return entries * self.desc_bytes;
-    }
-
-    /// Add a chunk over `buffer_bytes` of downstream request buffer
-    /// `buffer_id`, with one entry per whole descriptor slot in it. The caller
-    /// has acquired the buffer and lent it to every disk driver, and keeps it
-    /// for the life of the table. Fails only when `allocator` has no memory
-    /// for the entries, or when the buffer cannot hold even one descriptor;
-    /// the table is then unchanged and the buffer still the caller's.
-    pub fn grow(self: *Table, allocator: std.mem.Allocator, buffer_id: i32, buffer_bytes: u32) error{ OutOfMemory, BufferTooSmall }!void {
-        const count: usize = buffer_bytes / self.desc_bytes;
-        if (count == 0) return error.BufferTooSmall;
-        const chunk = try allocator.create(Chunk);
-        errdefer allocator.destroy(chunk);
-        const entries = try allocator.alloc(Inflight, count);
-        for (entries, 0..) |*e, i| {
-            e.* = .{ .req_buffer = buffer_id, .req_offset = self.desc_bytes * @as(u32, @intCast(i)) };
-        }
-        chunk.* = .{ .buffer_id = buffer_id, .entries = entries };
-        if (self.last) |last| last.next = chunk else self.first = chunk;
-        self.last = chunk;
-        self.capacity += count;
-    }
-
-    /// Return every chunk's entries to `allocator`. The guest never calls it --
-    /// the table lives as long as the driver -- and the buffers stay the
-    /// caller's to release.
-    pub fn deinit(self: *Table, allocator: std.mem.Allocator) void {
-        var c = self.first;
-        while (c) |chunk| {
-            c = chunk.next;
-            allocator.free(chunk.entries);
-            allocator.destroy(chunk);
-        }
-        self.* = init(self.desc_bytes);
-    }
-
-    /// A free entry, or null when every entry is live and the table must
-    /// `grow`. The entry is not reserved until the caller sets `in_use`, so an
-    /// abandoned claim costs nothing. The caller assigns fields one by one
-    /// rather than replacing the entry, which would reset its slot.
-    pub fn claim(self: *Table) ?*Inflight {
+    /// A free entry, adding a chunk when every entry is live. The entry is not
+    /// reserved until the caller sets `in_use`, so an abandoned claim costs
+    /// nothing. The caller assigns fields one by one rather than replacing the
+    /// entry, which would reset its slot. On error nothing is grown and no
+    /// buffer is left acquired.
+    pub fn claim(self: *Table) Error!*Inflight {
         var it = self.iterator();
         while (it.next()) |e| {
             if (!e.in_use) return e;
         }
-        return null;
+        return self.grow();
+    }
+
+    /// Add one chunk and answer its first entry.
+    fn grow(self: *Table) Error!*Inflight {
+        const count: usize = self.chunk_bytes / self.desc_bytes;
+        const chunk = try self.allocator.create(Chunk);
+        errdefer self.allocator.destroy(chunk);
+        const entries = try self.allocator.alloc(Inflight, count);
+        errdefer self.allocator.free(entries);
+        const bid = self.buffers.acquire(self.buffers.ctx, self.chunk_bytes);
+        if (bid < 0) {
+            self.refusal = bid;
+            return error.Refused;
+        }
+        chunk.* = .{ .buffer_id = bid, .entries = entries };
+        for (entries, 0..) |*e, i| {
+            e.* = .{
+                .req_buffer = bid,
+                .req_offset = self.desc_bytes * @as(u32, @intCast(i)),
+                .chunk = chunk,
+            };
+        }
+        if (self.last) |last| last.next = chunk else self.first = chunk;
+        self.last = chunk;
+        self.capacity += count;
+        return &entries[0];
+    }
+
+    /// Make sure `e`'s chunk is lent to `endpoint` before a transfer staged in
+    /// it is sent there. Lends at most once per chunk and endpoint; a lend the
+    /// kernel refuses is not recorded, so the next call for that endpoint
+    /// tries again. On error.Refused, `refusal` holds the kernel's code and
+    /// the transfer is to be failed with it.
+    pub fn lendTo(self: *Table, e: *const Inflight, endpoint: i32) Error!void {
+        const chunk = e.chunk.?;
+        if (chunk.lentTo(endpoint)) return;
+        // Room for the record first: a lend made and then not recorded could
+        // never be unborrowed, and the next lend would be refused
+        // ALREADY_BORROWED.
+        try chunk.lends.ensureUnusedCapacity(self.allocator, 1);
+        const borrow = self.buffers.lend(self.buffers.ctx, endpoint, chunk.buffer_id);
+        if (borrow < 0) {
+            self.refusal = borrow;
+            return error.Refused;
+        }
+        chunk.lends.appendAssumeCapacity(.{ .endpoint = endpoint, .borrow_id = borrow });
+    }
+
+    /// The driver no longer serves `endpoint`: unborrow every lend made to it
+    /// and forget them. A lend whose grantee has ended was already revoked by
+    /// the kernel (doc 12, "Deterministic teardown"); its unborrow is answered
+    /// INACTIVE_BORROW, and the record goes all the same.
+    pub fn forgetEndpoint(self: *Table, endpoint: i32) void {
+        var c = self.first;
+        while (c) |chunk| : (c = chunk.next) {
+            const i = chunk.lendIndex(endpoint) orelse continue;
+            _ = self.buffers.unlend(self.buffers.ctx, chunk.lends.items[i].borrow_id);
+            _ = chunk.lends.swapRemove(i);
+        }
+    }
+
+    /// Return every chunk's entries and records to the allocator and release
+    /// its buffer. The guest never calls it -- the table lives as long as the
+    /// driver -- and the host tests do, so nothing leaks between cases.
+    pub fn deinit(self: *Table) void {
+        var c = self.first;
+        while (c) |chunk| {
+            c = chunk.next;
+            self.buffers.release(self.buffers.ctx, chunk.buffer_id);
+            chunk.lends.deinit(self.allocator);
+            self.allocator.free(chunk.entries);
+            self.allocator.destroy(chunk);
+        }
+        self.first = null;
+        self.last = null;
+        self.capacity = 0;
     }
 
     /// Every entry, live or not, chunk by chunk.

@@ -5,8 +5,9 @@
 //! partition by staging a rewritten request descriptor in a buffer it owns and
 //! lends to the disk. The disk reads that descriptor when it reaches the
 //! message, which may be after the partition manager has forwarded more
-//! transfers. These cases stage descriptors into byte arrays standing in for
-//! the lent buffers, and read one back the way the disk would.
+//! transfers. These cases run the table against a model of the kernel's
+//! transfer-buffer registry, stage descriptors into its buffers, and read one
+//! back the way the disk would.
 const std = @import("std");
 const inf = @import("inflight");
 
@@ -15,42 +16,150 @@ const gpa = std.testing.allocator;
 /// Stands in for sizeof(wasmos_block_request_t); the table depends only on it
 /// being the stride.
 const DESC: u32 = 48;
+/// Stands in for one transfer-buffer page. Four slots and a tail too short
+/// for a fifth, so growth happens often and a partial slot is never carved.
+const CHUNK: u32 = DESC * 4 + DESC / 2;
+const PER_CHUNK: usize = 4;
 
-/// A table and the downstream request buffers it was given, standing in for
-/// the transfer buffers the driver acquires: buffer id `i + 1` is `bufs[i]`.
+/// Codes the model kernel answers with. The table passes them through
+/// untouched, so their values only have to be negative and distinct.
+const ALREADY_BORROWED: i32 = -100;
+const INACTIVE_BORROW: i32 = -101;
+const REFUSED: i32 = -102;
+
+/// The kernel's transfer-buffer registry, as far as the table can observe
+/// it: buffers acquired and released, and borrows lent, unborrowed and
+/// revoked, with one active borrow per object per borrower (doc 12).
+const Kernel = struct {
+    const Buf = struct { id: i32, bytes: []u8, released: bool = false };
+    const Borrow = struct { id: i32, endpoint: i32, buffer: i32, active: bool = true };
+
+    bufs: std.ArrayList(Buf) = .empty,
+    borrows: std.ArrayList(Borrow) = .empty,
+    /// Sizes asked of `acquire`, in order.
+    acquired: std.ArrayList(u32) = .empty,
+    lend_calls: usize = 0,
+    already_borrowed: usize = 0,
+    inactive_unborrows: usize = 0,
+    /// The code the next `acquire` / `lend` is refused with, once.
+    refuse_acquire: ?i32 = null,
+    refuse_lend: ?i32 = null,
+
+    fn deinit(k: *Kernel) void {
+        for (k.bufs.items) |b| gpa.free(b.bytes);
+        k.bufs.deinit(gpa);
+        k.borrows.deinit(gpa);
+        k.acquired.deinit(gpa);
+    }
+
+    fn of(ctx: ?*anyopaque) *Kernel {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn acquire(ctx: ?*anyopaque, bytes: u32) i32 {
+        const k = of(ctx);
+        k.acquired.append(gpa, bytes) catch @panic("test heap");
+        if (k.refuse_acquire) |code| {
+            k.refuse_acquire = null;
+            return code;
+        }
+        const mem = gpa.alloc(u8, bytes) catch @panic("test heap");
+        @memset(mem, 0);
+        k.bufs.append(gpa, .{ .id = @intCast(k.bufs.items.len + 1), .bytes = mem }) catch @panic("test heap");
+        return @intCast(k.bufs.items.len);
+    }
+
+    fn release(ctx: ?*anyopaque, buffer_id: i32) void {
+        const k = of(ctx);
+        k.bufs.items[@intCast(buffer_id - 1)].released = true;
+        for (k.borrows.items) |*b| {
+            if (b.buffer == buffer_id) b.active = false;
+        }
+    }
+
+    fn lend(ctx: ?*anyopaque, endpoint: i32, buffer_id: i32) i32 {
+        const k = of(ctx);
+        k.lend_calls += 1;
+        if (k.refuse_lend) |code| {
+            k.refuse_lend = null;
+            return code;
+        }
+        if (k.activeLends(endpoint, buffer_id) != 0) {
+            k.already_borrowed += 1;
+            return ALREADY_BORROWED;
+        }
+        // Borrow ids are never reissued.
+        const id: i32 = @intCast(k.borrows.items.len + 1);
+        k.borrows.append(gpa, .{ .id = id, .endpoint = endpoint, .buffer = buffer_id }) catch @panic("test heap");
+        return id;
+    }
+
+    fn unlend(ctx: ?*anyopaque, borrow_id: i32) i32 {
+        const k = of(ctx);
+        for (k.borrows.items) |*b| {
+            if (b.id == borrow_id and b.active) {
+                b.active = false;
+                return 0;
+            }
+        }
+        k.inactive_unborrows += 1;
+        return INACTIVE_BORROW;
+    }
+
+    /// The process owning `endpoint` ends: the kernel revokes every borrow
+    /// it holds (doc 12, "Deterministic teardown").
+    fn exitProcess(k: *Kernel, endpoint: i32) void {
+        for (k.borrows.items) |*b| {
+            if (b.endpoint == endpoint) b.active = false;
+        }
+    }
+
+    fn activeLends(k: *const Kernel, endpoint: i32, buffer_id: i32) usize {
+        var n: usize = 0;
+        for (k.borrows.items) |b| {
+            if (b.active and b.endpoint == endpoint and b.buffer == buffer_id) n += 1;
+        }
+        return n;
+    }
+
+    fn activeLendsTo(k: *const Kernel, endpoint: i32) usize {
+        var n: usize = 0;
+        for (k.borrows.items) |b| {
+            if (b.active and b.endpoint == endpoint) n += 1;
+        }
+        return n;
+    }
+};
+
+/// A table over a model kernel. Set up in place (`setUp`): the table holds a
+/// pointer to the kernel.
 const Env = struct {
-    table: inf.Table = inf.Table.init(DESC),
-    bufs: std.ArrayList([]u8) = .empty,
+    kernel: Kernel = .{},
+    table: inf.Table = undefined,
+
+    fn setUp(env: *Env) void {
+        env.* = .{};
+        env.table = inf.Table.init(gpa, .{
+            .ctx = &env.kernel,
+            .acquire = Kernel.acquire,
+            .release = Kernel.release,
+            .lend = Kernel.lend,
+            .unlend = Kernel.unlend,
+        }, DESC, CHUNK);
+    }
 
     fn deinit(env: *Env) void {
-        env.table.deinit(gpa);
-        for (env.bufs.items) |b| gpa.free(b);
-        env.bufs.deinit(gpa);
+        env.table.deinit();
+        env.kernel.deinit();
     }
 
-    fn acquire(env: *Env, bytes: u32) !i32 {
-        const b = try gpa.alloc(u8, bytes);
-        @memset(b, 0);
-        env.bufs.append(gpa, b) catch |err| {
-            gpa.free(b);
-            return err;
-        };
-        return @intCast(env.bufs.items.len);
-    }
-
-    /// A free entry, growing the table by a chunk when every entry is live,
-    /// the way the driver does.
     fn claim(env: *Env) !*inf.Inflight {
-        if (env.table.claim()) |e| return e;
-        const bytes = env.table.nextChunkBytes();
-        const id = try env.acquire(bytes);
-        try env.table.grow(gpa, id, bytes);
-        return env.table.claim() orelse error.TableFull;
+        return env.table.claim();
     }
 
     /// The bytes a disk reads for `e`'s descriptor.
     fn slot(env: *Env, e: *const inf.Inflight) []u8 {
-        const buf = env.bufs.items[@intCast(e.req_buffer - 1)];
+        const buf = env.kernel.bufs.items[@intCast(e.req_buffer - 1)].bytes;
         return buf[e.req_offset .. e.req_offset + DESC];
     }
 
@@ -88,6 +197,16 @@ fn expectDisjoint(live: []const *inf.Inflight) !void {
     }
 }
 
+/// Claim `out.len` entries and mark each live.
+fn claimLive(env: *Env, out: []*inf.Inflight) !void {
+    for (out, 0..) |*slot, i| {
+        const e = try env.claim();
+        e.down_request_id = @intCast(i + 1);
+        e.in_use = true;
+        slot.* = e;
+    }
+}
+
 // Regression: 2026-11-16-partmgr-shared-request-slot -- every forwarded
 // transfer staged its descriptor at offset 0 of one buffer, so a second
 // transfer forwarded before the disk had read the first rewrote it: the first
@@ -96,7 +215,8 @@ fn expectDisjoint(live: []const *inf.Inflight) !void {
 // one-sector cache under its root-directory LBA, every later lookup hit that
 // poisoned entry, and the boot panicked init_no_sysinit after 512 NOT_FOUNDs.
 test "staging a second transfer leaves the first one's descriptor intact" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     const a = try env.claim();
@@ -116,7 +236,8 @@ test "staging a second transfer leaves the first one's descriptor intact" {
 }
 
 test "an answered transfer's entry is reused with the same slot" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     var live: [8]*inf.Inflight = undefined;
@@ -144,7 +265,8 @@ test "an answered transfer's entry is reused with the same slot" {
 // moment later. A held entry keeps its descriptor slot, is found again per
 // disk, and is never matched by a reply from the driver that ended.
 test "a held transfer keeps its slot and answers no late reply" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     const e = try env.claim();
@@ -177,7 +299,8 @@ test "a held transfer keeps its slot and answers no late reply" {
 }
 
 test "held transfers are found per disk until each is resent or freed" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     var live: [3]*inf.Inflight = undefined;
@@ -206,16 +329,18 @@ test "held transfers are found per disk until each is resent or freed" {
 // --- growth ------------------------------------------------------------------
 
 /// Transfers kept in flight at once by the growth cases: enough that the table
-/// grows several times over.
+/// grows many times over.
 const MANY: usize = 64;
 
 // Regression: #1276 -- the table held a fixed 8 entries across every disk and
-// partition, so the 9th concurrent transfer was refused BLOCK_DEV_NOT_READY:
-// fs-fat alone keeps 8 in flight per mount, and /boot, /user and a WFS volume
-// all share the table, so one filesystem starved the others and each refusal
-// reached its fs driver as a failed transfer.
+// partition, so the 9th concurrent transfer was refused BLOCK_DEV_NOT_READY.
+// Each filesystem driver keeps one block transfer in flight per mount, and
+// every partition-backed mount shares this one table, as do raw clients such
+// as the volume manager and blkinfo; a busy system's transfers were refused
+// and each refusal reached its fs driver as a failed transfer.
 test "the table grows past any fixed count, each live transfer in a disjoint slot" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     var live: [MANY]*inf.Inflight = undefined;
@@ -229,7 +354,7 @@ test "the table grows past any fixed count, each live transfer in a disjoint slo
         e.in_use = true;
         slot.* = e;
     }
-    try std.testing.expect(env.bufs.items.len > 1);
+    try std.testing.expect(env.kernel.bufs.items.len > 1);
     try expectDisjoint(&live);
     // Staging the later transfers, in buffers acquired after the first ones
     // were sent, left every earlier descriptor as it was.
@@ -242,16 +367,12 @@ test "the table grows past any fixed count, each live transfer in a disjoint slo
 // Regression: #1276 -- a slot is the bytes a disk reads when it reaches the
 // message, so it may pass to another transfer only once its own is answered.
 test "a slot passes to another transfer only after its entry is released" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     var live: [MANY]*inf.Inflight = undefined;
-    for (&live, 0..) |*slot, i| {
-        const e = try env.claim();
-        e.down_request_id = @intCast(i + 1);
-        e.in_use = true;
-        slot.* = e;
-    }
+    try claimLive(&env, &live);
 
     // Everything live: the next transfer gets a slot no live one holds.
     const extra = try env.claim();
@@ -274,7 +395,8 @@ test "a slot passes to another transfer only after its entry is released" {
 // next driver from where it is staged, so growing the table for new transfers
 // must neither move a held entry's slot nor hand it to anyone else.
 test "held transfers keep their slots while the table grows" {
-    var env = Env{};
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
     var held: [MANY / 4]*inf.Inflight = undefined;
@@ -314,31 +436,156 @@ test "held transfers keep their slots while the table grows" {
     try std.testing.expectEqual(held.len, resent);
 }
 
-// Regression: #1276 -- memory is the table's only bound, so running out of it
-// is the only refusal, and a refused growth leaves the table as it was rather
-// than half grown.
-test "a growth the allocator refuses leaves the table unchanged" {
-    var env = Env{};
+// Regression: #1276 -- each growth asked for one transfer buffer twice the
+// size of the last, and a transfer buffer is one contiguous allocation (doc
+// 12), so past some size the table stopped growing from fragmentation while
+// memory was still free. Every chunk is one page however large the table is.
+test "every growth asks for one page, never a larger buffer" {
+    var env: Env = undefined;
+    env.setUp();
     defer env.deinit();
 
-    const e = try env.claim();
-    e.in_use = true;
+    var live: [MANY]*inf.Inflight = undefined;
+    try claimLive(&env, &live);
+
+    try std.testing.expectEqual(MANY / PER_CHUNK, env.kernel.acquired.items.len);
+    for (env.kernel.acquired.items) |bytes| try std.testing.expectEqual(CHUNK, bytes);
+    try std.testing.expectEqual(MANY, env.table.capacity);
+    for (live) |e| try std.testing.expect(e.req_offset + DESC <= CHUNK);
+}
+
+// Regression: #1276 -- memory is the table's only bound, so running out of it
+// is the only refusal; a refused growth leaves the table as it was, holding no
+// buffer it cannot use, and answers the kernel's own code.
+test "a refused growth leaves the table unchanged and answers why" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    var live: [PER_CHUNK]*inf.Inflight = undefined;
+    try claimLive(&env, &live);
     const before = env.table.capacity;
-    while (env.table.claim()) |free| free.in_use = true;
 
-    var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 1 });
-    const bytes = env.table.nextChunkBytes();
-    const id = try env.acquire(bytes);
-    try std.testing.expectError(error.OutOfMemory, env.table.grow(failing.allocator(), id, bytes));
+    env.kernel.refuse_acquire = REFUSED;
+    try std.testing.expectError(error.Refused, env.claim());
+    try std.testing.expectEqual(REFUSED, env.table.refusal);
     try std.testing.expectEqual(before, env.table.capacity);
-    try std.testing.expect(env.table.claim() == null);
 
-    try std.testing.expectError(error.BufferTooSmall, env.table.grow(gpa, id, DESC - 1));
-    try std.testing.expect(env.table.claim() == null);
+    // The heap refuses: no buffer is acquired for entries that do not exist.
+    var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 1 });
+    env.table.allocator = failing.allocator();
+    const asked = env.kernel.acquired.items.len;
+    try std.testing.expectError(error.OutOfMemory, env.claim());
+    try std.testing.expectEqual(asked, env.kernel.acquired.items.len);
+    try std.testing.expectEqual(before, env.table.capacity);
+    env.table.allocator = gpa;
 
-    // With memory back, the same buffer grows it.
-    try env.table.grow(gpa, id, bytes);
+    // With memory back it grows.
+    const next = try env.claim();
     try std.testing.expect(env.table.capacity > before);
-    const next = env.table.claim() orelse return error.NoEntry;
-    try std.testing.expectEqual(id, next.req_buffer);
+    for (live) |e| try std.testing.expect(!overlaps(slotOf(next), slotOf(e)));
+}
+
+// --- lends -------------------------------------------------------------------
+
+test "a chunk is lent once per endpoint" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const a = try env.claim();
+    a.in_use = true;
+    const b = try env.claim();
+    b.in_use = true;
+    try std.testing.expectEqual(a.req_buffer, b.req_buffer);
+
+    try env.table.lendTo(a, 30);
+    try env.table.lendTo(b, 30);
+    try env.table.lendTo(a, 30);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.lend_calls);
+    try env.table.lendTo(b, 31);
+    try std.testing.expectEqual(@as(usize, 2), env.kernel.lend_calls);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLends(30, a.req_buffer));
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLends(31, a.req_buffer));
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.already_borrowed);
+}
+
+// Regression: #1276 -- a chunk's buffer was lent to every known backend when
+// the chunk was made, and a refused lend was logged and the chunk kept. The
+// backend was known, so it was never lent the chunk again, and every transfer
+// later staged there failed NOT_LENT at the disk -- only under load, once
+// that chunk was in use.
+test "a refused lend fails only that transfer, and the next one to the endpoint lends again" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const a = try env.claim();
+    a.in_use = true;
+    const b = try env.claim();
+    b.in_use = true;
+
+    env.kernel.refuse_lend = REFUSED;
+    try std.testing.expectError(error.Refused, env.table.lendTo(a, 30));
+    try std.testing.expectEqual(REFUSED, env.table.refusal);
+    try std.testing.expect(!a.chunk.?.lentTo(30));
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.activeLends(30, a.req_buffer));
+
+    // Another endpoint is not affected.
+    try env.table.lendTo(b, 31);
+
+    // The next transfer to the same endpoint lends, and the lend takes.
+    try env.table.lendTo(b, 30);
+    try std.testing.expect(b.chunk.?.lentTo(30));
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLends(30, b.req_buffer));
+}
+
+// Regression: #1276 -- a backend forgotten while its process lived (its disk's
+// instance REMOVEd without the process ending) kept its borrow of every chunk,
+// and the ADD that followed lent them again: refused ALREADY_BORROWED, and the
+// refusal ignored.
+test "forgetting a live endpoint unborrows its lends, and lending to it again is a first lend" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    var live: [PER_CHUNK + 1]*inf.Inflight = undefined;
+    try claimLive(&env, &live);
+    const first = live[0];
+    const second = live[PER_CHUNK];
+    try std.testing.expect(first.req_buffer != second.req_buffer);
+    try env.table.lendTo(first, 30);
+    try env.table.lendTo(second, 30);
+    try env.table.lendTo(first, 31);
+    try std.testing.expectEqual(@as(usize, 2), env.kernel.activeLendsTo(30));
+
+    env.table.forgetEndpoint(30);
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.activeLendsTo(30));
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLendsTo(31));
+    try std.testing.expect(!first.chunk.?.lentTo(30));
+    try std.testing.expect(first.chunk.?.lentTo(31));
+
+    try env.table.lendTo(first, 30);
+    try env.table.lendTo(second, 30);
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.already_borrowed);
+    try std.testing.expectEqual(@as(usize, 2), env.kernel.activeLendsTo(30));
+}
+
+test "forgetting an ended endpoint drops the lends the kernel revoked" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const a = try env.claim();
+    a.in_use = true;
+    try env.table.lendTo(a, 30);
+
+    env.kernel.exitProcess(30);
+    env.table.forgetEndpoint(30);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.inactive_unborrows);
+    try std.testing.expect(!a.chunk.?.lentTo(30));
+
+    // A successor on a new endpoint is lent the chunk afresh.
+    try env.table.lendTo(a, 40);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLendsTo(40));
 }

@@ -136,16 +136,54 @@ var g_disk_count: usize = 0;
 var g_parts: [MAX_PARTITIONS]Partition = @splat(.{});
 var g_part_count: usize = 0;
 /// Every transfer forwarded and not yet answered, and the downstream request
-/// buffers their descriptors are staged in. It grows a chunk at a time as
-/// transfers arrive (`claimInflight`) and never shrinks.
-var g_inflight: inf.Table = inf.Table.init(@sizeOf(driver.BlockRequest));
-/// Where the in-flight table's entries come from: linear memory grown with
-/// `memory.grow`, so the manifest's `max_memory` is the table's only bound.
-const inflight_alloc = std.heap.wasm_allocator;
-/// Transfer buffers are acquired in whole pages (src/kernel/xfer_buffer,
-/// XFER_PAGE_SIZE), so a chunk's buffer is asked for in whole pages and every
-/// slot the last page holds is used.
+/// buffers their descriptors are staged in. It grows by one page-sized chunk
+/// whenever every entry is live, and never shrinks. Its bounds are memory
+/// alone: its entries come from linear memory grown with `memory.grow`, up to
+/// the manifest's `max_memory`, and its buffers from the kernel's
+/// transfer-buffer memory. Running out of either refuses the transfer that
+/// needed the growth with the code `inflightCode` names.
+var g_inflight: inf.Table = inf.Table.init(
+    std.heap.wasm_allocator,
+    .{
+        .acquire = bufAcquire,
+        .release = bufRelease,
+        .lend = bufLend,
+        .unlend = bufUnlend,
+    },
+    @sizeOf(driver.BlockRequest),
+    XFER_PAGE_BYTES,
+);
+/// Transfer buffers are allocated in whole pages (src/kernel/xfer_buffer,
+/// XFER_PAGE_SIZE). A chunk of the in-flight table is one page, so every slot
+/// of the page it acquires is used and no growth asks for a larger contiguous
+/// buffer than one page.
 const XFER_PAGE_BYTES: u32 = 4096;
+
+// The in-flight table's transfer-buffer calls (inf.Buffers). Each answers the
+// host call's own result, so a refusal reaches the client with the kernel's
+// packed code rather than one this driver guessed.
+fn bufAcquire(_: ?*anyopaque, bytes: u32) i32 {
+    return imports.xfer_buffer_acquire(@intCast(bytes));
+}
+fn bufRelease(_: ?*anyopaque, buffer_id: i32) void {
+    _ = imports.xfer_buffer_release(buffer_id);
+}
+fn bufLend(_: ?*anyopaque, ep: i32, buffer_id: i32) i32 {
+    return imports.xfer_buffer_borrow(ep, buffer_id, driver.BUFFER_GRANT_READ);
+}
+fn bufUnlend(_: ?*anyopaque, borrow_id: i32) i32 {
+    return imports.xfer_buffer_unborrow(borrow_id);
+}
+
+/// The packed code a transfer is answered with when the in-flight table could
+/// not serve it: BLOCK_DEV_NO_MEMORY for this module's heap, the kernel's own
+/// code for a refused buffer call.
+fn inflightCode(err: inf.Table.Error) i32 {
+    return switch (err) {
+        error.OutOfMemory => status.WASMOS_ERR_BLOCK_DEV_NO_MEMORY,
+        error.Refused => g_inflight.refusal,
+    };
+}
 
 var g_proc_endpoint: i32 = -1;
 /// The device manager's inventory endpoint, resolved once and kept: a disk
@@ -1719,8 +1757,8 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         return;
     }
 
-    const slot = claimInflight() orelse {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_MEMORY);
+    const slot = g_inflight.claim() catch |err| {
+        sendError(msg.source, msg.request_id, inflightCode(err));
         return;
     };
 
@@ -1772,37 +1810,6 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     slot.in_use = true;
 }
 
-/// A free in-flight entry, growing the table by a chunk when every entry is
-/// live. Null only when memory is exhausted: this module's heap, or the
-/// kernel's transfer-buffer memory.
-///
-/// The chunk's request buffer is lent READ to every backend before any entry in
-/// it is used, because a disk refuses a request read from a buffer its sender
-/// did not lend it; a backend recorded later is lent every chunk by
-/// `grantBackend`. A buffer this fresh holds no borrow, so a lend cannot be
-/// refused ALREADY_BORROWED. One refused for another reason -- a backend that
-/// ended with its hangup still queued -- is logged and the chunk kept: a live
-/// backend left unlent answers each transfer staged there NOT_LENT, which the
-/// client sees, rather than every disk being refused for one.
-fn claimInflight() ?*inf.Inflight {
-    if (g_inflight.claim()) |slot| return slot;
-    const want = g_inflight.nextChunkBytes();
-    const bytes = (want + XFER_PAGE_BYTES - 1) / XFER_PAGE_BYTES * XFER_PAGE_BYTES;
-    const bid = driver.bufferAcquire(bytes) orelse return null;
-    g_inflight.grow(inflight_alloc, bid, bytes) catch {
-        driver.bufferRelease(bid);
-        return null;
-    };
-    for (g_backends.endpoints[0..g_backends.count]) |ep| {
-        if (driver.bufferBorrow(ep, bid, driver.BUFFER_GRANT_READ) == null) {
-            var line = driver.Line{};
-            _ = line.str("[partition-manager] request buffer not lent to backend ep=").dec(@intCast(ep));
-            line.end();
-        }
-    }
-    return g_inflight.claim();
-}
-
 /// Send the transfer staged in `slot` to its disk's current driver. A zero-copy
 /// destination is reborrowed to that driver and the descriptor rewritten to
 /// name the new grant, which is what lets a resend after a restart reach the
@@ -1811,6 +1818,9 @@ fn claimInflight() ?*inf.Inflight {
 /// lent or on the wire.
 fn forward(slot: *inf.Inflight) i32 {
     const disk = &g_disks[slot.disk];
+    // The disk reads the descriptor out of the slot's chunk, which it may do
+    // only once that chunk is lent to it.
+    g_inflight.lendTo(slot, disk.endpoint) catch |err| return inflightCode(err);
     var down_borrow: i32 = -1;
     if (slot.up_borrow_id > 0) {
         const flags: i32 = if (slot.req_type == op.BLOCK_IPC_WRITE_REQ)
@@ -1929,7 +1939,7 @@ fn handleHangup(msg: *const co.IpcMessage) void {
     for (g_disks[0..g_disk_count], 0..) |*d, i| {
         if (d.in_use and d.endpoint >= 0 and d.endpoint == msg.arg0) diskGone(i);
     }
-    g_backends.forget(msg.arg0);
+    forgetBackend(msg.arg0);
 }
 
 /// True when the disk at `index` has a live driver. The await registered here
@@ -1974,12 +1984,23 @@ fn diskGone(index: usize) void {
     for (g_disks[0..g_disk_count]) |*d| {
         if (d.in_use and d.endpoint == server) return;
     }
-    g_backends.forget(server);
+    forgetBackend(server);
 }
 
-/// A new instance of the disk's driver serves it at `ep`: lend it the request
-/// buffers, forward to it from now on, and resend what the disk held. A held
-/// transfer that cannot be resent is answered with the reason.
+/// Stop treating `ep` as a backend this process has lent to: the next disk it
+/// serves goes through `grantBackend` again, and every lend of an in-flight
+/// chunk made to it is unborrowed, so the next transfer to it lends afresh
+/// instead of being refused ALREADY_BORROWED by a borrow its process still
+/// holds.
+fn forgetBackend(ep: i32) void {
+    g_backends.forget(ep);
+    g_inflight.forgetEndpoint(ep);
+}
+
+/// A new instance of the disk's driver serves it at `ep`: lend it the probe
+/// buffers, forward to it from now on, and resend what the disk held, each
+/// resend lending its chunk to `ep` (`forward`). A held transfer that cannot be
+/// resent is answered with the reason.
 fn diskRebind(index: usize, ep: i32) void {
     diskGone(index);
     grantBackend(ep);
@@ -2147,9 +2168,9 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 
 // --- discovery ---------------------------------------------------------------
 
-/// Lend the probe buffers, and the request buffer of every in-flight chunk that
-/// exists so far, to a backend, once per backend process. A chunk added later
-/// is lent to every recorded backend when it is added (`claimInflight`).
+/// Lend the probe buffers to a backend, once per backend process. The request
+/// buffers of forwarded transfers are lent where a transfer needs them, by
+/// `forward`.
 ///
 /// The client owns a transfer buffer and the server is a grantee, so a backend
 /// cannot write a descriptor into our buffer, nor read a request out of it,
@@ -2169,10 +2190,6 @@ fn grantBackend(ep: i32) void {
     _ = driver.bufferBorrow(ep, g_probe_bid, driver.BUFFER_GRANT_WRITE);
     _ = driver.bufferBorrow(ep, g_probe_data_bid, driver.BUFFER_GRANT_WRITE);
     _ = driver.bufferBorrow(ep, g_probe_req_bid, driver.BUFFER_GRANT_READ);
-    var chunk = g_inflight.first;
-    while (chunk) |c| : (chunk = c.next) {
-        _ = driver.bufferBorrow(ep, c.buffer_id, driver.BUFFER_GRANT_READ);
-    }
 }
 
 /// Resolve the device manager's inventory endpoint and lend it the publish

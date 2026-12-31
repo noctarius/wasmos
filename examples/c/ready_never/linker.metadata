@@ -1,0 +1,17 @@
+version = 1
+
+# A service that never reports ready, for a spawner that waits for READY with
+# a deadline (tests/test_spawn_ready_codes.py).
+[package]
+name = "ready_never"
+entry = "initialize"
+kind = "service"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

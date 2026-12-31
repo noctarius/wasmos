@@ -1196,10 +1196,9 @@ static inline int32_t wasmos_sys_notify_ready_nowait(int32_t proc_endpoint) {
 
 /* The outcome of a sync spawn: the child PID from PROC_IPC_RESP, the value a
  * PROC_IPC_ERROR carries in arg1 (arg0 names the request), or
- * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply.
- * TODO(#664): the PM's sync-spawn timeout and its child-died-before-READY
- * answer carry a bare -1 / -2 in arg1 (pm_poll_sync_spawn), which this passes
- * on and which decode as WASMOS_INVAL / WASMOS_DENIED. */
+ * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply. A child that misses
+ * the deadline is WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT, one that ends before
+ * READY WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY (pm_poll_sync_spawn). */
 static inline int32_t wasmos_sys_spawn_reply_status(const wasmos_ipc_message_t* reply) {
     if (reply->type == PROC_IPC_RESP) {
         return (int32_t)reply->arg0;

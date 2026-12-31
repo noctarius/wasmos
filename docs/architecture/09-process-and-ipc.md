@@ -1030,6 +1030,23 @@ driver whose subsystem gates readiness), and without `PROC_SPAWN_PATH_FLAG_DETAC
 response until the child is ready (`pm_handle_notify_ready`, or
 `pm_poll_sync_spawn` finding `child->ready` set).
 
+**Ready-gated spawn** (`PROC_IPC_SPAWN_SYNC`, `PROC_IPC_SPAWN_PATH_SYNC`,
+`PROC_IPC_SPAWN_CAPS_V2` with a timeout, and the deferred `PROC_IPC_SPAWN_PATH`
+above): the PM holds the request in its one spawn slot (`g_pm.spawn`; a second
+is refused with `WASMOS_ERR_PROC_PM_BUSY`) and `pm_poll_sync_spawn` answers it
+when the child settles, in this order:
+
+| Outcome                                   | Reply                                                                   |
+|-------------------------------------------|-------------------------------------------------------------------------|
+| The deadline passes first                 | `PROC_IPC_ERROR`, `arg1 = WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT`; the child runs on |
+| The child is gone, a zombie, or exiting   | `PROC_IPC_ERROR`, `arg1 = WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY`      |
+| The child latched READY                   | `PROC_IPC_RESP`, `arg0 = child_pid`, `arg1 = app_flags`                 |
+
+`arg0` of either error is `PROC_IPC_SPAWN_SYNC`, whichever request armed the
+slot. A timeout of 0 sets no deadline. An app (no explicit READY) latches READY
+at its first IPC receive, so an app that ends without one is
+`DIED_BEFORE_READY`.
+
 `wasmos_proc_notify_ready()` is a direct kernel hostcall that sets
 `proc->ready = 1` without sending an IPC.  `wasmos_sys_notify_ready()` (libsys)
 sends `PROC_IPC_NOTIFY_READY` to the PM's `proc` endpoint and waits for the ack;

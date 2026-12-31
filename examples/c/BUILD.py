@@ -54,6 +54,7 @@ SIMPLE = [
     "priv_probe",
     "pty_stream_probe",
     "random_probe",
+    "ready_never",
     "sleep_probe",
     "spawn_refusal",
     "surface_attach",

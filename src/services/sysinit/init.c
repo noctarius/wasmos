@@ -99,6 +99,10 @@ static const char* sysinit_spawn_error_reason(int32_t rc) {
         return "broker returned an invalid spawn plan";
     case WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED:
         return "broker plan deferred";
+    case WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT:
+        return "it did not report ready in time";
+    case WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY:
+        return "it ended before reporting ready";
     case WASMOS_ERR_PROC_PM_BUSY:
         return "process manager busy";
     case WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT:

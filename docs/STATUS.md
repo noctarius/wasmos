@@ -447,6 +447,13 @@ linked feature documents for rationale and rollout plans.
 
 ### Process Lifecycle
 
+- A spawn answered at the child's READY (`pm_poll_sync_spawn`) fails with
+  `proc_spawn.READY_TIMEOUT` at its deadline (the child runs on) and with
+  `proc_spawn.DIED_BEFORE_READY` when the child ends first (#985, doc 09
+  "Spawn Variants"). sysinit's `start` names both in its failure line; the
+  kernel broker self-test names them and retries neither. Pinned by
+  `tests/test_spawn_ready_codes.py` (`start` of `examples/entry_status` and of
+  `examples/ready_never`, a service that never sends READY).
 - A process may end with `PROC_EXIT_REASON_DEVICE_GONE` (#716, doc 43): by
   itself through the `proc_exit_reason` host call or the native `EXIT_REASON`
   syscall (18), which accept only `EXITED` and `DEVICE_GONE` and return

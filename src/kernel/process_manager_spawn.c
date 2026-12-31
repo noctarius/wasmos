@@ -2039,10 +2039,13 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
     return 0;
 }
 
-/* FIXME(#985): the two PROC_IPC_ERROR replies below carry bare -1 (deadline expired)
- * and -2 (child died before READY) in arg1 rather than packed codes from
- * abi/errors.yaml, so a caller cannot decode either against the shared error
- * taxonomy. */
+/* Answers the spawn armed in g_pm.spawn once its child has settled: PROC_IPC_RESP
+ * (arg0 = child pid, arg1 = app flags) when the child is ready, else
+ * PROC_IPC_ERROR with arg1 = WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT once the
+ * deadline has passed (the child is left running) or
+ * WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY when the child is gone, a zombie, or
+ * exiting before it reported ready. arg0 of the error is PROC_IPC_SPAWN_SYNC
+ * whichever spawn request armed the slot. */
 static void pm_poll_sync_spawn(uint32_t pm_context_id) {
     ipc_message_t resp;
 
@@ -2057,9 +2060,7 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
         resp.destination = g_pm.spawn.reply_endpoint;
         resp.request_id = g_pm.spawn.request_id;
         resp.arg0 = PROC_IPC_SPAWN_SYNC;
-        /* TODO(#985): the deadline reply carries a bare -1, so the spawner cannot
-         * decode why its spawn failed. */
-        resp.arg1 = (uint32_t)-1; /* timeout */
+        resp.arg1 = (uint32_t)WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT;
         resp.arg2 = 0;
         resp.arg3 = 0;
         (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);
@@ -2078,9 +2079,7 @@ static void pm_poll_sync_spawn(uint32_t pm_context_id) {
         resp.destination = g_pm.spawn.reply_endpoint;
         resp.request_id = g_pm.spawn.request_id;
         resp.arg0 = PROC_IPC_SPAWN_SYNC;
-        /* TODO(#985): the child-died reply carries a bare -2, so the spawner
-         * cannot decode why its spawn failed. */
-        resp.arg1 = (uint32_t)-2; /* child died before ready */
+        resp.arg1 = (uint32_t)WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY;
         resp.arg2 = 0;
         resp.arg3 = 0;
         (void)pm_reply_to(pm_context_id, &g_pm.spawn.reply, &resp);

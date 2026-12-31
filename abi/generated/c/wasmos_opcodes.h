@@ -82,7 +82,9 @@ enum {
      * arg0=module_index  arg1=timeout_ms (0 = wait forever)
      * arg2=reserved(0)   arg3=reserved(0).
      * On success: PROC_IPC_RESP, arg0=child_pid.
-     * On timeout or child death before ready: PROC_IPC_ERROR, arg1=error_code.
+     * On timeout: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT
+     * (the child runs on); on child death before ready: PROC_IPC_ERROR,
+     * arg1=WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY.
      */
     PROC_IPC_SPAWN_SYNC = 0x20B,
     /* Service sends this to proc_endpoint when it has finished initialising and
@@ -103,7 +105,8 @@ enum {
      * arg0=PROC_SPAWN_PATH_FLAG_* arg1=((buffer_id<<12)|path_len)
      * arg2=args_len arg3=timeout_ms (0 = wait forever).
      * On success: PROC_IPC_RESP, arg0=child_pid.
-     * On timeout or child death before ready: PROC_IPC_ERROR.
+     * On timeout or child death before ready: PROC_IPC_ERROR, arg1 as for
+     * PROC_IPC_SPAWN_SYNC.
      */
     PROC_IPC_SPAWN_PATH_SYNC = 0x20E,
     /* Descriptor-based broker subsystem registration.

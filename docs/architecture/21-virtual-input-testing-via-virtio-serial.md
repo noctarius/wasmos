@@ -70,25 +70,39 @@ driver posts its control receive buffers before DRIVER_OK -- QEMU drops a
 control message it has no buffer for -- then sends DEVICE_READY, answers each
 DEVICE_ADD with PORT_READY, records PORT_NAME (the name follows the header in
 the same buffer, without a NUL, up to `VIRTIO_SERIAL_NAME_MAX` = 248 bytes),
-CONSOLE_PORT and the host side's PORT_OPEN, and on DEVICE_REMOVE fails what a
-client has outstanding on the port with `PORT_REMOVED`. It sends PORT_OPEN(1)
-when a client opens a port and PORT_OPEN(0) when the client closes it or ends.
-Owed control messages are flags per port, so a client opening and closing faster
-than the device answers coalesces into the last state. RESIZE is ignored
-(#1275).
+CONSOLE_PORT and the host side's PORT_OPEN. A port is answered PORT_READY(1)
+when the driver can use it -- port 0 with its transmit queue, any other port
+with both its queues -- and PORT_READY(0) otherwise (§5.3.6.1). CONSOLE_PORT is
+answered with PORT_OPEN(1), as §5.3.6.2 requires; the console's guest side stays
+open. A named port gets PORT_OPEN(1) when a client opens it and PORT_OPEN(0)
+when the client closes it or ends. Owed control messages are flags per port, so
+a client opening and closing faster than the device answers coalesces into the
+last state. A message for an id past `max_nr_ports`, which the device must not
+send, has no entry and is dropped. RESIZE is ignored (#1275).
+
+DEVICE_REMOVE clears everything owed to the port. A client holding it keeps the
+handle: what it has waiting is answered `PORT_REMOVED`, and so is every request
+after, until the client closes the handle, ends, or the device adds the id
+again. A DEVICE_ADD for an id is a new port: the handle of a client still
+holding the old one names nothing from then on (`BAD_HANDLE`), and the port
+opens to the next OPEN by name.
 
 #### Receive and transmit
 
-A named port's receive buffers -- four of 1 KiB, one pinned page -- are
-allocated the first time a client opens the port and stay posted from then on
-(`region_alloc` has no free). QEMU fills them only while the guest side is open.
-A filled buffer stays the driver's until READs have taken all its bytes, so a
+A named port's buffers -- one pinned page of four 1 KiB receive buffers and one
+of two 2 KiB transmit buffers -- are allocated the first time a client opens the
+port and kept for it (`region_alloc` has no free); the receive buffers stay
+posted from then on. QEMU fills them only while the guest side is open. A
+filled buffer stays the driver's until READs have taken all its bytes, so a
 client that stops reading leaves the device without buffers and the host is held
 back (QEMU stops reading the chardev) rather than bytes being dropped. Bytes
 that arrive while no client holds the port go straight back to the device.
 
-Sixteen 4 KiB transmit buffers are shared by every transmit queue: the kernel
-log takes them first, then client WRITEs, one buffer per WRITE.
+Transmit buffers are never shared between ports. transmitq0 has the kernel
+log's sixteen 4 KiB buffers to itself, and a WRITE takes one of its own port's
+two buffers. A host side that stops reading holds its port's buffers in the
+device and defers that port's WRITEs; the kernel log and every other port go
+on.
 
 #### Interrupts
 
@@ -96,8 +110,8 @@ One MSI-X vector (table entry 0) serves the control receive queue and every port
 receive queue, bound through pci-bus with loop intents (`PCI_IPC_MSI_QUERY`,
 `PCI_IPC_MSI_BIND`). Without MSI-X the driver asks pci-bus to arm INTx
 (`PCI_IPC_INTX_ENABLE_REQ`) and routes the line to its endpoint; every
-assertion is acknowledged (ISR read, `irq_ack`), since under QEMU the line can
-be shared with a virtio-blk disk. Transmit queues raise nothing
+assertion is acknowledged (ISR read, `irq_ack`), since a PCI INTx line can be
+shared with another function. Transmit queues raise nothing
 (`VIRTIO_MSI_NO_VECTOR`, and the avail-ring hint for INTx): completions are
 reclaimed when a buffer is needed, and a full queue is retried on a 10 ms loop
 tick. A device with neither interrupt kind is polled every 50 ms.
@@ -105,19 +119,25 @@ tick. A device with neither interrupt kind is polled every 50 ms.
 #### The named-port protocol
 
 Clients find the driver by its service name `virtio-serial` (a name await,
-`wasmos_sys_svc_await_start`). Every request carries a
+`wasmos_sys_svc_await_start`). The process manager binds the name, and tells
+its watchers, before it answers the driver's registration, so a request can
+arrive first; the driver serves every request unless the answer was a refusal
+-- a refused instance's endpoint was never bound to the name. Every request
+carries a
 `virtio_serial_request_t` (`wasmos_driver_abi.h`) in a transfer buffer the
 client owns and has lent to the driver: `arg0 = buffer_id`, `arg1` = the
 descriptor's byte offset, `arg2` = its size. The bytes an operation moves sit
 in the same buffer at the descriptor's `data_offset`. The driver checks the
 grant with `xfer_buffer_lent_by` against the sender's context before it reads
-or writes the buffer.
+or writes the buffer, and refuses a descriptor or data range outside the
+buffer's capacity (`xfer_buffer_size`) when it takes the request, so no copy
+fails halfway for its range.
 
 | Opcode  | Constant                       | Buffer rights | Reply (`VIRTIO_SERIAL_IPC_RESP`)                          |
 |---------|--------------------------------|---------------|-----------------------------------------------------------|
 | `0x830` | `VIRTIO_SERIAL_IPC_OPEN_REQ`   | READ          | `arg0` = handle, `arg1` = host side open (1) or not (0)   |
 | `0x831` | `VIRTIO_SERIAL_IPC_READ_REQ`   | READ, WRITE   | deferred until bytes arrive; `arg0` = bytes written (≥ 1) |
-| `0x832` | `VIRTIO_SERIAL_IPC_WRITE_REQ`  | READ          | deferred while no transmit buffer is free; `arg0` = bytes taken (≤ 4096) |
+| `0x832` | `VIRTIO_SERIAL_IPC_WRITE_REQ`  | READ          | deferred while the port's transmit buffers are the device's; `arg0` = bytes taken (≤ 2048) |
 | `0x833` | `VIRTIO_SERIAL_IPC_CLOSE_REQ`  | READ          | `arg0` = 0                                                |
 
 Failures answer `VIRTIO_SERIAL_IPC_ERROR` (`0x8BF`) with `arg0` = a packed
@@ -126,26 +146,39 @@ Failures answer `VIRTIO_SERIAL_IPC_ERROR` (`0x8BF`) with `arg0` = a packed
 
 - OPEN: `NO_MULTIPORT` (the device has no named ports), `NO_SUCH_PORT`,
   `CONSOLE_PORT` (port 0 and any port marked CONSOLE_PORT carry the kernel log
-  and are never opened by clients), `PORT_IN_USE` (one client per port);
+  and are never opened by clients), `PORT_IN_USE` (one client per port, and a
+  closed port waits for the answers owed to its last client);
 - READ / WRITE: `BAD_HANDLE` (not a port the sender holds), `BUSY` (one READ
-  and one WRITE per handle may be outstanding), `NOT_CONNECTED` (a WRITE while
-  the host side is closed, which the device would discard), `PORT_REMOVED`,
-  `CLOSED` (the handle was closed while the request waited);
+  and one WRITE per handle may be outstanding, until its answer is delivered),
+  `NOT_CONNECTED` (a WRITE while the host side is closed, which the device would
+  discard), `PORT_REMOVED`, `CLOSED` (the handle was closed while the request
+  waited);
 - any: `BAD_REQUEST`, `NOT_LENT`, `NOT_SERVING`.
 
-A READ is not ended by the host closing its side: it waits for bytes. A client's
-handles are closed for it when it ends -- the driver closes every port held by
-the context a `WASMOS_IPC_HANGUP` names -- and the device is told PORT_OPEN(0).
+A deferred answer -- a READ's or WRITE's, and the error that ends a waiting
+request -- is never dropped for a full client queue: it stays in the request's
+slot and is sent again on the 10 ms retry tick until the queue takes it. An
+answer sent in the turn its request arrives is a single send, as every
+service's is. A READ is not ended by the host closing its side: it waits for
+bytes. A CLOSE answers what waits on the handle with `CLOSED` and the handle
+names nothing afterwards. A client's handles are closed for it when it ends --
+the driver closes every port held by the context a `WASMOS_IPC_HANGUP` names --
+and the device is told PORT_OPEN(0).
 
 Only the instance that registers `virtio-serial` serves named ports; a second
-console's instance writes its kernel log and answers nothing (#1274).
+console's instance writes its kernel log and refuses every request with
+`NOT_SERVING` once its registration is refused (#1274).
 
 `examples/c/vserial_echo` is the reference client, and
-`tests/test_virtio_serial_ports.py` checks the protocol against QEMU: a named
-port on the kernel-log bus backed by a host Unix socket echoes what the host
-sends, an ended client's port opens again, the same holds on the INTx line of a
-bus with `vectors=0`, and a bus with `max_ports=1` keeps the kernel log and
-refuses OPEN with `NO_MULTIPORT`.
+`tests/test_virtio_serial_ports.py` checks the protocol against QEMU, on MSI-X
+and on the INTx line of a bus with `vectors=0`: the console's guest side is
+open (QEMU's `VSERPORT_CHANGE`); a named port backed by a host Unix socket
+echoes what the host sends; CLOSE answers a waiting READ with `CLOSED`; an ended
+client's port opens again; a port unplugged and plugged back answers
+`PORT_REMOVED`, then `BAD_HANDLE`, and opens again by name; a WRITE's answer
+outlasts a full client queue; two ports whose hosts do not read hold back
+neither the kernel log nor each other's bytes. A bus with `max_ports=1` keeps
+the kernel log and refuses OPEN with `NO_MULTIPORT`.
 
 ---
 
@@ -433,6 +466,10 @@ compositor (via synthetic notify messages).
 `QemuConfig.vserial_ports` names them, each a virtserialport on the kernel-log
 port's bus whose host side is a Unix socket QEMU serves, and
 `QemuSession.vserial_socket(name)` is the path a test connects to.
+`vserial_unplug(name)` / `vserial_replug(name)` remove the port and add it back
+through QMP, and `QemuSession.monitor.poll_events()` returns QEMU's events, a
+port's guest-side changes (`VSERPORT_CHANGE`, at most one per second per
+device) among them.
 `vserial_bus_props` adds properties to the bus device (`max_ports=1` offers no
 MULTIPORT, `vectors=0` no MSI-X). Virtual
 input testing would add `wasmos.virtinput` to `vserial_ports`.

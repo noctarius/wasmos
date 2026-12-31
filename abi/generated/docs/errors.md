@@ -949,10 +949,10 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_VSERIAL_NO_MULTIPORT` | -0x00380003 | the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port |
 | `WASMOS_ERR_VSERIAL_NO_SUCH_PORT` | -0x00380004 | no port the device announced carries the name |
 | `WASMOS_ERR_VSERIAL_CONSOLE_PORT` | -0x00380005 | the name belongs to a console port, which carries the kernel log and is not opened by clients |
-| `WASMOS_ERR_VSERIAL_PORT_IN_USE` | -0x00380006 | another client holds the port open |
-| `WASMOS_ERR_VSERIAL_BAD_HANDLE` | -0x00380007 | the handle names no port the sender holds open |
-| `WASMOS_ERR_VSERIAL_BUSY` | -0x00380008 | a READ (or a WRITE) is already outstanding on the handle |
+| `WASMOS_ERR_VSERIAL_PORT_IN_USE` | -0x00380006 | another client holds the port open, or answers owed to the client that closed it are not delivered yet |
+| `WASMOS_ERR_VSERIAL_BAD_HANDLE` | -0x00380007 | the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it |
+| `WASMOS_ERR_VSERIAL_BUSY` | -0x00380008 | a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet |
 | `WASMOS_ERR_VSERIAL_NOT_CONNECTED` | -0x00380009 | the host side of the port is closed, so the device would discard what a WRITE sends |
-| `WASMOS_ERR_VSERIAL_PORT_REMOVED` | -0x0038000A | the device removed the port (DEVICE_REMOVE) while the handle was open |
+| `WASMOS_ERR_VSERIAL_PORT_REMOVED` | -0x0038000A | the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back |
 | `WASMOS_ERR_VSERIAL_CLOSED` | -0x0038000B | the handle was closed while the request was outstanding |
-| `WASMOS_ERR_VSERIAL_NOT_SERVING` | -0x0038000C | this driver instance serves no named ports: another virtio console's instance holds the service name |
+| `WASMOS_ERR_VSERIAL_NOT_SERVING` | -0x0038000C | this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name |

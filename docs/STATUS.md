@@ -446,12 +446,16 @@ linked feature documents for rationale and rollout plans.
   vector or a routed and acknowledged INTx line, all on one event loop with no
   synchronous exchange. Clients await the service `virtio-serial` and send
   OPEN / READ / WRITE / CLOSE (`0x830`-`0x833`) with a `virtio_serial_request_t`
-  in a client-owned transfer buffer; READ and WRITE replies are deferred;
-  failures are the packed `vserial` domain (56). The kernel log still goes to
-  port 0 from DRIVER_OK on, ahead of the handshake, with or without MULTIPORT.
-  `tests/test_virtio_serial_ports.py` (battery `cli-and-logs`) echoes host
-  bytes through `examples/c/vserial_echo` over a Unix-socket virtserialport
-  (`QemuConfig.vserial_ports`) and checks the `max_ports=1` path. Open: a second
+  in a client-owned transfer buffer; READ and WRITE replies are deferred, and a
+  deferred answer a full client queue refuses is retried, never dropped;
+  failures are the packed `vserial` domain (56). Transmit buffers are per port
+  (transmitq0 keeps the kernel log's pool), so a stalled host holds back only
+  its own port. CONSOLE_PORT is answered PORT_OPEN(1). The kernel log still goes
+  to port 0 from DRIVER_OK on, ahead of the handshake, with or without
+  MULTIPORT. `tests/test_virtio_serial_ports.py` (battery `cli-and-logs`)
+  drives `examples/c/vserial_echo` over Unix-socket virtserialports
+  (`QemuConfig.vserial_ports`): echo, CLOSE, hangup, unplug/replug, a full
+  client queue, two stalled hosts, and the `max_ports=1` path. Open: a second
   console's named ports (#1274), RESIZE and console input (#1275).
 - Guest-visible capability behaviour must not depend on the engine. Where a
   difference is unavoidable, the scenario table carries an explicit `divergent`

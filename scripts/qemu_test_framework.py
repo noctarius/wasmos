@@ -83,7 +83,10 @@ class QemuConfig:
     # klog_port "virtio"): each name becomes a virtserialport whose host side is
     # a Unix socket QEMU serves (server=on,wait=off), so the port's host side is
     # closed until a test connects to QemuSession.vserial_socket(name). Port
-    # numbers follow the order given, after the console's port 0.
+    # numbers follow the order given, after the console's port 0. Each port
+    # is a device with an id (QemuSession.vserial_device_id), so a test can
+    # unplug and plug it again and read its VSERPORT_CHANGE events; the
+    # console is device "klogcon".
     vserial_ports: tuple = ()
     # The directory holding those sockets. Empty: QemuSession.start creates
     # one under /tmp (Unix socket paths are limited to 104 bytes on macOS).
@@ -236,6 +239,11 @@ class QemuConfig:
         env_userfs = os.environ.get("WASMOS_USERFS_IMAGE", "")
         if env_userfs:
             self.userfs_image = env_userfs
+
+
+def vserial_device_id(index: int) -> str:
+    """The QEMU device id of QemuConfig.vserial_ports[index]."""
+    return f"vsdev{index}"
 
 
 def vserial_socket_path(socket_dir: str, index: int) -> str:
@@ -1073,7 +1081,7 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
             "-chardev",
             f"file,id=klog,path={cfg.syslog_path}",
             "-device",
-            "virtconsole,bus=klogbus.0,chardev=klog",
+            "virtconsole,bus=klogbus.0,chardev=klog,id=klogcon",
         ]
         for index, name in enumerate(cfg.vserial_ports):
             path = vserial_socket_path(cfg.vserial_socket_dir, index)
@@ -1081,7 +1089,8 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
                 "-chardev",
                 f"socket,id=vsport{index},path={path},server=on,wait=off",
                 "-device",
-                f"virtserialport,bus=klogbus.0,chardev=vsport{index},name={name}",
+                f"virtserialport,bus=klogbus.0,chardev=vsport{index},name={name},"
+                f"id={vserial_device_id(index)}",
             ]
     if cfg.diag_doorbell_socket:
         # The second -serial, which virt maps at DIAG_DOORBELL_MMIO.
@@ -1312,6 +1321,9 @@ class QemuMonitor:
         self.timeout_s = timeout_s
         self._sock: Optional[socket.socket] = None
         self._buf = b""
+        # Async events ({"event": ...}) read while waiting for command replies,
+        # oldest first. poll_events() reads the ones QEMU has sent since.
+        self.events: list = []
 
     # --- Connection lifecycle ---
 
@@ -1393,8 +1405,8 @@ class QemuMonitor:
                    and cannot be expressed as Python keyword arguments.
         kwargs: additional arguments merged into the arguments dict.
 
-        Async event objects ({"event": ...}) are silently discarded while
-        waiting for the command reply.  Raises RuntimeError on QMP errors.
+        Async event objects ({"event": ...}) read while waiting for the reply
+        are appended to self.events.  Raises RuntimeError on QMP errors.
         """
         msg: dict = {"execute": cmd}
         args: dict = {}
@@ -1412,7 +1424,14 @@ class QemuMonitor:
             if "error" in resp:
                 desc = resp["error"].get("desc", str(resp["error"]))
                 raise RuntimeError(f"QMP error for {cmd!r}: {desc}")
-            # discard {"event": ...} async notifications
+            if "event" in resp:
+                self.events.append(resp)
+
+    def poll_events(self) -> list:
+        """Every async event QEMU has sent so far (self.events), after a
+        round trip that reads the ones not yet read."""
+        self.execute("query-status")
+        return self.events
 
     def hmp(self, cmd: str) -> str:
         """Execute an HMP command via the QMP human-monitor-command passthrough.
@@ -1435,6 +1454,8 @@ class QemuMonitor:
             if "error" in resp:
                 desc = resp["error"].get("desc", str(resp["error"]))
                 raise RuntimeError(f"QemuMonitor hmp error: {desc}")
+            if "event" in resp:
+                self.events.append(resp)
 
     # --- Keyboard ---
 
@@ -1696,6 +1717,36 @@ class QemuSession:
             raise KeyError(f"no virtio-serial port named {name!r} in this session")
         return vserial_socket_path(
             self._vserial_socket_dir, self.cfg.vserial_ports.index(name)
+        )
+
+    def vserial_device_id(self, name: str) -> str:
+        """The QEMU device id of the named port `name`."""
+        if name not in self.cfg.vserial_ports:
+            raise KeyError(f"no virtio-serial port named {name!r} in this session")
+        return vserial_device_id(self.cfg.vserial_ports.index(name))
+
+    def vserial_unplug(self, name: str) -> None:
+        """Unplugs the named port `name`: the device announces DEVICE_REMOVE.
+        Its host socket stays, without a port behind it."""
+        if not self.monitor:
+            raise RuntimeError("vserial_unplug needs the QMP monitor")
+        self.monitor.execute("device_del", id=self.vserial_device_id(name))
+
+    def vserial_replug(self, name: str) -> None:
+        """Plugs the named port `name` back in after vserial_unplug, on the
+        same host socket: the device announces DEVICE_ADD, at the lowest free
+        port number. QEMU tells the new port nothing of a host connection made
+        before it, so a test reconnects to the socket afterwards."""
+        if not self.monitor:
+            raise RuntimeError("vserial_replug needs the QMP monitor")
+        index = self.cfg.vserial_ports.index(name)
+        self.monitor.execute(
+            "device_add",
+            driver="virtserialport",
+            bus="klogbus.0",
+            chardev=f"vsport{index}",
+            name=name,
+            id=vserial_device_id(index),
         )
 
     def _cleanup_doorbell_tmp_dir(self) -> None:

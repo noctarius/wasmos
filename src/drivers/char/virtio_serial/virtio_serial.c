@@ -28,7 +28,8 @@
  *     A READ is answered once bytes are buffered for the port, a WRITE once a
  *     transmit buffer takes its bytes; neither waits inside the loop. A console
  *     port (port 0, and any port the device marks CONSOLE_PORT) is not opened
- *     by clients.
+ *     by clients; the driver answers CONSOLE_PORT with PORT_OPEN(1), as
+ *     virtio 1.2 §5.3.6.2 requires, and its guest side stays open.
  *
  * Without MULTIPORT the device has port 0 and no control queues: the kernel log
  * is written exactly as above, and every OPEN is refused with NO_MULTIPORT.
@@ -43,13 +44,27 @@
  * Every queue the device has is set up before DRIVER_OK, as the spec orders;
  * receiveq0 is left unconfigured, since nothing is read from the console. The
  * rings are small (VS_PORT_QUEUE entries per port queue) and share one pinned
- * region sized from max_nr_ports at bring-up. A port's receive buffers come
- * from a pinned page allocated the first time a client opens it and kept for
- * the port after (region_alloc has no free); they are posted while a client
- * holds the port. A received buffer stays the driver's until a READ has taken
- * all its bytes, so a client that stops reading leaves the device with no
- * buffer to fill and the host is held back (QEMU's chardev stops reading)
- * rather than bytes being dropped.
+ * region sized from max_nr_ports at bring-up. A named port's buffers -- one
+ * pinned page of receive buffers and one of transmit buffers -- are allocated
+ * the first time a client opens it and kept for the port after (region_alloc
+ * has no free); the receive buffers stay posted from then on. A received buffer
+ * stays the driver's until a READ has taken all its bytes, so a client that
+ * stops reading leaves the device with no buffer to fill and the host is held
+ * back (QEMU's chardev stops reading) rather than bytes being dropped.
+ *
+ * Transmit buffers are never shared between ports: transmitq0 has the kernel
+ * log's pool (TX_BUF_COUNT buffers) to itself, and a named port writes from its
+ * own VS_PORT_TX_BUFS. A host side that stops reading holds back its own port's
+ * WRITEs and nothing else -- not the kernel log, not another port.
+ *
+ * Answers are never dropped for a full client queue: a deferred answer (READ,
+ * WRITE, and the error that ends a waiting request) stays in its request slot
+ * until the send is taken, retried on the loop's retry tick, and the slot takes
+ * no new request until then. A port its client closed is released to the next
+ * OPEN once those answers are delivered. An answer sent in the same turn as its
+ * request is a single send, as every service answers (fs-manager's
+ * reply_to_client): its sender is waiting on it, so its queue has room unless
+ * the client floods itself.
  *
  * Interrupts: one MSI-X vector (table entry 0) for the control receive queue
  * and every port receive queue, bound through pci-bus; without MSI-X the INTx
@@ -68,6 +83,11 @@
  * (vs_pump). No exchange with another process waits for its answer
  * (AGENTS.md): pci-bus is found through a service watch, MSI-X is queried and
  * bound through intents, and registration and READY are intents too.
+ *
+ * Registration: the process manager binds the service name (and tells the
+ * name's watchers) before it answers the registration, so a client can reach
+ * the driver before the answer does. Requests are served unless the answer was
+ * a refusal: a refused instance's endpoint was never bound to the name.
  *
  * TODO(#1274): only the instance that registers "virtio-serial" first serves
  * named ports; a second console's ports cannot be opened.
@@ -148,18 +168,24 @@ _Static_assert(sizeof(vs_ctrl_msg_t) == VS_CTRL_HDR, "virtio_console_control is 
 #define VS_CTRL_RX_BUF (VS_CTRL_HDR + VIRTIO_SERIAL_NAME_MAX)
 #define VS_CTRL_TX_BUF 16u
 
-/* Transmit buffers, shared by every transmit queue: one staged chunk of kernel
- * log (a loss marker plus up to LOGGER_CHUNK bytes), or up to one buffer of a
- * client's WRITE. */
+/* The kernel log's transmit buffers, transmitq0's alone: each carries one
+ * staged chunk of kernel log (a loss marker plus up to LOGGER_CHUNK bytes). */
 #define TX_BUF_SIZE 4096u
 #define TX_BUF_COUNT 16u
 _Static_assert(TX_BUF_SIZE >= LOGGER_MARKER_MAX + LOGGER_CHUNK, "a staged chunk fits one buffer");
 
-/* A named port's receive buffers: one pinned page, the most bytes buffered for
- * a port that nobody reads. */
+/* A named port's buffers, two pinned pages: four receive buffers, the most
+ * bytes buffered for a port that nobody reads, then two transmit buffers, the
+ * most bytes of the port's WRITEs the device holds. A WRITE takes up to one
+ * transmit buffer. */
 #define VS_RX_BUF_SIZE 1024u
 #define VS_RX_BUFS 4u
-_Static_assert(VS_RX_BUFS* VS_RX_BUF_SIZE == 4096u, "a port's receive pool is one page");
+#define VS_PORT_TX_BUF_SIZE 2048u
+#define VS_PORT_TX_BUFS 2u
+#define VS_PORT_POOL_PAGES 2
+_Static_assert(VS_RX_BUFS* VS_RX_BUF_SIZE == 4096u, "a port's receive buffers fill one page");
+_Static_assert(VS_PORT_TX_BUFS* VS_PORT_TX_BUF_SIZE == 4096u,
+               "a port's transmit buffers fill one page");
 _Static_assert(VS_RX_BUFS <= VS_PORT_QUEUE, "every receive buffer has a descriptor");
 
 /* Interrupt delivery on the service endpoint: a routed INTx line arrives as
@@ -170,8 +196,9 @@ _Static_assert(VS_RX_BUFS <= VS_PORT_QUEUE, "every receive buffer has a descript
 #define VS_MSIX_ENTRY 0u
 
 /* Loop ticks. Bring-up waits at most VS_PCI_WAIT_MS for pci-bus and ticks to
- * expire that wait; a full transmit queue, an unsent control message or a reply
- * the client's queue refused is retried every VS_RETRY_MS; a device with no
+ * expire that wait; kernel log waiting for a transmit buffer, an unsent control
+ * message, a WRITE waiting for its port's transmit buffer, or an answer the
+ * client's full queue refused is retried every VS_RETRY_MS; a device with no
  * interrupt is polled every VS_POLL_MS. Otherwise the loop parks until a
  * message arrives. */
 #define VS_PCI_WAIT_MS 2000
@@ -193,20 +220,32 @@ typedef struct {
     uint16_t desc_buf[VS_QUEUE_MAX];
 } vs_queue_t;
 
-/* A request answered later: where its reply goes and the client range it moves
- * bytes to or from. */
+/* A READ or WRITE slot of a port. WAITING: a request is taken and not yet
+ * answered. ANSWERED: its answer (answer_type, answer_a0) is decided and the
+ * client's queue has not taken it yet; it is sent again on the retry tick.
+ * Either way the slot takes no new request (BUSY). */
+#define VS_REQ_IDLE 0u
+#define VS_REQ_WAITING 1u
+#define VS_REQ_ANSWERED 2u
+
 typedef struct {
-    uint8_t active;
+    uint8_t state;
     int32_t endpoint;
     int32_t request_id;
     int32_t buffer_id;
     uint32_t offset;
     uint32_t len;
+    int32_t answer_type;
+    int32_t answer_a0;
 } vs_pending_t;
 
 /* One port the device may announce. `present` between DEVICE_ADD and
- * DEVICE_REMOVE; `owner_context` is the client holding it open (0: none) and
- * `removed` says the device removed it under that client. */
+ * DEVICE_REMOVE. `owner_context` is the client holding it (0: none);
+ * `removed` says the device removed it under that client, whose requests are
+ * answered PORT_REMOVED until it closes the handle, ends, or the device adds
+ * the id again. `closing` says the client's handle names nothing any more (a
+ * CLOSE, or a re-added id) while answers are still owed to it; the port opens
+ * to the next client once they are delivered. */
 typedef struct {
     vs_queue_t rxq;
     vs_queue_t txq;
@@ -218,13 +257,19 @@ typedef struct {
     uint8_t ready_value;
     uint8_t open_owed; /* PORT_OPEN(guest_open) not yet sent */
     uint8_t guest_open;
+    uint8_t closing;
     uint8_t name_too_long;
     uint32_t name_len;
     char name[VIRTIO_SERIAL_NAME_MAX];
-    /* Receive pool (VS_RX_BUFS buffers, one page), 0 until the first OPEN. */
+    /* Receive buffers (one page) then transmit buffers (one page), 0 until the
+     * first OPEN. */
     uint8_t* rx_pool;
     uint64_t rx_phys;
     uint8_t rx_posted;
+    uint8_t* tx_pool;
+    uint64_t tx_phys;
+    uint16_t tx_free[VS_PORT_TX_BUFS];
+    uint32_t tx_free_top;
     /* Received buffers not yet read, oldest first; rx_taken bytes of the oldest
      * are read already. */
     uint8_t fill_buf[VS_RX_BUFS];
@@ -258,7 +303,11 @@ static wasmos_sys_svc_watch_t g_pci_watch;
 static int32_t g_register_bid = -1;
 static uint8_t g_bringup_done;
 static uint8_t g_live;
-static uint8_t g_serving;
+/* The registration's answer: requests are served unless it was a refusal. */
+#define VS_REG_PENDING 0u
+#define VS_REG_SERVING 1u
+#define VS_REG_REFUSED 2u
+static uint8_t g_registration;
 static vs_device_t g_dev;
 static logger_stage_t g_stage;
 
@@ -280,8 +329,9 @@ static uint64_t g_tx_pool_phys;
 static uint16_t g_tx_free[TX_BUF_COUNT];
 static uint32_t g_tx_free_top;
 
-/* Work the loop must come back to without a message: the kernel log stopped
- * for want of a transmit buffer, a control message or a reply is still owed. */
+/* Work the loop must come back to without a message: the kernel log or a WRITE
+ * stopped for want of a transmit buffer, or a control message or an answer is
+ * still owed. */
 static uint8_t g_retry;
 
 static uint32_t vs_bdf(void) {
@@ -533,24 +583,28 @@ static void vs_tx_reclaim_all(void) {
     }
     vs_tx_reclaim(&g_ctrl_txq, g_ctrl_tx_free, &g_ctrl_tx_free_top, g_ctrl_txq.num);
     for (uint32_t n = 1; n < g_max_ports; ++n) {
-        vs_tx_reclaim(&g_ports[n].txq, g_tx_free, &g_tx_free_top, TX_BUF_COUNT);
+        vs_port_t* p = &g_ports[n];
+        if (p->tx_pool) {
+            vs_tx_reclaim(&p->txq, p->tx_free, &p->tx_free_top, VS_PORT_TX_BUFS);
+        }
     }
 }
 
-/* A free transmit buffer and a descriptor on `q` for it, or -1 when either is
- * missing (the device still has them). */
-static int32_t vs_tx_take(vs_queue_t* q) {
-    if (g_tx_free_top == 0u || q->num == 0u || q->vq.num_free == 0u) {
+/* A free buffer of `free_stack` and a descriptor on `q` for it, or -1 when
+ * either is missing (the device still has them). */
+static int32_t vs_tx_take(vs_queue_t* q, uint16_t* free_stack, uint32_t* top) {
+    if (*top == 0u || q->num == 0u || q->vq.num_free == 0u) {
         return -1;
     }
-    return (int32_t)g_tx_free[--g_tx_free_top];
+    return (int32_t)free_stack[--(*top)];
 }
 
-/* Hands transmit buffer `b`, filled with `len` bytes, to queue `q`. */
-static void vs_tx_submit(vs_queue_t* q, uint16_t b, uint32_t len) {
-    int32_t d = vring_alloc_desc(&q->vq, g_tx_pool_phys + (uint64_t)b * TX_BUF_SIZE, len, 0u);
+/* Hands buffer `b` of `free_stack`, `len` bytes at `phys`, to queue `q`. */
+static void vs_tx_submit(vs_queue_t* q, uint16_t b, uint64_t phys, uint32_t len,
+                         uint16_t* free_stack, uint32_t* top) {
+    int32_t d = vring_alloc_desc(&q->vq, phys, len, 0u);
     if (d < 0) {
-        g_tx_free[g_tx_free_top++] = b;
+        free_stack[(*top)++] = b;
         return;
     }
     q->desc_buf[d] = b;
@@ -572,7 +626,7 @@ static int32_t stage_read(void* user, uint8_t* dst, int32_t len, uint64_t* seq) 
 static void vs_drain_kernel_log(void) {
     vs_queue_t* q = &g_ports[0].txq;
     for (;;) {
-        int32_t b = vs_tx_take(q);
+        int32_t b = vs_tx_take(q, g_tx_free, &g_tx_free_top);
         if (b < 0) {
             g_retry = 1;
             return;
@@ -583,7 +637,12 @@ static void vs_drain_kernel_log(void) {
             return;
         }
         memcpy(g_tx_pool + (uint32_t)b * TX_BUF_SIZE, g_stage.out, (uint32_t)n);
-        vs_tx_submit(q, (uint16_t)b, (uint32_t)n);
+        vs_tx_submit(q,
+                     (uint16_t)b,
+                     g_tx_pool_phys + (uint64_t)b * TX_BUF_SIZE,
+                     (uint32_t)n,
+                     g_tx_free,
+                     &g_tx_free_top);
     }
 }
 
@@ -651,16 +710,52 @@ static void vs_ctrl_flush(void) {
     }
 }
 
-static void vs_reply(const vs_pending_t* req, int32_t type, int32_t a0, int32_t a1) {
-    (void)wasmos_ipc_send(req->endpoint, g_ep, type, req->request_id, a0, a1, 0, 0);
+/* Sends the decided answer of slot `req`. A full client queue keeps it
+ * ANSWERED for the retry tick; once the send is taken -- or refused for good,
+ * the client's endpoint being gone (its hangup closes the port) -- the slot is
+ * free. */
+static void vs_deliver(vs_pending_t* req) {
+    if (req->state != VS_REQ_ANSWERED) {
+        return;
+    }
+    int32_t rc = wasmos_ipc_send(
+        req->endpoint, g_ep, req->answer_type, req->request_id, req->answer_a0, 0, 0, 0);
+    if (rc == WASMOS_FULL) {
+        g_retry = 1;
+        return;
+    }
+    req->state = VS_REQ_IDLE;
 }
 
-/* Answers the outstanding request `req` with `code` and forgets it. */
+/* Decides the answer of the waiting request in `req` and sends it. */
+static void vs_settle(vs_pending_t* req, int32_t type, int32_t a0) {
+    req->state = VS_REQ_ANSWERED;
+    req->answer_type = type;
+    req->answer_a0 = a0;
+    vs_deliver(req);
+}
+
+/* Answers the waiting request in `req`, if any, with `code`. An answer already
+ * decided stands. */
 static void vs_fail_pending(vs_pending_t* req, int32_t code) {
-    if (req->active) {
-        vs_reply(req, VIRTIO_SERIAL_IPC_ERROR, code, 0);
-        req->active = 0;
+    if (req->state == VS_REQ_WAITING) {
+        vs_settle(req, VIRTIO_SERIAL_IPC_ERROR, code);
     }
+}
+
+/* Hands a port its client CLOSEd (or lost to a re-added id) to the next OPEN
+ * once every answer owed to that client is delivered. */
+static void vs_release_if_done(vs_port_t* p) {
+    if (p->closing && p->read.state == VS_REQ_IDLE && p->write.state == VS_REQ_IDLE) {
+        p->owner_context = 0;
+        p->closing = 0;
+    }
+}
+
+/* A port a client can open: it has both queues, and its receive queue a
+ * descriptor for every receive buffer. */
+static int vs_port_usable(const vs_port_t* p) {
+    return p->rxq.num >= VS_RX_BUFS && p->txq.num != 0u;
 }
 
 /* Gives every received buffer of `p` that no READ has taken back to the
@@ -685,7 +780,9 @@ static void vs_on_ctrl(const uint8_t* buf, uint32_t len) {
     }
     memcpy(&msg, buf, sizeof(msg));
     if (msg.id >= g_max_ports) {
-        /* No queues were set up for it; the device hears it cannot be used. */
+        /* An id past max_nr_ports, which the device must not announce
+         * (virtio 1.2 §5.3.6.2): it has no queues and no entry, and the message
+         * is dropped unanswered. */
         if (msg.event == VS_CTRL_DEVICE_ADD) {
             (void)printf("[virtio-serial] port %u is beyond max_nr_ports %u\n",
                          (unsigned)msg.id,
@@ -696,18 +793,42 @@ static void vs_on_ctrl(const uint8_t* buf, uint32_t len) {
     vs_port_t* p = &g_ports[msg.id];
     switch (msg.event) {
     case VS_CTRL_DEVICE_ADD:
+        /* A port the device adds is a new port. A client still holding the id
+         * -- removed under it, or (against the spec) never removed -- keeps
+         * nothing: what it has waiting is answered PORT_REMOVED, its handle
+         * names nothing from here on (BAD_HANDLE), and the port opens to the
+         * next client once those answers are delivered. */
+        if (p->owner_context != 0 && !p->closing) {
+            vs_fail_pending(&p->read, WASMOS_ERR_VSERIAL_PORT_REMOVED);
+            vs_fail_pending(&p->write, WASMOS_ERR_VSERIAL_PORT_REMOVED);
+            vs_rx_discard(p);
+            p->closing = 1;
+            vs_release_if_done(p);
+        }
+        p->removed = 0;
         p->present = 1;
         p->console = 0;
+        p->host_connected = 0;
+        p->guest_open = 0;
+        p->open_owed = 0;
         p->name_len = 0;
         p->name_too_long = 0;
-        p->ready_value = 1;
+        /* Port 0 is the console, whose transmit queue is all it needs; any
+         * other port is usable only with both its queues (§5.3.6.1: a port the
+         * driver cannot use is answered PORT_READY(0)). */
+        p->ready_value = (msg.id == 0u || vs_port_usable(p)) ? 1u : 0u;
         p->ready_owed = 1;
         break;
     case VS_CTRL_DEVICE_REMOVE:
+        /* Nothing more is owed to a removed port: no PORT_READY, no PORT_OPEN. */
         p->present = 0;
+        p->console = 0;
         p->host_connected = 0;
+        p->guest_open = 0;
+        p->ready_owed = 0;
+        p->open_owed = 0;
         p->name_len = 0;
-        if (p->owner_context != 0) {
+        if (p->owner_context != 0 && !p->closing) {
             p->removed = 1;
             vs_fail_pending(&p->read, WASMOS_ERR_VSERIAL_PORT_REMOVED);
             vs_fail_pending(&p->write, WASMOS_ERR_VSERIAL_PORT_REMOVED);
@@ -715,7 +836,13 @@ static void vs_on_ctrl(const uint8_t* buf, uint32_t len) {
         vs_rx_discard(p);
         break;
     case VS_CTRL_CONSOLE_PORT:
+        /* §5.3.6.2: the driver MUST answer CONSOLE_PORT with PORT_OPEN(1). A
+         * console's guest side stays open; it carries the kernel log. */
         p->console = msg.value != 0u;
+        if (p->console && p->present) {
+            p->guest_open = 1;
+            p->open_owed = 1;
+        }
         break;
     case VS_CTRL_PORT_OPEN:
         p->host_connected = msg.value != 0u;
@@ -779,7 +906,8 @@ static void vs_drain_port_rx(vs_port_t* p) {
         if (b >= VS_RX_BUFS) {
             continue;
         }
-        if (p->owner_context == 0 || p->removed || len == 0u || p->fill_count >= VS_RX_BUFS) {
+        if (p->owner_context == 0 || p->closing || p->removed || len == 0u ||
+            p->fill_count >= VS_RX_BUFS) {
             vs_rx_post(&p->rxq, b, p->rx_phys + (uint64_t)b * VS_RX_BUF_SIZE, VS_RX_BUF_SIZE);
             reposted = 1;
             continue;
@@ -794,14 +922,13 @@ static void vs_drain_port_rx(vs_port_t* p) {
     }
 }
 
-/* Answers the outstanding READ of `p` when bytes are buffered: copies up to
- * its length into the client's buffer, and only once the reply is on its way
- * gives the emptied buffers back to the device. A reply the client's full
- * queue refuses leaves the READ outstanding and the bytes unread, to be sent
- * again on the retry tick. */
+/* Answers the waiting READ of `p` when bytes are buffered: copies up to its
+ * length into the client's buffer, gives the emptied receive buffers back to
+ * the device, and answers with the count. A copy that fails answers with its
+ * code and leaves every byte buffered for the next READ. */
 static void vs_serve_read(vs_port_t* p) {
     vs_pending_t* r = &p->read;
-    if (!r->active || p->fill_count == 0u) {
+    if (r->state != VS_REQ_WAITING || p->fill_count == 0u) {
         return;
     }
     uint32_t done = 0;
@@ -827,17 +954,6 @@ static void vs_serve_read(vs_port_t* p) {
             i++;
         }
     }
-    int32_t rc = wasmos_ipc_send(
-        r->endpoint, g_ep, VIRTIO_SERIAL_IPC_RESP, r->request_id, (int32_t)done, 0, 0, 0);
-    if (rc == WASMOS_FULL) {
-        g_retry = 1;
-        return;
-    }
-    r->active = 0;
-    if (rc != 0) {
-        /* The client's endpoint is gone; its hangup closes the port. */
-        return;
-    }
     for (uint32_t k = 0; k < i; ++k) {
         uint8_t b = p->fill_buf[p->fill_head];
         vs_rx_post(&p->rxq, b, p->rx_phys + (uint64_t)b * VS_RX_BUF_SIZE, VS_RX_BUF_SIZE);
@@ -848,36 +964,41 @@ static void vs_serve_read(vs_port_t* p) {
     if (i > 0u) {
         vring_kick(&p->rxq.vq);
     }
+    vs_settle(r, VIRTIO_SERIAL_IPC_RESP, (int32_t)done);
 }
 
-/* Answers the outstanding WRITE of `p` once a transmit buffer is free: copies
- * up to one buffer of the client's bytes into it and hands it to the port's
- * transmit queue. */
+/* Answers the waiting WRITE of `p` once one of the port's transmit buffers is
+ * free: copies up to one buffer of the client's bytes into it, hands it to the
+ * port's transmit queue, and answers with the count. */
 static void vs_serve_write(vs_port_t* p) {
     vs_pending_t* w = &p->write;
-    if (!w->active) {
+    if (w->state != VS_REQ_WAITING) {
         return;
     }
     if (!p->host_connected) {
         vs_fail_pending(w, WASMOS_ERR_VSERIAL_NOT_CONNECTED);
         return;
     }
-    int32_t b = vs_tx_take(&p->txq);
+    int32_t b = vs_tx_take(&p->txq, p->tx_free, &p->tx_free_top);
     if (b < 0) {
         g_retry = 1;
         return;
     }
-    uint32_t n = w->len < TX_BUF_SIZE ? w->len : TX_BUF_SIZE;
-    int32_t rc = wasmos_xfer_buffer_read(
-        w->buffer_id, g_tx_pool + (uint32_t)b * TX_BUF_SIZE, (int32_t)n, (int32_t)w->offset);
+    uint32_t n = w->len < VS_PORT_TX_BUF_SIZE ? w->len : VS_PORT_TX_BUF_SIZE;
+    uint8_t* dst = p->tx_pool + (uint32_t)b * VS_PORT_TX_BUF_SIZE;
+    int32_t rc = wasmos_xfer_buffer_read(w->buffer_id, dst, (int32_t)n, (int32_t)w->offset);
     if (rc < 0) {
-        g_tx_free[g_tx_free_top++] = (uint16_t)b;
+        p->tx_free[p->tx_free_top++] = (uint16_t)b;
         vs_fail_pending(w, rc);
         return;
     }
-    vs_tx_submit(&p->txq, (uint16_t)b, n);
-    vs_reply(w, VIRTIO_SERIAL_IPC_RESP, (int32_t)n, 0);
-    w->active = 0;
+    vs_tx_submit(&p->txq,
+                 (uint16_t)b,
+                 p->tx_phys + (uint64_t)b * VS_PORT_TX_BUF_SIZE,
+                 n,
+                 p->tx_free,
+                 &p->tx_free_top);
+    vs_settle(w, VIRTIO_SERIAL_IPC_RESP, (int32_t)n);
 }
 
 /* Services the device after every loop turn: reclaims transmit buffers, takes
@@ -901,47 +1022,60 @@ static void vs_pump(void) {
     vs_drain_kernel_log();
     for (uint32_t n = 1; g_multiport && n < g_max_ports; ++n) {
         vs_port_t* p = &g_ports[n];
+        vs_drain_port_rx(p);
         if (p->owner_context == 0) {
-            vs_drain_port_rx(p);
             continue;
         }
-        vs_drain_port_rx(p);
+        vs_deliver(&p->read);
+        vs_deliver(&p->write);
         vs_serve_write(p);
         vs_serve_read(p);
+        vs_release_if_done(p);
     }
 }
 
 // ------------------------------------------------------------------ clients
 
-/* Ends `p`'s client: answers whatever it has outstanding with `code`, gives its
+/* Ends `p`'s client: answers whatever it has waiting with `code`, gives its
  * unread bytes back to the device, and tells the device the guest side is
- * closed. */
+ * closed (a removed port's guest side ended with it). The handle names nothing
+ * from here on; the port opens to the next client once the answers owed to
+ * this one are delivered. */
 static void vs_close_port(vs_port_t* p, int32_t code) {
     vs_fail_pending(&p->read, code);
     vs_fail_pending(&p->write, code);
-    p->owner_context = 0;
     vs_rx_discard(p);
-    /* A removed port's guest side ended with it; the device hears nothing. */
-    if (!p->removed && p->guest_open) {
+    if (p->guest_open) {
         p->open_owed = 1;
     }
     p->guest_open = 0;
     p->removed = 0;
+    p->closing = 1;
+    vs_release_if_done(p);
     vs_ctrl_flush();
 }
 
-/* Allocates and posts `p`'s receive buffers the first time a client opens it;
- * they stay posted from then on. Returns 0 or the region allocation's code. */
+/* Allocates `p`'s buffers (receive page, transmit page) the first time a
+ * client opens it and posts the receive buffers, which stay posted from then
+ * on. Returns 0 or the region allocation's code. */
 static int32_t vs_rx_prepare(vs_port_t* p) {
     if (p->rx_posted) {
         return 0;
     }
     if (!p->rx_pool) {
-        int32_t off = wasmos_region_alloc(1, WASMOS_REGION_CACHE_WB, &p->rx_phys);
+        uint64_t phys = 0;
+        int32_t off = wasmos_region_alloc(VS_PORT_POOL_PAGES, WASMOS_REGION_CACHE_WB, &phys);
         if (off < 0) {
             return off;
         }
         p->rx_pool = ptr_cast(uint8_t, (uint32_t)off);
+        p->rx_phys = phys;
+        p->tx_pool = p->rx_pool + VS_RX_BUFS * VS_RX_BUF_SIZE;
+        p->tx_phys = phys + (uint64_t)VS_RX_BUFS * VS_RX_BUF_SIZE;
+        for (uint16_t b = 0; b < VS_PORT_TX_BUFS; ++b) {
+            p->tx_free[b] = b;
+        }
+        p->tx_free_top = VS_PORT_TX_BUFS;
     }
     for (uint16_t b = 0; b < VS_RX_BUFS; ++b) {
         vs_rx_post(&p->rxq, b, p->rx_phys + (uint64_t)b * VS_RX_BUF_SIZE, VS_RX_BUF_SIZE);
@@ -951,17 +1085,28 @@ static int32_t vs_rx_prepare(vs_port_t* p) {
     return 0;
 }
 
+/* Whether `len` bytes at `offset` lie inside a transfer buffer of `size`
+ * bytes, without overflow. */
+static int vs_range_ok(uint32_t offset, uint32_t len, uint32_t size) {
+    return len <= size && offset <= size - len;
+}
+
 /* The request a message carries, checked: its buffer lent by the sender with
- * `rights` and its descriptor readable and well formed. Returns 0 with *req
- * and *context set, or the code to answer with. */
+ * `rights`, its descriptor inside the buffer, readable and well formed, and
+ * the data range it names inside the buffer too -- every transfer buffer has
+ * the capacity xfer_buffer_size reports, so a range checked here never fails a
+ * copy halfway for being out of range, and every offset fits an int32. Returns
+ * 0 with *req and *context set, or the code to answer with. */
 static int32_t vs_take_request(const wasmos_ipc_message_t* msg, int32_t rights,
                                virtio_serial_request_t* req, int32_t* context) {
     int32_t bid = (int32_t)msg->arg0;
+    int32_t size = wasmos_xfer_buffer_size();
     *context = wasmos_ipc_endpoint_owner((int32_t)msg->source);
     if (*context <= 0) {
         return WASMOS_ERR_VSERIAL_NOT_LENT;
     }
-    if (msg->arg2 < sizeof(*req)) {
+    if (size <= 0 || (uint32_t)msg->arg2 < sizeof(*req) ||
+        !vs_range_ok((uint32_t)msg->arg1, (uint32_t)sizeof(*req), (uint32_t)size)) {
         return WASMOS_ERR_VSERIAL_BAD_REQUEST;
     }
     if (bid <= 0 || wasmos_xfer_buffer_lent_by(bid, *context, rights) != 0) {
@@ -971,7 +1116,8 @@ static int32_t vs_take_request(const wasmos_ipc_message_t* msg, int32_t rights,
     if (rc < 0) {
         return rc;
     }
-    if (req->version != VIRTIO_SERIAL_REQUEST_VERSION || req->flags != 0u) {
+    if (req->version != VIRTIO_SERIAL_REQUEST_VERSION || req->flags != 0u ||
+        !vs_range_ok(req->data_offset, req->data_len, (uint32_t)size)) {
         return WASMOS_ERR_VSERIAL_BAD_REQUEST;
     }
     return 0;
@@ -980,7 +1126,8 @@ static int32_t vs_take_request(const wasmos_ipc_message_t* msg, int32_t rights,
 /* The port `handle` names for the client `context`, or the code to answer
  * with. */
 static int32_t vs_port_of(uint32_t handle, int32_t context, vs_port_t** out) {
-    if (handle == 0u || handle > g_max_ports || g_ports[handle - 1u].owner_context != context) {
+    if (handle == 0u || handle > g_max_ports || g_ports[handle - 1u].owner_context != context ||
+        g_ports[handle - 1u].closing) {
         return WASMOS_ERR_VSERIAL_BAD_HANDLE;
     }
     *out = &g_ports[handle - 1u];
@@ -996,7 +1143,7 @@ static void vs_on_open(void* user, const wasmos_ipc_message_t* msg) {
     virtio_serial_request_t req;
     int32_t context = 0;
     char name[VIRTIO_SERIAL_NAME_MAX];
-    int32_t rc = g_serving ? 0 : WASMOS_ERR_VSERIAL_NOT_SERVING;
+    int32_t rc = g_registration != VS_REG_REFUSED ? 0 : WASMOS_ERR_VSERIAL_NOT_SERVING;
     if (rc == 0) {
         rc = vs_take_request(msg, WASMOS_BUFFER_GRANT_READ, &req, &context);
     }
@@ -1028,7 +1175,7 @@ static void vs_on_open(void* user, const wasmos_ipc_message_t* msg) {
             rc = WASMOS_ERR_VSERIAL_CONSOLE_PORT;
         } else if (p->owner_context != 0) {
             rc = WASMOS_ERR_VSERIAL_PORT_IN_USE;
-        } else if (p->rxq.num == 0u || p->txq.num == 0u) {
+        } else if (!vs_port_usable(p)) {
             rc = WASMOS_ERR_VSERIAL_NO_SUCH_PORT;
         }
     }
@@ -1041,6 +1188,9 @@ static void vs_on_open(void* user, const wasmos_ipc_message_t* msg) {
     }
     p->owner_context = context;
     p->removed = 0;
+    p->closing = 0;
+    p->read.state = VS_REQ_IDLE;
+    p->write.state = VS_REQ_IDLE;
     p->guest_open = 1;
     p->open_owed = 1;
     vs_ctrl_flush();
@@ -1056,8 +1206,8 @@ static void vs_on_transfer(void* user, const wasmos_ipc_message_t* msg) {
     int32_t rights =
         is_read ? (WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) : WASMOS_BUFFER_GRANT_READ;
     vs_port_t* p = 0;
-    int32_t rc =
-        g_serving ? vs_take_request(msg, rights, &req, &context) : WASMOS_ERR_VSERIAL_NOT_SERVING;
+    int32_t rc = g_registration != VS_REG_REFUSED ? vs_take_request(msg, rights, &req, &context)
+                                                  : WASMOS_ERR_VSERIAL_NOT_SERVING;
     if (rc == 0) {
         rc = vs_port_of(req.handle, context, &p);
     }
@@ -1065,7 +1215,7 @@ static void vs_on_transfer(void* user, const wasmos_ipc_message_t* msg) {
         rc = WASMOS_ERR_VSERIAL_BAD_REQUEST;
     }
     vs_pending_t* slot = (rc == 0) ? (is_read ? &p->read : &p->write) : 0;
-    if (rc == 0 && slot->active) {
+    if (rc == 0 && slot->state != VS_REQ_IDLE) {
         rc = WASMOS_ERR_VSERIAL_BUSY;
     }
     if (rc == 0 && !is_read && !p->host_connected) {
@@ -1075,7 +1225,7 @@ static void vs_on_transfer(void* user, const wasmos_ipc_message_t* msg) {
         vs_answer(msg, VIRTIO_SERIAL_IPC_ERROR, rc, 0);
         return;
     }
-    slot->active = 1;
+    slot->state = VS_REQ_WAITING;
     slot->endpoint = (int32_t)msg->source;
     slot->request_id = (int32_t)msg->request_id;
     slot->buffer_id = (int32_t)msg->arg0;
@@ -1088,8 +1238,9 @@ static void vs_on_close(void* user, const wasmos_ipc_message_t* msg) {
     virtio_serial_request_t req;
     int32_t context = 0;
     vs_port_t* p = 0;
-    int32_t rc = g_serving ? vs_take_request(msg, WASMOS_BUFFER_GRANT_READ, &req, &context)
-                           : WASMOS_ERR_VSERIAL_NOT_SERVING;
+    int32_t rc = g_registration != VS_REG_REFUSED
+                     ? vs_take_request(msg, WASMOS_BUFFER_GRANT_READ, &req, &context)
+                     : WASMOS_ERR_VSERIAL_NOT_SERVING;
     if (rc == 0) {
         rc = vs_port_of(req.handle, context, &p);
         if (rc == WASMOS_ERR_VSERIAL_PORT_REMOVED) {
@@ -1105,8 +1256,9 @@ static void vs_on_close(void* user, const wasmos_ipc_message_t* msg) {
 }
 
 /* A process ended (arg1 names its context): close every port it held. Its
- * endpoints are gone, so nothing it had outstanding is answered. A hangup may
- * arrive more than once for one context; the second finds nothing. */
+ * endpoints are gone, so nothing it had outstanding is answered, and every port
+ * it held opens to the next client at once. A hangup may arrive more than once
+ * for one context; the second finds nothing. */
 static void vs_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     int32_t context = (int32_t)msg->arg1;
@@ -1116,8 +1268,8 @@ static void vs_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
     for (uint32_t n = 1; n < g_max_ports; ++n) {
         vs_port_t* p = &g_ports[n];
         if (p->owner_context == context) {
-            p->read.active = 0;
-            p->write.active = 0;
+            p->read.state = VS_REQ_IDLE;
+            p->write.state = VS_REQ_IDLE;
             vs_close_port(p, WASMOS_ERR_VSERIAL_CLOSED);
         }
     }
@@ -1164,8 +1316,8 @@ static void vs_on_ignored_reply(void* user, const wasmos_ipc_message_t* msg) {
 }
 
 /* The registration's answer. A refusal leaves the instance writing the kernel
- * log and serving no named ports: the name belongs to another console's
- * instance (#1274). */
+ * log and refusing named-port requests with NOT_SERVING: the name belongs to
+ * another console's instance (#1274). */
 static void vs_on_registered(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if (g_register_bid >= 0) {
@@ -1173,9 +1325,10 @@ static void vs_on_registered(void* user, const wasmos_ipc_message_t* msg) {
         g_register_bid = -1;
     }
     if (msg->type == SVC_IPC_REGISTER_RESP) {
-        g_serving = 1;
+        g_registration = VS_REG_SERVING;
         return;
     }
+    g_registration = VS_REG_REFUSED;
     (void)printf("[virtio-serial] service name refused (%d); serving the kernel log only\n",
                  (int)msg->arg0);
 }

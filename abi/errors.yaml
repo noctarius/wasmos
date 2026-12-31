@@ -1006,10 +1006,10 @@ domains:
       - { name: NO_MULTIPORT,  description: "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port" }
       - { name: NO_SUCH_PORT,  description: "no port the device announced carries the name" }
       - { name: CONSOLE_PORT,  description: "the name belongs to a console port, which carries the kernel log and is not opened by clients" }
-      - { name: PORT_IN_USE,   description: "another client holds the port open" }
-      - { name: BAD_HANDLE,    description: "the handle names no port the sender holds open" }
-      - { name: BUSY,          description: "a READ (or a WRITE) is already outstanding on the handle" }
+      - { name: PORT_IN_USE,   description: "another client holds the port open, or answers owed to the client that closed it are not delivered yet" }
+      - { name: BAD_HANDLE,    description: "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it" }
+      - { name: BUSY,          description: "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet" }
       - { name: NOT_CONNECTED, description: "the host side of the port is closed, so the device would discard what a WRITE sends" }
-      - { name: PORT_REMOVED,  description: "the device removed the port (DEVICE_REMOVE) while the handle was open" }
+      - { name: PORT_REMOVED,  description: "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back" }
       - { name: CLOSED,        description: "the handle was closed while the request was outstanding" }
-      - { name: NOT_SERVING,   description: "this driver instance serves no named ports: another virtio console's instance holds the service name" }
+      - { name: NOT_SERVING,   description: "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name" }

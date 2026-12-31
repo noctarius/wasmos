@@ -722,13 +722,13 @@ export const WASMOS_ERR_VSERIAL_NOT_LENT: i32 = -0x00380002; // the request's bu
 export const WASMOS_ERR_VSERIAL_NO_MULTIPORT: i32 = -0x00380003; // the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port
 export const WASMOS_ERR_VSERIAL_NO_SUCH_PORT: i32 = -0x00380004; // no port the device announced carries the name
 export const WASMOS_ERR_VSERIAL_CONSOLE_PORT: i32 = -0x00380005; // the name belongs to a console port, which carries the kernel log and is not opened by clients
-export const WASMOS_ERR_VSERIAL_PORT_IN_USE: i32 = -0x00380006; // another client holds the port open
-export const WASMOS_ERR_VSERIAL_BAD_HANDLE: i32 = -0x00380007; // the handle names no port the sender holds open
-export const WASMOS_ERR_VSERIAL_BUSY: i32 = -0x00380008; // a READ (or a WRITE) is already outstanding on the handle
+export const WASMOS_ERR_VSERIAL_PORT_IN_USE: i32 = -0x00380006; // another client holds the port open, or answers owed to the client that closed it are not delivered yet
+export const WASMOS_ERR_VSERIAL_BAD_HANDLE: i32 = -0x00380007; // the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it
+export const WASMOS_ERR_VSERIAL_BUSY: i32 = -0x00380008; // a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet
 export const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side of the port is closed, so the device would discard what a WRITE sends
-export const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open
+export const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
 export const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
-export const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: another virtio console's instance holds the service name
+export const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -1462,13 +1462,13 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VSERIAL_NO_MULTIPORT: return "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port";
     case WASMOS_ERR_VSERIAL_NO_SUCH_PORT: return "no port the device announced carries the name";
     case WASMOS_ERR_VSERIAL_CONSOLE_PORT: return "the name belongs to a console port, which carries the kernel log and is not opened by clients";
-    case WASMOS_ERR_VSERIAL_PORT_IN_USE: return "another client holds the port open";
-    case WASMOS_ERR_VSERIAL_BAD_HANDLE: return "the handle names no port the sender holds open";
-    case WASMOS_ERR_VSERIAL_BUSY: return "a READ (or a WRITE) is already outstanding on the handle";
+    case WASMOS_ERR_VSERIAL_PORT_IN_USE: return "another client holds the port open, or answers owed to the client that closed it are not delivered yet";
+    case WASMOS_ERR_VSERIAL_BAD_HANDLE: return "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it";
+    case WASMOS_ERR_VSERIAL_BUSY: return "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet";
     case WASMOS_ERR_VSERIAL_NOT_CONNECTED: return "the host side of the port is closed, so the device would discard what a WRITE sends";
-    case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "the device removed the port (DEVICE_REMOVE) while the handle was open";
+    case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back";
     case WASMOS_ERR_VSERIAL_CLOSED: return "the handle was closed while the request was outstanding";
-    case WASMOS_ERR_VSERIAL_NOT_SERVING: return "this driver instance serves no named ports: another virtio console's instance holds the service name";
+    case WASMOS_ERR_VSERIAL_NOT_SERVING: return "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name";
     default: return "unknown error";
   }
 }

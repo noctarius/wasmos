@@ -434,10 +434,13 @@ enum {
  *   READ   room for data_len received bytes;
  *   WRITE  data_len bytes to send;
  *   CLOSE  nothing (data_offset and data_len are 0).
- * The driver reads the descriptor once, when it takes the request, so a client
- * may reuse the descriptor's bytes as soon as the request is sent; the data
- * range stays the driver's until the reply. Failures are the packed vserial
- * domain in abi/errors.yaml (WASMOS_ERR_VSERIAL_*). */
+ * The descriptor and the data range lie inside the buffer (BAD_REQUEST
+ * otherwise). The driver reads the descriptor once, when it takes the request
+ * off its queue -- some time after the send -- so the descriptor's bytes stay
+ * unchanged until the reply arrives, and two requests in flight together use
+ * two descriptors; the data range stays the driver's until the reply too.
+ * Failures are the packed vserial domain in abi/errors.yaml
+ * (WASMOS_ERR_VSERIAL_*). */
 #define VIRTIO_SERIAL_REQUEST_VERSION 1u
 /* The longest port name OPEN matches. A port the device names with more bytes
  * cannot be opened. */

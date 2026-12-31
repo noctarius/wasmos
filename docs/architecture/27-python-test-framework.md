@@ -47,7 +47,8 @@ class QemuConfig:
     display:         str  = ""     # Display backend (gtk, sdl, cocoa, …)
     syslog_path:     str  = ""     # Kernel-log capture file ("" = one per session)
     klog_port:       str  = ""     # "virtio" (default) or "com2" (x86_64 only)
-    vserial_ports:   tuple = ()    # Named virtserialports on the klog bus, host side a Unix socket
+    vserial_ports:   tuple = ()    # Named virtserialports on the klog bus, host side a Unix socket;
+                                   # devices vsdev<i> (vserial_unplug/replug), console "klogcon"
     vserial_socket_dir: str = ""   # Where those sockets live ("" = a /tmp dir per session)
     vserial_bus_props: tuple = ()  # Klog bus properties: ("max_ports=1",) = no MULTIPORT
     arch:            str  = ""     # Guest architecture ("" = WASMOS_ARCH)
@@ -334,8 +335,12 @@ resp = session.monitor.execute(
 )
 ```
 
-`execute()` discards async `{"event": …}` objects and raises `RuntimeError` on
-QMP error responses.
+`execute()` and `hmp()` append the async `{"event": …}` objects they read while
+waiting to `monitor.events`, and raise `RuntimeError` on QMP error responses.
+`monitor.poll_events()` makes a round trip and returns `monitor.events`, every
+event QEMU has sent so far. QEMU rate-limits some events (`VSERPORT_CHANGE` to
+one per second per device, keeping the latest), so a test reads the state an
+event stream settles on rather than its exact sequence.
 
 #### Screenshots
 

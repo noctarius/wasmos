@@ -33,8 +33,8 @@ flags = 0
 
 # flags = DMA budget in pages: the rings of every queue and the control
 # receive buffers (one region, 7 pages for QEMU's default of 31 ports and 66 for
-# its maximum of 511), 16 one-page transmit buffers, and one page of receive
-# buffers per named port a client has opened.
+# its maximum of 511), the kernel log's 16 one-page transmit buffers, and two
+# pages (receive and transmit buffers) per named port a client has opened.
 [[capabilities]]
 name = "dma.buffer"
 flags = 128

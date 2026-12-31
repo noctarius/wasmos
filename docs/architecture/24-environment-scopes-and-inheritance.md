@@ -125,12 +125,13 @@ typedef struct {
 
 ```c
 typedef struct wasmos_script_env_node {
-    wasmos_script_env_pair_t pair;              // name[33], value[129]
+    wasmos_script_env_pair_t pair;              // name[33], value[256]
     struct wasmos_script_env_node *next;
 } wasmos_script_env_node_t;
 ```
 
-Limits: `WASMOS_SCRIPT_ENV_NAME_MAX = 33`, `WASMOS_SCRIPT_ENV_VAL_MAX = 129`,
+Limits: `WASMOS_SCRIPT_ENV_NAME_MAX = 33`, `WASMOS_SCRIPT_ENV_VAL_MAX = 256`
+(the CLI's `CLI_ENV_VALUE_MAX`),
 `WASMOS_SCRIPT_LINE_MAX = 256`, `WASMOS_SCRIPT_IF_DEPTH = 64`.
 
 Unlike the CLI list, the script engine maintains `locals` and `exports` as

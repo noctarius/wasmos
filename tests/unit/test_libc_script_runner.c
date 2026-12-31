@@ -141,6 +141,28 @@ static int test_run_executes_in_order(void) {
     return 0;
 }
 
+/* A value as long as the CLI's longest shell value (CLI_ENV_VALUE_MAX less
+ * the terminator) is kept whole, so `source` carries it back to the shell
+ * unchanged. A 200-character export is past the 128 the limit once was. */
+static int test_a_long_export_is_kept_whole(void) {
+    char value[201];
+    char body[300];
+    fresh();
+    for (int i = 0; i < 200; ++i) {
+        value[i] = (char)('a' + i % 26);
+    }
+    value[200] = '\0';
+    snprintf(body, sizeof(body), "export LONGV=%s\n", value);
+    const char* p = write_rc("long.rc", body);
+    if (wasmos_script_run(&g_state, &g_ops, p) != 0)
+        return __LINE__;
+    if (!g_state.exports || strcmp(g_state.exports->pair.name, "LONGV") != 0)
+        return __LINE__;
+    if (strcmp(g_state.exports->pair.value, value) != 0)
+        return __LINE__;
+    return 0;
+}
+
 /* A pending hook suspends the runner: stepping again runs nothing until the
  * command is completed, and then the script continues where it stopped. */
 static int test_pending_wait_suspends_until_complete(void) {
@@ -675,6 +697,7 @@ int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_run_executes_in_order),
         WASMOS_TEST_CASE(test_echo_e_decodes_escape),
+        WASMOS_TEST_CASE(test_a_long_export_is_kept_whole),
         WASMOS_TEST_CASE(test_pending_wait_suspends_until_complete),
         WASMOS_TEST_CASE(test_pending_exec_exit_code_reaches_status),
         WASMOS_TEST_CASE(test_failed_pending_start_fails_the_script),

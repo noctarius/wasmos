@@ -282,7 +282,7 @@ endif
 | Tracked `else` depth                | `WASMOS_SCRIPT_IF_DEPTH`       | 64 levels |
 | Nested `script`/`source` files, the top one included | `WASMOS_SCRIPT_NEST_MAX` | 8 |
 | Variable name length                | `WASMOS_SCRIPT_ENV_NAME_MAX` = 33 | 32 characters; a longer name is ignored |
-| Variable value length               | `WASMOS_SCRIPT_ENV_VAL_MAX` = 129 | 128 characters; the value as written is cut there, and an assignment whose expansion exceeds it is ignored |
+| Variable value length               | `WASMOS_SCRIPT_ENV_VAL_MAX` = 256 | 255 characters, the CLI's `CLI_ENV_VALUE_MAX`; the value as written is cut there, and an assignment whose expansion exceeds it is ignored |
 
 ## Hosting the Interpreter
 

@@ -1748,6 +1748,11 @@ static int cli_script_scope_put(wasmos_script_env_node_t** table, const char* na
     return 0;
 }
 
+/* `source` and `script` hand every shell variable to the script state and take
+ * them back (cli_scope_from_script), so a script value holds any shell value. */
+_Static_assert(CLI_ENV_VALUE_MAX <= WASMOS_SCRIPT_ENV_VAL_MAX,
+               "a shell variable must fit a script variable");
+
 static void cli_scope_to_script(wasmos_script_state_t* state, int include_locals) {
     if (!state) {
         return;

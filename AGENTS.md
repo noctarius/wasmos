@@ -87,6 +87,9 @@ primitives, debugging, GitHub issues.
 - Gates: `run-qemu-test` (boot check after changes), `run-kernel-unit-tests`,
   and `fmt-check` + `lint` (or `quality`) — always through the ninja targets,
   never `clang-format`/`clang-tidy` directly.
+- `lint` refuses a new fixed-capacity array (`[FOO_MAX]`, `[8]`): use a
+  growable table, or allowlist a size a spec/format/ABI fixes, naming it
+  (`docs/BUILD_SYSTEM.md` "Fixed-capacity tables").
 - Test/QEMU targets NEVER run in parallel locally — they share `<build-dir>/esp`.
 - Every file under `tests/` belongs to exactly one battery in
   `tests/batteries.json` (`skills/wasmos-integration-test`).

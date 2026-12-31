@@ -88,10 +88,12 @@
 //! "Same client" is the kernel's answer, the context owning the sender's
 //! endpoint, never an id the client wrote.
 //!
-//! When a client ends, its entries go with it (doc 35, obligation 5;
-//! `releaseClient`): what is held or queued is freed unanswered, what is in
-//! flight is orphaned and freed by its reply, and its joins are dropped, so no
-//! answer reaches an endpoint id another process may own by then.
+//! When a client ends, its entries go with it, every endpoint's at once (doc
+//! 35, obligation 5; `releaseClient`): what is held or queued is freed
+//! unanswered, what is in flight is orphaned and freed by its reply, and its
+//! joins are dropped, so no answer reaches an endpoint id another process may
+//! own by then. Its end reaches the driver because every request registers
+//! it first (`admit`): a request whose await the kernel refuses is refused.
 //!
 //! Pure and separate from the driver so all of this is tested on the host
 //! (tests/unit/test_partition_inflight.zig). The kernel calls are injected
@@ -117,6 +119,13 @@ pub const Buffers = struct {
     /// ipc_endpoint_owner: the context owning `endpoint`, or a negative code
     /// when none does.
     owner: *const fn (ctx: ?*anyopaque, endpoint: i32) i32,
+    /// ipc_peer_await from the driver's endpoint: the end of whoever owns the
+    /// client's `endpoint` now is owed to the driver as a WASMOS_IPC_HANGUP.
+    /// One record per endpoint pair, so registering it per request costs
+    /// nothing more.
+    await_end: *const fn (ctx: ?*anyopaque, endpoint: i32) i32,
+    /// WASMOS_NOENT, the kernel's code for an endpoint with no live owner.
+    noent: i32,
 };
 
 /// Whom to answer and under which id: the client that asked, or a FLUSH that
@@ -163,7 +172,7 @@ pub const Inflight = struct {
     /// sent when that one completes.
     queued: bool = false,
     /// The client ended while the transfer was on the wire: its reply frees
-    /// the entry and answers only the joiners still waiting.
+    /// the entry and answers nobody.
     orphaned: bool = false,
     /// The backing driver's endpoint the transfer went to. A driver that ends
     /// answers none of its transfers, so they are failed by this.
@@ -187,8 +196,8 @@ pub const Inflight = struct {
     chunk: ?*Chunk = null,
     in_use: bool = false,
 
-    /// Everyone this transfer's completion answers, each once: the client,
-    /// unless it has ended, then every FLUSH that joined it.
+    /// Everyone this transfer's completion answers, each once: the client and
+    /// every FLUSH that joined it, or nobody once the client has ended.
     pub fn recipients(e: *const Inflight) RecipientIterator {
         return .{ .entry = e, .index = if (e.orphaned) 1 else 0 };
     }
@@ -297,6 +306,9 @@ pub const Table = struct {
     };
 
     pub const AdmitError = Error || error{
+        /// The client's endpoint has no live owner: it ended, and its hangup
+        /// is still queued. Nobody is left to answer.
+        ClientGone,
         /// The same client already has a READ or WRITE outstanding on the
         /// buffer this one names; or, for a FLUSH, the sending endpoint
         /// already waits on the client's unsent FLUSH for the disk, which
@@ -332,7 +344,10 @@ pub const Table = struct {
         return self.grow();
     }
 
-    /// Admit `r` (see "The client pays"): refuse a READ or WRITE BUSY when the
+    /// Admit `r` (see "The client pays") once its client's end is owed to the
+    /// driver: drop it ClientGone when the client has ended already, refuse it
+    /// with the kernel's code when the await cannot be registered (FULL,
+    /// DENIED, INVAL). Then refuse a READ or WRITE BUSY when the
     /// same client has one outstanding on its buffer; join a FLUSH to the
     /// client's FLUSH for the same disk that is queued or held, or refuse it
     /// BUSY when its endpoint already waits on that one; queue a FLUSH
@@ -340,12 +355,18 @@ pub const Table = struct {
     /// send. A claimed entry carries `r`'s identity and is not reserved until
     /// the caller `activate`s it.
     pub fn admit(self: *Table, r: Request) AdmitError!Admission {
+        // The client's end must reach the driver before anything of it is
+        // kept, or nothing releases what it leaves (`releaseClient`).
+        const awaited = self.buffers.await_end(self.buffers.ctx, r.client);
+        if (awaited < 0) {
+            if (awaited == self.buffers.noent) return error.ClientGone;
+            self.refusal = awaited;
+            return error.Refused;
+        }
         var queue_it = false;
         if (r.flush) {
             var it = self.iterator();
             while (it.next()) |e| {
-                // An orphan -- its sender ended, another endpoint of the same
-                // client lives on -- counts like any other FLUSH of the client.
                 if (!e.in_use or !e.flush) continue;
                 if (e.client_ctx != r.client_ctx or e.disk != r.disk) continue;
                 if (!e.onWire()) {
@@ -508,29 +529,26 @@ pub const Table = struct {
         self.allocator.destroy(chunk);
     }
 
-    /// The client behind `endpoint` has ended: free what it has held or
-    /// queued without an answer -- nothing of it is downstream -- orphan what
-    /// it has on the wire, so its reply frees it and answers nobody, and drop
-    /// its joins. Each of its endpoints is released this way as its hangup
-    /// arrives.
-    pub fn releaseClient(self: *Table, endpoint: i32) void {
+    /// The client context `ctx` has ended, every endpoint of it at once (the
+    /// hangup's arg1, doc 09 "Peer Hangup"): free what it has held or queued
+    /// without an answer -- nothing of it is downstream -- and orphan what it
+    /// has on the wire, so its reply frees it and answers nobody. A FLUSH joins
+    /// only a FLUSH of its own client, so every joiner of its entries goes with
+    /// it, and every FLUSH queued behind one of its FLUSHes is its own and is
+    /// freed too: none is left waiting on a FLUSH that will never complete, and
+    /// none is handed on. A context ends once, and every later hangup of it
+    /// finds nothing left.
+    pub fn releaseClient(self: *Table, ctx: i32) void {
         var c = self.first;
         while (c) |chunk| {
             // Releasing may free this chunk; step past it first.
             c = chunk.next;
             for (chunk.entries) |*e| {
-                if (!e.in_use) continue;
-                var i: usize = 0;
-                while (i < e.joiners.items.len) {
-                    if (e.joiners.items[i].endpoint == endpoint) {
-                        _ = e.joiners.orderedRemove(i);
-                    } else i += 1;
-                }
-                if (e.client == endpoint) e.orphaned = true;
-                // Off the wire with nobody left to answer: nothing downstream
-                // refers to it. An orphan with joiners still waiting stays
-                // and answers them.
-                if (e.orphaned and !e.onWire() and e.joiners.items.len == 0) {
+                if (!e.in_use or e.client_ctx != ctx) continue;
+                e.joiners.clearRetainingCapacity();
+                e.orphaned = true;
+                // Off the wire: nothing downstream refers to it.
+                if (!e.onWire()) {
                     self.release(e);
                     // A chunk freed by the release had no other entry in use.
                     if (self.chunkGone(chunk)) break;
@@ -577,13 +595,15 @@ pub const Table = struct {
     /// Make sure `e`'s chunk is lent to the context owning `endpoint` before a
     /// transfer staged in it is sent there. Lends at most once per chunk and
     /// context; a lend the kernel refuses is not recorded, so the next call
-    /// tries again. On error.Refused, `refusal` holds the kernel's code and
-    /// the transfer is to be failed with it.
+    /// tries again. On error.Refused, `refusal` holds the kernel's negative
+    /// code and the transfer is to be failed with it.
     pub fn lendTo(self: *Table, e: *const Inflight, endpoint: i32) Error!void {
         const chunk = e.chunk.?;
         const ctx = self.buffers.owner(self.buffers.ctx, endpoint);
+        // Owner 0 is the kernel, which borrows nothing: reported as no owner,
+        // so a refusal always carries a negative code.
         if (ctx <= 0) {
-            self.refusal = ctx;
+            self.refusal = if (ctx < 0) ctx else self.buffers.noent;
             return error.Refused;
         }
         if (chunk.lentTo(ctx)) return;
@@ -611,7 +631,11 @@ pub const Table = struct {
     /// borrows (process.c), so the borrow is live. One whose context no longer
     /// owns it was revoked, or is being revoked, by the kernel at the
     /// context's end (doc 12, "Deterministic teardown"), and is dropped
-    /// without an unborrow.
+    /// without an unborrow. An unborrow the kernel refuses leaves the borrow
+    /// active (doc 12: DMA_MAPPED while a mapping on it or downstream of it is
+    /// live), so the record stays, through `endpoint`: the next lend to that
+    /// context finds it rather than being refused ALREADY_BORROWED, and the
+    /// context's end, or the chunk's release, ends it.
     pub fn forgetEndpoint(self: *Table, endpoint: i32, survivor: ?i32) void {
         const owner = self.buffers.owner(self.buffers.ctx, endpoint);
         const heir: i32 = if (survivor) |sv| sv else -1;
@@ -630,7 +654,10 @@ pub const Table = struct {
                     i += 1;
                     continue;
                 }
-                if (owner == l.ctx) _ = self.buffers.unlend(self.buffers.ctx, l.borrow_id);
+                if (owner == l.ctx and self.buffers.unlend(self.buffers.ctx, l.borrow_id) < 0) {
+                    i += 1;
+                    continue;
+                }
                 _ = chunk.lends.swapRemove(i);
             }
         }

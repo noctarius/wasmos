@@ -9,7 +9,7 @@
 | id | name | params | returns | description |
 |---|---|---|---|---|
 | 0 | `ipc_create_endpoint` | — | value | Create a new IPC endpoint owned by the calling context; returns the new endpoint ID, or -1 on failure. |
-| 1 | `ipc_endpoint_owner` | endpoint:handle | value | Return the context ID that owns `endpoint`; returns the owner context ID, or -1 if the endpoint is invalid or has no owner. |
+| 1 | `ipc_endpoint_owner` | endpoint:handle | value | Return the context ID that owns `endpoint`: the positive owner context ID, WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that does not exist or that the kernel owns. Never 0. |
 | 2 | `ipc_send` | dest:handle, src:handle, type:scalar, request_id:scalar, arg0:scalar, arg1:scalar, arg2:scalar, arg3:scalar | status | Send an IPC message to endpoint `dest` carrying `type`, `req_id`, declared sender `src`, and payload words `a0..a3`; returns 0 (IPC_OK) on success, negative on failure. |
 | 3 | `ipc_select_one` | endpoint:handle | value | Block until a message arrives on `endpoint`, recording it as the caller's last-received message (yielding on spurious wake); returns 1 on success, -1 on invalid endpoint or receive error. |
 | 4 | `ipc_recv` (alias of ipc_select_one) | endpoint:handle | value | Alias of ipc_select_one (identical ABI): block until a message arrives on `endpoint` and record it as the last-received message; returns 1 on success, -1 on error. |

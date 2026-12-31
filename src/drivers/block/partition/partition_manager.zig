@@ -152,6 +152,8 @@ var g_inflight: inf.Table = inf.Table.init(
         .lend = bufLend,
         .unlend = bufUnlend,
         .owner = bufOwner,
+        .await_end = clientAwait,
+        .noent = status.WASMOS_NOENT,
     },
     @sizeOf(driver.BlockRequest),
     XFER_PAGE_BYTES,
@@ -179,6 +181,9 @@ fn bufUnlend(_: ?*anyopaque, borrow_id: i32) i32 {
 }
 fn bufOwner(_: ?*anyopaque, ep: i32) i32 {
     return driver.endpointOwner(ep);
+}
+fn clientAwait(_: ?*anyopaque, ep: i32) i32 {
+    return driver.peerAwait(endpoint(), ep);
 }
 
 /// The packed code a transfer is answered with when the in-flight table could
@@ -1766,17 +1771,16 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     // The client pays for what it keeps outstanding (inflight.zig, "The client
     // pays"): charged to the context owning the sender's endpoint, which the
     // kernel answers, and to the destination the lend check above confirmed.
-    // The kernel's own code is passed on when it names no owner.
+    // The kernel's own code is passed on when it names no owner. Admission
+    // first registers the client's end with the kernel, so what it leaves is
+    // released by owner (`handleHangup`): a client already ended is dropped
+    // unanswered, and an await the kernel refuses refuses the transfer with
+    // its code.
     const client_ctx = driver.endpointOwner(msg.source);
     if (client_ctx <= 0) {
         sendError(msg.source, msg.request_id, if (client_ctx < 0) client_ctx else status.WASMOS_NOENT);
         return;
     }
-    // The client's end is owed to this driver, so what it leaves outstanding
-    // is released by owner (`handleHangup`). One record per endpoint pair, so
-    // registering per transfer costs nothing more. NOENT is an end whose hangup
-    // is still queued: nobody is left to answer.
-    if (driver.peerAwait(endpoint(), msg.source) == status.WASMOS_NOENT) return;
     const admission = g_inflight.admit(.{
         .client = msg.source,
         .client_request_id = msg.request_id,
@@ -1787,6 +1791,8 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         .dst_buffer = req.dst_buffer_id,
     }) catch |err| {
         const code = switch (err) {
+            // Its hangup is still queued: nobody is left to answer.
+            error.ClientGone => return,
             error.Busy => status.WASMOS_ERR_BLOCK_DEV_BUSY,
             error.OutOfMemory, error.Refused => |e| inflightCode(e),
         };
@@ -1999,19 +2005,24 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
     noteArrival(instance, msg.arg2);
 }
 
-/// WASMOS_IPC_HANGUP: arg0 names the endpoint whose owner ended. Owed for every
-/// disk driver this process has sent to, and for the one `diskLive` last
-/// awaited, so it usually lands before the registry's REMOVE does; and for
-/// fs-manager, through the await every mount check registers (`askMounts`).
+/// WASMOS_IPC_HANGUP: arg0 names the endpoint whose owner ended, arg1 the
+/// context that ended (doc 09, "Peer Hangup"). Owed for every disk driver this
+/// process has sent to, and for the one `diskLive` last awaited, so it usually
+/// lands before the registry's REMOVE does; for fs-manager, through the await
+/// every mount check registers (`askMounts`); and for every client, through
+/// the await each transfer registers (`inf.Table.admit`). A context with
+/// several such endpoints owes one hangup per endpoint; the first releases
+/// everything its endpoints left, and the rest find nothing.
 fn handleHangup(msg: *const co.IpcMessage) void {
     if (g_fsmgr >= 0 and msg.arg0 == g_fsmgr) fsmgrGone();
     for (g_disks[0..g_disk_count], 0..) |*d, i| {
         if (d.in_use and d.endpoint >= 0 and d.endpoint == msg.arg0) diskGone(i);
     }
     forgetBackend(msg.arg0);
-    // A client: what it left outstanding is released by owner (doc 35,
-    // obligation 5), and nothing is sent to its endpoint id again.
-    g_inflight.releaseClient(msg.arg0);
+    // A client: what any of its endpoints left outstanding is released by
+    // owner (doc 35, obligation 5), and nothing is sent to its endpoint ids
+    // again.
+    if (msg.arg1 > 0) g_inflight.releaseClient(msg.arg1);
     armHoldTimer();
 }
 
@@ -2089,7 +2100,11 @@ fn servingSibling(ep: i32) ?i32 {
 /// A new instance of the disk's driver serves it at `ep`: lend it the probe
 /// buffers, forward to it from now on, and resend what the disk held, each
 /// resend lending its chunk to `ep` (`forward`). A held transfer that cannot be
-/// resent is answered with the reason.
+/// resent is answered with the reason. `ep` may have ended already, found so
+/// before a resend or by the submit of the FLUSH queued behind a transfer that
+/// was answered (`endTransfer`, `diskLive`), which holds the disk's transfers
+/// again and leaves it without a driver; the resend stops there, and what is
+/// still held waits for the next successor.
 fn diskRebind(index: usize, ep: i32) void {
     diskGone(index);
     grantBackend(ep);
@@ -2101,7 +2116,8 @@ fn diskRebind(index: usize, ep: i32) void {
     _ = line.str("[partition-manager] disk id=").str(idSlice(&disk.canonical_id));
     _ = line.str(" follows its restarted driver");
     line.end();
-    while (g_inflight.nextHeld(index)) |slot| {
+    while (diskLive(index)) {
+        const slot = g_inflight.nextHeld(index) orelse break;
         const code = forward(slot);
         if (code != 0) endTransfer(slot, .{ .code = code });
     }

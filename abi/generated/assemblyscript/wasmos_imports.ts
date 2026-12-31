@@ -5,8 +5,9 @@
 // endpoint ID, or -1 on failure.
 @external("wasmos", "ipc_create_endpoint")
 export declare function ipc_create_endpoint(): i32;
-// Return the context ID that owns `endpoint`; returns the owner context ID, or
-// -1 if the endpoint is invalid or has no owner.
+// Return the context ID that owns `endpoint`: the positive owner context ID,
+// WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that
+// does not exist or that the kernel owns. Never 0.
 @external("wasmos", "ipc_endpoint_owner")
 export declare function ipc_endpoint_owner(a0: i32): i32;
 // Send an IPC message to endpoint `dest` carrying `type`, `req_id`, declared

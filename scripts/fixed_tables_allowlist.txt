@@ -1,0 +1,448 @@
+# Fixed-capacity table check (scripts/lint_fixed_tables.py, the `lint` gate):
+# array sizes that something other than this code fixes.
+#
+# One entry per line: `path name [size] authority`. `name` is the declared
+# name (`-` for an anonymous Zig array type), `size` the size as written with
+# whitespace removed. The authority says what fixes the size; its first word
+# is the kind:
+#
+#   spec:    a published specification (section cited).
+#   format:  an on-disk or package format this project defines (doc cited).
+#   abi:     an ABI record or constant: abi/*.yaml, wasmos_driver_abi.h, the
+#            four IPC argument words, reserved/padding bytes of a record.
+#   wire:    a wire-protocol bound (doc cited).
+#   hw:      a hardware register file or table layout.
+#   enum:    one element per value of an enumeration; the enum is the bound.
+#   data:    a constant table; its length is its content.
+#   record:  the digits of one integer or a fixed-width text form.
+#   chunk:   one step of a copy loop; longer data takes more steps, nothing
+#            is refused.
+#
+# An array whose size is a capacity this code chose belongs in
+# fixed_tables_offenders.txt with its issue, or is replaced by a growable
+# table. The gate fails on an entry that matches nothing.
+
+src/boot/boot.c hex_buf [19] record: 0x, the 16 hex digits of a u64 and a NUL
+src/boot/boot.c oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/boot/boot.c reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/boot/boot.c signature [16] spec: UEFI 2.10 §10.3.5.1, the hard drive media device path's 16-byte partition signature
+src/boot/boot.c signature [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/boot/uefi.h CreateTime [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h Data4 [8] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/boot/uefi.h LastAccessTime [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h Length [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h ModificationTime [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h Signature [16] spec: UEFI 2.10, the structure it declares
+src/drivers/block/ata/ata.c g_irq_active [ATA_CHANNEL_COUNT] hw: ATA/ATAPI-6 legacy IDE, a primary and a secondary channel
+src/drivers/block/ata/ata.c g_irq_dry_waits [ATA_CHANNEL_COUNT] hw: ATA/ATAPI-6 legacy IDE, a primary and a secondary channel
+src/drivers/block/ata/ata.c g_irq_seen [ATA_CHANNEL_COUNT] hw: ATA/ATAPI-6 legacy IDE, a primary and a secondary channel
+src/drivers/block/ata/ata.c g_unit_desc [ATA_UNIT_COUNT] hw: ATA/ATAPI-6 legacy IDE, two channels of a master and a slave
+src/drivers/block/ata/ata.c g_unit_present [ATA_UNIT_COUNT] hw: ATA/ATAPI-6 legacy IDE, two channels of a master and a slave
+src/drivers/block/ata/ata.c g_unit_sectors [ATA_UNIT_COUNT] hw: ATA/ATAPI-6 legacy IDE, two channels of a master and a slave
+src/drivers/block/ata/ata.c identify_words [256] spec: ATA8-ACS §7.16, 256 words of IDENTIFY DEVICE data
+src/drivers/block/ata/ata.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/block/partition/partition_manager.zig canonical_id [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/block/partition/partition_manager.zig digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/drivers/block/partition/partition_manager.zig id [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/block/partition/partition_manager.zig out [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/block/partition/partition_table.zig CRC_NIBBLE [16] data: the CRC-32 nibble table, one entry per nibble value
+src/drivers/block/partition/partition_table.zig GPT_SIGNATURE [8] spec: UEFI 2.10 §5.3.2, the GPT header signature
+src/drivers/block/partition/partition_table.zig part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/block/partition/partition_table.zig type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/block/virtio_blk/virtio_blk.zig digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/drivers/block/virtio_blk/virtio_blk.zig out [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/char/virtio_serial/virtio_serial.c nums [2] hw: virtio 1.x §5.3.2, the two queues vs_setup_queues sizes together (port 0 transmit, control)
+src/drivers/fs/common/fs_backend_trust.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/fat/fat_block.h sector [FAT_MAX_SECTOR_BYTES] spec: Microsoft FAT32 File System Specification §3.1, BPB_BytsPerSec at most 4096
+src/drivers/fs/fat/fat_dir.c entry [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_dir.c entry_name [FAT_LFN_MAX+1u] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_dir.c short_name [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_file.c stage [FAT_MAX_SECTOR_BYTES] spec: Microsoft FAT32 File System Specification §3.1, BPB_BytsPerSec at most 4096
+src/drivers/fs/fat/fat_name.c base [9] spec: Microsoft FAT32 File System Specification §6.1, an 8-byte base + NUL
+src/drivers/fs/fat/fat_name.c ext [4] spec: Microsoft FAT32 File System Specification §6.1, a 3-byte extension + NUL
+src/drivers/fs/fat/fat_name.c out [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_name.c out [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_name.c positions [13] spec: Microsoft FAT32 File System Specification §7, 13 UTF-16 units per long-name entry
+src/drivers/fs/fat/fat_name.c short_name [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_name.c short_name [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_name.h out [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_name.h out [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_name.h short_name [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_types.h buf [FAT_LFN_MAX+1u] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_types.h entry [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h entry_buf [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h entry_patch [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h ext [54] spec: Microsoft FAT32 File System Specification §3.3, FAT32 BPB extension
+src/drivers/fs/fat/fat_types.h jump [3] spec: Microsoft FAT32 File System Specification §3.1, BS_jmpBoot
+src/drivers/fs/fat/fat_types.h name_units [FAT_LFN_MAX] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_types.h oem [8] spec: Microsoft FAT32 File System Specification §3.1, BS_OEMName
+src/drivers/fs/fat/fat_types.h short_name [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_types.h tombstone [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h units [FAT_LFN_MAX] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_util.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/fat/fs_fat.c g_service_name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/fat/fs_fat.c g_source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/fat/fs_fat.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/fat/fs_fat.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/fat/fs_fat.c result [sizeof(g_mount_name)+BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/fat/fs_fat.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/drivers/fs/init/fs_init.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/init/fs_init.c sink [FSBT_LIMIT_INLINE_BYTES] wire: docs/architecture/33 "The backend link", Params (inline bytes)
+src/drivers/fs/sysfs/fs_sysfs.zig g_service_name [SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/sysfs/fs_sysfs.zig name [SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/drivers/fs/sysfs/fs_sysfs.zig w [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/sysfs/fs_sysfs.zig words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/tmpfs/fs_tmpfs.zig g_service_name [SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/tmpfs/fs_tmpfs.zig inline_sink [FS_INLINE_MAX] wire: docs/architecture/33 "The backend link", Params (FSBT_LIMIT_INLINE_BYTES)
+src/drivers/fs/tmpfs/fs_tmpfs.zig w [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/tmpfs/fs_tmpfs.zig words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/tmpfs/fs_tmpfs_store.zig name [NAME_MAX] spec: POSIX.1-2017 <limits.h> NAME_MAX 255, the longest name a filesystem below stores
+src/drivers/fs/wfs/fs_wfs.c g_inline [FSBT_LIMIT_INLINE_BYTES] wire: docs/architecture/33 "The backend link", Params (inline bytes)
+src/drivers/fs/wfs/fs_wfs.c g_source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/fs_wfs.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/fs_wfs.c out [sizeof(g_mount_name)+BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/fs_wfs.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/wfs/fs_wfs.c service_name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/wfs/fs_wfs.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/wfs_block.h data [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/drivers/fs/wfs/wfs_crc32c.c g_table [256] data: the CRC-32C table, one entry per byte value
+src/drivers/fs/wfs/wfs_crc32c.c le [8] spec: RFC 3720 §B.4, CRC-32C over little-endian words
+src/drivers/fs/wfs/wfs_crc32c.c zeros [4] spec: RFC 3720 §B.4, CRC-32C over little-endian words
+src/drivers/fs/wfs/wfs_extent_write.c g_split [WFS_SPLIT_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, half a full extent node plus two
+src/drivers/fs/wfs/wfs_fd.h inline_data [144] format: docs/WFS_WASMOS_FILE_SYSTEM.md, inline data of an object record (144)
+src/drivers/fs/wfs/wfs_format.h reserved [215] abi: reserved/padding bytes of the record layout it declares
+src/drivers/fs/wfs/wfs_format.h reserved [6] abi: reserved/padding bytes of the record layout it declares
+src/drivers/fs/wfs/wfs_format.h reserved [7] abi: reserved/padding bytes of the record layout it declares
+src/drivers/fs/wfs/wfs_namespace.c g_dirblk [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/drivers/fs/wfs/wfs_read.c k_zeroes [512] data: a constant table, its length is its content
+src/drivers/fs/wfs/wfs_types.h inline_data [WFS_INLINE_DATA_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, inline data of an object record (144)
+src/drivers/fs/wfs/wfs_types.h name [WFS_NAME_MAX+1u] format: docs/WFS_WASMOS_FILE_SYSTEM.md §2 WFS_NAME_MAX
+src/drivers/gpu/framebuffer/fbtext_server.c args_unused [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t)
+src/drivers/gpu/framebuffer/font_8x16.h font_8x16 [16] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_8x16.h font_8x16 [95] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_bold [1356] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_bold [16] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_cp [1356] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_regular [1356] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_regular [16] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/render.c g_faces [WASMOS_TERM_STYLE_COUNT] enum: one face per terminal cell style (src/drivers/include/wasmos/term_cell.h)
+src/drivers/gpu/virtio_gpu/virtio_gpu.c padding [3] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos/chan.h reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/include/wasmos/fs_listing.h line [FS_LISTING_NAME_MAX+3u] abi: src/drivers/include/wasmos/fs_listing.h FS_LISTING_NAME_MAX (listing record)
+src/drivers/include/wasmos/ringbuf.h _pad_r [2] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos/ringbuf.h _pad_w [6] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos/ringbuf.h hdr [4] abi: src/drivers/include/wasmos/ringbuf.h, a 4-byte record prefix
+src/drivers/include/wasmos/ringbuf.h prefix [4] abi: src/drivers/include/wasmos/ringbuf.h, a 4-byte record prefix
+src/drivers/include/wasmos_driver_abi.h bars [WASMOS_PCI_BAR_COUNT] spec: PCI Local Bus 3.0 §6.2.5, six base address registers
+src/drivers/include/wasmos_driver_abi.h broker_name [9] abi: an 8-character tag and its NUL in the spawn request record (src/drivers/include/wasmos_driver_abi.h)
+src/drivers/include/wasmos_driver_abi.h canonical_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/include/wasmos_driver_abi.h canonical_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/drivers/include/wasmos_driver_abi.h caps [SUPERVISOR_CAPS_MAX] abi: abi/constants.yaml SUPERVISOR_CAPS_MAX
+src/drivers/include/wasmos_driver_abi.h class_name [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/drivers/include/wasmos_driver_abi.h deps [SPAWN_WATCH_DEPS_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEPS_MAX
+src/drivers/include/wasmos_driver_abi.h hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/drivers/include/wasmos_driver_abi.h identity [DEVMGR_IDENTITY_MAX] abi: abi/constants.yaml DEVMGR_IDENTITY_MAX
+src/drivers/include/wasmos_driver_abi.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/drivers/include/wasmos_driver_abi.h label [BLOCK_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX
+src/drivers/include/wasmos_driver_abi.h label [VOLUME_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX
+src/drivers/include/wasmos_driver_abi.h name [SPAWN_WATCH_DEP_NAME_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEP_NAME_MAX
+src/drivers/include/wasmos_driver_abi.h name [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/drivers/include/wasmos_driver_abi.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/include/wasmos_driver_abi.h parent [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/drivers/include/wasmos_driver_abi.h part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/include/wasmos_driver_abi.h path [FSMGR_MOUNT_WAIT_PATH_MAX+1] abi: abi/constants.yaml FSMGR_MOUNT_WAIT_PATH_MAX
+src/drivers/include/wasmos_driver_abi.h path [WASMOS_ACPI_PATH_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_ACPI_PATH_MAX (ACPI path field)
+src/drivers/include/wasmos_driver_abi.h prefix [WASMOS_EXEC_MATCH_MAX_BYTES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_BYTES (exec match record)
+src/drivers/include/wasmos_driver_abi.h rects [DISPLAY_FLUSH_RECTS_MAX] abi: src/drivers/include/wasmos_driver_abi.h DISPLAY_FLUSH_RECTS_MAX (display flush record)
+src/drivers/include/wasmos_driver_abi.h regions [WASMOS_MODULE_META_MAX_REGIONS] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_MODULE_META_MAX_REGIONS (module meta record)
+src/drivers/include/wasmos_driver_abi.h request_tag [9] abi: an 8-character tag and its NUL in the spawn request record (src/drivers/include/wasmos_driver_abi.h)
+src/drivers/include/wasmos_driver_abi.h reserved [7] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos_driver_abi.h reserved0 [3] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos_driver_abi.h reserved1 [3] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos_driver_abi.h runtime_tag [9] abi: an 8-character tag and its NUL in the spawn request record (src/drivers/include/wasmos_driver_abi.h)
+src/drivers/include/wasmos_driver_abi.h sni [NET_SOCKET_SNI_MAX] abi: abi/constants.yaml NET_SOCKET_SNI_MAX
+src/drivers/include/wasmos_driver_abi.h spec [SUPERVISOR_SPEC_MAX+1] abi: abi/constants.yaml SUPERVISOR_SPEC_MAX
+src/drivers/include/wasmos_driver_abi.h type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/include/wasmos_driver_abi.h uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/include/wasmos_driver_abi.h windows [WASMOS_REGION_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/drivers/include/wasmos_signed_file_format.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/drivers/include/wasmos_wap_format.h magic [8] format: the 8-byte magic of the package/image format it reads
+src/drivers/input/virtio_input/virtio_input_events.c k_set1 [128] hw: IBM PC/AT scan code set 1, 128 codes
+src/drivers/net/virtio_net/virtio_net.c data [VIRTIO_NET_MAX_FRAME] spec: IEEE 802.3, a 1514-byte Ethernet frame without FCS
+src/drivers/net/virtio_net/virtio_net.c first [14] spec: IEEE 802.3, the 14-byte Ethernet header
+src/drivers/net/virtio_net/virtio_net.c frame [42] spec: RFC 826, a 42-byte ARP frame over Ethernet
+src/drivers/net/virtio_net/virtio_net.c frame [VIRTIO_NET_MAX_FRAME] spec: IEEE 802.3, a 1514-byte Ethernet frame without FCS
+src/drivers/net/virtio_net/virtio_net.c mac [6] spec: IEEE 802, a 6-byte MAC address
+src/drivers/net/virtio_net/virtio_net.c sender_ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/drivers/net/virtio_net/virtio_net.c target_ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/kernel/arch/aarch64/acpi_aarch64.c signature [4] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/acpi_aarch64.h oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/acpi_aarch64.h oem_table_id [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/acpi_aarch64.h signature [4] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/diag_doorbell_aarch64.c k_id [8] data: a constant table, its length is its content
+src/kernel/arch/aarch64/paging.c g_asid_used [ASID_COUNT] hw: Arm ARM D8.2, 8-bit ASIDs
+src/kernel/arch/x86_64/cpu_x86_64.c g_idt [IDT_ENTRY_COUNT] hw: Intel SDM Vol. 3A §6.10, 256 interrupt vectors
+src/kernel/arch/x86_64/cpu_x86_64.c k_gdt_template [GDT_ENTRY_COUNT] hw: the x86-64 GDT this kernel loads (cpu_x86_64.h), one entry per descriptor
+src/kernel/arch/x86_64/ioapic.c oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/x86_64/ioapic.c oem_table_id [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/x86_64/ioapic.c signature [4] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/x86_64/irq_x86_64.c g_irq_lines [IRQ_COUNT] hw: legacy 8259 PIC pair, IRQ0-IRQ15
+src/kernel/dylink.c k_header [8] spec: WebAssembly 2.0 §5.5.16, magic and version
+src/kernel/include/arch/aarch64/arch_context.h fp_callee [8] spec: AAPCS64 §6.1.2, callee-saved D8-D15
+src/kernel/include/arch/aarch64/arch_context.h x [31] hw: Arm ARM, general-purpose registers X0-X30
+src/kernel/include/arch/user_enter.h args [4] abi: the four entry arguments of a ring-3 entry (user_enter.h)
+src/kernel/include/arch/warp_ring3_arch.h args [4] abi: the four entry arguments of a ring-3 entry (user_enter.h)
+src/kernel/include/arch/x86_64/cpu_local_arch.h gdt [GDT_ENTRY_COUNT] hw: the x86-64 GDT this kernel loads (cpu_x86_64.h), one entry per descriptor
+src/kernel/include/boot.h boot_partition_reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/kernel/include/boot.h boot_partition_signature [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/kernel/include/boot.h magic [8] format: the 8-byte magic of the package/image format it reads
+src/kernel/include/ipc_guest_message.h words [8] abi: the guest IPC message record (ipc_guest_message.h)
+src/kernel/include/process_manager_internal.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/kernel/include/process_manager_internal.h out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/include/process_manager_internal.h send_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/include/sched.h ready_list [SCHED_PRIO_MAX] enum: one run list per scheduler priority band (src/kernel/include/sched.h)
+src/kernel/include/sched.h thread_count [SCHED_PRIO_MAX] enum: one run list per scheduler priority band (src/kernel/include/sched.h)
+src/kernel/include/trace_span.h kinds [WASMOS_TRACE_KIND_COUNT-1] enum: one bucket row per trace span kind but CALIBRATE (abi/constants.yaml, generated wasmos_constants.h)
+src/kernel/include/wasmos_app.h entry_argv [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/include/wasmos_app.h regions [WASMOS_APP_MAX_REGIONS] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_MAX_REGIONS
+src/kernel/include/wasmos_app.h reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/kernel/kernel_init_runtime.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/klog_backlog.c digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/kpanic.c names [SCHED_DEBUG_EVENT_COUNT] enum: one counter per scheduler debug event kind
+src/kernel/libc.c tmp [32] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/native_driver.c bounce [256] chunk: one step of a copy loop; longer data takes more steps
+src/kernel/native_driver.c e_ident [16] spec: System V ABI ELF §4.1, e_ident
+src/kernel/native_driver.c zero_chunk [256] data: a constant table, its length is its content
+src/kernel/native_image.c e_ident [16] spec: System V ABI ELF §4.1, e_ident
+src/kernel/native_lib.c k_ident [7] spec: System V ABI ELF §4.1, e_ident
+src/kernel/pm_sysfs_format.c digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/pm_sysfs_format.c digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/pm_sysfs_format.c k_proc_attr [PMSYS_PROC_ATTR_COUNT] enum: one name per process attribute it renders
+src/kernel/pm_sysfs_format.c k_service_attr [PMSYS_SERVICE_ATTR_COUNT] enum: one name per service attribute it renders
+src/kernel/pm_sysfs_format.c text [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/process_manager_services.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/process_manager_services.c class_name [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/kernel/process_manager_services.c name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/kernel/process_manager_services.c nodes [WASMOS_EXEC_MATCH_MAX_NODES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_NODES (exec match record)
+src/kernel/process_manager_services.c out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/process_manager_shutdown.c class_name [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_spawn.c cli_args [SPAWN_WATCH_ARGS_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_ARGS_MAX
+src/kernel/process_manager_spawn.c init_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/process_manager_spawn.c name [WASMOS_APP_ASSET_NAME_MAX] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/kernel/process_manager_spawn.c path [SPAWN_WATCH_PATH_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_PATH_MAX
+src/kernel/process_manager_sysfs.c cls [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_sysfs.c line [SVC_CLASS_NAME_MAX+12u] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_sysfs.c name [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_sysfs.c names [3] data: a constant table, its length is its content
+src/kernel/process_manager_sysfs.c roots [3] data: a constant table, its length is its content
+src/kernel/process_manager_sysfs.c text [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/sched_thread.c ffs_table [128] data: find-first-set table, one entry per 7-bit value
+src/kernel/sched_thread.c g_sched_debug [SCHED_DEBUG_EVENT_COUNT] enum: one counter per scheduler debug event kind
+src/kernel/serial.c chunk [64] chunk: one step of a copy loop; longer data takes more steps
+src/kernel/serial.c chunk [VT_CONSOLE_RECORD_TEXT_MAX+1u] abi: src/drivers/include/wasmos_driver_abi.h VT_CONSOLE_RECORD_TEXT_MAX (one console record's text)
+src/kernel/serial.c record [VT_CONSOLE_RECORD_MAX] abi: src/drivers/include/wasmos_driver_abi.h VT_CONSOLE_RECORD_MAX (one console record)
+src/kernel/service_class_registry.c class_name [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/service_class_registry.c last [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/service_class_registry.c norm [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/service_name_watch.c name [SVC_WATCH_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX, which it equals
+src/kernel/service_name_watch.c norm [SVC_WATCH_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX, which it equals
+src/kernel/slab.c g_classes [SLAB_CLASS_COUNT] enum: one entry per slab size class
+src/kernel/subsystem_registry.c visited [WASMOS_EXEC_MATCH_MAX_NODES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_NODES (exec match record)
+src/kernel/subsystem_registry.c visiting [WASMOS_EXEC_MATCH_MAX_NODES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_NODES (exec match record)
+src/kernel/syscall.c raw_args [6] abi: the six system-call argument registers (abi/syscalls.yaml)
+src/kernel/trace_span.c k_kind_names [WASMOS_TRACE_KIND_COUNT] enum: one name per trace span kind (abi/constants.yaml, generated wasmos_constants.h)
+src/kernel/warp/compat/pthread.h data [8] abi: the opaque storage of the pthread type it declares (compat)
+src/kernel/warp/log_line.c digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/wasm_imports.c k_header [8] spec: WebAssembly 2.0 §5.5.16, magic and version
+src/kernel/wasmos_app.c digest [64] spec: FIPS 180-4, a SHA-512 digest
+src/kernel/wasmos_app.c hash [32] spec: FIPS 180-4, a SHA-256 digest
+src/kernel/wasmos_app.c k_ed25519_spki_prefix [12] spec: RFC 8410 §4, the Ed25519 SubjectPublicKeyInfo prefix
+src/kernel/wasmos_app.c k_rsa_spki_algorithm [15] spec: RFC 3279 §2.3.1, the rsaEncryption AlgorithmIdentifier
+src/kernel/wasmos_app.c wasmos_image_signing_pubkey [32] spec: RFC 8032 §5.1.5, an Ed25519 public key
+src/kernel/wasmos_exec_format.c magic [8] format: the 8-byte magic of the package/image format it reads
+src/libc/include/wasmos/api.h runtime_tag [8] abi: the 8-byte runtime tag of the process info record (abi/hostcalls.yaml proc_info_stats, wasmos_proc_stats_t)
+src/libc/include/wasmos/ipc.h args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/include/wasmos/ipc.h cn [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/libc/include/wasmos/ipc.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/include/wasmos/proc.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/include/wasmos/proc.h packed [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/src/scanf.c set [256] data: one flag per byte value of a %[ set
+src/libc/src/script.c tmp [16] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libc/src/stdio.c digits [32] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libc/zig/audio.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/chan.zig reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/coroutine.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/coroutine.zig padding [3] abi: reserved/padding bytes of the record layout it declares
+src/libc/zig/coroutine.zig reserved [2] abi: reserved/padding bytes of the record layout it declares
+src/libc/zig/driver.zig - [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/driver.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/driver.zig canonical_id [BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/libc/zig/driver.zig canonical_id [VOLUME_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX, which it equals
+src/libc/zig/driver.zig class_name [SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/libc/zig/driver.zig cn [SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/libc/zig/driver.zig digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libc/zig/driver.zig label [BLOCK_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX, which it equals
+src/libc/zig/driver.zig label [VOLUME_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX, which it equals
+src/libc/zig/driver.zig line [NAME_MAX+3] abi: src/drivers/include/wasmos/fs_listing.h, a listing name (FS_LISTING_NAME_MAX 255) and its framing
+src/libc/zig/driver.zig name [SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/libc/zig/driver.zig part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/libc/zig/driver.zig reserved [7] abi: reserved/padding bytes of the record layout it declares
+src/libc/zig/driver.zig type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/libc/zig/driver.zig uuid [VOLUME_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/libc/zig/filechooser.zig - [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/midi.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/wasmos.zig g_startup_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/wasmos.zig tmp [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libcompress/libcompress_internal.h hdr [13] spec: RFC 1952 §2.3 / xz file format 1.1.0 §2.1, stream header bytes it reads
+src/libcompress/libcompress_internal.h zip_hdr [9] spec: PKWARE APPNOTE 6.3.10 §4.3.7, local header fields it reads
+src/libsys/native/heap_native.c heap_classes [HEAP_SIZE_CLASS_COUNT] enum: one entry per heap size class
+src/libsys/native/include/wasmos/libsys_native.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/libsys/native/include/wasmos/libsys_native.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/include/wasmos/libsys_native.h tag [4] abi: the 4-byte tag of a native library record
+src/libsys/native/zig/libsys.zig out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/zig/libsys.zig tag [4] abi: the 4-byte tag of a native library record
+src/libsys/native/zig/libsys_native.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/zig/libsys_native.c out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/zig/libsys_native.c tag [4] abi: the 4-byte tag of a native library record
+src/libsys/wasm/include/wasmos/libsys.h args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/wasm/include/wasmos/libsys.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/libsys/wasm/include/wasmos/libsys.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/wasm/include/wasmos/libsys.h reserved [2] abi: reserved/padding bytes of the record layout it declares
+src/libsys/wasm/include/wasmos/sha256.h data [64] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h digest [32] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h hash [32] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h k [64] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h m [64] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h out [17] record: 16 hex digits of a SHA-256 prefix and a NUL
+src/libsys/wasm/include/wasmos/sha256.h state [8] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libtls/facade/crypto_facade.c prk [WASMOS_CRYPTO_MAX_DIGEST] spec: FIPS 180-4, the largest digest it computes (SHA-512, 64 bytes)
+src/libtls/facade/tls_facade.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libtls/native/crypto_native.c digest [PSA_HASH_MAX_SIZE] spec: FIPS 180-4, the largest PSA hash (mbedTLS PSA_HASH_MAX_SIZE)
+src/libtls/native/crypto_native.c pub [32] spec: RFC 7748 §5, an X25519 public key
+src/libtls/native/crypto_native.c secret [64] spec: RFC 8032 §5.1.5, an Ed25519 secret key
+src/libtls/native/crypto_native.c zero_salt [WASMOS_CRYPTO_MAX_DIGEST] spec: FIPS 180-4, the largest digest it computes (SHA-512, 64 bytes)
+src/libtls/native/tls_host.c ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/libtls/native/tls_host.h ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/libtls/native/tls_native.c ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/libui/src/libui.c px [4] data: the four corners of a rectangle
+src/libui/src/libui.c py [4] data: the four corners of a rectangle
+src/libui/src/libui_text.c ring [2] data: a constant offset ring, its length is its content
+src/libui/src/libui_text.c ring [8] data: a constant offset ring, its length is its content
+src/libui/src/libui_text.c utf8 [4] spec: RFC 3629 §3, a UTF-8 sequence is at most 4 bytes
+src/libui/src/libui_text_input.c enc [4] spec: RFC 3629 §3, a UTF-8 sequence is at most 4 bytes
+src/services/acpi_bus/acpi_bus.c rsdp [ACPI_RSDP_MAX_LEN] spec: ACPI 6.5 §5.2.5.3, the 36-byte RSDP
+src/services/acpi_bus/acpi_enum.c hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/acpi_bus/acpi_enum.c last_unknown [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/acpi_bus/acpi_enum.c unknown [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/appreg/appreg_catalog.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/services/audio/mix.zig - [2] data: one sample per stereo channel
+src/services/audio/mix.zig cur [2] data: one sample per stereo channel
+src/services/audio/mix.zig prev [2] data: one sample per stereo channel
+src/services/audio/mix.zig s [2] data: one sample per stereo channel
+src/services/cli/cli.c out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/cli/cli.c packed [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/device_manager/device_manager.c g_dm_caps_payload [sizeof(wasmos_spawn_caps_v2_t)+(WASMOS_REGION_LIMIT*sizeof(wasmos_region_grant_t))+sizeof(wasmos_dma_window_t)] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/services/device_manager/device_manager.c g_system_volume_uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager.c id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager.c identity [DEVMGR_IDENTITY_MAX] abi: abi/constants.yaml DEVMGR_IDENTITY_MAX
+src/services/device_manager/device_manager.c raw [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_records.h identity [DEVMGR_IDENTITY_MAX] abi: abi/constants.yaml DEVMGR_IDENTITY_MAX
+src/services/device_manager/device_manager_records.h unit [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/device_manager/device_manager_rules.c GUID_ORDER [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_rules.c fslabel [VOLUME_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_rules.c guid_text [40] spec: RFC 4122 §3, the 36-character text form of a UUID and its NUL
+src/services/device_manager/device_manager_rules.c hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/device_manager/device_manager_rules.c label [BLOCK_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_rules.c name [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_rules.c uuid_text [40] spec: RFC 4122 §3, the 36-character text form of a UUID and its NUL
+src/services/device_manager/device_manager_sysfs.c name [WASMOS_ACPI_HID_MAX+16] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/device_manager/device_manager_types.h bars [WASMOS_PCI_BAR_COUNT] spec: PCI Local Bus 3.0 §6.2.5, six base address registers
+src/services/device_manager/device_manager_types.h device_name [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_types.h hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/device_manager/device_manager_types.h irqs [WASMOS_IRQ_GRANT_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_IRQ_GRANT_LIMIT (spawn capability record)
+src/services/device_manager/device_manager_types.h label [VOLUME_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_types.h matched_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_types.h oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/services/device_manager/device_manager_types.h part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_types.h partlabel [BLOCK_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_types.h regions [WASMOS_REGION_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/services/device_manager/device_manager_types.h reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/services/device_manager/device_manager_types.h signature [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/services/device_manager/device_manager_types.h submit_unit [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/device_manager/device_manager_types.h type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_types.h uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_unit.c list [SPAWN_WATCH_ARGS_MAX+1u] abi: abi/constants.yaml SPAWN_WATCH_ARGS_MAX
+src/services/device_manager/device_manager_unit.c name [SUPERVISOR_UNIT_NAME_MAX+1u] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/fs_manager/fs_manager.c cn [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/services/fs_manager/fs_manager.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager.c name [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/fs_manager/fs_manager.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager.c source [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/fs_manager/fs_manager.c source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/fs_manager/fs_manager.c words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_link.c none [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_link.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_link.h reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_read_path.c words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_sink.c k_zero [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_sink.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_sink.h reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_types.h source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/fs_manager/fs_manager_units.h name [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/gfx_compositor/blit.zig px [4] data: the four corners of a rectangle
+src/services/gfx_compositor/blit.zig valid [4] data: the four corners of a rectangle
+src/services/gfx_compositor/gfx_compositor.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/gfx_compositor/gfx_compositor.zig tmp [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/keyring/keyring_pem.c hash [32] spec: FIPS 180-4, a SHA-256 digest
+src/services/keyring/keyring_pem.c k_ed25519_prefix [12] data: a constant table, its length is its content
+src/services/keyring/keyring_pem.c k_rsa_oid [11] data: a constant table, its length is its content
+src/services/logger/logger_stage.c digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/net_stack/net_stack.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/net_stack/net_stack.c tmp [12] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/net_stack/socket.h sni [NET_SOCKET_SNI_MAX] abi: abi/constants.yaml NET_SOCKET_SNI_MAX
+src/services/supervisor/supervisor_unit.h caps [SUPERVISOR_CAPS_MAX] abi: abi/constants.yaml SUPERVISOR_CAPS_MAX
+src/services/supervisor/supervisor_unit.h name [SV_UNIT_NAME_MAX] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX + NUL
+src/services/supervisor/supervisor_unit.h parent [SV_UNIT_NAME_MAX] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX + NUL
+src/services/volume_manager/recognise.zig label [LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX (volume descriptor label)
+src/services/volume_manager/recognise.zig uuid [UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/volume_manager/volume_manager.zig out [driver.VOLUME_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX, which it equals
+src/services/vt/vt_keymap.c g_us_plain [0x3A] data: a constant table, its length is its content
+src/services/vt/vt_keymap.c g_us_shift [0x3A] data: a constant table, its length is its content
+src/services/vt/vt_main.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/vt/vt_main.c chunk [128] chunk: one step of a copy loop; longer data takes more steps
+src/services/vt/vt_main.c record [VT_CONSOLE_RECORD_MAX] abi: src/drivers/include/wasmos_driver_abi.h VT_CONSOLE_RECORD_MAX (one console record)
+src/services/vt/vt_main.c utf8 [4] spec: RFC 3629 §3, a UTF-8 sequence is at most 4 bytes
+src/services/vt/vt_outmux.c digits [5] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/workbench/app_catalog.c asset_name [WASMOS_APP_ASSET_NAME_MAX+1] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/services/workbench/app_catalog.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/services/workbench/appreg_client.c path [SPAWN_WATCH_PATH_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_PATH_MAX
+src/services/workbench/workbench.c args [SPAWN_WATCH_ARGS_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_ARGS_MAX
+src/services/workbench/workbench.c g_ident_icon_name [WASMOS_APP_ASSET_NAME_MAX+1] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/services/workbench/workbench.c tmp [16] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/shared/libsys/svc_watch.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/shared/libsys/transport_native.h out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/shared/libsys/transport_wasm.h out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/tools/mkfs_wfs/wfs_mkfs.c g_block [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/tools/mkfs_wfs/wfs_mkfs.c scratch [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/utils/blkinfo/blkinfo.c write_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/curl/curl.c marker [4] data: a constant table, its length is its content
+src/utils/curl/curl.c num [12] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/explorer/explorer.c name [WASMOS_APP_ASSET_NAME_MAX+1] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/utils/fsck_wfs/fsck_wfs.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/fsck_wfs/fsck_wfs.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/utils/host/host.c tmp [12] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/ip/ip.c tmp [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/keymap/keymap.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/mkfs_wfs/mkfs_wfs.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/mkfs_wfs/mkfs_wfs.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/utils/partprobe/partprobe.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/player/player.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/svc/svc.c num [16] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/svc/svc.c unit [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/utils/terminal/terminal.zig STYLE_FONTS [grid.STYLE_COUNT] enum: one entry per cell style
+src/utils/terminal/terminal.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/terminal/terminal.zig deps [abi.SPAWN_WATCH_DEPS_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEPS_MAX
+src/utils/terminal/terminal.zig g_faces [grid.STYLE_COUNT] enum: one entry per cell style
+src/utils/terminal/terminal.zig name [abi.SPAWN_WATCH_DEP_NAME_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEP_NAME_MAX
+src/utils/trust/trust.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/volinfo/volinfo.c disk [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX

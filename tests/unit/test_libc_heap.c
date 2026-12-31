@@ -31,10 +31,11 @@ void* heap_realloc(void* ptr, size_t size);
 static uint8_t* g_arena;    /* 64 KiB aligned */
 static uintptr_t g_mem_end; /* current end of "linear memory" */
 static uintptr_t g_arena_end;
-static int g_refuse_grow; /* memory.grow fails while set */
+static int g_refuse_grow;  /* memory.grow fails while set */
+static size_t g_base_skew; /* bytes the heap base lies past the arena's start */
 
 uintptr_t wasmos_heap_test_base(void) {
-    return (uintptr_t)g_arena;
+    return (uintptr_t)g_arena + g_base_skew;
 }
 
 /* The module's initial memory: one page past the heap base. */
@@ -66,6 +67,7 @@ static void arena_init(void) {
     g_mem_end = (uintptr_t)g_arena + WASM_PAGE;
     g_arena_end = (uintptr_t)g_arena + bytes;
     g_refuse_grow = 0;
+    g_base_skew = 0;
     wasmos_heap_test_reset();
 }
 
@@ -414,6 +416,69 @@ static int test_steady_free_and_allocate_does_not_grow(void) {
     return 0;
 }
 
+/* The alignment malloc owes: alignof(max_align_t) of clang's wasm32 target
+ * (C11 7.22.3; 16, which also covers the host this test runs on). */
+#define MAX_ALIGN 16u
+
+/* An 8-byte atomic read-modify-write on `p`, which WARP traps when `p` is not
+ * 8-aligned (libs/SANCTIONED_PATCHES.md, atomics). Returns whether the value
+ * advanced. */
+static int atomic_rmw_works(void* p) {
+    uint64_t* word = (uint64_t*)p;
+    *word = 41u;
+    return __atomic_fetch_add(word, 1u, __ATOMIC_SEQ_CST) == 41u && *word == 42u;
+}
+
+/* Regression: #1249 -- malloc rounded block sizes and the block start only to
+ * sizeof(void*), so after the first block of an odd size every payload could
+ * start at any pointer-aligned address (addr % 8 == 4 on wasm32), short of the
+ * max_align_t alignment C11 7.22.3 requires; an 8-byte atomic in such a block
+ * traps under WARP. Every block malloc, calloc and realloc return, of odd
+ * sizes, reused, split, grown in place and moved, and from a heap base that is
+ * itself not 16-aligned, is checked. */
+static int test_every_block_is_max_align_aligned(void) {
+    static const size_t sizes[] = {
+        1, 3, 5, 7, 9, 12, 13, 17, 23, 31, 33, 47, 63, 65, 100, 127, 255, 1000, 4099};
+    enum { N = sizeof(sizes) / sizeof(sizes[0]) };
+    for (size_t skew = 0; skew < MAX_ALIGN; skew += 4) {
+        arena_init();
+        g_base_skew = skew;
+        void* blocks[N];
+        for (size_t i = 0; i < N; ++i) {
+            blocks[i] = (i % 3 == 2) ? heap_calloc(sizes[i], 1) : heap_malloc(sizes[i]);
+            if (!blocks[i] || (uintptr_t)blocks[i] % MAX_ALIGN != 0)
+                return __LINE__;
+            if (!atomic_rmw_works(blocks[i]))
+                return __LINE__;
+        }
+        /* Free every other block, so the next allocations reuse and split
+         * them. */
+        for (size_t i = 0; i < N; i += 2) {
+            heap_free(blocks[i]);
+            blocks[i] = NULL;
+        }
+        for (size_t i = 0; i < N; i += 2) {
+            blocks[i] = heap_malloc(sizes[N - 1 - i] / 2 + 1);
+            if (!blocks[i] || (uintptr_t)blocks[i] % MAX_ALIGN != 0)
+                return __LINE__;
+            if (!atomic_rmw_works(blocks[i]))
+                return __LINE__;
+        }
+        /* realloc: shrink in place, grow in place or move, odd sizes each. */
+        for (size_t i = 0; i < N; ++i) {
+            void* r = heap_realloc(blocks[i], (i % 2) ? sizes[i] * 3 + 1 : sizes[i] / 3 + 1);
+            if (!r || (uintptr_t)r % MAX_ALIGN != 0)
+                return __LINE__;
+            if (!atomic_rmw_works(r))
+                return __LINE__;
+            blocks[i] = r;
+        }
+        for (size_t i = 0; i < N; ++i)
+            heap_free(blocks[i]);
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_freed_block_is_reused),
@@ -429,6 +494,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_repeated_free_of_a_merged_block_is_ignored),
         WASMOS_TEST_CASE(test_mixed_churn_keeps_every_block_intact),
         WASMOS_TEST_CASE(test_steady_free_and_allocate_does_not_grow),
+        WASMOS_TEST_CASE(test_every_block_is_max_align_aligned),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

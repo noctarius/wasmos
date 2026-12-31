@@ -6,7 +6,7 @@
  * libui lays a canvas out like any other component and fills its background;
  * then it calls the application's paint callback with the canvas's bounds and a
  * clip narrowed to them, so what the callback draws stays inside the canvas.
- * The callback draws with ui_canvas_fill and the text helpers
+ * The callback draws with ui_canvas_fill, ui_canvas_blit and the text helpers
  * (ui_draw_text_in, ui_measure_text_in, ui_face_px, ui_face_ascent), in any of
  * the window's faces (ui_font_face): a terminal draws a cell grid in a
  * monospaced face this way. A canvas has no border and no padding unless the
@@ -58,6 +58,24 @@ int32_t ui_component_set_default_focus(ui_context_t* ctx, int32_t id);
  * nothing without a mapped surface. */
 void ui_canvas_fill(ui_context_t* ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color,
                     ui_rect_t clip);
+
+/* The pixel layouts ui_canvas_blit reads: four bytes per pixel, alpha
+ * premultiplied. UI_PIXELS_RGBA8_PREMUL is R, G, B, A in memory order (what
+ * Vello's CPU renderer produces); UI_PIXELS_BGRA8_PREMUL is B, G, R, A, the
+ * surface's own layout (0xAARRGGBB read as a little-endian word). */
+typedef enum {
+    UI_PIXELS_RGBA8_PREMUL = 0,
+    UI_PIXELS_BGRA8_PREMUL = 1,
+} ui_pixel_format_t;
+
+/* Copy the `w` x `h` image at `pixels` (`stride` bytes from one row's start to
+ * the next, layout `format`, a ui_pixel_format_t) to (x, y) in window coordinates, inside `clip`
+ * only. The pixels replace what is there, converted to the surface's layout
+ * and not blended: a translucent pixel stays translucent in the surface,
+ * which the compositor shows as if over black. For a paint callback; does
+ * nothing without a mapped surface or for an unknown format. */
+void ui_canvas_blit(ui_context_t* ctx, int32_t x, int32_t y, int32_t w, int32_t h,
+                    const uint8_t* pixels, int32_t stride, uint32_t format, ui_rect_t clip);
 
 /* Render op for UI_COMPONENT_CANVAS: the application's paint callback, with
  * the clip narrowed to the canvas. */

@@ -755,6 +755,11 @@ void libui_zig_fill(void* ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint3
     ui_canvas_fill((ui_context_t*)ctx, x, y, w, h, color, clip);
 }
 
+void libui_zig_blit(void* ctx, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t* pixels,
+                    int32_t stride, uint32_t format, ui_rect_t clip) {
+    ui_canvas_blit((ui_context_t*)ctx, x, y, w, h, pixels, stride, format, clip);
+}
+
 void libui_zig_draw_text(void* ctx, const void* face, int32_t x, int32_t y, const char* text,
                          uint32_t color, ui_rect_t clip) {
     ui_draw_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, x, y, text, color, clip);

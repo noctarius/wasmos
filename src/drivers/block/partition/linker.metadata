@@ -20,12 +20,15 @@ heap_pages = 512
 # Link-time memory in bytes (docs/toolchain.md). No device memory is mapped here
 # -- this driver reaches every disk over IPC -- so it needs no window above the
 # 2 MiB low guard. The table of transfers in flight is allocated with
-# std.heap.wasm_allocator, which grows linear memory with `memory.grow`, so
-# max_memory must exceed initial_memory: the gap is what the table grows into,
-# committed only as it is touched.
+# std.heap.wasm_allocator, which grows linear memory with `memory.grow` and has
+# no bound of its own, so no max_memory is declared: a WARP module's linear
+# memory is a fixed 2 GiB VA slot reserved at spawn and committed page by page
+# as it is touched (docs/architecture/31, §15), so a maximum would reserve
+# nothing and cost nothing -- it would only refuse growth the slot still has
+# room for. The slot is the ceiling, and a grow past it is refused like any
+# other exhausted heap (WASMOS_ERR_BLOCK_DEV_NO_MEMORY).
 [link]
 initial_memory = 4194304
-max_memory = 16777216
 
 [deps]
 needs = ["devmgr.inv", "class:block"]

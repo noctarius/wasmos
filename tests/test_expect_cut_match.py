@@ -88,5 +88,53 @@ class CutMatchTest(unittest.TestCase):
         self.assertGreater(session.pumps, 0)
 
 
+# The line open_probe prints for a rename (tests/test_symlinks.py, _probe).
+RENAME = b"[test] open_probe rename /tmp/ren632/m/d/a /tmp/ren632/l/b:"
+
+
+class WholeLineTest(unittest.TestCase):
+    """expect_line_from returns a line only once all of it has arrived.
+
+    Regression: #1291 -- test_symlinks' _probe returned the line starting with
+    its prefix as soon as the prefix was there, with the rest cut wherever the
+    pump had stopped: `[test] open_probe rename ...l/b: o` (x86_64 KVM, CI run
+    52969807586), so `assertIn(b": ok", line)` failed against a rename that had
+    succeeded. Cost: a red wfs-and-symlinks battery whenever a probe's line
+    arrives in two reads.
+    """
+
+    def test_a_line_cut_after_its_prefix_waits_for_its_end(self):
+        session = _ScriptedSession(b"/ wamos> \r\n" + RENAME + b" o", [b"k\r\n"])
+        self.assertEqual(session.expect_line_from(0, RENAME), RENAME + b" ok")
+
+    def test_a_line_cut_before_its_newline_waits_for_it(self):
+        session = _ScriptedSession(RENAME + b" ok", [b"\r\n/ wamos> "])
+        self.assertEqual(session.expect_line_from(0, RENAME), RENAME + b" ok")
+        self.assertEqual(session.pumps, 1, "the line was returned before its end")
+
+    def test_a_whole_line_is_returned_at_once(self):
+        session = _ScriptedSession(RENAME + b" ok\r\n", [b"x"])
+        self.assertEqual(session.expect_line_from(0, RENAME), RENAME + b" ok")
+        self.assertEqual(session.pumps, 0, "a whole line waited for more output")
+
+    def test_a_line_the_vt_erased_is_returned_as_repainted(self):
+        """A log line arriving while the line is open: the vt erases it,
+        prints the log line, and repaints it (src/services/vt/vt_outmux.c)."""
+        session = _ScriptedSession(
+            RENAME + b" o\r\x1b[K[fs-tmpfs] rename\r\n" + RENAME + b" o",
+            [b"k\r\n"],
+        )
+        self.assertEqual(session.expect_line_from(0, RENAME), RENAME + b" ok")
+
+    def test_a_line_that_never_ends_is_not_returned(self):
+        session = _ScriptedSession(RENAME + b" o", [])
+        self.assertIsNone(session.expect_line_from(0, RENAME, timeout_s=1))
+
+    def test_a_line_before_start_is_not_returned(self):
+        before = RENAME + b" EXDEV\r\n"
+        session = _ScriptedSession(before + RENAME + b" ok\r\n", [])
+        self.assertEqual(session.expect_line_from(len(before), RENAME), RENAME + b" ok")
+
+
 if __name__ == "__main__":
     unittest.main()

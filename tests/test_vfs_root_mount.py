@@ -401,7 +401,7 @@ class VfsChdirAcrossBackendsTest(VfsSession, unittest.TestCase):
         Each path is a regular file that exists, so a refusal can only come from
         the type -- NOT_FOUND would mean the case stopped testing what it says.
         """
-        for path in ("/wfs/hello.txt", "/wasmos/system/services/cli.wap"):
+        for path in ("/wfs/hello.txt", "/boot/system/services/cli.wap"):
             out = self._run(f"cd {path}")
             # The shell prints the error's DESCRIPTION, so the fragments below
             # are what NOT_DIR and NOT_FOUND read as at the prompt.

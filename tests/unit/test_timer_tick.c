@@ -27,6 +27,13 @@ void process_tick(void) {
 void arch_timer_start(uint32_t hz) {
     (void)hz;
 }
+/* No clock counter: timer_now_ns counts ticks (test_timer_clock.c covers it). */
+uint64_t arch_clock_init(void) {
+    return 0;
+}
+uint64_t arch_clock_read(void) {
+    return 0;
+}
 void trace_write(const char* s) {
     (void)s;
 }

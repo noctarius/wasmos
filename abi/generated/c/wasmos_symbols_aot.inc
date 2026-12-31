@@ -162,4 +162,5 @@
     LINK("wasmos", "ipc_notify_grant", stub_i2) , \
     LINK("wasmos", "ipc_notify_revoke", stub_i2) , \
     LINK("wasmos", "ipc_notification_take", stub_i1) , \
-    LINK("wasmos", "xfer_buffer_borrow_size", stub_i1)
+    LINK("wasmos", "xfer_buffer_borrow_size", stub_i1) , \
+    LINK("wasmos", "clock_monotonic_ns", stub_i1)

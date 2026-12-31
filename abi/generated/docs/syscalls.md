@@ -2,7 +2,7 @@
 
 # WASMOS Native System Calls
 
-The calls a ring-3 native process raises with `int 0x80` (x86_64: number in RAX, arguments in RDI, RSI, RDX, RCX, R8, R9, results in RAX and RDX) or `svc #0` (aarch64: number in x8, arguments in x0..x5, results in x0 and x1), generated from `abi/syscalls.yaml`. The ABI tag of this table is `0x99BD1102` (`WASMOS_NATIVE_SYSCALL_ABI_TAG`).
+The calls a ring-3 native process raises with `int 0x80` (x86_64: number in RAX, arguments in RDI, RSI, RDX, RCX, R8, R9, results in RAX and RDX) or `svc #0` (aarch64: number in x8, arguments in x0..x5, results in x0 and x1), generated from `abi/syscalls.yaml`. The ABI tag of this table is `0xC97E600D` (`WASMOS_NATIVE_SYSCALL_ABI_TAG`).
 
 Arguments are listed in register order. `u32` and `i32` arguments are refused with `WASMOS_INVAL` when their 64-bit slot does not fit; an `out` range the caller may not write is refused with `WASMOS_ERR_KERNEL_BAD_POINTER` before the call acts; an `ignored` argument is never read. *Dispatch* says whether the kernel's case is generated from the IDL or hand-written in `src/kernel/syscall.c`.
 
@@ -70,6 +70,7 @@ Arguments are listed in register order. `u32` and `i32` arguments are refused wi
 | 59 | `WASMOS_SYSCALL_IPC_NOTIFICATION_TAKE` | `ctx` (ignored), `endpoint` (u32) | value | — | generated |
 | 60 | `WASMOS_SYSCALL_XFER_BUFFER_BORROW_SIZE` | `borrow_id` (u32) | value | — | generated |
 | 61 | `WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW_CONTEXT` | `buffer_id` (u32), `lender_context` (u32), `flags` (u32) | value | — | generated |
+| 62 | `WASMOS_SYSCALL_CLOCK_MONOTONIC_NS` | — | value | — | generated |
 
 ## 0: `nop`
 
@@ -541,3 +542,11 @@ client's context, whose endpoints may be gone while its borrows still
 stand (docs/architecture/33-completion-ports.md, "Result targets").
 Returns a transfer-buffer code (INVALID_CONTEXT, INVALID_FLAGS,
 NOT_FOUND, NO_ACCESS, NOT_LENDER, INSUFFICIENT_RIGHTS).
+
+## 62: `clock_monotonic_ns`
+
+Returns the nanoseconds since the kernel started its clock during boot
+(timer_init), the clock the clock_monotonic_ns host call reads:
+monotonic and the same on every CPU, never set, unrelated to the
+real-time clock. The value stays below 2^63 (292 years), so it is never
+negative. Cannot fail.

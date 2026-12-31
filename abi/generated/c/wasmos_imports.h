@@ -1314,6 +1314,16 @@ extern int32_t wasmos_ipc_notification_take(int32_t endpoint) WASMOS_WASM_IMPORT
  * not the caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
  */
 extern int32_t wasmos_xfer_buffer_borrow_size(int32_t borrow_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_borrow_size");
+/* Write to `ns` the nanoseconds since the kernel started its clock during
+ * boot (timer_init). The clock is monotonic and the same on every CPU (a
+ * value read after another, on any CPU, is not smaller), is never set, and
+ * is unrelated to the real-time clock. Its resolution is the platform's
+ * counter: the generic timer on aarch64, an invariant TSC on x86_64; on an
+ * x86_64 CPU without an invariant TSC it advances in scheduler ticks
+ * (WASMOS_SCHED_TICK_HZ). Returns 0, or WASMOS_ERR_KERNEL_BAD_POINTER when
+ * `ns` is not writable linear memory.
+ */
+extern int32_t wasmos_clock_monotonic_ns(uint64_t* ns) WASMOS_WASM_IMPORT("wasmos", "clock_monotonic_ns");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */
@@ -1342,6 +1352,7 @@ WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_message_t) == 32, "hostcalls.yaml ipc_las
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 172, "hostcalls.yaml dl_load.req bytes: 172");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml dl_sym.out bytes: 4");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml ipc_notification_create.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml clock_monotonic_ns.ns bytes: 8");
 #undef WASMOS_IMPORT_EXTENT
 #endif
 

@@ -1511,6 +1511,16 @@ static uint32_t warp_sched_ticks(void* ctx_) {
      * spells "error". */
     return (uint32_t)hostcall_value_counter(timer_ticks());
 }
+/* hostcalls.yaml `clock_monotonic_ns`: timer_now_ns() written to the guest's
+ * 8 bytes at `ns_off`. */
+static uint32_t warp_clock_monotonic_ns(uint32_t ns_off, void* ctx_) {
+    uint8_t* out = warp_mem(warp_call_ctx(ctx_), ns_off, sizeof(uint64_t));
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    const uint64_t now = timer_now_ns();
+    __builtin_memcpy(out, &now, sizeof(now));
+    return 0;
+}
 /* hostcalls.yaml `proc_count`: number of processes currently alive.  A snapshot, valid
  * only at the moment of the call. */
 static uint32_t warp_proc_count(void* ctx_) {

@@ -1171,4 +1171,13 @@ unsafe extern "C" {
     /// size (> 0), WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW for a borrow that is
     /// not the caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
     pub fn xfer_buffer_borrow_size(a0: i32) -> i32;
+    /// Write to `ns` the nanoseconds since the kernel started its clock during
+    /// boot (timer_init). The clock is monotonic and the same on every CPU (a
+    /// value read after another, on any CPU, is not smaller), is never set, and
+    /// is unrelated to the real-time clock. Its resolution is the platform's
+    /// counter: the generic timer on aarch64, an invariant TSC on x86_64; on an
+    /// x86_64 CPU without an invariant TSC it advances in scheduler ticks
+    /// (WASMOS_SCHED_TICK_HZ). Returns 0, or WASMOS_ERR_KERNEL_BAD_POINTER when
+    /// `ns` is not writable linear memory.
+    pub fn clock_monotonic_ns(a0: i32) -> i32;
 }

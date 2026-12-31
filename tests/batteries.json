@@ -178,6 +178,7 @@
         "test_chardev_preempt.py",
         "test_fp_preempt.py",
         "test_sched_sleep.py",
+        "test_clock_monotonic.py",
         "test_preempt_smoke.py"
       ]
     },

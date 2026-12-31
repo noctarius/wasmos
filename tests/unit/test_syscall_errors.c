@@ -73,6 +73,9 @@ static int g_mutex_rc;
 uint64_t timer_ticks(void) {
     return 0;
 }
+uint64_t timer_now_ns(void) {
+    return 0;
+}
 uint64_t timer_ms_to_ticks(uint32_t ms) {
     return (uint64_t)ms;
 }

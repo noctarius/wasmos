@@ -554,5 +554,15 @@ static inline int64_t wasmos_sys_xfer_buffer_lent_borrow_context(uint32_t buffer
     return wasmos_syscall6_ret2(WASMOS_SYSCALL_XFER_BUFFER_LENT_BORROW_CONTEXT, (uint64_t)buffer_id, (uint64_t)lender_context, (uint64_t)flags, 0, 0, 0).r0;
 }
 
+/* Returns the nanoseconds since the kernel started its clock during boot
+ * (timer_init), the clock the clock_monotonic_ns host call reads:
+ * monotonic and the same on every CPU, never set, unrelated to the
+ * real-time clock. The value stays below 2^63 (292 years), so it is never
+ * negative. Cannot fail.
+ */
+static inline int64_t wasmos_sys_clock_monotonic_ns(void) {
+    return wasmos_syscall0(WASMOS_SYSCALL_CLOCK_MONOTONIC_NS);
+}
+
 #endif /* WASMOS_GENERATED_SYSCALL_WRAPPERS_H */
 #endif /* WASMOS_LIBC_WASMOS_SYSCALL_NATIVE_H */

@@ -2,7 +2,12 @@
  * D11.2). Implements arch/arch_timer.h. The counter frequency comes from
  * CNTFRQ_EL0, so no calibration is needed. The tick is periodic by advancing
  * the compare value one interval at a time, which keeps the period from
- * drifting by however late each interrupt was taken. */
+ * drifting by however late each interrupt was taken.
+ *
+ * The same counter, CNTVCT_EL0, is the clock counter (arch_clock_init): the
+ * system counter is common to every PE and runs at the constant CNTFRQ_EL0
+ * rate (ARM ARM D11.1.2), and the virtual offset is the same on every CPU of
+ * a VM, so reads on different CPUs are ordered. */
 #include "arch/arch_timer.h"
 
 #include "gic_aarch64.h"
@@ -74,4 +79,23 @@ void aarch64_timer_rearm(void) {
 /* Whether intid is the scheduler tick. */
 int aarch64_timer_is_tick(uint32_t intid) {
     return intid == TIMER_VIRT_PPI;
+}
+
+uint64_t arch_clock_init(void) {
+    uint64_t freq;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    return freq;
+}
+
+/* The ISB keeps the counter read from being taken ahead of the instructions
+ * before it (ARM ARM D11.2.2: reads of CNTVCT_EL0 can occur speculatively and
+ * out of order). */
+uint64_t arch_clock_read(void) {
+    uint64_t now;
+    __asm__ volatile("isb\n"
+                     "mrs %0, cntvct_el0"
+                     : "=r"(now)
+                     :
+                     : "memory");
+    return now;
 }

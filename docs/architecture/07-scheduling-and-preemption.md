@@ -67,6 +67,36 @@ the ISR body.
 
 ---
 
+### Nanosecond Clock
+
+`timer_now_ns()` (`timer.h`) is the kernel's monotonic nanosecond clock:
+nanoseconds since `timer_init`, the same on every CPU (a value read after
+another on any CPU is not smaller), never set, unrelated to the real-time
+clock, readable from any context without a lock. Guests read it through the
+`clock_monotonic_ns` host call, native processes through the
+`clock_monotonic_ns` system call (`abi/hostcalls.yaml`, `abi/syscalls.yaml`).
+
+It scales an architecture clock counter (`arch_clock_init`/`arch_clock_read`,
+`arch/arch_timer.h`), whose value at `timer_init` is nanosecond 0, by one
+128-bit multiply and shift (`clock_scale.h`: `mult = 10^9 * 2^32 / freq`,
+relative error at most `0.5 / mult`):
+
+| Architecture | Clock counter | Frequency |
+|---|---|---|
+| aarch64 | `CNTVCT_EL0`, read after an `ISB` (`timer_aarch64.c`) | `CNTFRQ_EL0` |
+| x86_64, invariant TSC (`CPUID.80000007H:EDX[8]`) | the TSC, read after an `LFENCE` (`timer_x86_64.c`) | measured at boot over a 20 ms one-shot of PIT channel 2 |
+| x86_64 without an invariant TSC | none | — |
+
+Without a clock counter `timer_now_ns()` is `g_timer_ticks` times the tick
+period, so it advances in 4 ms steps. Cross-CPU ordering rests on the counter
+being common to all CPUs: the aarch64 system counter is, and an invariant
+TSC is when firmware leaves the TSCs as reset started them, which this kernel
+never writes. `tests/unit/test_timer_clock.c` checks the scaling and the tick
+fallback; `tests/test_clock_monotonic.py` (`examples/c/clock_probe`) checks the
+host call on a booted system.
+
+---
+
 ### Key Constants
 
 | Constant                         | Value                | Notes                                                         |

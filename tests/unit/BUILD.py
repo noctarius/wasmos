@@ -459,6 +459,10 @@ TESTS = [
     (RUN, 'test_fs_manager_sink', []),
     (SAN, 'test_fs_manager_sink_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_sink.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
     (RUN, 'test_fs_manager_sink_asan', []),
+    # A READ_PATH's outcome from its READ's answer, and the client's answer
+    # (fs_manager_read_path.h).
+    (CC, 'test_fs_manager_read_path', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_read_path.c'), R('src/services/fs_manager/fs_manager_read_path.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
+    (RUN, 'test_fs_manager_read_path', []),
     (CC, 'test_fs_manager_dispatch', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_dispatch.c'), R('src/services/fs_manager/fs_manager_dispatch.c')]),
     (RUN, 'test_fs_manager_dispatch', []),
     (SAN, 'test_fs_manager_dispatch_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_dispatch.c'), R('src/services/fs_manager/fs_manager_dispatch.c')]),

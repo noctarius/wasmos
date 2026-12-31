@@ -305,11 +305,15 @@ static void net_stack_ca_release_buffer(net_stack_fs_t* fs) {
  * ca_buffer, the request's attached range. On success, copy them into a heap
  * buffer with a trailing NUL (mbedTLS PEM requirement), hand its ownership
  * over (apply_ca) and mark the store loaded; on error, retry a bounded number of
- * times then give up (TLS opens fail; no fall back to no-verify). */
+ * times then give up (TLS opens fail; no fall back to no-verify). An empty
+ * bundle (a read of 0 bytes) holds no roots: the loader gives up at once and
+ * hands nothing over. */
 static void net_stack_ca_read_done(void* user, wasmos_sys_chan_op_t* op) {
     net_stack_fs_t* fs = (net_stack_fs_t*)user;
     fs->ca_read_pending = 0u;
-    if (op->status == 0 && fs->ca_buffer != NULL) {
+    if (op->status == 0 && op->result_length == 0u) {
+        net_stack_ca_failed(fs, 1);
+    } else if (op->status == 0 && fs->ca_buffer != NULL) {
         uint32_t n = op->result_length;
         if (n >= NET_STACK_CA_CAP)
             n = NET_STACK_CA_CAP - 1u;

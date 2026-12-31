@@ -25,6 +25,7 @@
 #include "fs_manager_budget.h"
 #include "fs_manager_dispatch.h"
 #include "fs_manager_pending.h"
+#include "fs_manager_read_path.h"
 #include "fs_manager_sink.h"
 #include "fs_manager_units.h"
 #include "fs_manager_sysfs.h"
@@ -1515,11 +1516,7 @@ static void fsmgr_read_path_finish(fsmgr_pending_t* entry) {
     /* The library dropped the reborrow before the step's callback; the client's
      * own grant stays until the client releases the buffer. */
     pending_end(entry);
-    if (result > 0) {
-        (void)sink_reply(&sink, FS_IPC_RESP, result, 0, 0, 0, 0, (uint32_t)result);
-    } else {
-        (void)sink_error(&sink, (wasmos_error_code_t)result);
-    }
+    (void)fsmgr_read_path_answer(&g_sink_ops, &sink, result);
 }
 
 /* Close the file a READ_PATH opened, whatever its read came to: the outcome is
@@ -1560,14 +1557,7 @@ static void fsmgr_read_path_step(fsmgr_pending_t* entry, int32_t type, int32_t r
         return;
     }
     if (entry->step == FSMGR_STEP_READ_PATH_READ) {
-        if (type != FS_IPC_RESP || r0 < 0) {
-            entry->result = r0 < 0 ? r0 : WASMOS_ERR_FS_BACKEND_IPC;
-        } else if (r0 == 0 || r0 > entry->read_cap) {
-            /* Backend reported a length outside the requested capacity. */
-            entry->result = WASMOS_ERR_FS_RANGE;
-        } else {
-            entry->result = r0;
-        }
+        entry->result = fsmgr_read_path_outcome(type, r0, entry->read_cap);
         fsmgr_read_path_close(entry);
         return;
     }

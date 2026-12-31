@@ -527,6 +527,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_BLOCK_DEV_GONE` | -0x0019000C | the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered |
 | `WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND` | -0x0019000D | the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names |
 | `WASMOS_ERR_BLOCK_DEV_NOT_LENT` | -0x0019000E | the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names |
+| `WASMOS_ERR_BLOCK_DEV_NO_MEMORY` | -0x0019000F | a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed |
 
 ### `supervisor` (domain 26) — Supervisor refusals of a request, as a SUPERVISOR_IPC_ERROR reply's arg0. A refused submission recorded no unit and spawned nothing; a refused kill killed nothing.
 

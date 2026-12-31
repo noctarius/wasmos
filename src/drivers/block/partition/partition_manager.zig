@@ -64,6 +64,7 @@
 //! client and THIS driver and resolves to nothing for the disk beneath it. Each
 //! zero-copy transfer sub-grants that borrow to the backing device, narrowed to
 //! the transfer's direction, and drops it when the reply arrives.
+const std = @import("std");
 const driver = @import("driver.zig");
 const co = @import("coroutine.zig");
 const op = @import("wasmos_opcodes.zig");
@@ -134,7 +135,17 @@ var g_disks: [MAX_DISKS]Disk = @splat(.{});
 var g_disk_count: usize = 0;
 var g_parts: [MAX_PARTITIONS]Partition = @splat(.{});
 var g_part_count: usize = 0;
+/// Every transfer forwarded and not yet answered, and the downstream request
+/// buffers their descriptors are staged in. It grows a chunk at a time as
+/// transfers arrive (`claimInflight`) and never shrinks.
 var g_inflight: inf.Table = inf.Table.init(@sizeOf(driver.BlockRequest));
+/// Where the in-flight table's entries come from: linear memory grown with
+/// `memory.grow`, so the manifest's `max_memory` is the table's only bound.
+const inflight_alloc = std.heap.wasm_allocator;
+/// Transfer buffers are acquired in whole pages (src/kernel/xfer_buffer,
+/// XFER_PAGE_SIZE), so a chunk's buffer is asked for in whole pages and every
+/// slot the last page holds is used.
+const XFER_PAGE_BYTES: u32 = 4096;
 
 var g_proc_endpoint: i32 = -1;
 /// The device manager's inventory endpoint, resolved once and kept: a disk
@@ -314,21 +325,14 @@ var g_wake_promise: co.Promise = .{};
 var g_root_parked: bool = false;
 var g_next_request_id: i32 = 0x7000;
 
-/// Buffer holding the requests WE send downstream. Acquired and lent to each disk
-/// once at bring-up and reused for every forwarded transfer, which is the shape
-/// a request descriptor is meant to be used in — not one buffer per request. It
-/// holds one descriptor slot per in-flight entry (`inf.Table`), because a backend
-/// reads a descriptor when it reaches the message and other transfers may be
-/// staged before then.
-var g_down_req_bid: i32 = -1;
 /// Buffer holding the request a PROBE sends downstream.
 ///
-/// Separate from g_down_req_bid even though both carry a wasmos_block_request_t,
-/// because a probe no longer happens only at bring-up: a disk registering later
-/// is probed while clients are forwarding transfers, and a backend reads a
-/// request descriptor when it gets to the message, not when the message is sent.
-/// Sharing one buffer would let a probe overwrite a client's request in the
-/// window between the two.
+/// Separate from the forwarded transfers' request buffers (`g_inflight`) even
+/// though both carry a wasmos_block_request_t, because a probe does not happen
+/// only at bring-up: a disk registering later is probed while clients are
+/// forwarding transfers, and a backend reads a request descriptor when it gets
+/// to the message, not when the message is sent. Sharing one buffer would let a
+/// probe overwrite a client's request in the window between the two.
 var g_probe_req_bid: i32 = -1;
 /// Buffer a client's descriptor is written into when it IDENTIFYs a partition.
 /// The client owns ITS buffer; this one is only staging for the probe.
@@ -1715,8 +1719,8 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         return;
     }
 
-    const slot = g_inflight.claim() orelse {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_READY);
+    const slot = claimInflight() orelse {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NO_MEMORY);
         return;
     };
 
@@ -1735,14 +1739,12 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     // The destination still names the client's grant here; `forward` replaces
     // it with the disk's.
     const raw: [*]const u8 = @ptrCast(&req);
-    if (g_down_req_bid < 0 or
-        !driver.bufferWrite(g_down_req_bid, raw[0..@sizeOf(driver.BlockRequest)], slot.req_offset))
-    {
+    if (!driver.bufferWrite(slot.req_buffer, raw[0..@sizeOf(driver.BlockRequest)], slot.req_offset)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_READY);
         return;
     }
 
-    // Field by field: replacing the entry would reset its req_offset.
+    // Field by field: replacing the entry would reset its slot.
     slot.client = msg.source;
     slot.client_request_id = msg.request_id;
     slot.disk = part.disk;
@@ -1770,6 +1772,37 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     slot.in_use = true;
 }
 
+/// A free in-flight entry, growing the table by a chunk when every entry is
+/// live. Null only when memory is exhausted: this module's heap, or the
+/// kernel's transfer-buffer memory.
+///
+/// The chunk's request buffer is lent READ to every backend before any entry in
+/// it is used, because a disk refuses a request read from a buffer its sender
+/// did not lend it; a backend recorded later is lent every chunk by
+/// `grantBackend`. A buffer this fresh holds no borrow, so a lend cannot be
+/// refused ALREADY_BORROWED. One refused for another reason -- a backend that
+/// ended with its hangup still queued -- is logged and the chunk kept: a live
+/// backend left unlent answers each transfer staged there NOT_LENT, which the
+/// client sees, rather than every disk being refused for one.
+fn claimInflight() ?*inf.Inflight {
+    if (g_inflight.claim()) |slot| return slot;
+    const want = g_inflight.nextChunkBytes();
+    const bytes = (want + XFER_PAGE_BYTES - 1) / XFER_PAGE_BYTES * XFER_PAGE_BYTES;
+    const bid = driver.bufferAcquire(bytes) orelse return null;
+    g_inflight.grow(inflight_alloc, bid, bytes) catch {
+        driver.bufferRelease(bid);
+        return null;
+    };
+    for (g_backends.endpoints[0..g_backends.count]) |ep| {
+        if (driver.bufferBorrow(ep, bid, driver.BUFFER_GRANT_READ) == null) {
+            var line = driver.Line{};
+            _ = line.str("[partition-manager] request buffer not lent to backend ep=").dec(@intCast(ep));
+            line.end();
+        }
+    }
+    return g_inflight.claim();
+}
+
 /// Send the transfer staged in `slot` to its disk's current driver. A zero-copy
 /// destination is reborrowed to that driver and the descriptor rewritten to
 /// name the new grant, which is what lets a resend after a restart reach the
@@ -1789,13 +1822,13 @@ fn forward(slot: *inf.Inflight) i32 {
         down_borrow = driver.bufferReborrow(disk.endpoint, slot.up_borrow_id, flags) orelse
             return status.WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
         var req = driver.BlockRequest{};
-        if (!driver.bufferRead(g_down_req_bid, &req, @intCast(slot.req_offset))) {
+        if (!driver.bufferRead(slot.req_buffer, &req, @intCast(slot.req_offset))) {
             driver.bufferUnborrow(down_borrow);
             return status.WASMOS_ERR_BLOCK_DEV_NOT_READY;
         }
         req.dst_borrow_id = down_borrow;
         const raw: [*]const u8 = @ptrCast(&req);
-        if (!driver.bufferWrite(g_down_req_bid, raw[0..@sizeOf(driver.BlockRequest)], slot.req_offset)) {
+        if (!driver.bufferWrite(slot.req_buffer, raw[0..@sizeOf(driver.BlockRequest)], slot.req_offset)) {
             driver.bufferUnborrow(down_borrow);
             return status.WASMOS_ERR_BLOCK_DEV_NOT_READY;
         }
@@ -1807,7 +1840,7 @@ fn forward(slot: *inf.Inflight) i32 {
         endpoint(),
         slot.req_type,
         down_id,
-        g_down_req_bid,
+        slot.req_buffer,
         @intCast(slot.req_offset),
         @intCast(@sizeOf(driver.BlockRequest)),
         0,
@@ -1927,7 +1960,8 @@ fn diskGone(index: usize) void {
     if (server < 0) return;
     disk.endpoint = -1;
     disk.hold_deadline = now() +% holdTicks();
-    for (&g_inflight.entries) |*slot| {
+    var it = g_inflight.iterator();
+    while (it.next()) |slot| {
         if (!slot.in_use or slot.held or slot.disk != index) continue;
         // The driver's grant ended with it; the resend makes a new one.
         if (slot.down_borrow_id >= 0) driver.bufferUnborrow(slot.down_borrow_id);
@@ -2113,7 +2147,9 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 
 // --- discovery ---------------------------------------------------------------
 
-/// Lend the probe buffers to a backend, once per backend process.
+/// Lend the probe buffers, and the request buffer of every in-flight chunk that
+/// exists so far, to a backend, once per backend process. A chunk added later
+/// is lent to every recorded backend when it is added (`claimInflight`).
 ///
 /// The client owns a transfer buffer and the server is a grantee, so a backend
 /// cannot write a descriptor into our buffer, nor read a request out of it,
@@ -2133,7 +2169,10 @@ fn grantBackend(ep: i32) void {
     _ = driver.bufferBorrow(ep, g_probe_bid, driver.BUFFER_GRANT_WRITE);
     _ = driver.bufferBorrow(ep, g_probe_data_bid, driver.BUFFER_GRANT_WRITE);
     _ = driver.bufferBorrow(ep, g_probe_req_bid, driver.BUFFER_GRANT_READ);
-    _ = driver.bufferBorrow(ep, g_down_req_bid, driver.BUFFER_GRANT_READ);
+    var chunk = g_inflight.first;
+    while (chunk) |c| : (chunk = c.next) {
+        _ = driver.bufferBorrow(ep, c.buffer_id, driver.BUFFER_GRANT_READ);
+    }
 }
 
 /// Resolve the device manager's inventory endpoint and lend it the publish
@@ -2425,10 +2464,6 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     };
     g_probe_bid = driver.bufferAcquire(@sizeOf(driver.BlockDescriptor)) orelse {
         driver.log("[partition-manager] descriptor buffer unavailable");
-        return;
-    };
-    g_down_req_bid = driver.bufferAcquire(inf.Table.bufferBytes(@sizeOf(driver.BlockRequest))) orelse {
-        driver.log("[partition-manager] request buffer unavailable");
         return;
     };
     g_probe_req_bid = driver.bufferAcquire(@sizeOf(driver.BlockRequest)) orelse {

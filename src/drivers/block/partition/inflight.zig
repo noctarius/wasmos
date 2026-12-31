@@ -6,8 +6,8 @@
 //! REQUEST DESCRIPTOR IS STAGED. The last is the one that cannot be shared. A
 //! backing driver reads a request descriptor when it reaches the message, not
 //! when the message is sent, so a descriptor must stay untouched for as long as
-//! its transfer is in flight. Every entry therefore owns a fixed, disjoint
-//! descriptor slot in the one downstream request buffer, at `req_offset`, for
+//! its transfer is in flight. Every entry therefore owns a disjoint descriptor
+//! slot, `req_offset` bytes into downstream request buffer `req_buffer`, for
 //! the whole life of the table.
 //!
 //! An entry outlives the driver it was forwarded to. When a disk's driver ends,
@@ -15,13 +15,25 @@
 //! -- and resent to the successor that serves the same disk, so a restart is
 //! invisible to the client (abi/constants.yaml, block_hold).
 //!
-//! Pure and separate from the driver so that contract can be tested on the
-//! host: staging one transfer must never alter the bytes another live transfer's
-//! message points at.
-
-/// Transfers forwarded at once. An entry holds the client's identity until the
-/// backing device replies, and may not be reused before then.
-pub const MAX: usize = 8;
+//! Growth
+//! ------
+//! The table has no capacity of its own. It is a list of CHUNKS, each one
+//! downstream request buffer plus the entries whose slots lie in it, and it
+//! grows by a chunk when every entry is live (`grow`); running out of memory
+//! for one is the only refusal. A chunk is never moved, shrunk or freed, which
+//! is what keeps the contract: an entry's address -- what `claim` hands out --
+//! and its slot stay fixed while the table grows around them, so growing for a
+//! new transfer never touches the bytes a live or held transfer's message
+//! points at. A slot passes to another transfer only when its entry is released
+//! (`in_use` cleared), which the driver does once the reply has arrived or the
+//! transfer has been answered with a failure.
+//!
+//! The table does not obtain buffers: the driver acquires each chunk's buffer
+//! and lends it to every disk driver before handing it to `grow`. That seam is
+//! what keeps this file pure, so the contract is tested on the host
+//! (tests/unit/test_partition_inflight.zig): staging one transfer must never
+//! alter the bytes another live transfer's message points at.
+const std = @import("std");
 
 pub const Inflight = struct {
     /// The requesting client's endpoint, and the request id it will match a
@@ -57,45 +69,120 @@ pub const Inflight = struct {
     /// buffer lent to a device that is done with it, and the client's next
     /// request on the same buffer would be refused ALREADY_BORROWED.
     down_borrow_id: i32 = -1,
-    /// Byte offset of this entry's request descriptor in the downstream request
-    /// buffer. Assigned once by `Table.init` and never changed, so no two
-    /// entries, live or not, ever share a slot.
+    /// The downstream request buffer this entry's descriptor is staged in, and
+    /// the byte offset of its slot there. Both are assigned by the chunk that
+    /// holds the entry and never change, so no two entries, live or not, ever
+    /// share a slot.
+    req_buffer: i32 = -1,
     req_offset: u32 = 0,
     in_use: bool = false,
 };
 
+/// One downstream request buffer and the entries whose descriptor slots lie in
+/// it, entry `i` at byte `i * desc_bytes`.
+pub const Chunk = struct {
+    buffer_id: i32,
+    entries: []Inflight,
+    next: ?*Chunk = null,
+};
+
 pub const Table = struct {
-    entries: [MAX]Inflight = @splat(.{}),
+    /// Bytes one request descriptor takes: the stride between slots.
+    desc_bytes: u32,
+    first: ?*Chunk = null,
+    last: ?*Chunk = null,
+    /// Entries across every chunk, live or not.
+    capacity: usize = 0,
 
-    /// Bytes the downstream request buffer needs: one descriptor slot per entry.
-    pub fn bufferBytes(desc_bytes: u32) u32 {
-        return desc_bytes * @as(u32, MAX);
-    }
-
-    /// A table whose entries own consecutive `desc_bytes` slots.
+    /// An empty table whose slots are `desc_bytes` apart. It holds nothing
+    /// until the first `grow`.
     pub fn init(desc_bytes: u32) Table {
-        var t = Table{};
-        for (&t.entries, 0..) |*e, i| {
-            e.req_offset = desc_bytes * @as(u32, @intCast(i));
-        }
-        return t;
+        return .{ .desc_bytes = desc_bytes };
     }
 
-    /// A free entry, or null when MAX transfers are in flight. The entry is not
-    /// reserved until the caller sets `in_use`, so an abandoned claim costs
-    /// nothing. The caller assigns fields one by one rather than replacing the
-    /// entry, which would reset `req_offset`.
+    /// Bytes the next chunk's buffer needs at least: room for as many entries
+    /// as the table holds already, or for one in an empty table. Each growth
+    /// therefore doubles the table, so the chunks a scan walks stay few however
+    /// many transfers are in flight. A larger buffer is welcome; `grow` carves
+    /// every whole slot it holds.
+    pub fn nextChunkBytes(self: *const Table) u32 {
+        const entries: u32 = @intCast(@max(self.capacity, 1));
+        return entries * self.desc_bytes;
+    }
+
+    /// Add a chunk over `buffer_bytes` of downstream request buffer
+    /// `buffer_id`, with one entry per whole descriptor slot in it. The caller
+    /// has acquired the buffer and lent it to every disk driver, and keeps it
+    /// for the life of the table. Fails only when `allocator` has no memory
+    /// for the entries, or when the buffer cannot hold even one descriptor;
+    /// the table is then unchanged and the buffer still the caller's.
+    pub fn grow(self: *Table, allocator: std.mem.Allocator, buffer_id: i32, buffer_bytes: u32) error{ OutOfMemory, BufferTooSmall }!void {
+        const count: usize = buffer_bytes / self.desc_bytes;
+        if (count == 0) return error.BufferTooSmall;
+        const chunk = try allocator.create(Chunk);
+        errdefer allocator.destroy(chunk);
+        const entries = try allocator.alloc(Inflight, count);
+        for (entries, 0..) |*e, i| {
+            e.* = .{ .req_buffer = buffer_id, .req_offset = self.desc_bytes * @as(u32, @intCast(i)) };
+        }
+        chunk.* = .{ .buffer_id = buffer_id, .entries = entries };
+        if (self.last) |last| last.next = chunk else self.first = chunk;
+        self.last = chunk;
+        self.capacity += count;
+    }
+
+    /// Return every chunk's entries to `allocator`. The guest never calls it --
+    /// the table lives as long as the driver -- and the buffers stay the
+    /// caller's to release.
+    pub fn deinit(self: *Table, allocator: std.mem.Allocator) void {
+        var c = self.first;
+        while (c) |chunk| {
+            c = chunk.next;
+            allocator.free(chunk.entries);
+            allocator.destroy(chunk);
+        }
+        self.* = init(self.desc_bytes);
+    }
+
+    /// A free entry, or null when every entry is live and the table must
+    /// `grow`. The entry is not reserved until the caller sets `in_use`, so an
+    /// abandoned claim costs nothing. The caller assigns fields one by one
+    /// rather than replacing the entry, which would reset its slot.
     pub fn claim(self: *Table) ?*Inflight {
-        for (&self.entries) |*e| {
+        var it = self.iterator();
+        while (it.next()) |e| {
             if (!e.in_use) return e;
         }
         return null;
     }
 
+    /// Every entry, live or not, chunk by chunk.
+    pub fn iterator(self: *Table) Iterator {
+        return .{ .chunk = self.first };
+    }
+
+    pub const Iterator = struct {
+        chunk: ?*Chunk,
+        index: usize = 0,
+
+        pub fn next(it: *Iterator) ?*Inflight {
+            while (it.chunk) |chunk| {
+                if (it.index < chunk.entries.len) {
+                    it.index += 1;
+                    return &chunk.entries[it.index - 1];
+                }
+                it.chunk = chunk.next;
+                it.index = 0;
+            }
+            return null;
+        }
+    };
+
     /// The transfer on the wire under `request_id`. A held transfer is on no
     /// wire, so a late reply from the driver that ended matches nothing.
     pub fn findByDownId(self: *Table, request_id: i32) ?*Inflight {
-        for (&self.entries) |*e| {
+        var it = self.iterator();
+        while (it.next()) |e| {
             if (e.in_use and !e.held and e.down_request_id == request_id) return e;
         }
         return null;
@@ -114,15 +201,17 @@ pub const Table = struct {
     /// failing every one either clears `held` or frees the entry before asking
     /// again.
     pub fn nextHeld(self: *Table, disk: usize) ?*Inflight {
-        for (&self.entries) |*e| {
+        var it = self.iterator();
+        while (it.next()) |e| {
             if (e.in_use and e.held and e.disk == disk) return e;
         }
         return null;
     }
 
     /// True while any transfer is held, for any disk.
-    pub fn anyHeld(self: *const Table) bool {
-        for (&self.entries) |*e| {
+    pub fn anyHeld(self: *Table) bool {
+        var it = self.iterator();
+        while (it.next()) |e| {
             if (e.in_use and e.held) return true;
         }
         return false;

@@ -628,20 +628,36 @@ For each partition the manager serves the full block contract:
   `[lba_start, lba_start + lba_count)`. This is the containment the design exists
   for: a filesystem driver reaches its partition and nothing else.
 
-In-flight requests live in a fixed table of 8 entries (`inflight.zig`) mapping
-`(upstream endpoint, upstream request id)` to the downstream request id. A full
-table is answered with `WASMOS_ERR_BLOCK_DEV_NOT_READY`, never dropped — a dropped reply
-strands a peer that has no timeout.
+In-flight requests live in a table (`inflight.zig`) mapping `(upstream
+endpoint, upstream request id)` to the downstream request id. It has no
+capacity of its own: it grows on demand (doc 35, obligation 1), and memory —
+the manager's heap, or the kernel's transfer-buffer memory — is the only bound.
+A transfer that finds it unable to grow is answered
+`WASMOS_ERR_BLOCK_DEV_NO_MEMORY`, never dropped — a dropped reply strands a peer
+that has no timeout.
 
-Each table entry also owns a fixed descriptor slot in the downstream request
-buffer (`req_offset`, one `wasmos_block_request_t` stride per entry), and a
-forwarded transfer stages its rewritten request there and sends that offset in
-`arg1`. A backend reads a request descriptor when it reaches the message, not
-when the message is sent, so a descriptor must stay untouched until its reply
-arrives. A single shared slot let the next forwarded transfer overwrite it: with
-`/boot` and `/user` both partitions, `/boot`'s FAT read was served from `/user`'s
-disk into its one-sector cache, and every later `/boot` lookup failed against
-that cached sector.
+Each table entry also owns a descriptor slot in a downstream request buffer
+(`req_buffer`, `req_offset`), and a forwarded transfer stages its rewritten
+request there and sends that buffer and offset in `arg0`/`arg1`. A backend
+reads a request descriptor when it reaches the message, not when the message is
+sent, so a descriptor must stay untouched until its reply arrives, or, while
+the transfer is held across a driver restart, until it is resent and answered.
+A single shared slot let the next forwarded transfer overwrite it: with `/boot`
+and `/user` both partitions, `/boot`'s FAT read was served from `/user`'s disk
+into its one-sector cache, and every later `/boot` lookup failed against that
+cached sector.
+
+The table is a list of chunks, each one request buffer and the entries whose
+slots lie in it, one `wasmos_block_request_t` stride apart. When every entry is
+live the manager acquires a buffer with room for as many entries again, in
+whole pages, adds it as a chunk, and lends it READ to every backend it has
+lent to; a backend recorded later is lent every chunk then (`grantBackend`).
+Each chunk is its own transfer-buffer object, so lending it to a backend is
+that backend's one borrow of it, never a second one refused `ALREADY_BORROWED`.
+A chunk is never moved, shrunk or freed: an entry's address and slot stay fixed
+while the table grows around it, so growing for one transfer never alters the
+bytes another live or held transfer's message points at, and a slot passes to
+another transfer only once its own is released.
 
 The manager is an **async service** (`entry = "async_initialize"`), not a
 drain-and-select loop: the runner polls only when the root task parks, so there

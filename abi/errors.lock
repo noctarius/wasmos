@@ -445,6 +445,7 @@ code block_dev.QUEUE_FULL = 11
 code block_dev.GONE = 12
 code block_dev.DESTINATION_KIND = 13
 code block_dev.NOT_LENT = 14
+code block_dev.NO_MEMORY = 15
 code supervisor.BAD_DESC = 1
 code supervisor.BAD_SPEC = 2
 code supervisor.EXISTS = 3

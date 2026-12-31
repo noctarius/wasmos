@@ -465,6 +465,7 @@ const (
 	WASMOS_ERR_BLOCK_DEV_GONE int32 = -0x0019000C // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
 	WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND int32 = -0x0019000D // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
 	WASMOS_ERR_BLOCK_DEV_NOT_LENT int32 = -0x0019000E // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
+	WASMOS_ERR_BLOCK_DEV_NO_MEMORY int32 = -0x0019000F // a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed
 	WASMOS_ERR_SUPERVISOR_BAD_DESC int32 = -0x001A0001 // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 	WASMOS_ERR_SUPERVISOR_BAD_SPEC int32 = -0x001A0002 // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 	WASMOS_ERR_SUPERVISOR_EXISTS int32 = -0x001A0003 // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -1646,6 +1647,8 @@ func WasmosStrerror(c int32) string {
 		return "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names"
 	case WASMOS_ERR_BLOCK_DEV_NOT_LENT:
 		return "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names"
+	case WASMOS_ERR_BLOCK_DEV_NO_MEMORY:
+		return "a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed"
 	case WASMOS_ERR_SUPERVISOR_BAD_DESC:
 		return "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor"
 	case WASMOS_ERR_SUPERVISOR_BAD_SPEC:

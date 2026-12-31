@@ -2439,6 +2439,25 @@ class QemuSession:
         self.dump_stall_state(f"expect_from({needle_b[:40]!r}) timed out")
         return False
 
+    def expect_line_from(
+        self, start: int, prefix: bytes, timeout_s: Optional[int] = None
+    ) -> Optional[bytes]:
+        """Wait for a whole line starting with `prefix` in the output after
+        `start`; return it without its line ending, or None at the timeout.
+
+        A line is whole once its newline has arrived. The pump stops wherever
+        the bytes happen to be, so the prefix alone can be followed by part of
+        the line (`... rename ...: o` of `... rename ...: ok`). A line the vt
+        erased before its end to print a log line is repainted after the log
+        line, and the repaint is the one returned. Like expect_from, a timeout
+        never stops the VM.
+        """
+        line = re.compile(re.escape(prefix) + rb"([^\r\n]*)\r?\n")
+        if not self.expect_from(start, line, timeout_s=timeout_s):
+            return None
+        match = line.search(bytes(self.buf), max(start, 0))
+        return prefix + match.group(1)
+
     def expect_echo(
         self, start: int, cmd: str, timeout_s: Optional[int] = None
     ) -> Optional[int]:

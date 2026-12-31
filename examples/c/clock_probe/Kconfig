@@ -1,0 +1,3 @@
+config WASMOS_PROBE_CLOCK_PROBE
+    bool "clock_probe"
+    default y

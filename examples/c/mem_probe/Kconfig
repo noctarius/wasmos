@@ -1,0 +1,3 @@
+config WASMOS_PROBE_MEM_PROBE
+	bool "mem_probe (libc's memcpy/memmove/memset checked, plus a copy workload, libc.a and libc.wlp)"
+	default y

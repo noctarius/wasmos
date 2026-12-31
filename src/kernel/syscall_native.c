@@ -195,6 +195,12 @@ int64_t sys_native_sched_ticks(void) {
     return (int64_t)(uint32_t)timer_ticks();
 }
 
+/* timer_now_ns() stays below 2^63 for 292 years after boot, so the value is
+ * never read as a negative status. */
+int64_t sys_native_clock_monotonic_ns(void) {
+    return (int64_t)timer_now_ns();
+}
+
 int64_t sys_native_early_log_size(void) {
     return (int64_t)serial_early_log_size();
 }

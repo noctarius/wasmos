@@ -623,13 +623,36 @@ enum {
 
 /* The rate of the scheduler tick that the sched_ticks host call counts. The
  * kernel programs its timer at exactly this rate (src/kernel/kernel.c), and
- * a guest converts a millisecond window to ticks with it, since sched_ticks
- * is the only monotonic clock a guest can read. One tick is 1000/HZ ms, so
- * every tick-based deadline is quantized to that.
+ * a guest converts a millisecond window to ticks with it for a deadline
+ * kept in sched_ticks. One tick is 1000/HZ ms, so every tick-based deadline
+ * is quantized to that; the clock_monotonic_ns host call is the clock with
+ * the platform counter's resolution.
  */
 enum {
     /* Scheduler timer interrupts per second. */
     WASMOS_SCHED_TICK_HZ = 250,
+};
+
+/* What a trace span times: the `kind` of the trace_begin / trace_end host
+ * calls. The kernel sums each kind's spans per process into log2 size
+ * buckets and reports them when the process is reaped
+ * (docs/architecture/25-diagnostics-status.md, "Copy Trace"). CALIBRATE
+ * marks an empty span, whose time is the cost of the host-call pair
+ * itself; the kernel keeps the cheapest one and subtracts it from every
+ * other span it reports. A new kind is appended and WASMOS_TRACE_KIND_COUNT
+ * moves with it.
+ */
+enum {
+    /* An empty span: the host-call pair's own cost. */
+    WASMOS_TRACE_KIND_CALIBRATE = 0,
+    /* libc memcpy; bytes is its count. */
+    WASMOS_TRACE_KIND_MEMCPY = 1,
+    /* libc memmove; bytes is its count. */
+    WASMOS_TRACE_KIND_MEMMOVE = 2,
+    /* libc memset; bytes is its count. */
+    WASMOS_TRACE_KIND_MEMSET = 3,
+    /* One past the largest kind. */
+    WASMOS_TRACE_KIND_COUNT = 4,
 };
 
 /* Address family of a socket: which layer it addresses and therefore what an

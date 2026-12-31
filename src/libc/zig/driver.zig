@@ -1084,7 +1084,9 @@ pub const FsListing = struct {
     }
 };
 
-/// The context that owns `endpoint`, or a non-positive value when none does.
+/// The context that owns `endpoint`, positive, or the kernel's negative code when
+/// none does: WASMOS_NOENT for an endpoint that does not exist or that the kernel
+/// owns, WASMOS_INVAL for a negative handle.
 pub fn endpointOwner(endpoint: i32) i32 {
     return abi.ipc_endpoint_owner(endpoint);
 }

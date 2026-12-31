@@ -164,6 +164,7 @@ CORE = [
     "device_window.c",
     "io_region.c",
     "timer.c",
+    "trace_span.c",
     "process_manager.cpp",
     "xfer_buffer/xfer_buffer.c",
     "xfer_buffer/xfer_buffer_offer.c",
@@ -303,7 +304,7 @@ def build(b):
     kwarp = b.toolchain("kernel-warp")
     objs += kernel.compile(b.srcs(*target.get("warp_asm", [])))
     objs += kwarp.compile(b.srcs(*WARP_GLUE, *target.get("warp", [])))
-    objs += kwarp.compile(
+    objs += b.toolchain("kernel-warp-lib").compile(
         [b.root / "libs/warp" / s for s in WARP_LIB + target["warp_backend"]]
     )
 

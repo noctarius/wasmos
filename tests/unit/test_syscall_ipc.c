@@ -104,6 +104,9 @@ static uint32_t g_current_pid = CALLER_PID;
 uint64_t timer_ticks(void) {
     return g_now;
 }
+uint64_t timer_now_ns(void) {
+    return 0;
+}
 uint64_t timer_ms_to_ticks(uint32_t ms) {
     return (uint64_t)ms;
 }

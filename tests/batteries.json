@@ -115,7 +115,8 @@
         "test_cli.py",
         "test_dmesg.py",
         "test_logger.py",
-        "test_syslog_port.py"
+        "test_syslog_port.py",
+        "test_virtio_serial_ports.py"
       ]
     },
     {
@@ -178,6 +179,7 @@
         "test_chardev_preempt.py",
         "test_fp_preempt.py",
         "test_sched_sleep.py",
+        "test_clock_monotonic.py",
         "test_preempt_smoke.py"
       ]
     },
@@ -452,6 +454,9 @@
         "test_liblzma.py",
         "test_libcompress.py",
         "test_dylink_probe.py",
+        "test_mem_trace.py",
+        "test_mem_probe.py",
+        "test_malloc_probe.py",
         "test_wasm_atomics.py",
         "test_wasm_atomic_rmw.py",
         "test_warp_lse_aot.py",
@@ -490,7 +495,9 @@
         "test_ci_battery_handoff.py",
         "test_requires_build_output.py",
         "test_build_config.py",
-        "test_gen_abi_opcodes.py"
+        "test_kernel_codegen_flags.py",
+        "test_gen_abi_opcodes.py",
+        "test_lint_fixed_tables.py"
       ]
     }
   ]

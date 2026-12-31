@@ -342,11 +342,16 @@ are:
   waits on the filesystem above (doc 18, "Deferred Replies"), so it serves the
   restarted driver's own module read meanwhile.
 - **A new instance registers.** An ADD naming the disk's instance and another
-  endpoint rebinds the disk to it: the new endpoint is lent the request
+  endpoint rebinds the disk to it: the new endpoint is lent the probe
   buffers, and every held transfer is resent there under a new request id,
-  its zero-copy destination reborrowed to the new driver. The client sees a
+  its request buffer lent to the new driver on the way and its zero-copy
+  destination reborrowed to it. The client sees a
   delay, not an error; a transfer is idempotent per LBA, so resending one the
-  ended driver had half done is safe. The table is not read again.
+  ended driver had half done is safe. The table is not read again. A new
+  instance found ended partway through the resend — before a resend, or by the
+  submit of a FLUSH queued behind one that was answered — opens a new hold
+  window: what was resent is held again, and the rest stays held, for the next
+  successor.
 - **The window closes first.** The window is `WASMOS_BLOCK_HOLD_MS` from the
   driver's end (`abi/constants.yaml`, `block_hold`), long enough for a restart
   on the supervisor's default policy. A disk whose driver is not back by then is
@@ -360,8 +365,10 @@ are:
   marked gone then, and nothing is sent to an endpoint id another process may
   own next.
 
-The backends lent the request buffers are a table (`backends.zig`, shared with
-the volume manager) that FORGETS a backend when it ends. Grants are per process
+The backends lent the probe buffers are a table (`backends.zig`, shared with
+the volume manager, which lends its request buffers through it) that FORGETS a
+backend when it ends; forgetting one also unborrows the lends of in-flight
+chunks made to it (see "Proxy behaviour"). Grants are per process
 and the kernel revokes an ended process's borrows itself; a table that
 remembered every endpoint it had lent to filled after a few restarts, and the
 next instance was never lent the buffers its requests are read from.
@@ -628,20 +635,121 @@ For each partition the manager serves the full block contract:
   `[lba_start, lba_start + lba_count)`. This is the containment the design exists
   for: a filesystem driver reaches its partition and nothing else.
 
-In-flight requests live in a fixed table of 8 entries (`inflight.zig`) mapping
-`(upstream endpoint, upstream request id)` to the downstream request id. A full
-table is answered with `WASMOS_ERR_BLOCK_DEV_NOT_READY`, never dropped — a dropped reply
-strands a peer that has no timeout.
+In-flight requests live in a table (`inflight.zig`) mapping `(upstream
+endpoint, upstream request id)` to the downstream request id. It has no
+capacity of its own: it grows on demand (doc 35, obligation 1), and memory —
+the manager's heap, or the kernel's transfer-buffer memory — is the only bound.
+A transfer that finds it unable to grow is answered, never dropped — a dropped
+reply strands a peer that has no timeout: `WASMOS_ERR_BLOCK_DEV_NO_MEMORY` when
+the manager's heap is exhausted, the kernel's own `xfer_buffer` code when a
+buffer is refused.
 
-Each table entry also owns a fixed descriptor slot in the downstream request
-buffer (`req_offset`, one `wasmos_block_request_t` stride per entry), and a
-forwarded transfer stages its rewritten request there and sends that offset in
-`arg1`. A backend reads a request descriptor when it reaches the message, not
-when the message is sent, so a descriptor must stay untouched until its reply
-arrives. A single shared slot let the next forwarded transfer overwrite it: with
-`/boot` and `/user` both partitions, `/boot`'s FAT read was served from `/user`'s
-disk into its one-sector cache, and every later `/boot` lookup failed against
-that cached sector.
+Each table entry also owns a descriptor slot in a downstream request buffer
+(`req_buffer`, `req_offset`), and a forwarded transfer stages its rewritten
+request there and sends that buffer and offset in `arg0`/`arg1`. A backend
+reads a request descriptor when it reaches the message, not when the message is
+sent, so a descriptor must stay untouched until its reply arrives, or, while
+the transfer is held across a driver restart, until it is resent and answered.
+A single shared slot let the next forwarded transfer overwrite it: with `/boot`
+and `/user` both partitions, `/boot`'s FAT read was served from `/user`'s disk
+into its one-sector cache, and every later `/boot` lookup failed against that
+cached sector.
+
+The table is a list of chunks, each one request buffer of one transfer-buffer
+page and the entries whose slots lie in it, one `wasmos_block_request_t`
+stride apart. When every entry is in use the manager adds a chunk. Every chunk
+is the same size, so growth never needs a larger contiguous buffer than one page
+(a transfer buffer is one contiguous allocation, doc 12), and the number of
+chunks has no bound. A chunk whose last entry is released is freed — its buffer
+released, which revokes every lend of it, and its entries returned — unless it
+is the only empty chunk, which is kept as a spare; so the table follows the
+transfers outstanding now and its walks stay proportional to them. A chunk is
+never moved: an entry's address and slot stay fixed for as long as it is in
+use, so staging one transfer never alters the bytes another live or held
+transfer's message points at, and a slot passes to another transfer only once
+its own is released. Freeing a chunk is safe because the manager keeps no
+reference to an entry that is not in use.
+
+A chunk's buffer is lent where it is needed: before each send, `forward` makes
+sure the slot's chunk is lent READ to the backend it sends to, and lends it then
+if it is not. The kernel allows one borrow of an object per borrowing context
+(doc 12), so each chunk records its lends by the context owning the backend's
+endpoint (`ipc_endpoint_owner`), with the endpoint and borrow id, and is lent
+once per backend process however many of its endpoints transfers go to. A lend
+the kernel refuses is not recorded; the transfer that needed it is answered with
+the kernel's code, and the next transfer to that backend lends again. When the
+manager stops serving an endpoint — its process ended, or the last disk it
+served lost it — the lends made through it are dropped. One whose context still
+owns the endpoint is unborrowed first: that process lives on (a disk instance
+REMOVEd without the process ending), its borrow is live, and the ADD that
+follows lends afresh rather than being refused `ALREADY_BORROWED`. One whose
+context no longer owns it is dropped without an unborrow: the kernel releases an
+ending process's endpoints before it revokes its borrows (`process.c`), so that
+borrow is revoked or being revoked. An unborrow can only ever name a borrow this
+manager lent — the kernel lets only the grantor unborrow — and a process ending
+between the ownership check and the unborrow leaves an inactive id, answered
+`INACTIVE_BORROW`. An unborrow the kernel refuses leaves the borrow active
+(doc 12: `DMA_MAPPED` while a mapping on it, or downstream of it, is live), so
+its record stays: the next transfer to that process uses the lend rather than
+being refused `ALREADY_BORROWED`, and the process's end, or the chunk's
+release, ends it.
+
+**The client pays.** The table is shared by every client of every partition,
+and nothing in it is sized per client; one client still cannot take it over
+(doc 35, obligation 4: the neighbour still works), because its entries are
+paid for with what it owns:
+
+- A READ or WRITE naming a transfer buffer on which the same client already has
+  a READ or WRITE outstanding — in flight, or held for a restarting driver — is
+  refused `WASMOS_ERR_BLOCK_DEV_BUSY`, final, and nothing is forwarded. The
+  refusal is this manager's choice, not a kernel rule: a relay may forward
+  several requests naming one object to the same downstream process under one
+  shared, counted reborrow (doc 12, "Rights"), but this manager reborrows per
+  request, so it forwards one transfer per buffer, and that is what bounds a
+  client by the buffers it owns: one entry per buffer. The kernel does not yet bound how many transfer
+  buffers one context may acquire (#1288); until it does, the transfer-buffer
+  memory is what bounds a client that keeps acquiring them.
+- A FLUSH never joins one already on the wire: that one covers only what
+  completed before it was sent. A FLUSH arriving while none of the client's is
+  outstanding for that disk is forwarded. One arriving while the client's FLUSH
+  for the disk is in flight is **queued** — staged in its own entry, not sent —
+  and forwarded when the in-flight one completes. A FLUSH arriving while one is
+  queued, or while the client's FLUSH is held for a restarting driver, joins it
+  (neither has been submitted yet) and is answered by its completion. A FLUSH
+  from an endpoint that already waits on that unsent FLUSH — as its sender or
+  as a joiner — is refused `BUSY`: the FLUSH it waits on has not been submitted,
+  so its completion covers every write completed before the repeat, and the
+  repeat would add nothing. A repeat while the endpoint's only FLUSH is in
+  flight is queued, or joins the queued one, since the in-flight one does not
+  cover it. So a client holds at most two FLUSH entries per disk, each endpoint
+  waits on at most two FLUSHes per disk (one in flight, one queued), and a
+  context's endpoints are bounded by the kernel (`IPC_ENDPOINT_PER_CONTEXT_MAX`);
+  every FLUSH is answered only by a flush submitted after it arrived. Every
+  recipient of an entry — its client and every FLUSH that joined it — is
+  answered exactly once, by the same path, whether the entry succeeds, fails, is
+  refused on a resend, or ends with its hold window; the queued FLUSH behind it
+  is submitted then.
+
+"The same client" is the context owning the sender's endpoint, as the kernel
+answers it, the identity the lend check of the destination uses; never an id
+the client wrote. A sender whose endpoint the kernel names no owner for is
+answered the kernel's own code. Every in-tree block client keeps one transfer
+outstanding at a time (fs-fat and fs-wfs per mount, the volume manager's prefix
+read, `blkinfo`, `fsck_wfs`, `mkfs_wfs`), so none is refused by this.
+
+**Release by owner.** Each transfer registers the client's end with the kernel
+(`ipc_peer_await`, one record per endpoint pair) before it is admitted. A
+client whose endpoint has no live owner (`NOENT`) has ended, and its request is
+dropped unanswered; any other refusal (`FULL`, `DENIED`, `INVAL`) refuses the
+transfer with the kernel's code, since nothing would release what it left.
+The hangup names the context that ended (`arg1`, doc 09 "Peer Hangup"), and the
+first one releases what every endpoint of that context left outstanding (doc
+35, obligation 5): an entry held or queued is freed unanswered, since nothing of
+it is downstream; an entry on the wire is orphaned, and its reply frees it and
+answers nobody; every join is dropped. A FLUSH joins and queues behind only its
+own client's FLUSHes, so no FLUSH of another client is left waiting on one
+that was freed. Its later hangups find nothing. No answer is sent to an
+endpoint id another process may own next.
 
 The manager is an **async service** (`entry = "async_initialize"`), not a
 drain-and-select loop: the runner polls only when the root task parks, so there

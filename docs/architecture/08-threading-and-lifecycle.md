@@ -97,11 +97,16 @@ Source: `src/kernel/include/arch/<arch>/arch_context.h`,
 `src/kernel/arch/aarch64/vectors.S`; regression test `tests/test_fp_preempt.py`
 (#769).
 
-The kernel is compiled with the FP/SIMD registers available (SSE on x86_64,
-FP/AdvSIMD on aarch64), so kernel C entered from an interrupt can overwrite
-the FP/SIMD registers of the code it interrupted. Every kernel entry from
-user mode hands user mode back exactly the FP/SIMD state it was entered with,
-and a thread preempted out of user mode resumes with it:
+Kernel C and C++ are compiled with `-mgeneral-regs-only` on both
+architectures (`scripts/buildgen/toolchains.py`), so an interrupt handler
+leaves the FP/SIMD registers of the code it interrupted untouched. The
+vendored WARP sources are the exception: they hold wasm `f32`/`f64` values in
+FP/SIMD registers (`-mno-implicit-float` keeps every other use out), only in
+thread context, and ring-0 code is never preempted. The FP/SIMD state that
+needs saving is user mode's (SSE on x86_64, FP/AdvSIMD on aarch64): ring-3
+code uses it freely, and WARP code at ring 0 may overwrite it. Every kernel
+entry from user mode hands user mode back exactly the FP/SIMD state it was
+entered with, and a thread preempted out of user mode resumes with it:
 
 - aarch64: every exception vector, SVC included, stores q0–q31, FPSR and FPCR
   in an area directly above `irq_frame_t` and loads them back on the way out.

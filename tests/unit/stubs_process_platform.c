@@ -20,11 +20,11 @@
  *   - The owed-message calls (ipc_owed_post / _cancel) and a pid the inert
  *     context switch reports as exited are recorded instead; see
  *     stubs_process_platform.h.
- *   - context_switch: never reached. The WASMOS_PROCESS_TEST_SEAMS arm of
- *     process_run_worker_on_stack calls a worker entry directly instead of
- *     switching stacks, so a test drives worker threads without a context
- *     switch ever happening. Reaching it means the seam was bypassed, which
- *     aborts rather than corrupting the host's stack.
+ *   - context_switch: inert (see below). The WASMOS_PROCESS_TEST_SEAMS arm of
+ *     the kernel-worker dispatch in process_schedule_once_impl calls a worker
+ *     entry directly instead of building a context on the worker's stack and
+ *     switching to it, so a test drives worker threads without a worker
+ *     context ever existing.
  */
 
 #include <stdarg.h>
@@ -359,8 +359,8 @@ void process_preempt_trampoline(void) {}
  *
  * A real context_switch saves the scheduler's registers and resumes the
  * thread's, and there is no host equivalent -- the target context was never
- * populated by anything (the seam in process_run_worker_on_stack calls worker
- * entries directly instead of switching). Returning immediately models "the
+ * populated by anything (the kernel-worker seam in process_schedule_once_impl
+ * calls worker entries directly instead of switching). Returning immediately models "the
  * thread was dispatched and yielded without running", which is exactly what a
  * lifecycle test wants from a main thread: it must be schedulable, so its
  * process is dispatchable and its worker threads get picked up, but it must not

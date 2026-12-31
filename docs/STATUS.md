@@ -438,7 +438,25 @@ linked feature documents for rationale and rollout plans.
   alternative, written by the kernel itself, and is what the kernel self-test
   runners and the tests reading shutdown or panic output select
   (`QemuConfig.klog_port = "com2"`). The virtio port carries nothing after its
-  driver is gone. The old register-access protocol is unserved.
+  driver is gone.
+- virtio-serial negotiates MULTIPORT and serves the console's named ports
+  (#244): control queue handshake (DEVICE_READY, PORT_READY, PORT_NAME,
+  PORT_OPEN both ways), per-port receive buffers posted at a client's first
+  OPEN and held back while unread (host backpressure, no drops), one MSI-X
+  vector or a routed and acknowledged INTx line, all on one event loop with no
+  synchronous exchange. Clients await the service `virtio-serial` and send
+  OPEN / READ / WRITE / CLOSE (`0x830`-`0x833`) with a `virtio_serial_request_t`
+  in a client-owned transfer buffer; READ and WRITE replies are deferred, and a
+  deferred answer a full client queue refuses is retried, never dropped;
+  failures are the packed `vserial` domain (56). Transmit buffers are per port
+  (transmitq0 keeps the kernel log's pool), so a stalled host holds back only
+  its own port. CONSOLE_PORT is answered PORT_OPEN(1). The kernel log still goes
+  to port 0 from DRIVER_OK on, ahead of the handshake, with or without
+  MULTIPORT. `tests/test_virtio_serial_ports.py` (battery `cli-and-logs`)
+  drives `examples/c/vserial_echo` over Unix-socket virtserialports
+  (`QemuConfig.vserial_ports`): echo, CLOSE, hangup, unplug/replug, a full
+  client queue, two stalled hosts, and the `max_ports=1` path. Open: a second
+  console's named ports (#1274), RESIZE and console input (#1275).
 - Guest-visible capability behaviour must not depend on the engine. Where a
   difference is unavoidable, the scenario table carries an explicit `divergent`
   flag that asserts the two still differ, so converging them forces the row to
@@ -1046,6 +1064,19 @@ linked feature documents for rationale and rollout plans.
   runs every QEMU battery under `x86_64_warp_smp` and `aarch64_warp_smp`
   (`tests/batteries.json`, `arches[].runtimes`, bare defconfig names).
   Host-side conformance checking against a reference runtime is #977.
+- **Kernel optimization level** (#1284): the `WASMOS_KERNEL_OPT_O0/_O1/_O2/_OS`
+  choice in the Kernel menu sets the level of every C and C++ object in
+  `kernel.elf`; the default is `-O2` (`-O0` is the GDB build). Kernel C/C++
+  and the WARP glue are `-mgeneral-regs-only` at every level; vendored WARP
+  (`kernel-warp-lib`) keeps FP/SIMD registers for its explicit `f32`/`f64`
+  values only (`-mno-implicit-float`); all kernel C/C++ is
+  `-fno-strict-aliasing`. Measured against `-O0` on the same tree: aarch64
+  `kernel.elf` text 1.73 MB to 1.14 MB (x86_64 1.64 MB to 1.24 MB); aarch64
+  HVF boot to the first shell prompt about 1.45 s to 0.6 s, the
+  runtime-and-dylink battery about 122 s to 80 s; x86_64 TCG boot to the
+  prompt about 17 s to 5-7 s; x86_64 KVM boot is not CPU-bound (2.2-2.4 s to
+  1.9-2.2 s). The kernel's `memcpy`/`memset` are still the C loops; porting
+  WARP's copy loops is the rest of #1284.
 - **Zig toolchain: 0.17.x** (#562), the release CI pins (`ZIG_VERSION`, 0.17.1).
   `configure` refuses another series (`ZIG_SERIES` in
   `scripts/buildgen/toolchains.py`); `--zig <path>` selects an installation.
@@ -2034,6 +2065,17 @@ linked feature documents for rationale and rollout plans.
   `Sleep`, Doom's `DG_SleepMs` and the xfer_borrow example used as a timer.
   `tests/unit/test_sched_event.c` V20-V23 drive the real deadline sweep;
   `tests/test_sched_sleep.py` (`sleep_probe`) checks the call.
+- Guests and native processes read a monotonic nanosecond clock, the
+  `clock_monotonic_ns` host call and system call over the kernel's
+  `timer_now_ns()`: the generic timer on aarch64, an invariant TSC calibrated
+  against the PIT on x86_64, scheduler ticks on an x86_64 CPU without one
+  (doc 07, "Nanosecond Clock"). `tests/unit/test_timer_clock.c` checks the
+  scaling; `tests/test_clock_monotonic.py` (`clock_probe`) checks the call.
+- The copy trace (`WASMOS_TRACE_MEM`, off by default): libc's `memcpy`,
+  `memmove` and `memset` open and close kernel-timed spans with the
+  `trace_begin`/`trace_end` host calls, and the kernel logs per-process
+  totals per function and log2 size bucket when a process is reaped, net of
+  the calibrated host-call cost (doc 25, "Copy Trace").
 - Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
   carries one object per C99 function in both precisions
   (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),

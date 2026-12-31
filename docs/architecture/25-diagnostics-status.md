@@ -173,6 +173,64 @@ remain active.
 
 ---
 
+### Copy Trace
+
+The copy trace times libc's `memcpy`, `memmove` and `memset` in guests with the
+kernel's nanosecond clock (`timer_now_ns`, doc 07, "Nanosecond Clock"). It is
+the Kconfig switch `WASMOS_TRACE_MEM` (default off; a trace tree is a defconfig
+plus `configs/fragments/trace-mem.config`), passed as `-DWASMOS_TRACE_MEM=<0|1>`
+to the kernel and to libc's objects.
+
+**Spans.** The host calls `trace_begin(kind)` and `trace_end(kind, bytes)`
+(`abi/hostcalls.yaml`, kinds `WASMOS_TRACE_KIND_*` in `abi/constants.yaml`)
+open and close a span on the calling thread. The kernel reads its clock as the
+last thing `trace_begin` does and the first thing `trace_end` does, and adds
+the span to the calling process's totals for its kind and log2 size bucket:
+calls, bytes and nanoseconds (`src/kernel/trace_span.c`). Bucket 0 holds 0
+bytes; bucket `b` holds `[2^(b-1), 2^b)`. Spans do not nest; a `trace_end`
+without its open span records nothing and answers `WASMOS_NOENT`. The kinds
+are not specific to libc: any code can time a region the same way once its
+kind is added to the IDL.
+
+**libc.** With the switch on, `src/libc/src/mem_trace.c` defines the three
+public functions as a span around the untraced ones `mem.c` then defines, in
+`libc.a` and `libc.wlp` alike; a call between them stays untraced. The first
+call in a module issues 64 empty `WASMOS_TRACE_KIND_CALIBRATE` spans.
+Native payloads' copies of `mem.c` are never traced.
+
+**Overhead.** A span holds the guest's work plus the return from one host call
+and the entry into the next. An empty span measures that pair alone; the
+kernel keeps the cheapest as the pair's cost and subtracts it once per call
+from the reported net time. A small copy's net time is therefore the
+difference of two numbers of the same size and only approximate, and every
+span is quantised to the clock counter's period (41.7 ns on Apple's 24 MHz
+generic timer, 16 ns on QEMU TCG's 62.5 MHz one; 4 ms on an x86_64 CPU without
+an invariant TSC, where the trace is useless). Totals over many calls average
+the quantisation out. Every traced call costs two host calls, about 1 µs on
+aarch64 under HVF.
+
+**Report.** When a process is reaped, the kernel logs its totals, one whole
+line per kind and bucket that saw a span, then the calibration:
+
+```
+[memtrace] pid=66 name=memtrace-probe op=memcpy bucket=65536 calls=37 bytes=2424832 ns=838127 net_ns=788806
+[memtrace] pid=66 name=memtrace-probe op=calibrate pairs=65 min_ns=1333 mean_ns=1816
+```
+
+`bucket` is the bucket's lower bound in bytes, `ns` the raw span time and
+`net_ns` the time less `calls × min_ns`, saturating at 0. Only the reap
+reports: a service that never exits reports nothing.
+
+**Without the switch** libc makes no trace call, the process and thread
+records carry no trace fields, and the two host calls answer
+`WASMOS_UNSUPPORTED`; a module whose first `trace_begin` is refused stops
+tracing. Tests: `tests/unit/test_trace_span.c` (spans, buckets, refusals,
+report), `tests/test_mem_trace.py` (`examples/c/memtrace_probe`: the host
+calls' answers on every tree, and on a trace tree the workload's exact calls
+and bytes in the report, through `libc.a` and `libc.wlp`).
+
+---
+
 ### Keyboard Input Ring
 
 A 64-byte ring (`g_input_ring[INPUT_RING_SIZE]`) holds bytes pushed

@@ -926,6 +926,22 @@ run_abi_gen_check() {
     "$py" "$repo_root/scripts/run_unittest_suite.py" --verify-batteries
 }
 
+# Refuse fixed-capacity tables: an array sized by a capacity constant or a bare
+# integer must be in scripts/fixed_tables_allowlist.txt (with the authority that
+# fixes its size) or scripts/fixed_tables_offenders.txt (with the issue that
+# replaces it), and an entry that matches nothing fails too (#1277;
+# docs/BUILD_SYSTEM.md "Fixed-capacity tables"). Scans the whole of src/ and
+# tests/, not just the files this run selected: a stale entry is only visible
+# against every source.
+run_fixed_tables_lint() {
+    local py
+    py="$(require_tool PYTHON \
+        "python3 is required for the fixed-capacity table check." \
+        python3)"
+    step "Checking for fixed-capacity tables..."
+    "$py" "$repo_root/scripts/lint_fixed_tables.py" --root "$repo_root"
+}
+
 case "$mode" in
     format)
         run_clang_format
@@ -943,6 +959,7 @@ case "$mode" in
         run_assemblyscript_lint
         run_python_lint
         run_abi_gen_check
+        run_fixed_tables_lint
         run_error_code_lint
         ;;
     *)

@@ -8,6 +8,7 @@
 #include "sync/spinlock.h"
 #include "sched_event.h"
 #include "wasmos_app.h"
+#include "trace_span.h"
 #include "../../../abi/generated/c/wasmos_constants.h" /* PROC_EXIT_REASON_* */
 
 /* Bytes of process_t::name_storage, NUL included. A longer name is not
@@ -122,7 +123,7 @@ typedef process_run_result_t (*process_entry_t)(struct process* process, void* a
 /* Entry point of a kernel worker thread (process_thread_spawn_worker_internal).
  * Unlike process_entry_t it runs on the worker's own kernel stack, but like it
  * the entry is called from the top once per dispatch
- * (process_run_worker_on_stack). Returning PROCESS_RUN_YIELDED, IDLE or BLOCKED
+ * (process_worker_trampoline). Returning PROCESS_RUN_YIELDED, IDLE or BLOCKED
  * -- or yielding or blocking inside the entry, which returns to the dispatcher
  * as PROCESS_RUN_BLOCKED and discards the worker's stack frames -- leaves the
  * thread runnable, and its next dispatch calls the entry again from the top, so
@@ -265,6 +266,11 @@ typedef struct process {
      * -- the allocated tty for a wants_tty child, the requester's otherwise --
      * and never changed.  docs/architecture/19-virtual-terminal.md. */
     uint32_t ctty;
+#if WASMOS_TRACE_MEM
+    /* Copy-trace totals of every thread's closed spans (trace_span.h); logged
+     * and zeroed by the reaper. */
+    trace_span_stats_t trace_spans;
+#endif
 } process_t;
 
 /* Snapshot filled by process_info_at_stats for `ps`-style reporting. Every

@@ -24,6 +24,12 @@ storms hide the root cause and change timing.
 
 Default flow for non-ring3/kernel bring-up debugging.
 
+- The kernel is built at `-O2` by default (`WASMOS_KERNEL_OPT_O2`): GDB shows
+  `<optimized out>` locals, inlined frames and out-of-order stepping. For a
+  line-by-line session give the tree a debug build first:
+  `./configure out/default --set WASMOS_KERNEL_OPT_O0=y` (or a separate
+  build directory, one per configuration). A bug that only reproduces at
+  `-O2` is debugged at `-O2`: `disassemble /s` and `info locals` still work.
 - Prepare ESP + kernel artifacts: `ninja -C out/default esp`
 - Launch QEMU paused with gdbstub (default boot tree):
   `qemu-system-x86_64 -m 512M -serial mon:stdio -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/share/qemu/edk2-x86_64-code.fd -nographic -drive format=raw,file=fat:rw:/Volumes/git/wasmos/out/default/esp -S -gdb tcp::1234`

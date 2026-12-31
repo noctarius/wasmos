@@ -180,6 +180,9 @@ static int thread_reset_slot(thread_t* thread) {
     thread->warp_log.len = 0;
     thread->warp_log.continued = 0;
     thread->sched_timeout_tick = 0;
+#if WASMOS_TRACE_MEM
+    thread->trace_open_kind = 0;
+#endif
     for (uint32_t i = 0; i < THREAD_NAME_MAX; ++i) {
         thread->name_storage[i] = '\0';
     }

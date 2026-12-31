@@ -13,9 +13,8 @@ typedef void (*arch_stack_fn_t)(void);
 uint64_t arch_call_on_stack(uintptr_t stack_top, arch_stack_fn_t fn, uint64_t a0, uint64_t a1,
                             uint64_t a2);
 
-/* The register readers below are always inlined: the kernel builds without
- * optimisation, and an out-of-line reader would report its own frame instead
- * of the caller's. */
+/* The register readers below are always inlined: an out-of-line reader would
+ * report its own frame instead of the caller's. */
 
 /* Current stack pointer of the calling code. */
 static inline __attribute__((always_inline)) uintptr_t arch_read_sp(void) {
@@ -40,7 +39,7 @@ static inline __attribute__((always_inline)) uintptr_t arch_read_fp(void) {
     return fp;
 }
 
-/* Processor flags word (RFLAGS) of the calling code. Diagnostic only. */
+/* Processor flags word (RFLAGS) of the calling code. */
 static inline __attribute__((always_inline)) uint64_t arch_read_flags(void) {
     uint64_t flags;
     __asm__ volatile("pushfq; pop %0" : "=r"(flags));
@@ -191,6 +190,20 @@ static inline void arch_context_init_kernel_entry(process_context_t* ctx, uint64
     ctx->ss = X86_SEL_KERNEL_DS;
 }
 
+/* Reset `ctx` to a context that enters the kernel function at `pc` as an
+ * ordinary call from the calling code would: on the stack whose top is
+ * `stack_top` (16-byte aligned), with the caller's RFLAGS and so its interrupt
+ * mask, and with every other register zero. No caller frame is recorded -- rbp
+ * is 0 and rsp = stack_top - 8 is the return-address slot of a call that never
+ * happened, which gives the function the alignment SysV requires at entry --
+ * so the function must never return. root_table is 0 (not yet resolved). */
+static inline void arch_context_init_kernel_call(process_context_t* ctx, uint64_t pc,
+                                                 uintptr_t stack_top) {
+    arch_context_clear(ctx);
+    arch_context_init_kernel_entry(ctx, pc, (uint64_t)stack_top - 8u);
+    ctx->rflags = arch_read_flags();
+}
+
 /* Point a context at user code: it resumes in user mode at `pc` with user
  * stack `user_sp` and interrupts enabled. The kernel stack is set separately
  * (arch_context_set_kernel_sp). */
@@ -212,16 +225,6 @@ static inline void arch_context_set_user_entry(process_context_t* ctx, uint64_t 
 
 static inline void arch_context_set_kernel_sp(process_context_t* ctx, uint64_t sp) {
     ctx->rsp = sp;
-}
-
-static inline void arch_context_set_pc(process_context_t* ctx, uint64_t pc) {
-    ctx->rip = pc;
-}
-
-/* The value the resumed code finds as the return value of the call it is
- * returning from. */
-static inline void arch_context_set_return(process_context_t* ctx, uint64_t value) {
-    ctx->rax = value;
 }
 
 static inline uint64_t arch_context_pc(const process_context_t* ctx) {
@@ -254,49 +257,6 @@ static inline uint64_t arch_context_mode(const process_context_t* ctx) {
 /* Non-zero when the context resumes in user mode. */
 static inline int arch_context_is_user(const process_context_t* ctx) {
     return (ctx->cs & 0x3u) == 0x3u;
-}
-
-/* Record the calling code's callee-saved registers, flags and stack pointer in
- * `ctx`, so that resuming `ctx` behaves like a return from the CALL that
- * immediately follows this snapshot in the caller: the saved stack pointer is
- * the current one minus the return address that call will push. The resume pc
- * and return value are set by the caller (arch_context_set_pc /
- * arch_context_set_return). Always inlined, so the registers captured are the
- * caller's own at the snapshot point. */
-static inline __attribute__((always_inline)) void
-arch_context_snapshot_callee_saved(process_context_t* ctx) {
-    uintptr_t sp;
-    __asm__ volatile("mov %%rsp, %[rsp]\n"
-                     "mov %%r15, %[r15]\n"
-                     "mov %%r14, %[r14]\n"
-                     "mov %%r13, %[r13]\n"
-                     "mov %%r12, %[r12]\n"
-                     "mov %%rbp, %[rbp]\n"
-                     "mov %%rbx, %[rbx]\n"
-                     "pushfq; pop %[rf]"
-                     : [rsp] "=r"(sp),
-                       [r15] "=m"(ctx->r15),
-                       [r14] "=m"(ctx->r14),
-                       [r13] "=m"(ctx->r13),
-                       [r12] "=m"(ctx->r12),
-                       [rbp] "=m"(ctx->rbp),
-                       [rbx] "=m"(ctx->rbx),
-                       [rf] "=m"(ctx->rflags)
-                     :
-                     : "memory");
-    ctx->rsp = sp - 8u;
-}
-
-/* arch_call_on_stack_resumable (contract in arch/arch_context.h). x86_64 records
- * `resume` with arch_context_snapshot_callee_saved, whose saved rsp is the slot
- * the call below pushes its return address into; the context switch resumes
- * with `ret` from that slot. The call must therefore follow the snapshot
- * directly, in the same frame, which always-inlining both guarantees. */
-static inline __attribute__((always_inline)) uint64_t
-arch_call_on_stack_resumable(process_context_t* resume, uintptr_t stack_top, arch_stack_fn_t fn,
-                             uint64_t a0, uint64_t a1, uint64_t a2) {
-    arch_context_snapshot_callee_saved(resume);
-    return arch_call_on_stack(stack_top, fn, a0, a1, a2);
 }
 
 /* How an interrupt frame was entered. */

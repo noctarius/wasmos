@@ -12,8 +12,9 @@
  * endpoint ID, or -1 on failure.
  */
 extern int32_t wasmos_ipc_create_endpoint(void) WASMOS_WASM_IMPORT("wasmos", "ipc_create_endpoint");
-/* Return the context ID that owns `endpoint`; returns the owner context ID, or
- * -1 if the endpoint is invalid or has no owner.
+/* Return the context ID that owns `endpoint`: the positive owner context ID,
+ * WASMOS_INVAL for a negative handle, or WASMOS_NOENT for an endpoint that
+ * does not exist or that the kernel owns. Never 0.
  */
 extern int32_t wasmos_ipc_endpoint_owner(int32_t endpoint) WASMOS_WASM_IMPORT("wasmos", "ipc_endpoint_owner");
 /* Send an IPC message to endpoint `dest` carrying `type`, `req_id`, declared
@@ -1314,6 +1315,37 @@ extern int32_t wasmos_ipc_notification_take(int32_t endpoint) WASMOS_WASM_IMPORT
  * not the caller's or has ended, or WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT.
  */
 extern int32_t wasmos_xfer_buffer_borrow_size(int32_t borrow_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_borrow_size");
+/* Write to `ns` the nanoseconds since the kernel started its clock during
+ * boot (timer_init). The clock is monotonic and the same on every CPU (a
+ * value read after another, on any CPU, is not smaller), is never set, and
+ * is unrelated to the real-time clock. Its resolution is the platform's
+ * counter: the generic timer on aarch64, an invariant TSC on x86_64; on an
+ * x86_64 CPU without an invariant TSC it advances in scheduler ticks
+ * (WASMOS_SCHED_TICK_HZ). Returns 0, or WASMOS_ERR_KERNEL_BAD_POINTER when
+ * `ns` is not writable linear memory.
+ */
+extern int32_t wasmos_clock_monotonic_ns(uint64_t* ns) WASMOS_WASM_IMPORT("wasmos", "clock_monotonic_ns");
+/* Open a trace span of `kind` (WASMOS_TRACE_KIND_*) on the calling
+ * thread: the kernel reads its nanosecond clock as the last thing before
+ * it returns. Spans do not nest; one thread has at most one open, and a
+ * begin while one is open replaces it. Returns 0; WASMOS_INVAL for a kind
+ * at or above WASMOS_TRACE_KIND_COUNT; WASMOS_UNSUPPORTED from a kernel
+ * built without the copy trace (WASMOS_TRACE_MEM), which a caller takes
+ * as the cue to stop tracing (docs/architecture/25-diagnostics-status.md,
+ * "Copy Trace").
+ */
+extern int32_t wasmos_trace_begin(int32_t kind) WASMOS_WASM_IMPORT("wasmos", "trace_begin");
+/* Close the calling thread's open span of `kind`, which covered `bytes`
+ * bytes of work: the kernel reads its clock as the first thing it does
+ * and adds the span to the calling process's totals for that kind and
+ * the log2 bucket of `bytes` (the calls, the bytes and the nanoseconds),
+ * or, for WASMOS_TRACE_KIND_CALIBRATE, to its host-call-pair cost.
+ * Returns 0; WASMOS_NOENT when the thread has no open span of `kind`
+ * (nothing is recorded); WASMOS_INVAL for a kind at or above
+ * WASMOS_TRACE_KIND_COUNT; WASMOS_UNSUPPORTED from a kernel built without
+ * the copy trace.
+ */
+extern int32_t wasmos_trace_end(int32_t kind, int32_t bytes) WASMOS_WASM_IMPORT("wasmos", "trace_end");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */
@@ -1342,6 +1374,7 @@ WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_message_t) == 32, "hostcalls.yaml ipc_las
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_dl_load_t) == 172, "hostcalls.yaml dl_load.req bytes: 172");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml dl_sym.out bytes: 4");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml ipc_notification_create.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml clock_monotonic_ns.ns bytes: 8");
 #undef WASMOS_IMPORT_EXTENT
 #endif
 

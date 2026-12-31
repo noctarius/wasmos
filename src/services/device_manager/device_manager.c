@@ -824,7 +824,7 @@ static int hw_spawn_driver_index(int32_t index) {
  * PCI driver's grant is dm_pci_irqs (device_manager_unit.c). An interrupt is granted only
  * with DEVMGR_CAP_IRQ in the caps' cap_flags, which every caller sets first:
  * the kernel refuses an interrupt grant without it, and a driver that declares
- * no interrupt (virtio_serial raises none) must not be handed one. */
+ * no interrupt must not be handed one. */
 
 static void caps_irqs_none(spawn_caps_t* caps) {
     caps->irq_count = 0;

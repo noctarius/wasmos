@@ -74,6 +74,7 @@ export const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 export const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 export const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 export const WASMOS_ERR_DOMAIN_COMPRESS: u16 = 55;
+export const WASMOS_ERR_DOMAIN_VSERIAL: u16 = 56;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -454,6 +455,8 @@ export const WASMOS_ERR_BLOCK_DEV_QUEUE_FULL: i32 = -0x0019000B; // a service in
 export const WASMOS_ERR_BLOCK_DEV_GONE: i32 = -0x0019000C; // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
 export const WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: i32 = -0x0019000D; // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
 export const WASMOS_ERR_BLOCK_DEV_NOT_LENT: i32 = -0x0019000E; // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
+export const WASMOS_ERR_BLOCK_DEV_NO_MEMORY: i32 = -0x0019000F; // a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed
+export const WASMOS_ERR_BLOCK_DEV_BUSY: i32 = -0x00190010; // the same client already has a request outstanding that this one cannot join. For a READ or WRITE: a READ or WRITE outstanding on the same transfer buffer, in flight or held for a restarting driver. The partition manager reborrows a client's buffer per request and forwards one transfer per buffer, which bounds a client by the buffers it owns; this is the relay's choice, not a kernel rule (doc 12 allows one shared, counted reborrow). For a FLUSH: the sending endpoint already waits, as sender or joiner, on a FLUSH of its client for the same device that has not been submitted yet (queued or held), whose completion covers this one; that FLUSH's answer is the one to wait for. Nothing was forwarded. Final (doc 36, 'The client pays')
 export const WASMOS_ERR_SUPERVISOR_BAD_DESC: i32 = -0x001A0001; // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 export const WASMOS_ERR_SUPERVISOR_BAD_SPEC: i32 = -0x001A0002; // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 export const WASMOS_ERR_SUPERVISOR_EXISTS: i32 = -0x001A0003; // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -716,6 +719,18 @@ export const WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY: i32 = -0x0037000E; // the zi
 export const WASMOS_ERR_COMPRESS_NOT_FOUND: i32 = -0x0037000F; // no entry has the name asked for
 export const WASMOS_ERR_COMPRESS_IO: i32 = -0x00370010; // a file could not be opened, created, read, written or sought
 export const WASMOS_ERR_COMPRESS_FAILED: i32 = -0x00370011; // minizip-ng or a codec failed for a reason no other code names
+export const WASMOS_ERR_VSERIAL_BAD_REQUEST: i32 = -0x00380001; // the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows
+export const WASMOS_ERR_VSERIAL_NOT_LENT: i32 = -0x00380002; // the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)
+export const WASMOS_ERR_VSERIAL_NO_MULTIPORT: i32 = -0x00380003; // the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port
+export const WASMOS_ERR_VSERIAL_NO_SUCH_PORT: i32 = -0x00380004; // no port the device announced carries the name
+export const WASMOS_ERR_VSERIAL_CONSOLE_PORT: i32 = -0x00380005; // the name belongs to a console port, which carries the kernel log and is not opened by clients
+export const WASMOS_ERR_VSERIAL_PORT_IN_USE: i32 = -0x00380006; // another client holds the port open, or answers owed to the client that closed it are not delivered yet
+export const WASMOS_ERR_VSERIAL_BAD_HANDLE: i32 = -0x00380007; // the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it
+export const WASMOS_ERR_VSERIAL_BUSY: i32 = -0x00380008; // a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet
+export const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side of the port is closed, so the device would discard what a WRITE sends
+export const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
+export const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
+export const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -797,6 +812,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_LZMA: return "lzma";
     case WASMOS_ERR_DOMAIN_CHAN: return "chan";
     case WASMOS_ERR_DOMAIN_COMPRESS: return "compress";
+    case WASMOS_ERR_DOMAIN_VSERIAL: return "vserial";
     default: return "unknown";
   }
 }
@@ -1181,6 +1197,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_BLOCK_DEV_GONE: return "the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered";
     case WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: return "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names";
     case WASMOS_ERR_BLOCK_DEV_NOT_LENT: return "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names";
+    case WASMOS_ERR_BLOCK_DEV_NO_MEMORY: return "a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed";
+    case WASMOS_ERR_BLOCK_DEV_BUSY: return "the same client already has a request outstanding that this one cannot join. For a READ or WRITE: a READ or WRITE outstanding on the same transfer buffer, in flight or held for a restarting driver. The partition manager reborrows a client's buffer per request and forwards one transfer per buffer, which bounds a client by the buffers it owns; this is the relay's choice, not a kernel rule (doc 12 allows one shared, counted reborrow). For a FLUSH: the sending endpoint already waits, as sender or joiner, on a FLUSH of its client for the same device that has not been submitted yet (queued or held), whose completion covers this one; that FLUSH's answer is the one to wait for. Nothing was forwarded. Final (doc 36, 'The client pays')";
     case WASMOS_ERR_SUPERVISOR_BAD_DESC: return "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor";
     case WASMOS_ERR_SUPERVISOR_BAD_SPEC: return "the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option";
     case WASMOS_ERR_SUPERVISOR_EXISTS: return "a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed";
@@ -1443,6 +1461,18 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_COMPRESS_NOT_FOUND: return "no entry has the name asked for";
     case WASMOS_ERR_COMPRESS_IO: return "a file could not be opened, created, read, written or sought";
     case WASMOS_ERR_COMPRESS_FAILED: return "minizip-ng or a codec failed for a reason no other code names";
+    case WASMOS_ERR_VSERIAL_BAD_REQUEST: return "the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows";
+    case WASMOS_ERR_VSERIAL_NOT_LENT: return "the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)";
+    case WASMOS_ERR_VSERIAL_NO_MULTIPORT: return "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port";
+    case WASMOS_ERR_VSERIAL_NO_SUCH_PORT: return "no port the device announced carries the name";
+    case WASMOS_ERR_VSERIAL_CONSOLE_PORT: return "the name belongs to a console port, which carries the kernel log and is not opened by clients";
+    case WASMOS_ERR_VSERIAL_PORT_IN_USE: return "another client holds the port open, or answers owed to the client that closed it are not delivered yet";
+    case WASMOS_ERR_VSERIAL_BAD_HANDLE: return "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it";
+    case WASMOS_ERR_VSERIAL_BUSY: return "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet";
+    case WASMOS_ERR_VSERIAL_NOT_CONNECTED: return "the host side of the port is closed, so the device would discard what a WRITE sends";
+    case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back";
+    case WASMOS_ERR_VSERIAL_CLOSED: return "the handle was closed while the request was outstanding";
+    case WASMOS_ERR_VSERIAL_NOT_SERVING: return "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name";
     default: return "unknown error";
   }
 }

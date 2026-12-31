@@ -1021,9 +1021,36 @@ pub const RTC_IPC_SET_RESP: i32 = 0x8A1;
 pub const RTC_IPC_ERROR: i32 = 0x8FF;
 
 // virtio_serial (0x830..0x8BF)
-pub const VIRTIO_SERIAL_IPC_QUERY_REQ: i32 = 0x830;
-pub const VIRTIO_SERIAL_IPC_READ_REG32_REQ: i32 = 0x831;
-pub const VIRTIO_SERIAL_IPC_WRITE_REG32_REQ: i32 = 0x832;
+/// Open the named port whose name is data_len bytes at data_offset (no
+/// NUL; handle 0). The buffer must be lent with READ. One client holds a
+/// port at a time, and a port its last client closed opens again once
+/// every answer owed to that client is delivered; the console port is
+/// the kernel log and is refused. RESP: arg0 = port handle, arg1 = 1
+/// when the host side of the port is connected, else 0.
+pub const VIRTIO_SERIAL_IPC_OPEN_REQ: i32 = 0x830;
+/// Receive up to data_len bytes into data_offset of the request's
+/// buffer, lent with READ and WRITE. The reply is deferred until at
+/// least one byte has arrived from the host; one READ per handle may be
+/// outstanding, until its answer is delivered. A port the device removes
+/// answers PORT_REMOVED until the client closes the handle or the device
+/// adds the port back, after which the handle names nothing
+/// (BAD_HANDLE). RESP: arg0 = bytes written at data_offset (>= 1).
+pub const VIRTIO_SERIAL_IPC_READ_REQ: i32 = 0x831;
+/// Send data_len bytes from data_offset of the request's buffer, lent
+/// with READ, to the host. Refused with NOT_CONNECTED while the host
+/// side is closed (the device would discard the bytes). Every port has
+/// transmit buffers of its own; the reply is deferred while all of them
+/// are the device's (a host side that does not read holds back only its
+/// own port). One WRITE per handle may be outstanding, until its answer
+/// is delivered. RESP: arg0 = bytes taken, at least one and at most one
+/// transmit buffer's worth (2048 bytes); a client sends the rest with
+/// another WRITE.
+pub const VIRTIO_SERIAL_IPC_WRITE_REQ: i32 = 0x832;
+/// Close the handle. An outstanding READ or WRITE on it is answered
+/// first, with WASMOS_ERR_VSERIAL_CLOSED, and the handle names nothing
+/// afterwards. A client's handles are closed the same way when it ends.
+/// RESP: arg0 = 0.
+pub const VIRTIO_SERIAL_IPC_CLOSE_REQ: i32 = 0x833;
 pub const VIRTIO_SERIAL_IPC_RESP: i32 = 0x8B0;
 pub const VIRTIO_SERIAL_IPC_ERROR: i32 = 0x8BF;
 

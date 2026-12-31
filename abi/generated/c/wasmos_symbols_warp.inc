@@ -158,4 +158,7 @@
     LINK("wasmos", "ipc_notify_grant", warp_ipc_notify_grant) , \
     LINK("wasmos", "ipc_notify_revoke", warp_ipc_notify_revoke) , \
     LINK("wasmos", "ipc_notification_take", warp_ipc_notification_take) , \
-    LINK("wasmos", "xfer_buffer_borrow_size", warp_xfer_buffer_borrow_size)
+    LINK("wasmos", "xfer_buffer_borrow_size", warp_xfer_buffer_borrow_size) , \
+    LINK("wasmos", "clock_monotonic_ns", warp_clock_monotonic_ns) , \
+    LINK("wasmos", "trace_begin", warp_trace_begin) , \
+    LINK("wasmos", "trace_end", warp_trace_end)

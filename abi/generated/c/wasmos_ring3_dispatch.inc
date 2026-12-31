@@ -468,6 +468,15 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_ipc_notification_take((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_XFER_BUFFER_BORROW_SIZE:
         return warp_xfer_buffer_borrow_size((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_CLOCK_MONOTONIC_NS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(1)), (uint32_t)arg(0), 8u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        return warp_clock_monotonic_ns((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_TRACE_BEGIN:
+        return warp_trace_begin((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_TRACE_END:
+        return warp_trace_end((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

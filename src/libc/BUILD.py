@@ -19,6 +19,7 @@ SOURCES = [
     "dlfcn.c",
     "ipc_managed.c",
     "mem.c",
+    "mem_trace.c",
     "powf.c",
     "process.c",
     "qsort.c",
@@ -52,8 +53,13 @@ def build(b):
     # file calls use.
     sources += libsys_sources.wasm_fs(b.root)
     # The define selects the runtime coroutines_core.c and the shared libsys
-    # sources are built for; no other source reads it.
-    runtime = [coroutines_sources.WASM_DEFINE]
+    # sources are built for; no other source reads it. WASMOS_TRACE_MEM turns
+    # on mem.c's copy-trace calls (Kconfig; docs/architecture/
+    # 25-diagnostics-status.md, "Copy Trace"); no other source reads it.
+    runtime = [
+        coroutines_sources.WASM_DEFINE,
+        f"-DWASMOS_TRACE_MEM={b.cfg.flag('WASMOS_TRACE_MEM')}",
+    ]
     objs = wasm32.compile(sources, flags=runtime)
     # The math library: openlibm (libs/openlibm, a subtree, never edited), one
     # function per source and so one object per function in libc.a. A module --

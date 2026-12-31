@@ -167,9 +167,10 @@ ARCHES = {
         efi_boot_name="BOOTAA64.EFI",
         # The small model reaches symbols through ADRP (+/-4 GiB PC-relative),
         # which holds for a kernel linked anywhere in the TTBR1 half. AAPCS64
-        # has no red zone. The kernel does not build with -mgeneral-regs-only,
-        # so its code may use FP/SIMD registers and entry must enable them
-        # (CPACR_EL1.FPEN).
+        # has no red zone. Kernel C and C++ use no FP/SIMD register
+        # (-mgeneral-regs-only, profiles()); entry still enables FP/SIMD at
+        # EL1 (CPACR_EL1.FPEN), since the exception vectors and the context
+        # switch save and load the user FP/SIMD state.
         kernel_flags=("-mcmodel=small",),
         native_flags=("-mcmodel=small",),
         zig_target="aarch64-freestanding",
@@ -473,6 +474,20 @@ class Toolchain:
     ldflags: list[str] = field(default_factory=list)
 
 
+KERNEL_OPT_FLAGS = {
+    "WASMOS_KERNEL_OPT_O0": "-O0",
+    "WASMOS_KERNEL_OPT_O1": "-O1",
+    "WASMOS_KERNEL_OPT_O2": "-O2",
+    "WASMOS_KERNEL_OPT_OS": "-Os",
+}
+
+
+def kernel_opt_flag(cfg) -> str:
+    """The clang optimization flag of the WASMOS_KERNEL_OPT_* symbol the
+    Kconfig choice selected (Kconfig selects exactly one)."""
+    return next(f for s, f in KERNEL_OPT_FLAGS.items() if cfg.get(s, False))
+
+
 def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     clang, clangxx = tools["clang"], tools["clangxx"]
     target = arch(cfg)
@@ -562,6 +577,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-DWASMOS_SMP={cfg.flag('WASMOS_SMP')}",
         f"-DWASMOS_SCHED_CALLER_CPU_BIAS={cfg.flag('WASMOS_SCHED_CALLER_CPU_BIAS')}",
         f"-DWASMOS_BOOT_SELFTESTS={cfg.flag('WASMOS_BOOT_SELFTESTS')}",
+        f"-DWASMOS_TRACE_MEM={cfg.flag('WASMOS_TRACE_MEM')}",
     ]
     if cfg.WASMOS_SCHED_SMP_STRESS:
         kernel.append("-DWASMOS_SCHED_SMP_STRESS=1")
@@ -570,6 +586,36 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
     )
     kernel.append(f"-DWASMOS_WARP_ARM64_LSE={cfg.flag('WASMOS_WARP_ARM64_LSE')}")
     kernel.append("-Wno-unused-parameter")
+
+    # Code generation of every C and C++ object linked into kernel.elf; the
+    # assembler sources take `kernel` alone.
+    # - The optimization level is the WASMOS_KERNEL_OPT choice (Kconfig).
+    # - -fno-strict-aliasing: kernel code reads one object through pointers
+    #   of other types (packet and table parsing, page and frame headers), as
+    #   Linux does, so type-based alias analysis must not reorder them.
+    # - -mgeneral-regs-only: no FP/SIMD register holds kernel data, on either
+    #   architecture and at every level. An interrupt taken in kernel mode
+    #   saves no FP/SIMD register on x86_64 (docs/architecture/08, "FP/SIMD
+    #   state"), so a handler that used them -- an optimized memcpy, a
+    #   vectorized loop -- would corrupt the code it interrupted. It also
+    #   keeps floating point out of the kernel: aarch64 refuses a float or
+    #   double value at compile time, x86_64 lowers one to soft-float calls
+    #   the kernel does not link.
+    kernel_codegen = [kernel_opt_flag(cfg), "-fno-strict-aliasing"]
+    kernel_c_codegen = kernel_codegen + ["-mgeneral-regs-only"]
+    kernel_c = kernel + kernel_c_codegen
+    # The vendored WARP runtime and compiler (kernel-warp-lib) hold wasm f32
+    # and f64 values in C++ floats -- constants, globals, call arguments --
+    # and libs/warp is not edited, so they keep the FP/SIMD registers for
+    # that explicit floating point only: -mno-implicit-float forbids FP/SIMD
+    # registers for anything else (memcpy expansion, vectorized integer
+    # code). That code runs only in thread context, never in an interrupt
+    # handler, and ring-0 code is never preempted (docs/architecture/07,
+    # "Preemption Path"), so an interrupt cannot observe or lose those
+    # registers. No WARP function with a float parameter or result is called
+    # from kernel_c_codegen code: aarch64 refuses such a call at compile time, and
+    # x86_64 would pass the value in the wrong registers.
+    warp_lib_codegen = kernel_codegen + ["-mno-implicit-float"]
 
     # WARP is C++14 with exceptions and RTTI on (it uses both internally), and
     # its POSIX-facing includes resolve to the kernel's compat headers first.
@@ -675,9 +721,9 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
             clangxx,
             tools["ld.lld"],
             tools["llvm-ar"],
-            cflags=kernel,
+            cflags=kernel_c,
             asflags=kernel,
-            cxxflags=kernel
+            cxxflags=kernel_c
             + [
                 "-fno-exceptions",
                 "-fno-rtti",
@@ -690,14 +736,24 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
             ],
             ldflags=["-nostdlib"],
         ),
+        # The kernel's WARP glue (src/kernel/warp, warp_driver.cpp).
         "kernel-warp": Toolchain(
             "kernel-warp",
             clang,
             clangxx,
             tools["ld.lld"],
             tools["llvm-ar"],
-            cflags=kernel + [warp_compat],
-            cxxflags=warp_cxx,
+            cflags=kernel_c + [warp_compat],
+            cxxflags=warp_cxx + kernel_c_codegen,
+        ),
+        # The vendored WARP sources (libs/warp).
+        "kernel-warp-lib": Toolchain(
+            "kernel-warp-lib",
+            clang,
+            clangxx,
+            tools["ld.lld"],
+            tools["llvm-ar"],
+            cxxflags=warp_cxx + warp_lib_codegen,
         ),
         # Native ring-3 modules (framebuffer drivers, Zig/C services). Their
         # flag sets differ per module, so the profile carries only the target.

@@ -298,9 +298,11 @@ fs-manager's filesystem backends. Hotplug and device removal are proposals
 - **`gfx-smoke`** app: manual compositor validation at `/wasmos/apps/gfx_smoke.wap`.
   Covers two concurrent windows, close-event teardown, and a `libui` component
   demo. `sysinit.rc` spawns it when it is installed.
-- **`virtio-serial`** driver (WASM): the kernel-log port. Drives a virtio
-  console (device IDs 0x1003/0x1043, vendor 0x1AF4) over the virtio 1.x
-  transport and writes the kmsg ring to port 0, replayed from boot.
+- **`virtio-serial`** driver (WASM): the kernel-log port and named ports. Drives
+  a virtio console (device IDs 0x1003/0x1043, vendor 0x1AF4) over the virtio 1.x
+  transport, writes the kmsg ring to port 0, replayed from boot, and with
+  MULTIPORT serves the console's named ports to guest clients under the service
+  name `virtio-serial` (doc 21).
 - **`virtio-net`** driver (WASM): PCI-matched virtio network driver
   (`src/drivers/net/virtio_net/`) with queue setup, IRQ-driven RX/TX, and an ARP
   smoke path.

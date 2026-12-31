@@ -17,6 +17,7 @@ from wasmos_rules import (
 SIMPLE = [
     "block_dma_probe",
     "chardev_preempt",
+    "clock_probe",
     "console_flood",
     "console_claim_deny",
     "desktop_layer",
@@ -64,6 +65,7 @@ SIMPLE = [
     "sv_probe",
     "svc_exit",
     "sysfs_probe",
+    "vserial_echo",
     "wfs_write_smoke",
     "window_resize_churn",
     "xfer_borrow",
@@ -457,6 +459,40 @@ def build(b):
         # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
         # Languages").
         _simple(c, "dylink_c")
+    with b.component(switch("memtrace_probe")) as c:
+        # The copy trace's host calls and a workload of known copies, through
+        # libc.a and through libc.wlp (tests/test_mem_trace.py).
+        _simple(c, "memtrace_probe")
+        _simple(
+            c,
+            "memtrace_probe_pie",
+            source="memtrace_probe/memtrace_probe.c",
+            manifest="memtrace_probe/pie.metadata",
+            pie=True,
+        )
+    with b.component(switch("mem_probe")) as c:
+        # libc's memory functions checked, and a copy workload for the
+        # kernel's copy trace, inside the program's module (libc.a) and across
+        # into libc.wlp (tests/test_mem_probe.py).
+        _simple(c, "mem_probe")
+        _simple(
+            c,
+            "mem_probe_pie",
+            source="mem_probe/mem_probe.c",
+            manifest="mem_probe/pie.metadata",
+            pie=True,
+        )
+    with b.component(switch("malloc_probe")) as c:
+        # libc's allocator returns max_align_t-aligned blocks, in the
+        # program's own libc.a and in libc.wlp (tests/test_malloc_probe.py).
+        _simple(c, "malloc_probe")
+        _simple(
+            c,
+            "malloc_probe_pie",
+            source="malloc_probe/malloc_probe.c",
+            manifest="malloc_probe/pie.metadata",
+            pie=True,
+        )
     with b.component(switch("libc_files")) as c:
         # A fixed-layout main module whose only library is libc.wlp, which
         # carries the service runtime its file calls run on.

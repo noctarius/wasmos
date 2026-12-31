@@ -74,6 +74,7 @@ pub const WASMOS_ERR_DOMAIN_BZIP2: u16 = 52;
 pub const WASMOS_ERR_DOMAIN_LZMA: u16 = 53;
 pub const WASMOS_ERR_DOMAIN_CHAN: u16 = 54;
 pub const WASMOS_ERR_DOMAIN_COMPRESS: u16 = 55;
+pub const WASMOS_ERR_DOMAIN_VSERIAL: u16 = 56;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -454,6 +455,8 @@ pub const WASMOS_ERR_BLOCK_DEV_QUEUE_FULL: i32 = -0x0019000B; // a service in fr
 pub const WASMOS_ERR_BLOCK_DEV_GONE: i32 = -0x0019000C; // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
 pub const WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: i32 = -0x0019000D; // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
 pub const WASMOS_ERR_BLOCK_DEV_NOT_LENT: i32 = -0x0019000E; // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
+pub const WASMOS_ERR_BLOCK_DEV_NO_MEMORY: i32 = -0x0019000F; // a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed
+pub const WASMOS_ERR_BLOCK_DEV_BUSY: i32 = -0x00190010; // the same client already has a request outstanding that this one cannot join. For a READ or WRITE: a READ or WRITE outstanding on the same transfer buffer, in flight or held for a restarting driver. The partition manager reborrows a client's buffer per request and forwards one transfer per buffer, which bounds a client by the buffers it owns; this is the relay's choice, not a kernel rule (doc 12 allows one shared, counted reborrow). For a FLUSH: the sending endpoint already waits, as sender or joiner, on a FLUSH of its client for the same device that has not been submitted yet (queued or held), whose completion covers this one; that FLUSH's answer is the one to wait for. Nothing was forwarded. Final (doc 36, 'The client pays')
 pub const WASMOS_ERR_SUPERVISOR_BAD_DESC: i32 = -0x001A0001; // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 pub const WASMOS_ERR_SUPERVISOR_BAD_SPEC: i32 = -0x001A0002; // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 pub const WASMOS_ERR_SUPERVISOR_EXISTS: i32 = -0x001A0003; // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -716,6 +719,18 @@ pub const WASMOS_ERR_COMPRESS_UNSUPPORTED_ENTRY: i32 = -0x0037000E; // the zip e
 pub const WASMOS_ERR_COMPRESS_NOT_FOUND: i32 = -0x0037000F; // no entry has the name asked for
 pub const WASMOS_ERR_COMPRESS_IO: i32 = -0x00370010; // a file could not be opened, created, read, written or sought
 pub const WASMOS_ERR_COMPRESS_FAILED: i32 = -0x00370011; // minizip-ng or a codec failed for a reason no other code names
+pub const WASMOS_ERR_VSERIAL_BAD_REQUEST: i32 = -0x00380001; // the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows
+pub const WASMOS_ERR_VSERIAL_NOT_LENT: i32 = -0x00380002; // the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)
+pub const WASMOS_ERR_VSERIAL_NO_MULTIPORT: i32 = -0x00380003; // the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port
+pub const WASMOS_ERR_VSERIAL_NO_SUCH_PORT: i32 = -0x00380004; // no port the device announced carries the name
+pub const WASMOS_ERR_VSERIAL_CONSOLE_PORT: i32 = -0x00380005; // the name belongs to a console port, which carries the kernel log and is not opened by clients
+pub const WASMOS_ERR_VSERIAL_PORT_IN_USE: i32 = -0x00380006; // another client holds the port open, or answers owed to the client that closed it are not delivered yet
+pub const WASMOS_ERR_VSERIAL_BAD_HANDLE: i32 = -0x00380007; // the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it
+pub const WASMOS_ERR_VSERIAL_BUSY: i32 = -0x00380008; // a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet
+pub const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side of the port is closed, so the device would discard what a WRITE sends
+pub const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
+pub const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
+pub const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -801,6 +816,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_LZMA => "lzma",
         WASMOS_ERR_DOMAIN_CHAN => "chan",
         WASMOS_ERR_DOMAIN_COMPRESS => "compress",
+        WASMOS_ERR_DOMAIN_VSERIAL => "vserial",
         else => "unknown",
     };
 }
@@ -1186,6 +1202,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_GONE => "block_dev.GONE",
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "block_dev.DESTINATION_KIND",
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => "block_dev.NOT_LENT",
+        WASMOS_ERR_BLOCK_DEV_NO_MEMORY => "block_dev.NO_MEMORY",
+        WASMOS_ERR_BLOCK_DEV_BUSY => "block_dev.BUSY",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "supervisor.BAD_DESC",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "supervisor.BAD_SPEC",
         WASMOS_ERR_SUPERVISOR_EXISTS => "supervisor.EXISTS",
@@ -1448,6 +1466,18 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_COMPRESS_NOT_FOUND => "compress.NOT_FOUND",
         WASMOS_ERR_COMPRESS_IO => "compress.IO",
         WASMOS_ERR_COMPRESS_FAILED => "compress.FAILED",
+        WASMOS_ERR_VSERIAL_BAD_REQUEST => "vserial.BAD_REQUEST",
+        WASMOS_ERR_VSERIAL_NOT_LENT => "vserial.NOT_LENT",
+        WASMOS_ERR_VSERIAL_NO_MULTIPORT => "vserial.NO_MULTIPORT",
+        WASMOS_ERR_VSERIAL_NO_SUCH_PORT => "vserial.NO_SUCH_PORT",
+        WASMOS_ERR_VSERIAL_CONSOLE_PORT => "vserial.CONSOLE_PORT",
+        WASMOS_ERR_VSERIAL_PORT_IN_USE => "vserial.PORT_IN_USE",
+        WASMOS_ERR_VSERIAL_BAD_HANDLE => "vserial.BAD_HANDLE",
+        WASMOS_ERR_VSERIAL_BUSY => "vserial.BUSY",
+        WASMOS_ERR_VSERIAL_NOT_CONNECTED => "vserial.NOT_CONNECTED",
+        WASMOS_ERR_VSERIAL_PORT_REMOVED => "vserial.PORT_REMOVED",
+        WASMOS_ERR_VSERIAL_CLOSED => "vserial.CLOSED",
+        WASMOS_ERR_VSERIAL_NOT_SERVING => "vserial.NOT_SERVING",
         else => "unknown",
     };
 }
@@ -1832,6 +1862,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_GONE => "the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered",
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names",
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names",
+        WASMOS_ERR_BLOCK_DEV_NO_MEMORY => "a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed",
+        WASMOS_ERR_BLOCK_DEV_BUSY => "the same client already has a request outstanding that this one cannot join. For a READ or WRITE: a READ or WRITE outstanding on the same transfer buffer, in flight or held for a restarting driver. The partition manager reborrows a client's buffer per request and forwards one transfer per buffer, which bounds a client by the buffers it owns; this is the relay's choice, not a kernel rule (doc 12 allows one shared, counted reborrow). For a FLUSH: the sending endpoint already waits, as sender or joiner, on a FLUSH of its client for the same device that has not been submitted yet (queued or held), whose completion covers this one; that FLUSH's answer is the one to wait for. Nothing was forwarded. Final (doc 36, 'The client pays')",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option",
         WASMOS_ERR_SUPERVISOR_EXISTS => "a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed",
@@ -2094,6 +2126,18 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_COMPRESS_NOT_FOUND => "no entry has the name asked for",
         WASMOS_ERR_COMPRESS_IO => "a file could not be opened, created, read, written or sought",
         WASMOS_ERR_COMPRESS_FAILED => "minizip-ng or a codec failed for a reason no other code names",
+        WASMOS_ERR_VSERIAL_BAD_REQUEST => "the request descriptor is short, of an unknown version, sets a flag, or names a data range outside its buffer or longer than the operation allows",
+        WASMOS_ERR_VSERIAL_NOT_LENT => "the request's buffer is not lent to the driver by the sender, or lacks the rights the operation needs (READ; READ and WRITE for a READ)",
+        WASMOS_ERR_VSERIAL_NO_MULTIPORT => "the device did not offer VIRTIO_CONSOLE_F_MULTIPORT: it has the console port only, and no named port",
+        WASMOS_ERR_VSERIAL_NO_SUCH_PORT => "no port the device announced carries the name",
+        WASMOS_ERR_VSERIAL_CONSOLE_PORT => "the name belongs to a console port, which carries the kernel log and is not opened by clients",
+        WASMOS_ERR_VSERIAL_PORT_IN_USE => "another client holds the port open, or answers owed to the client that closed it are not delivered yet",
+        WASMOS_ERR_VSERIAL_BAD_HANDLE => "the handle names no port the sender holds open: never opened, closed, or replaced by a port the device added back after removing it",
+        WASMOS_ERR_VSERIAL_BUSY => "a READ (or a WRITE) on the handle is outstanding, or its answer is not delivered yet",
+        WASMOS_ERR_VSERIAL_NOT_CONNECTED => "the host side of the port is closed, so the device would discard what a WRITE sends",
+        WASMOS_ERR_VSERIAL_PORT_REMOVED => "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back",
+        WASMOS_ERR_VSERIAL_CLOSED => "the handle was closed while the request was outstanding",
+        WASMOS_ERR_VSERIAL_NOT_SERVING => "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name",
         else => "unknown error",
     };
 }
@@ -3587,6 +3631,8 @@ pub const BlockDevError = error{
     BlockDevGone,
     BlockDevDestinationKind,
     BlockDevNotLent,
+    BlockDevNoMemory,
+    BlockDevBusy,
 };
 /// The `BlockDevError` a packed `block_dev` code names, or null for any other code.
 pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
@@ -3605,6 +3651,8 @@ pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
         WASMOS_ERR_BLOCK_DEV_GONE => error.BlockDevGone,
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => error.BlockDevDestinationKind,
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => error.BlockDevNotLent,
+        WASMOS_ERR_BLOCK_DEV_NO_MEMORY => error.BlockDevNoMemory,
+        WASMOS_ERR_BLOCK_DEV_BUSY => error.BlockDevBusy,
         else => null,
     };
 }
@@ -3625,6 +3673,8 @@ pub fn blockDevErrorCode(e: anyerror) ?i32 {
         error.BlockDevGone => WASMOS_ERR_BLOCK_DEV_GONE,
         error.BlockDevDestinationKind => WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND,
         error.BlockDevNotLent => WASMOS_ERR_BLOCK_DEV_NOT_LENT,
+        error.BlockDevNoMemory => WASMOS_ERR_BLOCK_DEV_NO_MEMORY,
+        error.BlockDevBusy => WASMOS_ERR_BLOCK_DEV_BUSY,
         else => null,
     };
 }
@@ -4895,8 +4945,60 @@ pub fn compressErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `vserial` domain's codes as Zig errors, `Vserial<Code>`.
+pub const VserialError = error{
+    VserialBadRequest,
+    VserialNotLent,
+    VserialNoMultiport,
+    VserialNoSuchPort,
+    VserialConsolePort,
+    VserialPortInUse,
+    VserialBadHandle,
+    VserialBusy,
+    VserialNotConnected,
+    VserialPortRemoved,
+    VserialClosed,
+    VserialNotServing,
+};
+/// The `VserialError` a packed `vserial` code names, or null for any other code.
+pub fn vserialErrorFromCode(c: i32) ?VserialError {
+    return switch (c) {
+        WASMOS_ERR_VSERIAL_BAD_REQUEST => error.VserialBadRequest,
+        WASMOS_ERR_VSERIAL_NOT_LENT => error.VserialNotLent,
+        WASMOS_ERR_VSERIAL_NO_MULTIPORT => error.VserialNoMultiport,
+        WASMOS_ERR_VSERIAL_NO_SUCH_PORT => error.VserialNoSuchPort,
+        WASMOS_ERR_VSERIAL_CONSOLE_PORT => error.VserialConsolePort,
+        WASMOS_ERR_VSERIAL_PORT_IN_USE => error.VserialPortInUse,
+        WASMOS_ERR_VSERIAL_BAD_HANDLE => error.VserialBadHandle,
+        WASMOS_ERR_VSERIAL_BUSY => error.VserialBusy,
+        WASMOS_ERR_VSERIAL_NOT_CONNECTED => error.VserialNotConnected,
+        WASMOS_ERR_VSERIAL_PORT_REMOVED => error.VserialPortRemoved,
+        WASMOS_ERR_VSERIAL_CLOSED => error.VserialClosed,
+        WASMOS_ERR_VSERIAL_NOT_SERVING => error.VserialNotServing,
+        else => null,
+    };
+}
+/// The packed code a `VserialError` stands for, or null for any other error.
+pub fn vserialErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.VserialBadRequest => WASMOS_ERR_VSERIAL_BAD_REQUEST,
+        error.VserialNotLent => WASMOS_ERR_VSERIAL_NOT_LENT,
+        error.VserialNoMultiport => WASMOS_ERR_VSERIAL_NO_MULTIPORT,
+        error.VserialNoSuchPort => WASMOS_ERR_VSERIAL_NO_SUCH_PORT,
+        error.VserialConsolePort => WASMOS_ERR_VSERIAL_CONSOLE_PORT,
+        error.VserialPortInUse => WASMOS_ERR_VSERIAL_PORT_IN_USE,
+        error.VserialBadHandle => WASMOS_ERR_VSERIAL_BAD_HANDLE,
+        error.VserialBusy => WASMOS_ERR_VSERIAL_BUSY,
+        error.VserialNotConnected => WASMOS_ERR_VSERIAL_NOT_CONNECTED,
+        error.VserialPortRemoved => WASMOS_ERR_VSERIAL_PORT_REMOVED,
+        error.VserialClosed => WASMOS_ERR_VSERIAL_CLOSED,
+        error.VserialNotServing => WASMOS_ERR_VSERIAL_NOT_SERVING,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError || CompressError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError || AppStartError || LibsysError || AppEntryError || CborError || VgError || NlibError || ScriptError || CryptoError || TlsError || ZlibError || ZstdError || Bzip2Error || LzmaError || ChanError || CompressError || VserialError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -4955,6 +5057,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (lzmaErrorFromCode(c)) |e| return e;
     if (chanErrorFromCode(c)) |e| return e;
     if (compressErrorFromCode(c)) |e| return e;
+    if (vserialErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -5014,6 +5117,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (lzmaErrorCode(e)) |c| return c;
     if (chanErrorCode(e)) |c| return c;
     if (compressErrorCode(e)) |c| return c;
+    if (vserialErrorCode(e)) |c| return c;
     return null;
 }
 

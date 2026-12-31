@@ -198,18 +198,17 @@ class SymlinkTest(unittest.TestCase):
         return listing
 
     def _probe(self, args: str, done: bytes) -> bytes:
-        """Spawn open_probe with `args` and return its line starting `done`."""
+        """Spawn open_probe with `args` and return its whole line starting
+        `done` (expect_line_from)."""
         start = self.session.send_command(
             f"spawn /wasmos/examples/open_probe {args}", timeout_s=30
         )
-        if not self.session.expect_from(start, done, timeout_s=30):
+        line = self.session.expect_line_from(start, done, timeout_s=30)
+        if line is None:
             self.fail(
                 f"open_probe {args} never reported\n--- tail ---\n{self.session.tail()}\n"
             )
-        out = bytes(self.session.buf[start:])
-        at = out.index(done)
-        end = out.find(b"\n", at)
-        return out[at : end if end >= 0 else len(out)]
+        return line
 
     @requires_package("system/utils/mount.wap", "examples/open_probe.wap")
     def test_a_rename_through_a_link_onto_one_mount_is_done(self):

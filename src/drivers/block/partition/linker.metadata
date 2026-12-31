@@ -19,10 +19,13 @@ heap_pages = 512
 
 # Link-time memory in bytes (docs/toolchain.md). No device memory is mapped here
 # -- this driver reaches every disk over IPC -- so it needs no window above the
-# 2 MiB low guard and takes the modest default.
+# 2 MiB low guard. The table of transfers in flight is allocated with
+# std.heap.wasm_allocator, which grows linear memory with `memory.grow`, so
+# max_memory must exceed initial_memory: the gap is what the table grows into,
+# committed only as it is touched.
 [link]
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 16777216
 
 [deps]
 needs = ["devmgr.inv", "class:block"]

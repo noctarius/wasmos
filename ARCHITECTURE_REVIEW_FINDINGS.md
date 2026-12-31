@@ -85,7 +85,6 @@ These come from a single reading.
 
 | Finding | Issue |
 |---------|-------|
-| `wasmos_sys_spawn_path_sync` names no path buffer, so every call is refused | #667 |
 | An unclosed `if` in a sourced script affects its parent | #277 |
 | `mutex_try_lock` and `mutex_unlock` are declared for guests but not exported; the two `mutex.h` copies differ | #332, #286 |
 | `active_service` is never set | #345 |

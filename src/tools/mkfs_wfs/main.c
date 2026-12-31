@@ -8,6 +8,7 @@
  *   --objects-ratio N  bytes of volume per object record (default 16384)
  *   --uuid HEX      32 hex digits; random when absent
  *   --populate DIR  copy DIR's contents into the volume, recursively
+ *   --sparse        leave all-zero blocks as holes in the image file
  *   --quiet         print nothing on success
  *
  * The uuid is RANDOM by default. It is the volume's identity and it seeds every
@@ -18,6 +19,7 @@
  * Pass --uuid to pin one. That is what a reproducible fixture does: determinism
  * belongs to the caller that needs it, not to every volume.
  */
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,11 +42,60 @@
 #include "wfs_mkfs.h"
 #include "wfs_super.h"
 
-static int sink_write(void* ctx, uint32_t block, const void* data, uint32_t len) {
-    FILE* f = (FILE*)ctx;
+/* The image file the formatter's blocks go to. Blocks arrive in ascending
+ * order and each exactly once (wfs_mkfs.h), so without `sparse` the sink
+ * appends.
+ *
+ * With `sparse`, a block of all zeros is not written: the next written block is
+ * placed at its own offset, and image_finish extends the file to `end`, so every
+ * skipped block is a hole that reads back as zeros. The image's content and size
+ * are the same either way; the filesystem holding it allocates storage only for
+ * the blocks that carry data. The file is opened truncated, so no earlier
+ * content shows through a hole. */
+typedef struct {
+    FILE* f;
+    int sparse;
+    uint64_t end; /* bytes of the volume emitted so far, written or skipped */
+} image_sink_t;
 
-    (void)block; /* blocks arrive in ascending order, so appending is correct */
-    return fwrite(data, 1u, len, f) == len ? 0 : -1;
+static int block_is_zero(const uint8_t* data, uint32_t len) {
+    uint32_t i;
+
+    for (i = 0; i < len; ++i) {
+        if (data[i] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int sink_write(void* ctx, uint32_t block, const void* data, uint32_t len) {
+    image_sink_t* img = (image_sink_t*)ctx;
+    uint64_t at = (uint64_t)block * len;
+
+    img->end = at + len;
+    if (!img->sparse) {
+        return fwrite(data, 1u, len, img->f) == len ? 0 : -1;
+    }
+    if (block_is_zero((const uint8_t*)data, len)) {
+        return 0;
+    }
+    if (fseeko(img->f, (off_t)at, SEEK_SET) != 0) {
+        return -1;
+    }
+    return fwrite(data, 1u, len, img->f) == len ? 0 : -1;
+}
+
+/* Extend a sparse image over its trailing skipped blocks. A no-op for an image
+ * written whole, whose length is already `end`. */
+static int image_finish(image_sink_t* img) {
+    if (!img->sparse) {
+        return 0;
+    }
+    if (fflush(img->f) != 0) {
+        return -1;
+    }
+    return ftruncate(fileno(img->f), (off_t)img->end) == 0 ? 0 : -1;
 }
 
 static int parse_size(const char* s, uint64_t* out) {
@@ -133,12 +184,11 @@ static void print_uuid(const uint8_t u[WFS_UUID_LEN]) {
     }
 }
 
-/* One host file behind an entry. Opened lazily on the first read and left open:
- * the formatter reads a file's blocks in ascending order and never revisits one,
- * so a single descriptor per entry is enough and the tree is walked once. */
+/* One host file behind an entry. It holds no descriptor of its own: a tree may
+ * have more files than RLIMIT_NOFILE allows open at once, so source_read keeps
+ * at most one source open (g_open_src). */
 typedef struct {
     char path[MAX_PATH]; /* the host file; for a link, its target */
-    FILE* fh;
     uint8_t is_link;
 } source_t;
 
@@ -149,8 +199,25 @@ static char g_names[MAX_ENTRIES][256];
 static uint32_t g_count;
 static uint32_t g_skipped;
 
+/* The one open source file, and the source it belongs to; NULL when none is
+ * open. */
+static FILE* g_open_fh;
+static const source_t* g_open_src;
+
+static void close_open_source(void) {
+    if (g_open_fh) {
+        fclose(g_open_fh);
+    }
+    g_open_fh = NULL;
+    g_open_src = NULL;
+}
+
 /* Read one block's worth of a source file, zero-filling a short tail so the
- * block a formatter emits is fully defined. */
+ * block a formatter emits is fully defined.
+ *
+ * wfs_mkfs_block_at may ask for any block in any order (wfs_mkfs.h), so reads
+ * for different sources may interleave. The open file is reused while reads
+ * target its source and replaced when one targets another. */
 static int source_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
     source_t* src = (source_t*)ctx;
     size_t got;
@@ -167,17 +234,19 @@ static int source_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
         memset((uint8_t*)dst + got, 0, (size_t)len - got);
         return 0;
     }
-    if (!src->fh) {
-        src->fh = fopen(src->path, "rb");
-        if (!src->fh) {
-            fprintf(stderr, "mkfs_wfs: cannot read %s\n", src->path);
+    if (g_open_src != src) {
+        close_open_source();
+        g_open_fh = fopen(src->path, "rb");
+        if (!g_open_fh) {
+            fprintf(stderr, "mkfs_wfs: cannot read %s: %s\n", src->path, strerror(errno));
             return -1;
         }
+        g_open_src = src;
     }
-    if (fseek(src->fh, (long)offset, SEEK_SET) != 0) {
+    if (fseek(g_open_fh, (long)offset, SEEK_SET) != 0) {
         return -1;
     }
-    got = fread(dst, 1u, len, src->fh);
+    got = fread(dst, 1u, len, g_open_fh);
     if (got < (size_t)len) {
         memset((uint8_t*)dst + got, 0, (size_t)len - got);
     }
@@ -264,7 +333,6 @@ static int walk(const char* dir, uint32_t parent) {
                 return -1;
             }
             g_sources[idx].path[n] = '\0';
-            g_sources[idx].fh = NULL;
             g_sources[idx].is_link = 1u;
             g_entries[idx].is_link = 1u;
             g_entries[idx].mode = 0777u;
@@ -274,7 +342,6 @@ static int walk(const char* dir, uint32_t parent) {
         } else {
             g_entries[idx].size = (uint64_t)st.st_size;
             memcpy(g_sources[idx].path, path, strlen(path) + 1u);
-            g_sources[idx].fh = NULL;
             g_sources[idx].is_link = 0u;
             g_entries[idx].read = source_read;
             g_entries[idx].read_ctx = &g_sources[idx];
@@ -284,35 +351,26 @@ static int walk(const char* dir, uint32_t parent) {
     return 0;
 }
 
-static void close_sources(void) {
-    uint32_t i;
-
-    for (i = 0; i < g_count; ++i) {
-        if (g_sources[i].fh) {
-            fclose(g_sources[i].fh);
-            g_sources[i].fh = NULL;
-        }
-    }
-}
-
 static void usage(void) {
     fprintf(stderr,
             "usage: mkfs_wfs [--block-size N] [--journal N] [--objects-ratio N]\n"
-            "                [--uuid HEX32] [--populate DIR] [--quiet] <image> <size>\n");
+            "                [--uuid HEX32] [--populate DIR] [--sparse] [--quiet]\n"
+            "                <image> <size>\n");
 }
 
 int main(int argc, char** argv) {
     wfs_mkfs_params_t params;
     wfs_mkfs_layout_t layout;
     wfs_mkfs_sink_t sink;
+    image_sink_t img;
     wasmos_error_code_t rc;
     const char* path = NULL;
     uint64_t size = 0;
     const char* populate = NULL;
     int quiet = 0;
+    int sparse = 0;
     int have_uuid = 0;
     int i;
-    FILE* f;
 
     memset(&params, 0, sizeof(params));
 
@@ -331,6 +389,8 @@ int main(int argc, char** argv) {
             have_uuid = 1;
         } else if (strcmp(argv[i], "--populate") == 0 && i + 1 < argc) {
             populate = argv[++i];
+        } else if (strcmp(argv[i], "--sparse") == 0) {
+            sparse = 1;
         } else if (strcmp(argv[i], "--quiet") == 0) {
             quiet = 1;
         } else if (argv[i][0] == '-') {
@@ -354,23 +414,27 @@ int main(int argc, char** argv) {
     }
 
     if (populate && walk(populate, WFS_MKFS_ROOT) != 0) {
-        close_sources();
         return 1;
     }
 
-    f = fopen(path, "wb");
-    if (!f) {
+    memset(&img, 0, sizeof(img));
+    img.sparse = sparse;
+    img.f = fopen(path, "wb");
+    if (!img.f) {
         fprintf(stderr, "mkfs_wfs: cannot open %s\n", path);
         return 1;
     }
 
     params.size_bytes = size;
-    sink.ctx = f;
+    sink.ctx = &img;
     sink.write_block = sink_write;
 
     rc = wfs_mkfs_format_tree(&params, g_entries, g_count, g_plan, &sink, &layout);
-    close_sources();
-    if (fclose(f) != 0 && rc == WASMOS_ERR_NONE) {
+    close_open_source();
+    if (rc == WASMOS_ERR_NONE && image_finish(&img) != 0) {
+        rc = WASMOS_ERR_FS_IO;
+    }
+    if (fclose(img.f) != 0 && rc == WASMOS_ERR_NONE) {
         rc = WASMOS_ERR_FS_IO;
     }
     if (rc != WASMOS_ERR_NONE) {

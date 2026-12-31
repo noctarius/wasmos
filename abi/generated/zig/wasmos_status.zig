@@ -108,6 +108,8 @@ pub const WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: i32 = -0x0001001C; // the reserved
 pub const WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM: i32 = -0x0001001D; // the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created
 pub const WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED: i32 = -0x0001001E; // the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created
 pub const WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE: i32 = -0x0001001F; // the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created
+pub const WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT: i32 = -0x00010020; // a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running
+pub const WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY: i32 = -0x00010021; // a spawn answered at the child's READY ended because the child exited or was killed before it reported ready
 pub const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 pub const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 pub const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -452,6 +454,8 @@ pub const WASMOS_ERR_BLOCK_DEV_QUEUE_FULL: i32 = -0x0019000B; // a service in fr
 pub const WASMOS_ERR_BLOCK_DEV_GONE: i32 = -0x0019000C; // the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered
 pub const WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: i32 = -0x0019000D; // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
 pub const WASMOS_ERR_BLOCK_DEV_NOT_LENT: i32 = -0x0019000E; // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
+pub const WASMOS_ERR_BLOCK_DEV_NO_MEMORY: i32 = -0x0019000F; // a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed
+pub const WASMOS_ERR_BLOCK_DEV_BUSY: i32 = -0x00190010; // the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33)
 pub const WASMOS_ERR_SUPERVISOR_BAD_DESC: i32 = -0x001A0001; // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 pub const WASMOS_ERR_SUPERVISOR_BAD_SPEC: i32 = -0x001A0002; // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 pub const WASMOS_ERR_SUPERVISOR_EXISTS: i32 = -0x001A0003; // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -838,6 +842,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => "proc_spawn.RING0_NOT_SYSTEM",
         WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => "proc_spawn.NOT_VERIFIED",
         WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE => "proc_spawn.KERNEL_OWNED_DEVICE",
+        WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT => "proc_spawn.READY_TIMEOUT",
+        WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY => "proc_spawn.DIED_BEFORE_READY",
         WASMOS_ERR_PROC_PM_BUSY => "proc_pm.BUSY",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "proc_pm.BAD_ENDPOINT",
         WASMOS_ERR_PROC_PM_NO_CALLER => "proc_pm.NO_CALLER",
@@ -1182,6 +1188,8 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_GONE => "block_dev.GONE",
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "block_dev.DESTINATION_KIND",
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => "block_dev.NOT_LENT",
+        WASMOS_ERR_BLOCK_DEV_NO_MEMORY => "block_dev.NO_MEMORY",
+        WASMOS_ERR_BLOCK_DEV_BUSY => "block_dev.BUSY",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "supervisor.BAD_DESC",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "supervisor.BAD_SPEC",
         WASMOS_ERR_SUPERVISOR_EXISTS => "supervisor.EXISTS",
@@ -1482,6 +1490,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => "the package is a native image for the ring-0 loader (native_abi 0) and the system key did not sign it; no child was created",
         WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => "the watched spawn carries SPAWN_WATCH_FLAG_VERIFIED (the spawner showed the package as verified) and the package the process manager read is neither system- nor publisher-signed: it changed since it was shown; no child was created",
         WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE => "the capability descriptor grants a register window or interrupt the kernel owns itself (the diagnosis doorbell UART, debug.diag_doorbell); no child was created",
+        WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT => "a spawn answered at the child's READY reached its deadline first (the timeout of PROC_IPC_SPAWN_SYNC, PROC_IPC_SPAWN_PATH_SYNC, or PROC_IPC_SPAWN_CAPS_V2); the child was created and is left running",
+        WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY => "a spawn answered at the child's READY ended because the child exited or was killed before it reported ready",
         WASMOS_ERR_PROC_PM_BUSY => "PM already has an incompatible in-flight operation",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "source endpoint owner lookup failed",
         WASMOS_ERR_PROC_PM_NO_CALLER => "source endpoint owner has no live process",
@@ -1826,6 +1836,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_GONE => "the device's driver ended and no instance of it serves the device now: a request the dead instance held was never answered, and one begun before a new instance registered was not sent. A later request reaches the new instance once it has registered",
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names",
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names",
+        WASMOS_ERR_BLOCK_DEV_NO_MEMORY => "a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed",
+        WASMOS_ERR_BLOCK_DEV_BUSY => "the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33)",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option",
         WASMOS_ERR_SUPERVISOR_EXISTS => "a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed",
@@ -2125,6 +2137,8 @@ pub const ProcSpawnError = error{
     ProcSpawnRing0NotSystem,
     ProcSpawnNotVerified,
     ProcSpawnKernelOwnedDevice,
+    ProcSpawnReadyTimeout,
+    ProcSpawnDiedBeforeReady,
 };
 /// The `ProcSpawnError` a packed `proc_spawn` code names, or null for any other code.
 pub fn procSpawnErrorFromCode(c: i32) ?ProcSpawnError {
@@ -2160,6 +2174,8 @@ pub fn procSpawnErrorFromCode(c: i32) ?ProcSpawnError {
         WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM => error.ProcSpawnRing0NotSystem,
         WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED => error.ProcSpawnNotVerified,
         WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE => error.ProcSpawnKernelOwnedDevice,
+        WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT => error.ProcSpawnReadyTimeout,
+        WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY => error.ProcSpawnDiedBeforeReady,
         else => null,
     };
 }
@@ -2197,6 +2213,8 @@ pub fn procSpawnErrorCode(e: anyerror) ?i32 {
         error.ProcSpawnRing0NotSystem => WASMOS_ERR_PROC_SPAWN_RING0_NOT_SYSTEM,
         error.ProcSpawnNotVerified => WASMOS_ERR_PROC_SPAWN_NOT_VERIFIED,
         error.ProcSpawnKernelOwnedDevice => WASMOS_ERR_PROC_SPAWN_KERNEL_OWNED_DEVICE,
+        error.ProcSpawnReadyTimeout => WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT,
+        error.ProcSpawnDiedBeforeReady => WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY,
         else => null,
     };
 }
@@ -3575,6 +3593,8 @@ pub const BlockDevError = error{
     BlockDevGone,
     BlockDevDestinationKind,
     BlockDevNotLent,
+    BlockDevNoMemory,
+    BlockDevBusy,
 };
 /// The `BlockDevError` a packed `block_dev` code names, or null for any other code.
 pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
@@ -3593,6 +3613,8 @@ pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
         WASMOS_ERR_BLOCK_DEV_GONE => error.BlockDevGone,
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => error.BlockDevDestinationKind,
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => error.BlockDevNotLent,
+        WASMOS_ERR_BLOCK_DEV_NO_MEMORY => error.BlockDevNoMemory,
+        WASMOS_ERR_BLOCK_DEV_BUSY => error.BlockDevBusy,
         else => null,
     };
 }
@@ -3613,6 +3635,8 @@ pub fn blockDevErrorCode(e: anyerror) ?i32 {
         error.BlockDevGone => WASMOS_ERR_BLOCK_DEV_GONE,
         error.BlockDevDestinationKind => WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND,
         error.BlockDevNotLent => WASMOS_ERR_BLOCK_DEV_NOT_LENT,
+        error.BlockDevNoMemory => WASMOS_ERR_BLOCK_DEV_NO_MEMORY,
+        error.BlockDevBusy => WASMOS_ERR_BLOCK_DEV_BUSY,
         else => null,
     };
 }

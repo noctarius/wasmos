@@ -55,8 +55,11 @@ SIMPLE = [
     "priv_probe",
     "pty_stream_probe",
     "random_probe",
+    "ready_never",
+    "ready_then_exit",
     "sleep_probe",
     "spawn_refusal",
+    "spawn_reply_probe",
     "surface_attach",
     "surface_revoke",
     "sv_probe",
@@ -476,6 +479,17 @@ def build(b):
             "mem_probe_pie",
             source="mem_probe/mem_probe.c",
             manifest="mem_probe/pie.metadata",
+            pie=True,
+        )
+    with b.component(switch("malloc_probe")) as c:
+        # libc's allocator returns max_align_t-aligned blocks, in the
+        # program's own libc.a and in libc.wlp (tests/test_malloc_probe.py).
+        _simple(c, "malloc_probe")
+        _simple(
+            c,
+            "malloc_probe_pie",
+            source="malloc_probe/malloc_probe.c",
+            manifest="malloc_probe/pie.metadata",
             pie=True,
         )
     with b.component(switch("libc_files")) as c:

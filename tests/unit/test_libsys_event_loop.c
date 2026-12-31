@@ -114,14 +114,6 @@ static void inbox_push_from(int32_t source, int32_t type, int32_t request_id, in
     g_inbox_count++;
 }
 
-/* Queues a PROC_IPC_ERROR from `source` as the PM sends one: arg0 names the
- * request it answers and arg1 carries the code. */
-static void inbox_push_error(int32_t source, int32_t request_id, int32_t request_type,
-                             int32_t code) {
-    inbox_push_from(source, PROC_IPC_ERROR, request_id, request_type);
-    g_inbox[(g_inbox_head + g_inbox_count - 1) % INBOX_MAX].arg1 = (uint32_t)code;
-}
-
 /* Queues a message from PEER_EP, the endpoint the cases' requests go to. */
 static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
     inbox_push_from(PEER_EP, type, request_id, arg0);
@@ -879,28 +871,6 @@ static void test_await_reply_names_each_failure(void) {
     CHECK(wasmos_sys_ipc_await_reply(REPLY_EP, 40, &reply, 0, 0, "t", 2) ==
               WASMOS_ERR_LIBSYS_NO_REPLY,
           "two other messages exhaust a budget of two as NO_REPLY");
-}
-
-/* Regression: #658. A sync spawn reports the PM's own code, a reply it cannot
- * read as UNEXPECTED_REPLY, and a send failure as the send's status. */
-static void test_spawn_sync_reports_the_pm_code(void) {
-    reset();
-    inbox_push_from(PROC_EP, PROC_IPC_RESP, 50, 42);
-    CHECK(wasmos_sys_spawn_sync(PROC_EP, REPLY_EP, 1, 0, 50) == 42, "a spawned child's pid");
-    inbox_push_error(PROC_EP, 51, PROC_IPC_SPAWN_SYNC, WASMOS_ERR_PROC_SPAWN_FS_READ);
-    CHECK(wasmos_sys_spawn_sync(PROC_EP, REPLY_EP, 1, 0, 51) == WASMOS_ERR_PROC_SPAWN_FS_READ,
-          "PROC_IPC_ERROR's code is passed on");
-    inbox_push_error(PROC_EP, 52, PROC_IPC_SPAWN_PATH_SYNC, 0);
-    CHECK(wasmos_sys_spawn_path_sync(PROC_EP, REPLY_EP, 4, 0, 52) ==
-              WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
-          "an error that carries no code is UNEXPECTED_REPLY");
-    inbox_push_from(PROC_EP, 0x77, 53, 9);
-    CHECK(wasmos_sys_spawn_path_sync(PROC_EP, REPLY_EP, 4, 0, 53) ==
-              WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY,
-          "a reply of another type is UNEXPECTED_REPLY");
-    g_send_result = WASMOS_DENIED;
-    CHECK(wasmos_sys_spawn_sync(PROC_EP, REPLY_EP, 1, 0, 54) == WASMOS_DENIED,
-          "a refused send is the send's status");
 }
 
 /* Regression: #658. A lookup that never resolves names that, after yielding
@@ -1727,7 +1697,6 @@ int main(void) {
         {"L47 add_endpoint refuses a doorbell", test_add_endpoint_refuses_a_doorbell},
         {"L27 recv_matching names a failed receive", test_recv_matching_names_a_failed_receive},
         {"L28 await_reply names each failure", test_await_reply_names_each_failure},
-        {"L29 spawn_sync reports the PM code", test_spawn_sync_reports_the_pm_code},
         {"L30 svc_lookup_retry names an unresolved name",
          test_svc_lookup_retry_names_an_unresolved_name},
         {"L31 buffer helpers pass the refusal on", test_buffer_helpers_pass_the_refusal_on},

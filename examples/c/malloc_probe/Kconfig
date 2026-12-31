@@ -1,0 +1,3 @@
+config WASMOS_PROBE_MALLOC_PROBE
+	bool "malloc_probe (libc's malloc/calloc/realloc alignment, libc.a and libc.wlp)"
+	default y

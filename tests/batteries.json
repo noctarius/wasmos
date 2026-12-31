@@ -132,6 +132,7 @@
         "test_ps_lists_every_process.py",
         "test_ring3_smoke_target.py",
         "test_spawn_refusal.py",
+        "test_spawn_ready_codes.py",
         "test_start_function.py",
         "test_entry_status.py",
         "test_teardown_leaks.py"
@@ -454,6 +455,7 @@
         "test_dylink_probe.py",
         "test_mem_trace.py",
         "test_mem_probe.py",
+        "test_malloc_probe.py",
         "test_wasm_atomics.py",
         "test_wasm_atomic_rmw.py",
         "test_warp_lse_aot.py",

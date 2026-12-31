@@ -13,6 +13,19 @@
 
 #include <stdint.h>
 
+#if defined(__wasm__) && WASMOS_TRACE_MEM
+/* With the copy trace (WASMOS_TRACE_MEM), this file defines the untraced
+ * functions under these names and mem_trace.c the public ones, which time each
+ * call around them. A call from one function here to another (memmove's
+ * forward case) reaches the untraced function, so trace spans never nest. */
+#define memcpy wasmos_untraced_memcpy
+#define memmove wasmos_untraced_memmove
+#define memset wasmos_untraced_memset
+void* memcpy(void* dest, const void* src, size_t count);
+void* memmove(void* dest, const void* src, size_t count);
+void* memset(void* dest, int value, size_t count);
+#endif
+
 /* Copies 8 bytes, at any alignment, through one 64-bit load and store. */
 static inline void copy8(unsigned char* out, const unsigned char* in) {
     uint64_t v;

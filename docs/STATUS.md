@@ -2026,6 +2026,11 @@ linked feature documents for rationale and rollout plans.
   against the PIT on x86_64, scheduler ticks on an x86_64 CPU without one
   (doc 07, "Nanosecond Clock"). `tests/unit/test_timer_clock.c` checks the
   scaling; `tests/test_clock_monotonic.py` (`clock_probe`) checks the call.
+- The copy trace (`WASMOS_TRACE_MEM`, off by default): libc's `memcpy`,
+  `memmove` and `memset` open and close kernel-timed spans with the
+  `trace_begin`/`trace_end` host calls, and the kernel logs per-process
+  totals per function and log2 size bucket when a process is reaped, net of
+  the calibrated host-call cost (doc 25, "Copy Trace").
 - Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
   carries one object per C99 function in both precisions
   (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),

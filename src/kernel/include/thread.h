@@ -249,6 +249,13 @@ typedef struct thread {
     /* The event sched_sleep_ms parks this thread on. Private to the thread:
      * nothing wakes it, so a sleep ends only at its deadline. */
     sched_event_t sleep_event;
+#if WASMOS_TRACE_MEM
+    /* The open copy-trace span (trace_span.h): its WASMOS_TRACE_KIND_* plus 1,
+     * 0 when none, and the clock when it opened. Only the thread itself, in
+     * its trace host calls, reads or writes them. */
+    uint32_t trace_open_kind;
+    uint64_t trace_open_ns;
+#endif
 } thread_t;
 
 /* Wake/block Dekker.  A waker on one CPU and the blocked-yield completion path

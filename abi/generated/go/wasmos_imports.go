@@ -1489,3 +1489,26 @@ func XferBufferBorrowSize(a0 int32) int32
 // `ns` is not writable linear memory.
 //go:wasmimport wasmos clock_monotonic_ns
 func ClockMonotonicNs(a0 int32) int32
+
+// Open a trace span of `kind` (WASMOS_TRACE_KIND_*) on the calling
+// thread: the kernel reads its nanosecond clock as the last thing before
+// it returns. Spans do not nest; one thread has at most one open, and a
+// begin while one is open replaces it. Returns 0; WASMOS_INVAL for a kind
+// at or above WASMOS_TRACE_KIND_COUNT; WASMOS_UNSUPPORTED from a kernel
+// built without the copy trace (WASMOS_TRACE_MEM), which a caller takes
+// as the cue to stop tracing (docs/architecture/25-diagnostics-status.md,
+// "Copy Trace").
+//go:wasmimport wasmos trace_begin
+func TraceBegin(a0 int32) int32
+
+// Close the calling thread's open span of `kind`, which covered `bytes`
+// bytes of work: the kernel reads its clock as the first thing it does
+// and adds the span to the calling process's totals for that kind and
+// the log2 bucket of `bytes` (the calls, the bytes and the nanoseconds),
+// or, for WASMOS_TRACE_KIND_CALIBRATE, to its host-call-pair cost.
+// Returns 0; WASMOS_NOENT when the thread has no open span of `kind`
+// (nothing is recorded); WASMOS_INVAL for a kind at or above
+// WASMOS_TRACE_KIND_COUNT; WASMOS_UNSUPPORTED from a kernel built without
+// the copy trace.
+//go:wasmimport wasmos trace_end
+func TraceEnd(a0 int32, a1 int32) int32

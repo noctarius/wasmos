@@ -70,6 +70,7 @@ an assignment does not hold in the result: an unknown symbol, an unmet
 | `no-games` | `WASMOS_GAMES_IMAGE=n` | no WAD download; CI's trees |
 | `sched-stress` | `WASMOS_SCHED_SMP_STRESS=y` | `run-qemu-sched-stress-test` (an SMP defconfig) |
 | `trace` | `WASMOS_TRACE=y` | verbose kernel and guest tracing |
+| `trace-mem` | `WASMOS_TRACE_MEM=y` | the copy trace: libc's memory functions timed by the kernel (doc 25, "Copy Trace"); `tests/test_mem_trace.py` checks the report only on such a tree |
 | `ring3-smoke` | `WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y` | the ring-3 shadow trees (`run-qemu-ring3-*-test`) |
 
 `build.ninja` regenerates itself when `.config`, a Kconfig file, a `BUILD.py`

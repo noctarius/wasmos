@@ -787,6 +787,19 @@ config WASMOS_TRACE
     bool "Enable verbose kernel and userland tracing"
     default n
 
+config WASMOS_TRACE_MEM
+    bool "Time libc's memory functions in the kernel (copy trace)"
+    default n
+    help
+      libc's memcpy, memmove and memset (wasm builds) bracket every call
+      with the trace_begin/trace_end host calls, and the kernel times each
+      span with its nanosecond clock and sums calls, bytes and time per
+      process, function and log2 size bucket. A process's totals go to the
+      kernel log as "[memtrace]" lines when it is reaped. Costs two host
+      calls per memory-function call, so leave it off except to measure.
+      Off compiles none of it: libc makes no trace call, and the kernel
+      answers the two host calls with WASMOS_UNSUPPORTED.
+
 config WASMOS_RING3_SMOKE
     bool "Enable ring3 smoke probe spawn by default"
     default n

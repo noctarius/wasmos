@@ -555,6 +555,26 @@ pub const DEVMGR_IDENTITY_MAX: i32 = 128;
 /// Scheduler timer interrupts per second.
 pub const WASMOS_SCHED_TICK_HZ: i32 = 250;
 
+// trace_kind
+/// What a trace span times: the `kind` of the trace_begin / trace_end host
+/// calls. The kernel sums each kind's spans per process into log2 size
+/// buckets and reports them when the process is reaped
+/// (docs/architecture/25-diagnostics-status.md, "Copy Trace"). CALIBRATE
+/// marks an empty span, whose time is the cost of the host-call pair
+/// itself; the kernel keeps the cheapest one and subtracts it from every
+/// other span it reports. A new kind is appended and WASMOS_TRACE_KIND_COUNT
+/// moves with it.
+/// An empty span: the host-call pair's own cost.
+pub const WASMOS_TRACE_KIND_CALIBRATE: i32 = 0;
+/// libc memcpy; bytes is its count.
+pub const WASMOS_TRACE_KIND_MEMCPY: i32 = 1;
+/// libc memmove; bytes is its count.
+pub const WASMOS_TRACE_KIND_MEMMOVE: i32 = 2;
+/// libc memset; bytes is its count.
+pub const WASMOS_TRACE_KIND_MEMSET: i32 = 3;
+/// One past the largest kind.
+pub const WASMOS_TRACE_KIND_COUNT: i32 = 4;
+
 // net_socket_family
 /// Address family of a socket: which layer it addresses and therefore what an
 /// address means. Independent of the socket type below, as in BSD sockets.

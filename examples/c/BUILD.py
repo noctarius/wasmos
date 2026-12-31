@@ -455,6 +455,17 @@ def build(b):
         # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
         # Languages").
         _simple(c, "dylink_c")
+    with b.component(switch("memtrace_probe")) as c:
+        # The copy trace's host calls and a workload of known copies, through
+        # libc.a and through libc.wlp (tests/test_mem_trace.py).
+        _simple(c, "memtrace_probe")
+        _simple(
+            c,
+            "memtrace_probe_pie",
+            source="memtrace_probe/memtrace_probe.c",
+            manifest="memtrace_probe/pie.metadata",
+            pie=True,
+        )
     with b.component(switch("libc_files")) as c:
         # A fixed-layout main module whose only library is libc.wlp, which
         # carries the service runtime its file calls run on.

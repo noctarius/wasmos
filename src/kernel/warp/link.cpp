@@ -66,6 +66,7 @@ extern "C" {
 #include "kernel_boot_runtime.h"
 #include "io_region.h"
 #include "timer.h"
+#include "trace_span.h"
 #include "policy.h"
 #include "linmem_slots.h"
 #include "linmem_window_arena.h"
@@ -1520,6 +1521,15 @@ static uint32_t warp_clock_monotonic_ns(uint32_t ns_off, void* ctx_) {
     const uint64_t now = timer_now_ns();
     __builtin_memcpy(out, &now, sizeof(now));
     return 0;
+}
+/* hostcalls.yaml `trace_begin` / `trace_end`: the copy trace (trace_span.h). */
+static uint32_t warp_trace_begin(uint32_t kind, void* ctx_) {
+    (void)ctx_;
+    return (uint32_t)trace_span_begin(kind);
+}
+static uint32_t warp_trace_end(uint32_t kind, uint32_t bytes, void* ctx_) {
+    (void)ctx_;
+    return (uint32_t)trace_span_end(kind, bytes);
 }
 /* hostcalls.yaml `proc_count`: number of processes currently alive.  A snapshot, valid
  * only at the moment of the call. */

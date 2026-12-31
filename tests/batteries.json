@@ -452,6 +452,7 @@
         "test_liblzma.py",
         "test_libcompress.py",
         "test_dylink_probe.py",
+        "test_mem_trace.py",
         "test_wasm_atomics.py",
         "test_wasm_atomic_rmw.py",
         "test_warp_lse_aot.py",

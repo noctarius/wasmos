@@ -137,11 +137,13 @@ var g_parts: [MAX_PARTITIONS]Partition = @splat(.{});
 var g_part_count: usize = 0;
 /// Every transfer forwarded and not yet answered, and the downstream request
 /// buffers their descriptors are staged in. It grows by one page-sized chunk
-/// whenever every entry is live, and never shrinks. Its bounds are memory
-/// alone: its entries come from linear memory grown with `memory.grow`, up to
-/// the manifest's `max_memory`, and its buffers from the kernel's
-/// transfer-buffer memory. Running out of either refuses the transfer that
-/// needed the growth with the code `inflightCode` names.
+/// whenever every entry is in use and frees chunks as they empty, keeping one
+/// spare (inflight.zig, "Chunks"). Its bounds are memory alone: its entries
+/// come from linear memory grown with `memory.grow` within the module's linear
+/// memory slot (linker.metadata), and its buffers from the kernel's
+/// transfer-buffer memory.
+/// Running out of either refuses the transfer that needed the growth with the
+/// code `inflightCode` names.
 var g_inflight: inf.Table = inf.Table.init(
     std.heap.wasm_allocator,
     .{
@@ -149,6 +151,7 @@ var g_inflight: inf.Table = inf.Table.init(
         .release = bufRelease,
         .lend = bufLend,
         .unlend = bufUnlend,
+        .owner = bufOwner,
     },
     @sizeOf(driver.BlockRequest),
     XFER_PAGE_BYTES,
@@ -174,10 +177,13 @@ fn bufLend(_: ?*anyopaque, ep: i32, buffer_id: i32) i32 {
 fn bufUnlend(_: ?*anyopaque, borrow_id: i32) i32 {
     return imports.xfer_buffer_unborrow(borrow_id);
 }
+fn bufOwner(_: ?*anyopaque, ep: i32) i32 {
+    return driver.endpointOwner(ep);
+}
 
 /// The packed code a transfer is answered with when the in-flight table could
 /// not serve it: BLOCK_DEV_NO_MEMORY for this module's heap, the kernel's own
-/// code for a refused buffer call.
+/// code for a refused kernel call.
 fn inflightCode(err: inf.Table.Error) i32 {
     return switch (err) {
         error.OutOfMemory => status.WASMOS_ERR_BLOCK_DEV_NO_MEMORY,
@@ -1760,11 +1766,17 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     // The client pays for what it keeps outstanding (inflight.zig, "The client
     // pays"): charged to the context owning the sender's endpoint, which the
     // kernel answers, and to the destination the lend check above confirmed.
+    // The kernel's own code is passed on when it names no owner.
     const client_ctx = driver.endpointOwner(msg.source);
     if (client_ctx <= 0) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
+        sendError(msg.source, msg.request_id, if (client_ctx < 0) client_ctx else status.WASMOS_NOENT);
         return;
     }
+    // The client's end is owed to this driver, so what it leaves outstanding
+    // is released by owner (`handleHangup`). One record per endpoint pair, so
+    // registering per transfer costs nothing more. NOENT is an end whose hangup
+    // is still queued: nobody is left to answer.
+    if (driver.peerAwait(endpoint(), msg.source) == status.WASMOS_NOENT) return;
     const admission = g_inflight.admit(.{
         .client = msg.source,
         .client_request_id = msg.request_id,
@@ -1773,8 +1785,6 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         .req_type = msg.type,
         .flush = is_flush,
         .dst_buffer = req.dst_buffer_id,
-        .dst_offset = req.dst_offset,
-        .dst_bytes = @as(u64, req.sector_count) * SECTOR_BYTES,
     }) catch |err| {
         const code = switch (err) {
             error.Busy => status.WASMOS_ERR_BLOCK_DEV_BUSY,
@@ -1783,9 +1793,14 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, code);
         return;
     };
+    var queued = false;
     const slot = switch (admission) {
-        .entry => |e| e,
-        // Answered by the outstanding FLUSH's completion.
+        .send => |e| e,
+        .queue => |e| blk: {
+            queued = true;
+            break :blk e;
+        },
+        // Answered by the completion of the client's FLUSH it joined.
         .joined => return,
     };
 
@@ -1818,20 +1833,63 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         op.BLOCK_IPC_FLUSH_REQ => op.BLOCK_IPC_FLUSH_RESP,
         else => op.BLOCK_IPC_READ_RESP,
     };
+    g_inflight.activate(slot);
 
+    if (queued) {
+        // Sent when the client's FLUSH on the wire completes (`endTransfer`).
+        g_inflight.queue(slot);
+        return;
+    }
     if (!live) {
-        slot.in_use = true;
-        inf.Table.hold(slot);
+        g_inflight.hold(slot);
         noteHold(part.disk);
         armHoldTimer();
         return;
     }
     const code = forward(slot);
-    if (code != 0) {
-        sendError(msg.source, msg.request_id, code);
+    if (code != 0) endTransfer(slot, .{ .code = code });
+}
+
+/// Submit an entry already staged: forward it while its disk has a driver,
+/// hold it while the disk's hold window is open, and otherwise end it GONE.
+fn submit(slot: *inf.Inflight) void {
+    if (diskLive(slot.disk)) {
+        const code = forward(slot);
+        if (code != 0) endTransfer(slot, .{ .code = code });
         return;
     }
-    slot.in_use = true;
+    if (holdOpen(slot.disk)) {
+        g_inflight.hold(slot);
+        noteHold(slot.disk);
+        armHoldTimer();
+        return;
+    }
+    endTransfer(slot, .{ .code = status.WASMOS_ERR_BLOCK_DEV_GONE });
+}
+
+/// How a transfer ended, for each of its recipients: a reply of type
+/// `resp_type` carrying `moved` in arg1 when `code` is 0, else an error.
+const Outcome = struct {
+    code: i32 = 0,
+    moved: i32 = 0,
+    resp_type: i32 = 0,
+};
+
+fn answer(outcome: *const Outcome, r: inf.Recipient) void {
+    if (outcome.code != 0) {
+        sendError(r.endpoint, r.request_id, outcome.code);
+    } else {
+        _ = driver.send(r.endpoint, endpoint(), outcome.resp_type, r.request_id, 0, outcome.moved, 0, 0);
+    }
+}
+
+/// End `slot` with `outcome`: answer each of its recipients once, free the
+/// entry, and submit the client's FLUSH queued behind it. Every way a transfer
+/// ends -- its reply, a send or resend that failed, the close of its hold
+/// window -- comes through here.
+fn endTransfer(slot: *inf.Inflight, outcome: Outcome) void {
+    const o = Outcome{ .code = outcome.code, .moved = outcome.moved, .resp_type = slot.resp_type };
+    if (g_inflight.finish(slot, &o, answer)) |next| submit(next);
 }
 
 /// Send the transfer staged in `slot` to its disk's current driver. A zero-copy
@@ -1882,10 +1940,7 @@ fn forward(slot: *inf.Inflight) i32 {
         if (down_borrow >= 0) driver.bufferUnborrow(down_borrow);
         return status.WASMOS_ERR_BLOCK_DEV_NOT_READY;
     }
-    slot.down_request_id = down_id;
-    slot.down_borrow_id = down_borrow;
-    slot.server = disk.endpoint;
-    slot.held = false;
+    g_inflight.sent(slot, down_id, down_borrow, disk.endpoint);
     return 0;
 }
 
@@ -1904,22 +1959,10 @@ fn handleDownstreamReply(msg: *const co.IpcMessage) void {
         driver.bufferUnborrow(slot.down_borrow_id);
     }
     if (msg.type == op.BLOCK_IPC_ERROR) {
-        failInflight(slot, msg.arg0);
-        return;
+        endTransfer(slot, .{ .code = msg.arg0 });
+    } else {
+        endTransfer(slot, .{ .moved = msg.arg1 });
     }
-    var it = slot.recipients();
-    while (it.next()) |r| {
-        _ = driver.send(r.endpoint, endpoint(), slot.resp_type, r.request_id, 0, msg.arg1, 0, 0);
-    }
-    g_inflight.release(slot);
-}
-
-/// Answer every recipient of `slot` -- its client and any FLUSH that joined
-/// it -- with `code`, and free the entry.
-fn failInflight(slot: *inf.Inflight, code: i32) void {
-    var it = slot.recipients();
-    while (it.next()) |r| sendError(r.endpoint, r.request_id, code);
-    g_inflight.release(slot);
 }
 
 /// An existence event for the `block` class: arg0 names the kind, arg1 the
@@ -1966,6 +2009,10 @@ fn handleHangup(msg: *const co.IpcMessage) void {
         if (d.in_use and d.endpoint >= 0 and d.endpoint == msg.arg0) diskGone(i);
     }
     forgetBackend(msg.arg0);
+    // A client: what it left outstanding is released by owner (doc 35,
+    // obligation 5), and nothing is sent to its endpoint id again.
+    g_inflight.releaseClient(msg.arg0);
+    armHoldTimer();
 }
 
 /// True when the disk at `index` has a live driver. The await registered here
@@ -1996,12 +2043,13 @@ fn diskGone(index: usize) void {
     if (server < 0) return;
     disk.endpoint = -1;
     disk.hold_deadline = now() +% holdTicks();
+    // A queued FLUSH stays queued behind the one it waits for, which is held.
     var it = g_inflight.iterator();
     while (it.next()) |slot| {
-        if (!slot.in_use or slot.held or slot.disk != index) continue;
+        if (!slot.onWire() or slot.disk != index) continue;
         // The driver's grant ended with it; the resend makes a new one.
         if (slot.down_borrow_id >= 0) driver.bufferUnborrow(slot.down_borrow_id);
-        inf.Table.hold(slot);
+        g_inflight.hold(slot);
         noteHold(index);
     }
     armHoldTimer();
@@ -2014,13 +2062,28 @@ fn diskGone(index: usize) void {
 }
 
 /// Stop treating `ep` as a backend this process has lent to: the next disk it
-/// serves goes through `grantBackend` again, and every lend of an in-flight
-/// chunk made to it is unborrowed, so the next transfer to it lends afresh
-/// instead of being refused ALREADY_BORROWED by a borrow its process still
-/// holds.
+/// serves goes through `grantBackend` again. The in-flight chunks' lends made
+/// through `ep` belong to its process, so they pass to another endpoint of that
+/// process still serving a disk, whose transfers on the wire read from them;
+/// with none left they are dropped -- unborrowed while the process is alive --
+/// so the next transfer to it lends afresh instead of being refused
+/// ALREADY_BORROWED by a borrow its process still holds (inflight.zig,
+/// `forgetEndpoint`).
 fn forgetBackend(ep: i32) void {
     g_backends.forget(ep);
-    g_inflight.forgetEndpoint(ep);
+    g_inflight.forgetEndpoint(ep, servingSibling(ep));
+}
+
+/// An endpoint other than `ep`, owned by the same live process, that still
+/// serves one of the disks; null when there is none or `ep` has no live owner.
+fn servingSibling(ep: i32) ?i32 {
+    const ctx = driver.endpointOwner(ep);
+    if (ctx <= 0) return null;
+    for (g_disks[0..g_disk_count]) |*d| {
+        if (!d.in_use or d.endpoint < 0 or d.endpoint == ep) continue;
+        if (driver.endpointOwner(d.endpoint) == ctx) return d.endpoint;
+    }
+    return null;
 }
 
 /// A new instance of the disk's driver serves it at `ep`: lend it the probe
@@ -2040,7 +2103,7 @@ fn diskRebind(index: usize, ep: i32) void {
     line.end();
     while (g_inflight.nextHeld(index)) |slot| {
         const code = forward(slot);
-        if (code != 0) failInflight(slot, code);
+        if (code != 0) endTransfer(slot, .{ .code = code });
     }
     armHoldTimer();
 }
@@ -2088,7 +2151,7 @@ fn holdOpen(index: usize) bool {
 /// WASMOS_ERR_BLOCK_DEV_GONE and free its entry.
 fn failHeld(index: usize) void {
     while (g_inflight.nextHeld(index)) |slot| {
-        failInflight(slot, status.WASMOS_ERR_BLOCK_DEV_GONE);
+        endTransfer(slot, .{ .code = status.WASMOS_ERR_BLOCK_DEV_GONE });
     }
     armHoldTimer();
 }

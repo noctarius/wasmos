@@ -7,85 +7,116 @@
 //! backing driver reads a request descriptor when it reaches the message, not
 //! when the message is sent, so a descriptor must stay untouched for as long as
 //! its transfer is in flight. Every entry therefore owns a disjoint descriptor
-//! slot, `req_offset` bytes into downstream request buffer `req_buffer`, for
-//! the whole life of the table.
+//! slot, `req_offset` bytes into downstream request buffer `req_buffer`, for as
+//! long as it is in use.
 //!
 //! An entry outlives the driver it was forwarded to. When a disk's driver ends,
 //! its entries are HELD -- the descriptor stays staged, nothing is on the wire
 //! -- and resent to the successor that serves the same disk, so a restart is
 //! invisible to the client (abi/constants.yaml, block_hold).
 //!
-//! Growth
+//! Chunks
 //! ------
 //! The table has no capacity of its own. It is a list of CHUNKS, each one
 //! downstream request buffer of `chunk_bytes` -- one transfer-buffer page --
-//! plus the entries whose slots lie in it, and `claim` adds a chunk when every
-//! entry is live. Chunks are all the same size, so growing never needs a larger
-//! contiguous buffer than the last one did, and the number of chunks has no
-//! bound: memory -- this module's heap for the entries, the kernel's
-//! transfer-buffer memory for the buffers -- is the only refusal.
+//! plus the entries whose slots lie in it. `claim` adds a chunk when every
+//! entry is in use, so growing never needs a larger contiguous buffer than one
+//! page, and the number of chunks has no bound: memory -- this module's heap
+//! for the entries, the kernel's transfer-buffer memory for the buffers -- is
+//! the only refusal.
 //!
-//! A chunk is never moved, shrunk or freed, which is what keeps the contract:
-//! an entry's address -- what `claim` hands out -- and its slot stay fixed while
-//! the table grows around them, so growing for a new transfer never touches the
-//! bytes a live or held transfer's message points at. A slot passes to another
-//! transfer only when its entry is released (`in_use` cleared), which the
-//! driver does once the reply has arrived or the transfer has been answered
-//! with a failure.
+//! A chunk whose last entry is released is freed -- its buffer released, which
+//! revokes every lend of it (doc 12: an owner's release cascade-revokes every
+//! borrow), and its entries returned -- unless it is the only empty chunk,
+//! which stays as a spare so a load hovering at a chunk boundary does not
+//! acquire and release a buffer per transfer. The table therefore follows the
+//! transfers outstanding now, and every walk of it is proportional to them.
+//! Freeing is safe because nothing refers to an entry that is not in use: the
+//! driver keeps no entry pointer across messages, finds an in-flight entry by
+//! its downstream id, a held one by its disk, and a queued one by its client
+//! and disk, and each of those is in use. A chunk is never moved, so an
+//! entry's address and slot stay fixed for as long as it is in use, whatever
+//! the table does around it: staging one transfer never touches the bytes a
+//! live or held transfer's message points at. A slot passes to another
+//! transfer only when its entry is released, once its reply has arrived or the
+//! transfer has been answered with a failure.
 //!
 //! Lends
 //! -----
 //! A disk driver refuses a request read from a buffer its sender did not lend
 //! it, so a chunk's buffer must be lent READ to every backend a transfer staged
 //! in it is sent to. It is lent where that need arises -- `lendTo`, called by
-//! the driver before each send -- and each chunk records the lends it has made
-//! as (endpoint, borrow id) pairs. A lend is made once per chunk and endpoint;
-//! one the kernel refuses is not recorded, fails the transfer that needed it
-//! with the kernel's code, and is made again by the next transfer to that
-//! endpoint. When the driver stops serving an endpoint -- its process ended, or
-//! its last disk lost it -- `forgetEndpoint` unborrows every lend made to it
-//! and drops the records, so a later lend to the same process is a first one,
-//! never refused ALREADY_BORROWED (docs/architecture/12-dma-transfers.md, one
-//! borrow per object per borrower).
+//! the driver before each send -- and each chunk records its lends by the
+//! context they were made to, because the kernel allows one borrow of an
+//! object per borrowing CONTEXT (doc 12): two endpoints of one backend share
+//! one lend. One the kernel refuses is not recorded, fails the transfer that
+//! needed it with the kernel's code, and is made again by the next transfer to
+//! that backend. When the driver stops serving an endpoint, `forgetEndpoint`
+//! moves the lends made through it to another endpoint of the same process
+//! the driver still serves, or, when it serves none, drops them, unborrowing
+//! each whose context still owns the endpoint, so a later lend to that process
+//! is a first one rather than a second borrow the kernel refuses
+//! ALREADY_BORROWED.
 //!
 //! The client pays
 //! ---------------
-//! Nothing in the table is sized per client, yet one client cannot take it
-//! over (doc 35, obligation 4: the neighbour still works). A READ or WRITE
-//! holds the byte range of the client's buffer it names until it is answered,
-//! in flight or held, and `admit` refuses BUSY a second transfer of the same
-//! client whose range overlaps it -- the contract fs-manager keeps for
-//! overlapping channel targets (docs/architecture/33-completion-ports.md,
-//! "Overlapping targets"). A FLUSH names no range; one from a client that has
-//! a FLUSH outstanding for the same disk joins it and is answered by its one
-//! completion, and one from an endpoint already waiting on that FLUSH is
-//! refused BUSY. So a client's entries are bounded by the transfer-buffer
-//! memory it owns, plus one FLUSH per disk, and its joiners by its own
-//! endpoints -- both kernel objects the kernel bounds per owner. "Same client"
-//! is the kernel's answer, the context owning the sender's endpoint, never an
-//! id the client wrote.
+//! Nothing in the table is sized per client, and one client still cannot take
+//! it over (doc 35, obligation 4: the neighbour still works):
+//!
+//! - A READ or WRITE naming a buffer on which the same client already has a
+//!   READ or WRITE outstanding, in flight or held, is refused BUSY. The
+//!   refusal is this relay's choice, not a kernel rule: a relay may hold one
+//!   counted reborrow shared by several requests to the same downstream
+//!   process (doc 12, "Rights"), but this one reborrows per request, so one
+//!   transfer per buffer is what it forwards, and it is what bounds a client
+//!   by the buffers it owns. The kernel does not yet bound the buffers one
+//!   context may acquire (#1288).
+//! - A FLUSH never joins one on the wire, which covers only what completed
+//!   before it was sent. A FLUSH arriving while none of the client's is
+//!   outstanding for that disk is sent; one arriving while one is in flight is
+//!   QUEUED, staged and sent when the in-flight one completes; a further one
+//!   joins the queued one, or a held one, neither of which has been submitted
+//!   yet, and is answered by its completion. A FLUSH from an endpoint already
+//!   waiting on that unsent FLUSH, as its sender or a joiner, is refused BUSY:
+//!   the FLUSH it waits on covers every write completed before the repeat. So
+//!   a client holds at most two FLUSH entries per disk, each endpoint waits on
+//!   at most two FLUSHes per disk -- one in flight, one queued -- and the
+//!   kernel bounds a context's endpoints (IPC_ENDPOINT_PER_CONTEXT_MAX,
+//!   src/kernel/include/ipc.h); every FLUSH covers everything that
+//!   completed before it arrived.
+//!
+//! "Same client" is the kernel's answer, the context owning the sender's
+//! endpoint, never an id the client wrote.
+//!
+//! When a client ends, its entries go with it (doc 35, obligation 5;
+//! `releaseClient`): what is held or queued is freed unanswered, what is in
+//! flight is orphaned and freed by its reply, and its joins are dropped, so no
+//! answer reaches an endpoint id another process may own by then.
 //!
 //! Pure and separate from the driver so all of this is tested on the host
-//! (tests/unit/test_partition_inflight.zig). The transfer-buffer calls are
-//! injected (`Buffers`); the table makes no host call of its own.
+//! (tests/unit/test_partition_inflight.zig). The kernel calls are injected
+//! (`Buffers`); the table makes no host call of its own.
 const std = @import("std");
 
-/// The transfer-buffer operations the table needs, injected by its user: the
-/// wasmos host calls on the guest, a model of the kernel's registry on the
-/// host. Each answers as the host call does: a non-negative id or 0 on
-/// success, a negative packed code (abi/errors.yaml) on failure.
+/// The kernel operations the table needs, injected by its user: the wasmos host
+/// calls on the guest, a model of the kernel's registry on the host. Each
+/// answers as the host call does: a non-negative id or 0 on success, a negative
+/// code on failure.
 pub const Buffers = struct {
     ctx: ?*anyopaque = null,
     /// xfer_buffer_acquire: a buffer of at least `bytes` bytes owned by the
     /// caller.
     acquire: *const fn (ctx: ?*anyopaque, bytes: u32) i32,
-    /// xfer_buffer_release.
+    /// xfer_buffer_release, which revokes every borrow of the buffer.
     release: *const fn (ctx: ?*anyopaque, buffer_id: i32) void,
-    /// xfer_buffer_borrow with READ: lend `buffer_id` to the process owning
+    /// xfer_buffer_borrow with READ: lend `buffer_id` to the context owning
     /// `endpoint`, answering the borrow id.
     lend: *const fn (ctx: ?*anyopaque, endpoint: i32, buffer_id: i32) i32,
     /// xfer_buffer_unborrow of a lend this process made.
     unlend: *const fn (ctx: ?*anyopaque, borrow_id: i32) i32,
+    /// ipc_endpoint_owner: the context owning `endpoint`, or a negative code
+    /// when none does.
+    owner: *const fn (ctx: ?*anyopaque, endpoint: i32) i32,
 };
 
 /// Whom to answer and under which id: the client that asked, or a FLUSH that
@@ -101,21 +132,18 @@ pub const Inflight = struct {
     client: i32 = -1,
     client_request_id: i32 = 0,
     /// The context owning `client`, as the kernel resolves it: who the
-    /// transfer's destination range, or its FLUSH, is charged to.
+    /// transfer is charged to.
     client_ctx: i32 = 0,
     /// A FLUSH, which names no destination.
     flush: bool = false,
-    /// The client's buffer the transfer lands in or is taken from, and the
-    /// byte range of it the transfer holds until it is answered. Zero bytes
-    /// for a FLUSH.
+    /// The client's buffer the transfer lands in or is taken from, as the
+    /// driver's lend check confirmed the client lent it; 0 for a FLUSH.
     dst_buffer: i32 = 0,
-    dst_offset: u64 = 0,
-    dst_bytes: u64 = 0,
-    /// FLUSHes of the same client and disk that joined this one, answered with
-    /// its completion after `client`.
+    /// FLUSHes of the same client and disk answered with this one's
+    /// completion, after `client`.
     joiners: std.ArrayList(Recipient) = .empty,
     /// The id we used downstream, which is what the reply carries back; 0
-    /// while the transfer is held, since nothing is on the wire.
+    /// while the transfer is held or queued, since nothing is on the wire.
     down_request_id: i32 = 0,
     /// The disk the transfer is for, as an index into the driver's disk table.
     /// A held transfer is resent to whatever serves this disk next.
@@ -124,12 +152,19 @@ pub const Inflight = struct {
     /// client sent it.
     req_type: i32 = 0,
     /// The client's grant of a zero-copy destination to this driver, or -1 for
-    /// a block-buffer destination. Each forward reborrows it to the disk's
-    /// current driver, so a resend reaches the client's pages too.
+    /// a FLUSH. Each forward reborrows it to the disk's current driver, so a
+    /// resend reaches the client's pages too.
     up_borrow_id: i32 = -1,
     /// Waiting for the disk's next driver: staged, not sent, and answered by
-    /// nothing until it is resent.
+    /// nothing until it is resent. Set and cleared through `Table.hold` and
+    /// `Table.sent`, which keep the table's held count.
     held: bool = false,
+    /// A FLUSH staged behind the client's FLUSH in flight for the same disk,
+    /// sent when that one completes.
+    queued: bool = false,
+    /// The client ended while the transfer was on the wire: its reply frees
+    /// the entry and answers only the joiners still waiting.
+    orphaned: bool = false,
     /// The backing driver's endpoint the transfer went to. A driver that ends
     /// answers none of its transfers, so they are failed by this.
     server: i32 = -1,
@@ -145,18 +180,22 @@ pub const Inflight = struct {
     down_borrow_id: i32 = -1,
     /// The downstream request buffer this entry's descriptor is staged in, and
     /// the byte offset of its slot there. Both are assigned by the chunk that
-    /// holds the entry and never change, so no two entries, live or not, ever
-    /// share a slot.
+    /// holds the entry and never change.
     req_buffer: i32 = -1,
     req_offset: u32 = 0,
-    /// The chunk holding this entry, whose lends `lendTo` consults.
+    /// The chunk holding this entry.
     chunk: ?*Chunk = null,
     in_use: bool = false,
 
     /// Everyone this transfer's completion answers, each once: the client,
-    /// then every FLUSH that joined it.
+    /// unless it has ended, then every FLUSH that joined it.
     pub fn recipients(e: *const Inflight) RecipientIterator {
-        return .{ .entry = e };
+        return .{ .entry = e, .index = if (e.orphaned) 1 else 0 };
+    }
+
+    /// Sent downstream and not yet answered.
+    pub fn onWire(e: *const Inflight) bool {
+        return e.in_use and !e.held and !e.queued;
     }
 };
 
@@ -166,11 +205,13 @@ pub const RecipientIterator = struct {
 
     pub fn next(it: *RecipientIterator) ?Recipient {
         const e = it.entry;
-        defer it.index += 1;
-        if (it.index == 0) return .{ .endpoint = e.client, .request_id = e.client_request_id };
-        if (it.index - 1 < e.joiners.items.len) return e.joiners.items[it.index - 1];
-        it.index -= 1;
-        return null;
+        if (it.index == 0) {
+            it.index = 1;
+            return .{ .endpoint = e.client, .request_id = e.client_request_id };
+        }
+        if (it.index - 1 >= e.joiners.items.len) return null;
+        it.index += 1;
+        return e.joiners.items[it.index - 2];
     }
 };
 
@@ -183,23 +224,28 @@ pub const Request = struct {
     disk: usize,
     req_type: i32,
     flush: bool = false,
-    /// The destination: a buffer the client lent this driver (checked by the
-    /// caller) and the bytes of it the transfer moves. Ignored for a FLUSH.
+    /// The destination buffer, which the caller has checked the client lent
+    /// it. Ignored for a FLUSH.
     dst_buffer: i32 = 0,
-    dst_offset: u64 = 0,
-    dst_bytes: u64 = 0,
 };
 
-/// What `admit` made of a request: an entry to stage and send, or the
-/// outstanding FLUSH it joined, which answers it.
+/// What `admit` made of a request.
 pub const Admission = union(enum) {
-    entry: *Inflight,
+    /// An entry to stage and send (or hold, while the disk has no driver).
+    send: *Inflight,
+    /// An entry to stage and leave unsent: a FLUSH queued behind the client's
+    /// FLUSH in flight for the same disk (`Table.queue`).
+    queue: *Inflight,
+    /// The client's FLUSH, queued or held and not yet submitted, that this
+    /// FLUSH joined; its completion answers this one too.
     joined: *Inflight,
 };
 
-/// A lend of a chunk's buffer: the endpoint it was made to and the borrow id
-/// the kernel answered, which only this process may unborrow.
+/// A lend of a chunk's buffer: the context it was made to, the endpoint it
+/// was made through, and the borrow id the kernel answered, which only this
+/// process may unborrow.
 pub const Lend = struct {
+    ctx: i32,
     endpoint: i32,
     borrow_id: i32,
 };
@@ -209,19 +255,18 @@ pub const Lend = struct {
 pub const Chunk = struct {
     buffer_id: i32,
     entries: []Inflight,
+    /// Entries in use.
+    live: usize = 0,
     lends: std.ArrayList(Lend) = .empty,
+    prev: ?*Chunk = null,
     next: ?*Chunk = null,
 
-    fn lendIndex(chunk: *const Chunk, endpoint: i32) ?usize {
-        for (chunk.lends.items, 0..) |l, i| {
-            if (l.endpoint == endpoint) return i;
+    /// True once this chunk's buffer is lent to the context `ctx`.
+    pub fn lentTo(chunk: *const Chunk, ctx: i32) bool {
+        for (chunk.lends.items) |l| {
+            if (l.ctx == ctx) return true;
         }
-        return null;
-    }
-
-    /// True once this chunk's buffer is lent to `endpoint`.
-    pub fn lentTo(chunk: *const Chunk, endpoint: i32) bool {
-        return chunk.lendIndex(endpoint) != null;
+        return false;
     }
 };
 
@@ -235,23 +280,27 @@ pub const Table = struct {
     chunk_bytes: u32,
     first: ?*Chunk = null,
     last: ?*Chunk = null,
-    /// Entries across every chunk, live or not.
+    /// Chunks in the list, and entries across them, in use or not.
+    chunks: usize = 0,
     capacity: usize = 0,
-    /// The kernel's code for the last refusal `claim` or `lendTo` reported as
-    /// error.Refused.
+    /// Entries held, kept in step by `hold`, `sent` and `release`, so asking
+    /// whether anything is held walks nothing.
+    held_count: usize = 0,
+    /// The kernel's code for the last refusal reported as error.Refused.
     refusal: i32 = 0,
 
     pub const Error = error{
-        /// This module's heap has no memory for the entries or a lend record.
+        /// This module's heap has no memory for the entries or a record.
         OutOfMemory,
-        /// The kernel refused a buffer call; `refusal` holds its code.
+        /// The kernel refused a call; `refusal` holds its code.
         Refused,
     };
 
     pub const AdmitError = Error || error{
-        /// The client's own outstanding request holds what this one names: an
-        /// overlapping range of the same buffer, or, for a FLUSH, the same
-        /// endpoint already waiting on the disk's outstanding FLUSH. Final.
+        /// The same client already has a READ or WRITE outstanding on the
+        /// buffer this one names; or, for a FLUSH, the sending endpoint
+        /// already waits on the client's unsent FLUSH for the disk, which
+        /// covers this one. Final.
         Busy,
     };
 
@@ -267,31 +316,53 @@ pub const Table = struct {
         };
     }
 
-    /// A free entry, adding a chunk when every entry is live. The entry is not
-    /// reserved until the caller sets `in_use`, so an abandoned claim costs
-    /// nothing. The caller assigns fields one by one rather than replacing the
-    /// entry, which would reset its slot. On error nothing is grown and no
-    /// buffer is left acquired.
+    /// A free entry, adding a chunk when every entry is in use. The entry is
+    /// not reserved until the caller `activate`s it, so an abandoned claim
+    /// costs nothing. The caller assigns fields one by one rather than
+    /// replacing the entry, which would reset its slot. On error nothing is
+    /// grown and no buffer is left acquired.
     pub fn claim(self: *Table) Error!*Inflight {
-        var it = self.iterator();
-        while (it.next()) |e| {
-            if (!e.in_use) return e;
+        var c = self.first;
+        while (c) |chunk| : (c = chunk.next) {
+            if (chunk.live == chunk.entries.len) continue;
+            for (chunk.entries) |*e| {
+                if (!e.in_use) return e;
+            }
         }
         return self.grow();
     }
 
-    /// Admit `r`: refuse it BUSY when the same client's outstanding request
-    /// holds what it names, join a FLUSH to the client's outstanding one for
-    /// the same disk, or claim an entry carrying `r`'s identity and range. A
-    /// claimed entry is not reserved until the caller sets `in_use`, as with
-    /// `claim`.
+    /// Admit `r` (see "The client pays"): refuse a READ or WRITE BUSY when the
+    /// same client has one outstanding on its buffer; join a FLUSH to the
+    /// client's FLUSH for the same disk that is queued or held, or refuse it
+    /// BUSY when its endpoint already waits on that one; queue a FLUSH
+    /// behind the client's FLUSH on the wire; otherwise claim an entry to
+    /// send. A claimed entry carries `r`'s identity and is not reserved until
+    /// the caller `activate`s it.
     pub fn admit(self: *Table, r: Request) AdmitError!Admission {
+        var queue_it = false;
         if (r.flush) {
-            if (self.flushOf(r.client_ctx, r.disk)) |e| {
-                try self.join(e, r.client, r.client_request_id);
-                return .{ .joined = e };
+            var it = self.iterator();
+            while (it.next()) |e| {
+                // An orphan -- its sender ended, another endpoint of the same
+                // client lives on -- counts like any other FLUSH of the client.
+                if (!e.in_use or !e.flush) continue;
+                if (e.client_ctx != r.client_ctx or e.disk != r.disk) continue;
+                if (!e.onWire()) {
+                    // Already waiting on it: its completion covers this one.
+                    var who = e.recipients();
+                    while (who.next()) |w| {
+                        if (w.endpoint == r.client) return error.Busy;
+                    }
+                    try e.joiners.append(self.allocator, .{
+                        .endpoint = r.client,
+                        .request_id = r.client_request_id,
+                    });
+                    return .{ .joined = e };
+                }
+                queue_it = true;
             }
-        } else if (self.overlapping(r.client_ctx, r.dst_buffer, r.dst_offset, r.dst_bytes) != null) {
+        } else if (self.transferOn(r.client_ctx, r.dst_buffer) != null) {
             return error.Busy;
         }
         const e = try self.claim();
@@ -303,49 +374,177 @@ pub const Table = struct {
         e.req_type = r.req_type;
         e.flush = r.flush;
         e.dst_buffer = if (r.flush) 0 else r.dst_buffer;
-        e.dst_offset = if (r.flush) 0 else r.dst_offset;
-        e.dst_bytes = if (r.flush) 0 else r.dst_bytes;
-        return .{ .entry = e };
+        return if (queue_it) .{ .queue = e } else .{ .send = e };
     }
 
-    /// The outstanding transfer, in flight or held, of the client `ctx` whose
-    /// destination overlaps `bytes` bytes at `offset` of `buffer`.
-    pub fn overlapping(self: *Table, ctx: i32, buffer: i32, offset: u64, bytes: u64) ?*Inflight {
+    /// The READ or WRITE, in flight or held, that the client `ctx` has
+    /// outstanding on `buffer`.
+    pub fn transferOn(self: *Table, ctx: i32, buffer: i32) ?*Inflight {
         var it = self.iterator();
         while (it.next()) |e| {
-            if (!e.in_use or e.flush or e.client_ctx != ctx or e.dst_buffer != buffer) continue;
-            if (offset < e.dst_offset + e.dst_bytes and e.dst_offset < offset + bytes) return e;
+            if (e.in_use and !e.flush and e.client_ctx == ctx and e.dst_buffer == buffer) return e;
         }
         return null;
     }
 
-    /// The outstanding FLUSH of the client `ctx` for `disk`.
-    pub fn flushOf(self: *Table, ctx: i32, disk: usize) ?*Inflight {
-        var it = self.iterator();
-        while (it.next()) |e| {
-            if (e.in_use and e.flush and e.client_ctx == ctx and e.disk == disk) return e;
-        }
-        return null;
-    }
-
-    /// Answer `endpoint`'s FLUSH `request_id` with `e`'s completion. An
-    /// endpoint already waiting on `e` is refused BUSY: one wait per endpoint
-    /// is what bounds the joiners by the client's endpoints.
-    fn join(self: *Table, e: *Inflight, endpoint: i32, request_id: i32) AdmitError!void {
+    /// Answer every recipient of `e` once, through `answer(context, recipient)`,
+    /// and release it. Every way a transfer ends -- its reply, a failed send or
+    /// resend, the end of a hold -- goes through here, so no recipient is
+    /// answered twice or forgotten. Returns the client's FLUSH queued behind
+    /// `e`, which the caller now sends, or null.
+    pub fn finish(
+        self: *Table,
+        e: *Inflight,
+        context: anytype,
+        comptime answer: fn (@TypeOf(context), Recipient) void,
+    ) ?*Inflight {
         var it = e.recipients();
-        while (it.next()) |r| {
-            if (r.endpoint == endpoint) return error.Busy;
-        }
-        try e.joiners.append(self.allocator, .{ .endpoint = endpoint, .request_id = request_id });
+        while (it.next()) |r| answer(context, r);
+        // Only a FLUSH that was submitted, on the wire or held for a resend,
+        // has one queued behind it.
+        const ahead = e.flush and !e.queued;
+        const ctx = e.client_ctx;
+        const disk = e.disk;
+        self.release(e);
+        return if (ahead) self.nextQueued(ctx, disk) else null;
     }
 
-    /// `e` has been answered, to every recipient: free it and its joiners, so
-    /// its slot and its range pass on.
+    /// The FLUSH of the client `ctx` queued for `disk`, to send once the one on
+    /// the wire before it completes.
+    pub fn nextQueued(self: *Table, ctx: i32, disk: usize) ?*Inflight {
+        var it = self.iterator();
+        while (it.next()) |e| {
+            if (e.in_use and e.queued and e.client_ctx == ctx and e.disk == disk) return e;
+        }
+        return null;
+    }
+
+    /// Reserve a claimed entry: it is in use until `release`.
+    pub fn activate(self: *Table, e: *Inflight) void {
+        _ = self;
+        std.debug.assert(!e.in_use);
+        e.in_use = true;
+        e.chunk.?.live += 1;
+    }
+
+    /// Leave an activated FLUSH staged and unsent behind the client's FLUSH on
+    /// the wire for the same disk.
+    pub fn queue(self: *Table, e: *Inflight) void {
+        _ = self;
+        e.queued = true;
+        e.down_request_id = 0;
+    }
+
+    /// Park `e` until its disk is served again. The caller has dropped its
+    /// downstream borrow already.
+    pub fn hold(self: *Table, e: *Inflight) void {
+        if (!e.held) self.held_count += 1;
+        e.held = true;
+        e.queued = false;
+        e.down_request_id = 0;
+        e.down_borrow_id = -1;
+        e.server = -1;
+    }
+
+    /// `e` is on the wire to `server` under `down_request_id`, its destination
+    /// granted as `down_borrow_id`.
+    pub fn sent(self: *Table, e: *Inflight, down_request_id: i32, down_borrow_id: i32, server: i32) void {
+        if (e.held) self.held_count -= 1;
+        e.held = false;
+        e.queued = false;
+        e.down_request_id = down_request_id;
+        e.down_borrow_id = down_borrow_id;
+        e.server = server;
+    }
+
+    /// True while any transfer is held, for any disk.
+    pub fn anyHeld(self: *const Table) bool {
+        return self.held_count != 0;
+    }
+
+    /// `e` has been answered, to every recipient, or its client has ended:
+    /// free it and its joiners, so its slot passes on, and free its chunk if
+    /// that leaves a second empty one.
     pub fn release(self: *Table, e: *Inflight) void {
+        std.debug.assert(e.in_use);
+        if (e.held) self.held_count -= 1;
         e.joiners.deinit(self.allocator);
         e.joiners = .empty;
         e.held = false;
+        e.queued = false;
+        e.orphaned = false;
+        e.down_request_id = 0;
+        e.down_borrow_id = -1;
+        e.server = -1;
         e.in_use = false;
+        const chunk = e.chunk.?;
+        chunk.live -= 1;
+        if (chunk.live == 0) self.shrink(chunk);
+    }
+
+    /// `chunk` has just emptied: keep it as the spare, or free it when another
+    /// empty chunk already is one.
+    fn shrink(self: *Table, chunk: *Chunk) void {
+        var c = self.first;
+        while (c) |other| : (c = other.next) {
+            if (other != chunk and other.live == 0) {
+                self.freeChunk(chunk);
+                return;
+            }
+        }
+    }
+
+    fn freeChunk(self: *Table, chunk: *Chunk) void {
+        if (chunk.prev) |p| p.next = chunk.next else self.first = chunk.next;
+        if (chunk.next) |n| n.prev = chunk.prev else self.last = chunk.prev;
+        self.chunks -= 1;
+        self.capacity -= chunk.entries.len;
+        // The release revokes every lend of the buffer, so the records go
+        // without an unborrow each.
+        self.buffers.release(self.buffers.ctx, chunk.buffer_id);
+        for (chunk.entries) |*e| e.joiners.deinit(self.allocator);
+        chunk.lends.deinit(self.allocator);
+        self.allocator.free(chunk.entries);
+        self.allocator.destroy(chunk);
+    }
+
+    /// The client behind `endpoint` has ended: free what it has held or
+    /// queued without an answer -- nothing of it is downstream -- orphan what
+    /// it has on the wire, so its reply frees it and answers nobody, and drop
+    /// its joins. Each of its endpoints is released this way as its hangup
+    /// arrives.
+    pub fn releaseClient(self: *Table, endpoint: i32) void {
+        var c = self.first;
+        while (c) |chunk| {
+            // Releasing may free this chunk; step past it first.
+            c = chunk.next;
+            for (chunk.entries) |*e| {
+                if (!e.in_use) continue;
+                var i: usize = 0;
+                while (i < e.joiners.items.len) {
+                    if (e.joiners.items[i].endpoint == endpoint) {
+                        _ = e.joiners.orderedRemove(i);
+                    } else i += 1;
+                }
+                if (e.client == endpoint) e.orphaned = true;
+                // Off the wire with nobody left to answer: nothing downstream
+                // refers to it. An orphan with joiners still waiting stays
+                // and answers them.
+                if (e.orphaned and !e.onWire() and e.joiners.items.len == 0) {
+                    self.release(e);
+                    // A chunk freed by the release had no other entry in use.
+                    if (self.chunkGone(chunk)) break;
+                }
+            }
+        }
+    }
+
+    fn chunkGone(self: *Table, chunk: *Chunk) bool {
+        var c = self.first;
+        while (c) |other| : (c = other.next) {
+            if (other == chunk) return false;
+        }
+        return true;
     }
 
     /// Add one chunk and answer its first entry.
@@ -360,7 +559,7 @@ pub const Table = struct {
             self.refusal = bid;
             return error.Refused;
         }
-        chunk.* = .{ .buffer_id = bid, .entries = entries };
+        chunk.* = .{ .buffer_id = bid, .entries = entries, .prev = self.last };
         for (entries, 0..) |*e, i| {
             e.* = .{
                 .req_buffer = bid,
@@ -370,18 +569,24 @@ pub const Table = struct {
         }
         if (self.last) |last| last.next = chunk else self.first = chunk;
         self.last = chunk;
+        self.chunks += 1;
         self.capacity += count;
         return &entries[0];
     }
 
-    /// Make sure `e`'s chunk is lent to `endpoint` before a transfer staged in
-    /// it is sent there. Lends at most once per chunk and endpoint; a lend the
-    /// kernel refuses is not recorded, so the next call for that endpoint
+    /// Make sure `e`'s chunk is lent to the context owning `endpoint` before a
+    /// transfer staged in it is sent there. Lends at most once per chunk and
+    /// context; a lend the kernel refuses is not recorded, so the next call
     /// tries again. On error.Refused, `refusal` holds the kernel's code and
     /// the transfer is to be failed with it.
     pub fn lendTo(self: *Table, e: *const Inflight, endpoint: i32) Error!void {
         const chunk = e.chunk.?;
-        if (chunk.lentTo(endpoint)) return;
+        const ctx = self.buffers.owner(self.buffers.ctx, endpoint);
+        if (ctx <= 0) {
+            self.refusal = ctx;
+            return error.Refused;
+        }
+        if (chunk.lentTo(ctx)) return;
         // Room for the record first: a lend made and then not recorded could
         // never be unborrowed, and the next lend would be refused
         // ALREADY_BORROWED.
@@ -391,41 +596,55 @@ pub const Table = struct {
             self.refusal = borrow;
             return error.Refused;
         }
-        chunk.lends.appendAssumeCapacity(.{ .endpoint = endpoint, .borrow_id = borrow });
+        chunk.lends.appendAssumeCapacity(.{ .ctx = ctx, .endpoint = endpoint, .borrow_id = borrow });
     }
 
-    /// The driver no longer serves `endpoint`: unborrow every lend made to it
-    /// and forget them. A lend whose grantee has ended was already revoked by
-    /// the kernel (doc 12, "Deterministic teardown"); its unborrow is answered
-    /// INACTIVE_BORROW, and the record goes all the same.
-    pub fn forgetEndpoint(self: *Table, endpoint: i32) void {
+    /// The driver no longer serves `endpoint`. `survivor` is another endpoint
+    /// it still serves of the same process, or null when it serves none.
+    ///
+    /// A lend is the context's, shared by all its endpoints, so while
+    /// `survivor` belongs to the lend's context the lend stays, recorded
+    /// through `survivor`, and the transfers on the wire to it keep reading
+    /// their descriptors. Otherwise the lend is dropped. One whose context
+    /// still owns `endpoint` is unborrowed first: that context is alive, and
+    /// the kernel releases an ending context's endpoints before it revokes its
+    /// borrows (process.c), so the borrow is live. One whose context no longer
+    /// owns it was revoked, or is being revoked, by the kernel at the
+    /// context's end (doc 12, "Deterministic teardown"), and is dropped
+    /// without an unborrow.
+    pub fn forgetEndpoint(self: *Table, endpoint: i32, survivor: ?i32) void {
+        const owner = self.buffers.owner(self.buffers.ctx, endpoint);
+        const heir: i32 = if (survivor) |sv| sv else -1;
+        const heir_ctx = if (survivor) |sv| self.buffers.owner(self.buffers.ctx, sv) else -1;
         var c = self.first;
         while (c) |chunk| : (c = chunk.next) {
-            const i = chunk.lendIndex(endpoint) orelse continue;
-            _ = self.buffers.unlend(self.buffers.ctx, chunk.lends.items[i].borrow_id);
-            _ = chunk.lends.swapRemove(i);
+            var i: usize = 0;
+            while (i < chunk.lends.items.len) {
+                const l = &chunk.lends.items[i];
+                if (l.endpoint != endpoint) {
+                    i += 1;
+                    continue;
+                }
+                if (heir_ctx > 0 and heir_ctx == l.ctx) {
+                    l.endpoint = heir;
+                    i += 1;
+                    continue;
+                }
+                if (owner == l.ctx) _ = self.buffers.unlend(self.buffers.ctx, l.borrow_id);
+                _ = chunk.lends.swapRemove(i);
+            }
         }
     }
 
-    /// Return every chunk's entries and records to the allocator and release
-    /// its buffer. The guest never calls it -- the table lives as long as the
-    /// driver -- and the host tests do, so nothing leaks between cases.
+    /// Return every chunk to the allocator and release its buffer. The guest
+    /// never calls it -- the table lives as long as the driver -- and the host
+    /// tests do, so nothing leaks between cases.
     pub fn deinit(self: *Table) void {
-        var c = self.first;
-        while (c) |chunk| {
-            c = chunk.next;
-            self.buffers.release(self.buffers.ctx, chunk.buffer_id);
-            for (chunk.entries) |*e| e.joiners.deinit(self.allocator);
-            chunk.lends.deinit(self.allocator);
-            self.allocator.free(chunk.entries);
-            self.allocator.destroy(chunk);
-        }
-        self.first = null;
-        self.last = null;
-        self.capacity = 0;
+        while (self.first) |chunk| self.freeChunk(chunk);
+        self.held_count = 0;
     }
 
-    /// Every entry, live or not, chunk by chunk.
+    /// Every entry, in use or not, chunk by chunk.
     pub fn iterator(self: *Table) Iterator {
         return .{ .chunk = self.first };
     }
@@ -447,42 +666,25 @@ pub const Table = struct {
         }
     };
 
-    /// The transfer on the wire under `request_id`. A held transfer is on no
-    /// wire, so a late reply from the driver that ended matches nothing.
+    /// The transfer on the wire under `request_id`. A held or queued transfer
+    /// is on no wire, so a late reply from the driver that ended matches
+    /// nothing.
     pub fn findByDownId(self: *Table, request_id: i32) ?*Inflight {
         var it = self.iterator();
         while (it.next()) |e| {
-            if (e.in_use and !e.held and e.down_request_id == request_id) return e;
+            if (e.onWire() and e.down_request_id == request_id) return e;
         }
         return null;
     }
 
-    /// Park `e` until its disk is served again. The caller has dropped its
-    /// downstream borrow already.
-    pub fn hold(e: *Inflight) void {
-        e.held = true;
-        e.down_request_id = 0;
-        e.down_borrow_id = -1;
-        e.server = -1;
-    }
-
     /// The first transfer held for `disk`, or null. A caller resending or
-    /// failing every one either clears `held` or frees the entry before asking
-    /// again.
+    /// failing every one either sends or releases it before asking again.
     pub fn nextHeld(self: *Table, disk: usize) ?*Inflight {
+        if (self.held_count == 0) return null;
         var it = self.iterator();
         while (it.next()) |e| {
             if (e.in_use and e.held and e.disk == disk) return e;
         }
         return null;
-    }
-
-    /// True while any transfer is held, for any disk.
-    pub fn anyHeld(self: *Table) bool {
-        var it = self.iterator();
-        while (it.next()) |e| {
-            if (e.in_use and e.held) return true;
-        }
-        return false;
     }
 };

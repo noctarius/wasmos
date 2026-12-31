@@ -693,12 +693,12 @@ paid for with what it owns:
 
 - A READ or WRITE naming a transfer buffer on which the same client already has
   a READ or WRITE outstanding — in flight, or held for a restarting driver — is
-  refused `WASMOS_ERR_BLOCK_DEV_BUSY`, final, and nothing is forwarded. This is
-  the kernel's own rule applied one step early: a transfer is forwarded by
-  reborrowing the client's buffer to the disk's driver, and one borrow per
-  object per borrowing context (doc 12) means a second transfer on the buffer
-  could not be forwarded beside the first. So one client holds at most one
-  entry per buffer it owns. The kernel does not yet bound how many transfer
+  refused `WASMOS_ERR_BLOCK_DEV_BUSY`, final, and nothing is forwarded. The
+  refusal is this manager's choice, not a kernel rule: a relay may forward
+  several requests naming one object to the same downstream process under one
+  shared, counted reborrow (doc 12, "Rights"), but this manager reborrows per
+  request, so it forwards one transfer per buffer, and that is what bounds a
+  client by the buffers it owns: one entry per buffer. The kernel does not yet bound how many transfer
   buffers one context may acquire (#1288); until it does, the transfer-buffer
   memory is what bounds a client that keeps acquiring them.
 - A FLUSH never joins one already on the wire: that one covers only what

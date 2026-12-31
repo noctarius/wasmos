@@ -2062,14 +2062,28 @@ fn diskGone(index: usize) void {
 }
 
 /// Stop treating `ep` as a backend this process has lent to: the next disk it
-/// serves goes through `grantBackend` again, and the in-flight table drops the
-/// lends of its chunks made through `ep` -- unborrowing those whose process is
-/// still alive -- so the next transfer to it lends afresh instead of being
-/// refused ALREADY_BORROWED by a borrow its process still holds
-/// (inflight.zig, `forgetEndpoint`).
+/// serves goes through `grantBackend` again. The in-flight chunks' lends made
+/// through `ep` belong to its process, so they pass to another endpoint of that
+/// process still serving a disk, whose transfers on the wire read from them;
+/// with none left they are dropped -- unborrowed while the process is alive --
+/// so the next transfer to it lends afresh instead of being refused
+/// ALREADY_BORROWED by a borrow its process still holds (inflight.zig,
+/// `forgetEndpoint`).
 fn forgetBackend(ep: i32) void {
     g_backends.forget(ep);
-    g_inflight.forgetEndpoint(ep);
+    g_inflight.forgetEndpoint(ep, servingSibling(ep));
+}
+
+/// An endpoint other than `ep`, owned by the same live process, that still
+/// serves one of the disks; null when there is none or `ep` has no live owner.
+fn servingSibling(ep: i32) ?i32 {
+    const ctx = driver.endpointOwner(ep);
+    if (ctx <= 0) return null;
+    for (g_disks[0..g_disk_count]) |*d| {
+        if (!d.in_use or d.endpoint < 0 or d.endpoint == ep) continue;
+        if (driver.endpointOwner(d.endpoint) == ctx) return d.endpoint;
+    }
+    return null;
 }
 
 /// A new instance of the disk's driver serves it at `ep`: lend it the probe

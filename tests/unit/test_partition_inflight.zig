@@ -655,7 +655,7 @@ test "forgetting a live endpoint unborrows its lends, and lending to it again is
     try env.table.lendTo(first, 40);
     try std.testing.expectEqual(@as(usize, 2), env.kernel.activeLendsTo(3));
 
-    env.table.forgetEndpoint(30);
+    env.table.forgetEndpoint(30, null);
     try std.testing.expectEqual(@as(usize, 0), env.kernel.activeLendsTo(3));
     try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLendsTo(4));
     try std.testing.expect(!first.chunk.?.lentTo(3));
@@ -665,6 +665,34 @@ test "forgetting a live endpoint unborrows its lends, and lending to it again is
     try env.table.lendTo(second, 30);
     try std.testing.expectEqual(@as(usize, 0), env.kernel.already_borrowed);
     try std.testing.expectEqual(@as(usize, 2), env.kernel.activeLendsTo(3));
+}
+
+// Regression: #1292 -- forgetting one endpoint of a backend unborrowed the lend
+// its context shares with its other endpoints, so transfers on the wire to a
+// disk the same process still served were read from a buffer no longer lent.
+test "a lend shared by two endpoints of one backend outlives the first one forgotten" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+    env.kernel.own(30, 3);
+    env.kernel.own(31, 3);
+
+    const a = try env.claim();
+    try env.table.lendTo(a, 30);
+    try env.table.lendTo(a, 31);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.lend_calls);
+
+    // The driver stops serving 30 and still serves 31 of the same process.
+    env.table.forgetEndpoint(30, 31);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLends(3, a.req_buffer));
+    try std.testing.expect(a.chunk.?.lentTo(3));
+    try env.table.lendTo(a, 31);
+    try std.testing.expectEqual(@as(usize, 1), env.kernel.lend_calls);
+
+    // The last endpoint of that process forgotten: the lend is unborrowed.
+    env.table.forgetEndpoint(31, null);
+    try std.testing.expectEqual(@as(usize, 0), env.kernel.activeLends(3, a.req_buffer));
+    try std.testing.expect(!a.chunk.?.lentTo(3));
 }
 
 // A backend that ended had its borrows revoked by the kernel; its lends are
@@ -683,7 +711,7 @@ test "forgetting an ended endpoint drops its lends without an unborrow" {
     try env.table.lendTo(a, 30);
 
     env.kernel.exitContext(3);
-    env.table.forgetEndpoint(30);
+    env.table.forgetEndpoint(30, null);
     try std.testing.expectEqual(@as(usize, 0), env.kernel.unlend_calls);
     try std.testing.expect(!a.chunk.?.lentTo(3));
 
@@ -735,29 +763,35 @@ fn admitSent(env: *Env, r: inf.Request) !*inf.Inflight {
     return e;
 }
 
-/// Answers collected by `Table.finish`.
+/// Answers collected by `Table.finish`, as many as it gives.
 const Answers = struct {
-    list: [16]inf.Recipient = undefined,
-    n: usize = 0,
+    list: std.ArrayList(inf.Recipient) = .empty,
+
+    fn deinit(self: *Answers) void {
+        self.list.deinit(gpa);
+    }
 
     fn record(self: *Answers, r: inf.Recipient) void {
-        self.list[self.n] = r;
-        self.n += 1;
+        self.list.append(gpa, r) catch @panic("test heap");
+    }
+
+    fn len(self: *const Answers) usize {
+        return self.list.items.len;
     }
 
     fn count(self: *const Answers, ep: i32, id: i32) usize {
         var k: usize = 0;
-        for (self.list[0..self.n]) |r| {
+        for (self.list.items) |r| {
             if (r.endpoint == ep and r.request_id == id) k += 1;
         }
         return k;
     }
 };
 
-// A transfer is forwarded by reborrowing the client's buffer to the disk's
-// driver, one borrow per object per borrowing context (doc 12): the table
-// refuses a second READ or WRITE on a buffer while one is outstanding, so a
-// client's transfers are bounded by the buffers it owns.
+// The manager reborrows a client's buffer per transfer and forwards one
+// transfer per buffer: the table refuses a second READ or WRITE on a buffer
+// while one is outstanding, so a client's transfers are bounded by the buffers
+// it owns.
 // Regression: #1292 -- only an overlapping client-written byte range was
 // refused, so one client with one buffer could hold transfers without bound and
 // starve every other client with BLOCK_DEV_NO_MEMORY.
@@ -833,8 +867,9 @@ test "a FLUSH arriving while one is in flight is queued, not answered by the fir
     try std.testing.expect(env.table.findByDownId(0) == null);
 
     var answers = Answers{};
+    defer answers.deinit();
     const next = env.table.finish(first, &answers, Answers.record);
-    try std.testing.expectEqual(@as(usize, 1), answers.n);
+    try std.testing.expectEqual(@as(usize, 1), answers.len());
     try std.testing.expectEqual(@as(usize, 1), answers.count(70, 1));
     try std.testing.expectEqual(@as(usize, 0), answers.count(70, 2));
     // The queued FLUSH is now the caller's to send.
@@ -867,9 +902,10 @@ test "FLUSHes joining a queued one are answered by its completion" {
     try std.testing.expectEqual(@as(usize, 4), liveCount(&env));
 
     var a1 = Answers{};
+    defer a1.deinit();
     const next = env.table.finish(first, &a1, Answers.record) orelse return error.NothingQueued;
     try std.testing.expect(next == queued);
-    try std.testing.expectEqual(@as(usize, 1), a1.n);
+    try std.testing.expectEqual(@as(usize, 1), a1.len());
 
     // Sent now: a further FLUSH queues behind it rather than joining. The
     // claimed entry is left unactivated, which reserves nothing.
@@ -880,8 +916,9 @@ test "FLUSHes joining a queued one are answered by its completion" {
     }
 
     var a2 = Answers{};
+    defer a2.deinit();
     try std.testing.expect(env.table.finish(next, &a2, Answers.record) == null);
-    try std.testing.expectEqual(@as(usize, 3), a2.n);
+    try std.testing.expectEqual(@as(usize, 3), a2.len());
     try std.testing.expectEqual(@as(usize, 1), a2.count(70, 2));
     try std.testing.expectEqual(@as(usize, 1), a2.count(71, 3));
     try std.testing.expectEqual(@as(usize, 1), a2.count(72, 4));
@@ -943,13 +980,15 @@ test "a repeat after the endpoint's FLUSH in flight joins the queued one" {
     try std.testing.expectError(error.Busy, env.table.admit(flush(7, 70, 4, 2)));
 
     var a1 = Answers{};
+    defer a1.deinit();
     try std.testing.expect(env.table.finish(first, &a1, Answers.record) == queued);
-    try std.testing.expectEqual(@as(usize, 1), a1.n);
+    try std.testing.expectEqual(@as(usize, 1), a1.len());
     try std.testing.expectEqual(@as(usize, 1), a1.count(70, 1));
     env.table.sent(queued, 900, -1, 30);
     var a2 = Answers{};
+    defer a2.deinit();
     try std.testing.expect(env.table.finish(queued, &a2, Answers.record) == null);
-    try std.testing.expectEqual(@as(usize, 2), a2.n);
+    try std.testing.expectEqual(@as(usize, 2), a2.len());
     try std.testing.expectEqual(@as(usize, 1), a2.count(71, 2));
     try std.testing.expectEqual(@as(usize, 1), a2.count(70, 3));
 }
@@ -990,8 +1029,9 @@ test "a held FLUSH is joined, and its completion answers each waiter once" {
     // Failed at the end of the hold, or by a resend that could not be made:
     // the same single pass answers both.
     var answers = Answers{};
+    defer answers.deinit();
     try std.testing.expect(env.table.finish(first, &answers, Answers.record) == null);
-    try std.testing.expectEqual(@as(usize, 2), answers.n);
+    try std.testing.expectEqual(@as(usize, 2), answers.len());
     try std.testing.expectEqual(@as(usize, 1), answers.count(70, 1));
     try std.testing.expectEqual(@as(usize, 1), answers.count(71, 2));
     try std.testing.expect(!env.table.anyHeld());
@@ -1013,6 +1053,7 @@ test "a held FLUSH that ends hands on the FLUSH queued behind it" {
     env.table.hold(first);
 
     var answers = Answers{};
+    defer answers.deinit();
     try std.testing.expect(env.table.finish(first, &answers, Answers.record) == queued);
     try std.testing.expectEqual(@as(usize, 1), answers.count(70, 1));
     try std.testing.expectEqual(@as(usize, 0), answers.count(70, 2));
@@ -1057,15 +1098,17 @@ test "a client's end frees what it holds or queues and orphans what is on the wi
 
     // The orphan's reply answers nobody and frees it.
     var answers = Answers{};
+    defer answers.deinit();
     try std.testing.expect(env.table.finish(wire, &answers, Answers.record) == null);
     try std.testing.expect(env.table.finish(flushing, &answers, Answers.record) == null);
-    try std.testing.expectEqual(@as(usize, 0), answers.n);
+    try std.testing.expectEqual(@as(usize, 0), answers.len());
 
     // A join of an ending endpoint is dropped from another client's FLUSH.
     env.table.releaseClient(81);
     var b = Answers{};
+    defer b.deinit();
     _ = env.table.finish(other, &b, Answers.record);
-    try std.testing.expectEqual(@as(usize, 1), b.n);
+    try std.testing.expectEqual(@as(usize, 1), b.len());
     try std.testing.expectEqual(@as(usize, 1), b.count(80, 1));
     try std.testing.expectEqual(@as(usize, 0), liveCount(&env));
 }

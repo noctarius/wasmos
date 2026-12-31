@@ -52,9 +52,11 @@
 //! one lend. One the kernel refuses is not recorded, fails the transfer that
 //! needed it with the kernel's code, and is made again by the next transfer to
 //! that backend. When the driver stops serving an endpoint, `forgetEndpoint`
-//! drops the lends made through it, unborrowing each whose context still owns
-//! the endpoint, so a later lend to that process is a first one rather than a
-//! second borrow the kernel refuses ALREADY_BORROWED.
+//! moves the lends made through it to another endpoint of the same process
+//! the driver still serves, or, when it serves none, drops them, unborrowing
+//! each whose context still owns the endpoint, so a later lend to that process
+//! is a first one rather than a second borrow the kernel refuses
+//! ALREADY_BORROWED.
 //!
 //! The client pays
 //! ---------------
@@ -62,13 +64,13 @@
 //! it over (doc 35, obligation 4: the neighbour still works):
 //!
 //! - A READ or WRITE naming a buffer on which the same client already has a
-//!   READ or WRITE outstanding, in flight or held, is refused BUSY. This is
-//!   the kernel's own rule one step early: a transfer is sent downstream by
-//!   reborrowing the client's buffer to the disk's driver, and the kernel
-//!   allows one borrow of an object per borrowing context (doc 12), so a
-//!   second one could never be forwarded alongside the first. A client's
-//!   transfers are thus bounded by the buffers it owns. The kernel does not
-//!   yet bound the buffers one context may acquire (#1288).
+//!   READ or WRITE outstanding, in flight or held, is refused BUSY. The
+//!   refusal is this relay's choice, not a kernel rule: a relay may hold one
+//!   counted reborrow shared by several requests to the same downstream
+//!   process (doc 12, "Rights"), but this one reborrows per request, so one
+//!   transfer per buffer is what it forwards, and it is what bounds a client
+//!   by the buffers it owns. The kernel does not yet bound the buffers one
+//!   context may acquire (#1288).
 //! - A FLUSH never joins one on the wire, which covers only what completed
 //!   before it was sent. A FLUSH arriving while none of the client's is
 //!   outstanding for that disk is sent; one arriving while one is in flight is
@@ -597,21 +599,34 @@ pub const Table = struct {
         chunk.lends.appendAssumeCapacity(.{ .ctx = ctx, .endpoint = endpoint, .borrow_id = borrow });
     }
 
-    /// The driver no longer serves `endpoint`: drop every lend made through
-    /// it. A lend whose context still owns the endpoint is unborrowed: that
-    /// context is alive, and the kernel releases an ending context's
-    /// endpoints before it revokes its borrows (process.c), so the borrow is
-    /// live. One whose context no longer owns it was revoked, or is being
-    /// revoked, by the kernel at the context's end (doc 12, "Deterministic
-    /// teardown"), and is dropped without an unborrow.
-    pub fn forgetEndpoint(self: *Table, endpoint: i32) void {
+    /// The driver no longer serves `endpoint`. `survivor` is another endpoint
+    /// it still serves of the same process, or null when it serves none.
+    ///
+    /// A lend is the context's, shared by all its endpoints, so while
+    /// `survivor` belongs to the lend's context the lend stays, recorded
+    /// through `survivor`, and the transfers on the wire to it keep reading
+    /// their descriptors. Otherwise the lend is dropped. One whose context
+    /// still owns `endpoint` is unborrowed first: that context is alive, and
+    /// the kernel releases an ending context's endpoints before it revokes its
+    /// borrows (process.c), so the borrow is live. One whose context no longer
+    /// owns it was revoked, or is being revoked, by the kernel at the
+    /// context's end (doc 12, "Deterministic teardown"), and is dropped
+    /// without an unborrow.
+    pub fn forgetEndpoint(self: *Table, endpoint: i32, survivor: ?i32) void {
         const owner = self.buffers.owner(self.buffers.ctx, endpoint);
+        const heir: i32 = if (survivor) |sv| sv else -1;
+        const heir_ctx = if (survivor) |sv| self.buffers.owner(self.buffers.ctx, sv) else -1;
         var c = self.first;
         while (c) |chunk| : (c = chunk.next) {
             var i: usize = 0;
             while (i < chunk.lends.items.len) {
-                const l = chunk.lends.items[i];
+                const l = &chunk.lends.items[i];
                 if (l.endpoint != endpoint) {
+                    i += 1;
+                    continue;
+                }
+                if (heir_ctx > 0 and heir_ctx == l.ctx) {
+                    l.endpoint = heir;
                     i += 1;
                     continue;
                 }

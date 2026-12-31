@@ -107,6 +107,9 @@ QEMU (need OVMF; **never run two in parallel** — they share `<dir>/esp/`):
   configure says which QEMU it found. That macOS build has no vvfat: the ESP is
   attached as `run/esp-3d.img`, never `fat:rw:`.
 - `run-qemu-debug` — paused QEMU + GDB stub on `QEMU_GDB_PORT` (default 1234).
+  The kernel is `-O2` unless the tree selects another
+  `WASMOS_KERNEL_OPT_*` level; set `WASMOS_KERNEL_OPT_O0=y` for line-by-line
+  stepping (`skills/wasmos-debugging`).
 - `run-qemu-sched-stress-test` — SMP scheduler stress; needs
   `WASMOS_SCHED_SMP_STRESS=y`.
 - `run-qemu-ring3-test` / `-ring3-threading-test` / `-ring3-fault-storm-test` —

@@ -205,6 +205,7 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Menu | Symbol | Default | Effect |
 |------|--------|---------|--------|
 | Target | `WASMOS_ARCH_X86_64` / `_AARCH64` | `X86_64` | target architecture: compiler triples, code model, boot file name, QEMU machine and firmware (`ARCHES` in `toolchains.py`). the IRQ-mode choice is x86_64-only |
+| Kernel | `WASMOS_KERNEL_OPT_O0` / `_O1` / `_O2` / `_OS` | `O2` | optimization level (`-O0`/`-O1`/`-O2`/`-Os`) of every C and C++ object in `kernel.elf`: the `kernel`, `kernel-warp` and `kernel-warp-lib` profiles (Section 6). `O0` is the GDB debugging build: every local stays in its stack slot and every line keeps its own code |
 | Kernel | `WASMOS_WARP_RUNTIME_LOAD_AOT` | `y` | load bundled AOT binaries at runtime |
 | Kernel | `WASMOS_IRQ_PIC` / `_LAPIC` / `_IOAPIC` | `IOAPIC` | `-DWASMOS_IRQ_MODE=0/1/2` |
 | Kernel | `WASMOS_SMP` | `n` (on x86_64 depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with `WASMOS_QEMU_SMP_CPUS` CPUs |
@@ -277,11 +278,24 @@ component-specific flags.
 |---------|--------|----------|
 | `efi` | `x86_64-unknown-uefi` / `aarch64-unknown-windows`, lld-link | `BOOTX64.EFI` / `BOOTAA64.EFI` |
 | `kernel` | `x86_64-elf` / `aarch64-elf`, ld.lld | kernel C/C++/asm |
-| `kernel-warp` | as `kernel`, C++14 with exceptions and RTTI | WARP glue and vendored WARP |
+| `kernel-warp` | as `kernel`, C++14 with exceptions and RTTI | the kernel's WARP glue |
+| `kernel-warp-lib` | as `kernel-warp`, `-mno-implicit-float` in place of `-mgeneral-regs-only` | vendored WARP (`libs/warp`) |
 | `probe` | `<arch>-unknown-none-elf` | ring-3 native probe blobs |
 | `native` | `x86_64-elf` / `aarch64-elf`, flags per module | native ring-3 drivers and services |
 | `wasm32` | `wasm32-unknown-unknown` | sysroot libc (with the wasm libsys runtime) and libraries |
 | `host` | host clang | `make_wasmos_app`, `mkfs_wfs`, `warp_aot` |
+
+Kernel C and C++ carry the `WASMOS_KERNEL_OPT` level, `-fno-strict-aliasing`
+and `-mgeneral-regs-only` on both architectures: no FP/SIMD register holds
+kernel data, since an interrupt taken in kernel mode does not save them
+([Threading and Lifecycle](architecture/08-threading-and-lifecycle.md),
+"FP/SIMD state"), and floating point does not compile (aarch64) or does not
+link (x86_64, soft-float calls). Vendored WARP holds wasm `f32`/`f64` values
+in C++ floats and is not edited, so `kernel-warp-lib` keeps the FP/SIMD
+registers for that explicit floating point and forbids them for everything
+else (`-mno-implicit-float`); it runs in thread context only, and ring-0 code
+is never preempted. The assembler sources take none of these flags. The
+ring-3 probes keep `-Os`.
 
 Every per-architecture value outside the sources is one `Arch` entry in
 `ARCHES` (`toolchains.py`): triples, code-model flags, the ELF format of kernel

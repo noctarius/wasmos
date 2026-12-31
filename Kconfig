@@ -32,6 +32,48 @@ endmenu
 
 menu "Kernel"
 
+choice
+    prompt "Kernel optimization level"
+    default WASMOS_KERNEL_OPT_O2
+    help
+      The clang optimization level of every object linked into
+      kernel.elf: the kernel's C and C++, the in-kernel WARP runtime and
+      JIT compiler, and the monocypher and mbedTLS signature-check code
+      (the kernel and kernel-warp profiles in
+      scripts/buildgen/toolchains.py). The ring-3 native probes the
+      kernel embeds keep -Os, and guests and native modules keep their
+      own flags. At every level the kernel is compiled with
+      -mgeneral-regs-only: the compiler never places kernel data in an
+      FP/SIMD register, so a trap that does not save that state cannot
+      corrupt the kernel.
+
+config WASMOS_KERNEL_OPT_O0
+    bool "-O0 (no optimization, for debugging)"
+    help
+      Every variable lives in its stack slot and every statement keeps
+      its own code, so GDB steps line by line and prints every local
+      (skills/wasmos-debugging). The kernel is several times slower:
+      memcpy, memset and page zeroing are unoptimized loops.
+
+config WASMOS_KERNEL_OPT_O1
+    bool "-O1 (basic optimization)"
+    help
+      Register allocation and the cheap optimizations; most locals stay
+      visible to a debugger.
+
+config WASMOS_KERNEL_OPT_O2
+    bool "-O2 (full optimization)"
+    help
+      The default: inlining, loop unrolling and the other optimizations
+      that do not trade speed for size.
+
+config WASMOS_KERNEL_OPT_OS
+    bool "-Os (optimize for size)"
+    help
+      -O2 without the optimizations that grow the code.
+
+endchoice
+
 config WASMOS_WARP_RUNTIME_LOAD_AOT
     bool "Load bundled AOT binaries at runtime"
     default y

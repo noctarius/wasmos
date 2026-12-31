@@ -12,7 +12,9 @@
  *   2. at EL2: turns the EL2 MMU off, makes EL1 AArch64 with the timer and
  *      FP/SIMD untrapped, and drops to EL1h; EL3 entry is not supported;
  *   3. at EL1: turns the firmware's MMU and caches off;
- *   4. enables FP/SIMD at EL1 (CPACR_EL1.FPEN): kernel code uses it;
+ *   4. enables FP/SIMD at EL1 (CPACR_EL1.FPEN): the exception vectors and
+ *      the context switch save and load user FP/SIMD state (kernel C and
+ *      C++ are compiled with -mgeneral-regs-only and use none);
  *   5. builds one level-1 table mapping physical [0, 4 GiB) as 1 GiB blocks,
  *      the first Device-nGnRE (QEMU virt's devices), the rest Normal
  *      write-back, and hangs it below two level-0 tables: TTBR0 slot 0 (the

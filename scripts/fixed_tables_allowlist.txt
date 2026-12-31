@@ -1,0 +1,1742 @@
+# Fixed-capacity table check (scripts/lint_fixed_tables.py, the `lint` gate):
+# array sizes that something other than this code fixes.
+#
+# One entry per line: `path name [size] authority`. `name` is the declared
+# name (`-` for an anonymous Zig array type), `size` the size as written with
+# whitespace removed. The authority says what fixes the size; its first word
+# is the kind:
+#
+#   spec:    a published specification (section cited).
+#   format:  an on-disk or package format this project defines (doc cited).
+#   abi:     an ABI record or constant: abi/*.yaml, wasmos_driver_abi.h, the
+#            four IPC argument words, reserved/padding bytes of a record.
+#   wire:    a wire-protocol bound (doc cited).
+#   hw:      a hardware register file or table layout.
+#   enum:    one element per value of an enumeration; the enum is the bound.
+#   data:    a constant table; its length is its content.
+#   record:  the digits of one integer or a fixed-width text form.
+#   chunk:   one step of a copy loop; longer data takes more steps, nothing
+#            is refused.
+#   fixture: a test's own input, output or scratch.
+#
+# An array whose size is a capacity this code chose belongs in
+# fixed_tables_offenders.txt with its issue, or is replaced by a growable
+# table. The gate fails on an entry that matches nothing.
+
+src/boot/boot.c hex_buf [19] record: 0x, the 16 hex digits of a u64 and a NUL
+src/boot/boot.c oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/boot/boot.c reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/boot/boot.c signature [16] spec: UEFI 2.10 §10.3.5.1, the hard drive media device path's 16-byte partition signature
+src/boot/boot.c signature [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/boot/uefi.h CreateTime [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h Data4 [8] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/boot/uefi.h LastAccessTime [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h Length [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h ModificationTime [2] spec: UEFI 2.10, the structure it declares
+src/boot/uefi.h Signature [16] spec: UEFI 2.10, the structure it declares
+src/drivers/block/ata/ata.c g_irq_active [ATA_CHANNEL_COUNT] hw: ATA/ATAPI-6 legacy IDE, a primary and a secondary channel
+src/drivers/block/ata/ata.c g_irq_dry_waits [ATA_CHANNEL_COUNT] hw: ATA/ATAPI-6 legacy IDE, a primary and a secondary channel
+src/drivers/block/ata/ata.c g_irq_seen [ATA_CHANNEL_COUNT] hw: ATA/ATAPI-6 legacy IDE, a primary and a secondary channel
+src/drivers/block/ata/ata.c g_unit_desc [ATA_UNIT_COUNT] hw: ATA/ATAPI-6 legacy IDE, two channels of a master and a slave
+src/drivers/block/ata/ata.c g_unit_present [ATA_UNIT_COUNT] hw: ATA/ATAPI-6 legacy IDE, two channels of a master and a slave
+src/drivers/block/ata/ata.c g_unit_sectors [ATA_UNIT_COUNT] hw: ATA/ATAPI-6 legacy IDE, two channels of a master and a slave
+src/drivers/block/ata/ata.c identify_words [256] spec: ATA8-ACS §7.16, 256 words of IDENTIFY DEVICE data
+src/drivers/block/ata/ata.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/block/partition/partition_manager.zig canonical_id [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/block/partition/partition_manager.zig digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/drivers/block/partition/partition_manager.zig id [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/block/partition/partition_manager.zig out [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/block/partition/partition_table.zig CRC_NIBBLE [16] data: the CRC-32 nibble table, one entry per nibble value
+src/drivers/block/partition/partition_table.zig GPT_SIGNATURE [8] spec: UEFI 2.10 §5.3.2, the GPT header signature
+src/drivers/block/partition/partition_table.zig part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/block/partition/partition_table.zig type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/block/virtio_blk/virtio_blk.zig digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/drivers/block/virtio_blk/virtio_blk.zig out [driver.BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/drivers/fs/common/fs_backend_trust.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/fat/fat_block.h sector [FAT_MAX_SECTOR_BYTES] spec: Microsoft FAT32 File System Specification §3.1, BPB_BytsPerSec at most 4096
+src/drivers/fs/fat/fat_dir.c entry [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_dir.c entry_name [FAT_LFN_MAX+1u] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_dir.c short_name [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_file.c stage [FAT_MAX_SECTOR_BYTES] spec: Microsoft FAT32 File System Specification §3.1, BPB_BytsPerSec at most 4096
+src/drivers/fs/fat/fat_name.c base [9] spec: Microsoft FAT32 File System Specification §6.1, an 8-byte base + NUL
+src/drivers/fs/fat/fat_name.c ext [4] spec: Microsoft FAT32 File System Specification §6.1, a 3-byte extension + NUL
+src/drivers/fs/fat/fat_name.c out [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_name.c out [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_name.c positions [13] spec: Microsoft FAT32 File System Specification §7, 13 UTF-16 units per long-name entry
+src/drivers/fs/fat/fat_name.c short_name [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_name.c short_name [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_name.h out [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_name.h out [13] spec: Microsoft FAT32 File System Specification §6.1, an 8.3 name with dot and NUL
+src/drivers/fs/fat/fat_name.h short_name [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_types.h buf [FAT_LFN_MAX+1u] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_types.h entry [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h entry_buf [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h entry_patch [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h ext [54] spec: Microsoft FAT32 File System Specification §3.3, FAT32 BPB extension
+src/drivers/fs/fat/fat_types.h jump [3] spec: Microsoft FAT32 File System Specification §3.1, BS_jmpBoot
+src/drivers/fs/fat/fat_types.h name_units [FAT_LFN_MAX] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_types.h oem [8] spec: Microsoft FAT32 File System Specification §3.1, BS_OEMName
+src/drivers/fs/fat/fat_types.h short_name [11] spec: Microsoft FAT32 File System Specification §6.1, an 11-byte 8.3 name
+src/drivers/fs/fat/fat_types.h tombstone [32] spec: Microsoft FAT32 File System Specification §6, a 32-byte directory entry
+src/drivers/fs/fat/fat_types.h units [FAT_LFN_MAX] spec: Microsoft FAT32 File System Specification §7, a long name of 255 UTF-16 units
+src/drivers/fs/fat/fat_util.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/fat/fs_fat.c g_service_name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/fat/fs_fat.c g_source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/fat/fs_fat.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/fat/fs_fat.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/fat/fs_fat.c result [sizeof(g_mount_name)+BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/fat/fs_fat.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/drivers/fs/init/fs_init.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/init/fs_init.c sink [FSBT_LIMIT_INLINE_BYTES] wire: docs/architecture/33 "The backend link", Params (inline bytes)
+src/drivers/fs/sysfs/fs_sysfs.zig g_service_name [SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/sysfs/fs_sysfs.zig name [SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/drivers/fs/sysfs/fs_sysfs.zig w [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/sysfs/fs_sysfs.zig words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/tmpfs/fs_tmpfs.zig g_service_name [SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/tmpfs/fs_tmpfs.zig inline_sink [FS_INLINE_MAX] wire: docs/architecture/33 "The backend link", Params (FSBT_LIMIT_INLINE_BYTES)
+src/drivers/fs/tmpfs/fs_tmpfs.zig w [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/tmpfs/fs_tmpfs.zig words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/tmpfs/fs_tmpfs_store.zig name [NAME_MAX] spec: POSIX.1-2017 <limits.h> NAME_MAX 255, the longest name a filesystem below stores
+src/drivers/fs/wfs/fs_wfs.c g_inline [FSBT_LIMIT_INLINE_BYTES] wire: docs/architecture/33 "The backend link", Params (inline bytes)
+src/drivers/fs/wfs/fs_wfs.c g_source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/fs_wfs.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/fs_wfs.c out [sizeof(g_mount_name)+BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/fs_wfs.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/fs/wfs/fs_wfs.c service_name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/fs/wfs/fs_wfs.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/drivers/fs/wfs/wfs_block.h data [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/drivers/fs/wfs/wfs_crc32c.c g_table [256] data: the CRC-32C table, one entry per byte value
+src/drivers/fs/wfs/wfs_crc32c.c le [8] spec: RFC 3720 §B.4, CRC-32C over little-endian words
+src/drivers/fs/wfs/wfs_crc32c.c zeros [4] spec: RFC 3720 §B.4, CRC-32C over little-endian words
+src/drivers/fs/wfs/wfs_extent_write.c g_split [WFS_SPLIT_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, half a full extent node plus two
+src/drivers/fs/wfs/wfs_fd.h inline_data [144] format: docs/WFS_WASMOS_FILE_SYSTEM.md, inline data of an object record (144)
+src/drivers/fs/wfs/wfs_format.h reserved [215] abi: reserved/padding bytes of the record layout it declares
+src/drivers/fs/wfs/wfs_format.h reserved [6] abi: reserved/padding bytes of the record layout it declares
+src/drivers/fs/wfs/wfs_format.h reserved [7] abi: reserved/padding bytes of the record layout it declares
+src/drivers/fs/wfs/wfs_namespace.c g_dirblk [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/drivers/fs/wfs/wfs_read.c k_zeroes [512] data: a constant table, its length is its content
+src/drivers/fs/wfs/wfs_types.h inline_data [WFS_INLINE_DATA_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, inline data of an object record (144)
+src/drivers/fs/wfs/wfs_types.h name [WFS_NAME_MAX+1u] format: docs/WFS_WASMOS_FILE_SYSTEM.md §2 WFS_NAME_MAX
+src/drivers/gpu/framebuffer/fbtext_server.c args_unused [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t)
+src/drivers/gpu/framebuffer/font_8x16.h font_8x16 [16] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_8x16.h font_8x16 [95] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_bold [1356] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_bold [16] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_cp [1356] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_regular [1356] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/font_console16.h font_console16_regular [16] data: glyph table of the font it embeds, its length is its content
+src/drivers/gpu/framebuffer/render.c g_faces [WASMOS_TERM_STYLE_COUNT] enum: one face per terminal cell style (src/drivers/include/wasmos/term_cell.h)
+src/drivers/gpu/virtio_gpu/virtio_gpu.c padding [3] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos/chan.h reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/drivers/include/wasmos/fs_listing.h line [FS_LISTING_NAME_MAX+3u] abi: src/drivers/include/wasmos/fs_listing.h FS_LISTING_NAME_MAX (listing record)
+src/drivers/include/wasmos/ringbuf.h _pad_r [2] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos/ringbuf.h _pad_w [6] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos/ringbuf.h hdr [4] abi: src/drivers/include/wasmos/ringbuf.h, a 4-byte record prefix
+src/drivers/include/wasmos/ringbuf.h prefix [4] abi: src/drivers/include/wasmos/ringbuf.h, a 4-byte record prefix
+src/drivers/include/wasmos_driver_abi.h bars [WASMOS_PCI_BAR_COUNT] spec: PCI Local Bus 3.0 §6.2.5, six base address registers
+src/drivers/include/wasmos_driver_abi.h broker_name [9] abi: an 8-character tag and its NUL in the spawn request record (src/drivers/include/wasmos_driver_abi.h)
+src/drivers/include/wasmos_driver_abi.h canonical_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/drivers/include/wasmos_driver_abi.h canonical_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/drivers/include/wasmos_driver_abi.h caps [SUPERVISOR_CAPS_MAX] abi: abi/constants.yaml SUPERVISOR_CAPS_MAX
+src/drivers/include/wasmos_driver_abi.h class_name [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/drivers/include/wasmos_driver_abi.h deps [SPAWN_WATCH_DEPS_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEPS_MAX
+src/drivers/include/wasmos_driver_abi.h hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/drivers/include/wasmos_driver_abi.h identity [DEVMGR_IDENTITY_MAX] abi: abi/constants.yaml DEVMGR_IDENTITY_MAX
+src/drivers/include/wasmos_driver_abi.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/drivers/include/wasmos_driver_abi.h label [BLOCK_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX
+src/drivers/include/wasmos_driver_abi.h label [VOLUME_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX
+src/drivers/include/wasmos_driver_abi.h name [SPAWN_WATCH_DEP_NAME_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEP_NAME_MAX
+src/drivers/include/wasmos_driver_abi.h name [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/drivers/include/wasmos_driver_abi.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/drivers/include/wasmos_driver_abi.h parent [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/drivers/include/wasmos_driver_abi.h part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/include/wasmos_driver_abi.h path [FSMGR_MOUNT_WAIT_PATH_MAX+1] abi: abi/constants.yaml FSMGR_MOUNT_WAIT_PATH_MAX
+src/drivers/include/wasmos_driver_abi.h path [WASMOS_ACPI_PATH_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_ACPI_PATH_MAX (ACPI path field)
+src/drivers/include/wasmos_driver_abi.h prefix [WASMOS_EXEC_MATCH_MAX_BYTES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_BYTES (exec match record)
+src/drivers/include/wasmos_driver_abi.h rects [DISPLAY_FLUSH_RECTS_MAX] abi: src/drivers/include/wasmos_driver_abi.h DISPLAY_FLUSH_RECTS_MAX (display flush record)
+src/drivers/include/wasmos_driver_abi.h regions [WASMOS_MODULE_META_MAX_REGIONS] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_MODULE_META_MAX_REGIONS (module meta record)
+src/drivers/include/wasmos_driver_abi.h request_tag [9] abi: an 8-character tag and its NUL in the spawn request record (src/drivers/include/wasmos_driver_abi.h)
+src/drivers/include/wasmos_driver_abi.h reserved [7] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos_driver_abi.h reserved0 [3] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos_driver_abi.h reserved1 [3] abi: reserved/padding bytes of the record layout it declares
+src/drivers/include/wasmos_driver_abi.h runtime_tag [9] abi: an 8-character tag and its NUL in the spawn request record (src/drivers/include/wasmos_driver_abi.h)
+src/drivers/include/wasmos_driver_abi.h sni [NET_SOCKET_SNI_MAX] abi: abi/constants.yaml NET_SOCKET_SNI_MAX
+src/drivers/include/wasmos_driver_abi.h spec [SUPERVISOR_SPEC_MAX+1] abi: abi/constants.yaml SUPERVISOR_SPEC_MAX
+src/drivers/include/wasmos_driver_abi.h type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/include/wasmos_driver_abi.h uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/drivers/include/wasmos_driver_abi.h windows [WASMOS_REGION_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/drivers/include/wasmos_signed_file_format.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/drivers/include/wasmos_wap_format.h magic [8] format: the 8-byte magic of the package/image format it reads
+src/drivers/input/virtio_input/virtio_input_events.c k_set1 [128] hw: IBM PC/AT scan code set 1, 128 codes
+src/drivers/net/virtio_net/virtio_net.c data [VIRTIO_NET_MAX_FRAME] spec: IEEE 802.3, a 1514-byte Ethernet frame without FCS
+src/drivers/net/virtio_net/virtio_net.c first [14] spec: IEEE 802.3, the 14-byte Ethernet header
+src/drivers/net/virtio_net/virtio_net.c frame [42] spec: RFC 826, a 42-byte ARP frame over Ethernet
+src/drivers/net/virtio_net/virtio_net.c frame [VIRTIO_NET_MAX_FRAME] spec: IEEE 802.3, a 1514-byte Ethernet frame without FCS
+src/drivers/net/virtio_net/virtio_net.c mac [6] spec: IEEE 802, a 6-byte MAC address
+src/drivers/net/virtio_net/virtio_net.c sender_ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/drivers/net/virtio_net/virtio_net.c target_ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/kernel/arch/aarch64/acpi_aarch64.c signature [4] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/acpi_aarch64.h oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/acpi_aarch64.h oem_table_id [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/acpi_aarch64.h signature [4] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/aarch64/diag_doorbell_aarch64.c k_id [8] data: a constant table, its length is its content
+src/kernel/arch/aarch64/paging.c g_asid_used [ASID_COUNT] hw: Arm ARM D8.2, 8-bit ASIDs
+src/kernel/arch/x86_64/cpu_x86_64.c g_idt [IDT_ENTRY_COUNT] hw: Intel SDM Vol. 3A §6.10, 256 interrupt vectors
+src/kernel/arch/x86_64/cpu_x86_64.c k_gdt_template [GDT_ENTRY_COUNT] hw: the x86-64 GDT this kernel loads (cpu_x86_64.h), one entry per descriptor
+src/kernel/arch/x86_64/ioapic.c oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/x86_64/ioapic.c oem_table_id [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/x86_64/ioapic.c signature [4] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/kernel/arch/x86_64/irq_x86_64.c g_irq_lines [IRQ_COUNT] hw: legacy 8259 PIC pair, IRQ0-IRQ15
+src/kernel/dylink.c k_header [8] spec: WebAssembly 2.0 §5.5.16, magic and version
+src/kernel/include/arch/aarch64/arch_context.h fp_callee [8] spec: AAPCS64 §6.1.2, callee-saved D8-D15
+src/kernel/include/arch/aarch64/arch_context.h x [31] hw: Arm ARM, general-purpose registers X0-X30
+src/kernel/include/arch/user_enter.h args [4] abi: the four entry arguments of a ring-3 entry (user_enter.h)
+src/kernel/include/arch/warp_ring3_arch.h args [4] abi: the four entry arguments of a ring-3 entry (user_enter.h)
+src/kernel/include/arch/x86_64/cpu_local_arch.h gdt [GDT_ENTRY_COUNT] hw: the x86-64 GDT this kernel loads (cpu_x86_64.h), one entry per descriptor
+src/kernel/include/boot.h boot_partition_reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/kernel/include/boot.h boot_partition_signature [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/kernel/include/boot.h magic [8] format: the 8-byte magic of the package/image format it reads
+src/kernel/include/ipc_guest_message.h words [8] abi: the guest IPC message record (ipc_guest_message.h)
+src/kernel/include/process_manager_internal.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/kernel/include/process_manager_internal.h out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/include/process_manager_internal.h send_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/include/sched.h ready_list [SCHED_PRIO_MAX] enum: one run list per scheduler priority band (src/kernel/include/sched.h)
+src/kernel/include/sched.h thread_count [SCHED_PRIO_MAX] enum: one run list per scheduler priority band (src/kernel/include/sched.h)
+src/kernel/include/wasmos_app.h entry_argv [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/include/wasmos_app.h regions [WASMOS_APP_MAX_REGIONS] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_MAX_REGIONS
+src/kernel/include/wasmos_app.h reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/kernel/kernel_init_runtime.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/klog_backlog.c digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/kpanic.c names [SCHED_DEBUG_EVENT_COUNT] enum: one counter per scheduler debug event kind
+src/kernel/libc.c tmp [32] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/native_driver.c bounce [256] chunk: one step of a copy loop; longer data takes more steps
+src/kernel/native_driver.c e_ident [16] spec: System V ABI ELF §4.1, e_ident
+src/kernel/native_driver.c zero_chunk [256] data: a constant table, its length is its content
+src/kernel/native_image.c e_ident [16] spec: System V ABI ELF §4.1, e_ident
+src/kernel/native_lib.c k_ident [7] spec: System V ABI ELF §4.1, e_ident
+src/kernel/pm_sysfs_format.c digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/pm_sysfs_format.c digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/pm_sysfs_format.c k_proc_attr [PMSYS_PROC_ATTR_COUNT] enum: one name per process attribute it renders
+src/kernel/pm_sysfs_format.c k_service_attr [PMSYS_SERVICE_ATTR_COUNT] enum: one name per service attribute it renders
+src/kernel/pm_sysfs_format.c text [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/process_manager_services.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/process_manager_services.c class_name [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/kernel/process_manager_services.c name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/kernel/process_manager_services.c nodes [WASMOS_EXEC_MATCH_MAX_NODES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_NODES (exec match record)
+src/kernel/process_manager_services.c out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/process_manager_shutdown.c class_name [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_spawn.c cli_args [SPAWN_WATCH_ARGS_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_ARGS_MAX
+src/kernel/process_manager_spawn.c init_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/kernel/process_manager_spawn.c name [WASMOS_APP_ASSET_NAME_MAX] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/kernel/process_manager_spawn.c path [SPAWN_WATCH_PATH_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_PATH_MAX
+src/kernel/process_manager_sysfs.c cls [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_sysfs.c line [SVC_CLASS_NAME_MAX+12u] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_sysfs.c name [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/process_manager_sysfs.c names [3] data: a constant table, its length is its content
+src/kernel/process_manager_sysfs.c roots [3] data: a constant table, its length is its content
+src/kernel/process_manager_sysfs.c text [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/sched_thread.c ffs_table [128] data: find-first-set table, one entry per 7-bit value
+src/kernel/sched_thread.c g_sched_debug [SCHED_DEBUG_EVENT_COUNT] enum: one counter per scheduler debug event kind
+src/kernel/serial.c chunk [64] chunk: one step of a copy loop; longer data takes more steps
+src/kernel/serial.c chunk [VT_CONSOLE_RECORD_TEXT_MAX+1u] abi: src/drivers/include/wasmos_driver_abi.h VT_CONSOLE_RECORD_TEXT_MAX (one console record's text)
+src/kernel/serial.c record [VT_CONSOLE_RECORD_MAX] abi: src/drivers/include/wasmos_driver_abi.h VT_CONSOLE_RECORD_MAX (one console record)
+src/kernel/service_class_registry.c class_name [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/service_class_registry.c last [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/service_class_registry.c norm [SVC_CLASS_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX, which it equals
+src/kernel/service_name_watch.c name [SVC_WATCH_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX, which it equals
+src/kernel/service_name_watch.c norm [SVC_WATCH_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX, which it equals
+src/kernel/slab.c g_classes [SLAB_CLASS_COUNT] enum: one entry per slab size class
+src/kernel/subsystem_registry.c visited [WASMOS_EXEC_MATCH_MAX_NODES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_NODES (exec match record)
+src/kernel/subsystem_registry.c visiting [WASMOS_EXEC_MATCH_MAX_NODES] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_EXEC_MATCH_MAX_NODES (exec match record)
+src/kernel/syscall.c raw_args [6] abi: the six system-call argument registers (abi/syscalls.yaml)
+src/kernel/warp/compat/pthread.h data [8] abi: the opaque storage of the pthread type it declares (compat)
+src/kernel/warp/log_line.c digits [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/kernel/wasm_imports.c k_header [8] spec: WebAssembly 2.0 §5.5.16, magic and version
+src/kernel/wasmos_app.c digest [64] spec: FIPS 180-4, a SHA-512 digest
+src/kernel/wasmos_app.c hash [32] spec: FIPS 180-4, a SHA-256 digest
+src/kernel/wasmos_app.c k_ed25519_spki_prefix [12] spec: RFC 8410 §4, the Ed25519 SubjectPublicKeyInfo prefix
+src/kernel/wasmos_app.c k_rsa_spki_algorithm [15] spec: RFC 3279 §2.3.1, the rsaEncryption AlgorithmIdentifier
+src/kernel/wasmos_app.c wasmos_image_signing_pubkey [32] spec: RFC 8032 §5.1.5, an Ed25519 public key
+src/kernel/wasmos_exec_format.c magic [8] format: the 8-byte magic of the package/image format it reads
+src/libc/include/wasmos/api.h runtime_tag [8] abi: the 8-byte runtime tag of the process info record (abi/hostcalls.yaml proc_info_stats, wasmos_proc_stats_t)
+src/libc/include/wasmos/ipc.h args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/include/wasmos/ipc.h cn [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/libc/include/wasmos/ipc.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/include/wasmos/proc.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/include/wasmos/proc.h packed [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/src/scanf.c set [256] data: one flag per byte value of a %[ set
+src/libc/src/script.c tmp [16] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libc/src/stdio.c digits [32] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libc/zig/audio.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/chan.zig reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/coroutine.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/coroutine.zig padding [3] abi: reserved/padding bytes of the record layout it declares
+src/libc/zig/coroutine.zig reserved [2] abi: reserved/padding bytes of the record layout it declares
+src/libc/zig/driver.zig - [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/driver.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/driver.zig canonical_id [BLOCK_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX, which it equals
+src/libc/zig/driver.zig canonical_id [VOLUME_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX, which it equals
+src/libc/zig/driver.zig class_name [SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/libc/zig/driver.zig cn [SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/libc/zig/driver.zig digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libc/zig/driver.zig label [BLOCK_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX, which it equals
+src/libc/zig/driver.zig label [VOLUME_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX, which it equals
+src/libc/zig/driver.zig line [NAME_MAX+3] abi: src/drivers/include/wasmos/fs_listing.h, a listing name (FS_LISTING_NAME_MAX 255) and its framing
+src/libc/zig/driver.zig name [SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/libc/zig/driver.zig part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/libc/zig/driver.zig reserved [7] abi: reserved/padding bytes of the record layout it declares
+src/libc/zig/driver.zig type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/libc/zig/driver.zig uuid [VOLUME_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/libc/zig/filechooser.zig - [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/midi.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/wasmos.zig g_startup_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libc/zig/wasmos.zig tmp [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/libcompress/libcompress_internal.h hdr [13] spec: RFC 1952 §2.3 / xz file format 1.1.0 §2.1, stream header bytes it reads
+src/libcompress/libcompress_internal.h zip_hdr [9] spec: PKWARE APPNOTE 6.3.10 §4.3.7, local header fields it reads
+src/libsys/native/heap_native.c heap_classes [HEAP_SIZE_CLASS_COUNT] enum: one entry per heap size class
+src/libsys/native/include/wasmos/libsys_native.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/libsys/native/include/wasmos/libsys_native.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/include/wasmos/libsys_native.h tag [4] abi: the 4-byte tag of a native library record
+src/libsys/native/zig/libsys.zig out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/zig/libsys.zig tag [4] abi: the 4-byte tag of a native library record
+src/libsys/native/zig/libsys_native.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/zig/libsys_native.c out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/native/zig/libsys_native.c tag [4] abi: the 4-byte tag of a native library record
+src/libsys/wasm/include/wasmos/libsys.h args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/wasm/include/wasmos/libsys.h name [WASMOS_SVC_NAME_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_NAME_MAX (service name field)
+src/libsys/wasm/include/wasmos/libsys.h out_args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libsys/wasm/include/wasmos/libsys.h reserved [2] abi: reserved/padding bytes of the record layout it declares
+src/libsys/wasm/include/wasmos/sha256.h data [64] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h digest [32] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h hash [32] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h k [64] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h m [64] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libsys/wasm/include/wasmos/sha256.h out [17] record: 16 hex digits of a SHA-256 prefix and a NUL
+src/libsys/wasm/include/wasmos/sha256.h state [8] spec: FIPS 180-4 §6.2, SHA-256 state, schedule, block and digest
+src/libtls/facade/crypto_facade.c prk [WASMOS_CRYPTO_MAX_DIGEST] spec: FIPS 180-4, the largest digest it computes (SHA-512, 64 bytes)
+src/libtls/facade/tls_facade.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/libtls/native/crypto_native.c digest [PSA_HASH_MAX_SIZE] spec: FIPS 180-4, the largest PSA hash (mbedTLS PSA_HASH_MAX_SIZE)
+src/libtls/native/crypto_native.c pub [32] spec: RFC 7748 §5, an X25519 public key
+src/libtls/native/crypto_native.c secret [64] spec: RFC 8032 §5.1.5, an Ed25519 secret key
+src/libtls/native/crypto_native.c zero_salt [WASMOS_CRYPTO_MAX_DIGEST] spec: FIPS 180-4, the largest digest it computes (SHA-512, 64 bytes)
+src/libtls/native/tls_host.c ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/libtls/native/tls_host.h ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/libtls/native/tls_native.c ip [4] spec: RFC 791, a 4-byte IPv4 address
+src/libui/src/libui.c px [4] data: the four corners of a rectangle
+src/libui/src/libui.c py [4] data: the four corners of a rectangle
+src/libui/src/libui_text.c ring [2] data: a constant offset ring, its length is its content
+src/libui/src/libui_text.c ring [8] data: a constant offset ring, its length is its content
+src/libui/src/libui_text.c utf8 [4] spec: RFC 3629 §3, a UTF-8 sequence is at most 4 bytes
+src/libui/src/libui_text_input.c enc [4] spec: RFC 3629 §3, a UTF-8 sequence is at most 4 bytes
+src/services/acpi_bus/acpi_bus.c rsdp [ACPI_RSDP_MAX_LEN] spec: ACPI 6.5 §5.2.5.3, the 36-byte RSDP
+src/services/acpi_bus/acpi_enum.c hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/acpi_bus/acpi_enum.c last_unknown [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/acpi_bus/acpi_enum.c unknown [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/appreg/appreg_catalog.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/services/audio/mix.zig - [2] data: one sample per stereo channel
+src/services/audio/mix.zig cur [2] data: one sample per stereo channel
+src/services/audio/mix.zig prev [2] data: one sample per stereo channel
+src/services/audio/mix.zig s [2] data: one sample per stereo channel
+src/services/cli/cli.c out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/cli/cli.c packed [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/device_manager/device_manager.c g_dm_caps_payload [sizeof(wasmos_spawn_caps_v2_t)+(WASMOS_REGION_LIMIT*sizeof(wasmos_region_grant_t))+sizeof(wasmos_dma_window_t)] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/services/device_manager/device_manager.c g_system_volume_uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager.c id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager.c identity [DEVMGR_IDENTITY_MAX] abi: abi/constants.yaml DEVMGR_IDENTITY_MAX
+src/services/device_manager/device_manager.c raw [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_records.h identity [DEVMGR_IDENTITY_MAX] abi: abi/constants.yaml DEVMGR_IDENTITY_MAX
+src/services/device_manager/device_manager_records.h unit [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/device_manager/device_manager_rules.c GUID_ORDER [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_rules.c fslabel [VOLUME_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_rules.c guid_text [40] spec: RFC 4122 §3, the 36-character text form of a UUID and its NUL
+src/services/device_manager/device_manager_rules.c hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/device_manager/device_manager_rules.c label [BLOCK_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_rules.c name [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_rules.c uuid_text [40] spec: RFC 4122 §3, the 36-character text form of a UUID and its NUL
+src/services/device_manager/device_manager_sysfs.c name [WASMOS_ACPI_HID_MAX+16] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/device_manager/device_manager_types.h bars [WASMOS_PCI_BAR_COUNT] spec: PCI Local Bus 3.0 §6.2.5, six base address registers
+src/services/device_manager/device_manager_types.h device_name [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_types.h hid [WASMOS_ACPI_HID_MAX] spec: ACPI 6.5 §6.1.5 _HID, an 8-character ID + NUL
+src/services/device_manager/device_manager_types.h irqs [WASMOS_IRQ_GRANT_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_IRQ_GRANT_LIMIT (spawn capability record)
+src/services/device_manager/device_manager_types.h label [VOLUME_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_types.h matched_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/device_manager/device_manager_types.h oem_id [6] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/services/device_manager/device_manager_types.h part_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_types.h partlabel [BLOCK_DESCRIPTOR_LABEL_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_LABEL_MAX
+src/services/device_manager/device_manager_types.h regions [WASMOS_REGION_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/services/device_manager/device_manager_types.h reserved [3] abi: reserved/padding bytes of the record layout it declares
+src/services/device_manager/device_manager_types.h signature [8] spec: ACPI 6.5 §5.2.5-5.2.6, RSDP and table header fields
+src/services/device_manager/device_manager_types.h submit_unit [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/device_manager/device_manager_types.h type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_types.h uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/device_manager/device_manager_unit.c list [SPAWN_WATCH_ARGS_MAX+1u] abi: abi/constants.yaml SPAWN_WATCH_ARGS_MAX
+src/services/device_manager/device_manager_unit.c name [SUPERVISOR_UNIT_NAME_MAX+1u] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/fs_manager/fs_manager.c cn [WASMOS_SVC_CLASS_MAX] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_SVC_CLASS_MAX (service class field)
+src/services/fs_manager/fs_manager.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager.c name [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/fs_manager/fs_manager.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager.c source [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/fs_manager/fs_manager.c source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/fs_manager/fs_manager.c words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_link.c none [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_link.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_link.h reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_read_path.c words [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_sink.c k_zero [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_sink.c reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_sink.h reply [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/fs_manager/fs_manager_types.h source_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/services/fs_manager/fs_manager_units.h name [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/services/gfx_compositor/blit.zig px [4] data: the four corners of a rectangle
+src/services/gfx_compositor/blit.zig valid [4] data: the four corners of a rectangle
+src/services/gfx_compositor/gfx_compositor.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/gfx_compositor/gfx_compositor.zig tmp [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/keyring/keyring_pem.c hash [32] spec: FIPS 180-4, a SHA-256 digest
+src/services/keyring/keyring_pem.c k_ed25519_prefix [12] data: a constant table, its length is its content
+src/services/keyring/keyring_pem.c k_rsa_oid [11] data: a constant table, its length is its content
+src/services/logger/logger_stage.c digits [20] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/net_stack/net_stack.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/net_stack/net_stack.c tmp [12] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/net_stack/socket.h sni [NET_SOCKET_SNI_MAX] abi: abi/constants.yaml NET_SOCKET_SNI_MAX
+src/services/supervisor/supervisor_unit.h caps [SUPERVISOR_CAPS_MAX] abi: abi/constants.yaml SUPERVISOR_CAPS_MAX
+src/services/supervisor/supervisor_unit.h name [SV_UNIT_NAME_MAX] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX + NUL
+src/services/supervisor/supervisor_unit.h parent [SV_UNIT_NAME_MAX] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX + NUL
+src/services/volume_manager/recognise.zig label [LABEL_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_LABEL_MAX (volume descriptor label)
+src/services/volume_manager/recognise.zig uuid [UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
+src/services/volume_manager/volume_manager.zig out [driver.VOLUME_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX, which it equals
+src/services/vt/vt_keymap.c g_us_plain [0x3A] data: a constant table, its length is its content
+src/services/vt/vt_keymap.c g_us_shift [0x3A] data: a constant table, its length is its content
+src/services/vt/vt_main.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/services/vt/vt_main.c chunk [128] chunk: one step of a copy loop; longer data takes more steps
+src/services/vt/vt_main.c record [VT_CONSOLE_RECORD_MAX] abi: src/drivers/include/wasmos_driver_abi.h VT_CONSOLE_RECORD_MAX (one console record)
+src/services/vt/vt_main.c utf8 [4] spec: RFC 3629 §3, a UTF-8 sequence is at most 4 bytes
+src/services/vt/vt_outmux.c digits [5] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/services/workbench/app_catalog.c asset_name [WASMOS_APP_ASSET_NAME_MAX+1] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/services/workbench/app_catalog.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
+src/services/workbench/appreg_client.c path [SPAWN_WATCH_PATH_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_PATH_MAX
+src/services/workbench/workbench.c args [SPAWN_WATCH_ARGS_MAX+1] abi: abi/constants.yaml SPAWN_WATCH_ARGS_MAX
+src/services/workbench/workbench.c g_ident_icon_name [WASMOS_APP_ASSET_NAME_MAX+1] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/services/workbench/workbench.c tmp [16] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/shared/libsys/svc_watch.c args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/shared/libsys/transport_native.h out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/shared/libsys/transport_wasm.h out [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/tools/mkfs_wfs/wfs_mkfs.c g_block [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/tools/mkfs_wfs/wfs_mkfs.c scratch [WFS_BLOCK_SIZE_MAX] format: docs/WFS_WASMOS_FILE_SYSTEM.md, largest block size (16384)
+src/utils/blkinfo/blkinfo.c write_id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/curl/curl.c marker [4] data: a constant table, its length is its content
+src/utils/curl/curl.c num [12] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/explorer/explorer.c name [WASMOS_APP_ASSET_NAME_MAX+1] format: src/drivers/include/wasmos_wap_format.h WASMOS_APP_ASSET_NAME_MAX
+src/utils/fsck_wfs/fsck_wfs.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/fsck_wfs/fsck_wfs.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/utils/host/host.c tmp [12] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/ip/ip.c tmp [10] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/keymap/keymap.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/mkfs_wfs/mkfs_wfs.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/mkfs_wfs/mkfs_wfs.c volume_id [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+src/utils/partprobe/partprobe.c id [BLOCK_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml BLOCK_DESCRIPTOR_ID_MAX
+src/utils/player/player.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/svc/svc.c num [16] record: the digits of one integer (a u64 needs 20 decimal, 16 hex)
+src/utils/svc/svc.c unit [SUPERVISOR_UNIT_NAME_MAX+1] abi: abi/constants.yaml SUPERVISOR_UNIT_NAME_MAX
+src/utils/terminal/terminal.zig STYLE_FONTS [grid.STYLE_COUNT] enum: one entry per cell style
+src/utils/terminal/terminal.zig args [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/terminal/terminal.zig deps [abi.SPAWN_WATCH_DEPS_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEPS_MAX
+src/utils/terminal/terminal.zig g_faces [grid.STYLE_COUNT] enum: one entry per cell style
+src/utils/terminal/terminal.zig name [abi.SPAWN_WATCH_DEP_NAME_MAX] abi: abi/constants.yaml SPAWN_WATCH_DEP_NAME_MAX
+src/utils/trust/trust.c name [4] abi: the four argument words of an IPC message (wasmos_ipc_message_t arg0..arg3)
+src/utils/volinfo/volinfo.c disk [VOLUME_DESCRIPTOR_ID_MAX] abi: abi/constants.yaml VOLUME_DESCRIPTOR_ID_MAX
+tests/unit/fixtures/dylink/liba.c v [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fixtures/dylink/libb.c b_bss [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fixtures/dylink/libb.c v [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.c g_fsh_last_payload [FSH_PAYLOAD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.c g_fsh_served [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.c result [FSH_PAYLOAD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.h g_fsh_last_payload [FSH_PAYLOAD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.h g_fsh_served [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/fs_chan_host.h name [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/go/fs_call_fake.c g_dir [FSFAKE_DIR_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/go/fs_call_fake.c g_record [FSFAKE_RECORD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/go/fs_call_fake.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/go/fs_call_fake.c result [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_chan_zig.c data [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_chan_zig.c out [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_device_manager_host.c g_test_env_boot_partition [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_device_manager_host.c g_test_env_system_volume [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_device_manager_host.c g_test_sent [TEST_SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_device_manager_host.h g_test_sent [TEST_SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_fs_backend_trust_zig.c out [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_libui_zig.c g_watch_name [WASMOS_SVC_NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_process_platform.c g_stub_dma_teardown_log [STUB_DMA_TEARDOWN_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_process_platform.c g_stub_owed_log [STUB_OWED_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_process_platform.h g_stub_dma_teardown_log [STUB_DMA_TEARDOWN_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_process_platform.h g_stub_owed_log [STUB_OWED_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_signing_pubkey.c wasmos_image_signing_pubkey [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_syscall_native.c g_sn_frames [SN_STUB_PAGES_MAX*0x1000u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_syscall_native.h console [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_syscall_native.h core_args [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_wasm_loop_ipc.c args [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_wfs_block_server.c g_queue [WFS_STUB_QUEUE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_wfs_block_server.c g_req_buf [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_wfs_block_server.c g_srv_buf [WFS_BLOCK_SIZE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_wfs_block_server.c wfs_stub_req_blocks [WFS_STUB_REQ_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/stubs_wfs_block_server.h wfs_stub_req_blocks [WFS_STUB_REQ_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_acpi_enum.c b [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_acpi_enum.c published [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_acpi_enum.c rsdp [36] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_acpi_tables_aarch64.c g_table [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_appreg_catalog.c g_buf [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_appreg_names.c g_docs [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_appreg_names.c g_items [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_appreg_waiters.c g_sent [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig - [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig a [400] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig acc [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig acc [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig acc [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig acc1 [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig b [400] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig frame [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig in [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig in [400] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig in [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig in [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audio_mix.zig z [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audiocodec.c junk [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_audiocodec.c tag [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_capability.c regions [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_capability.c regions [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_capability.c regions [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_case_timeout.c fds [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_case_timeout.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_case_timeout.c output [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_chan_zig.zig c [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_chan_zig.zig data [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_chan_zig.zig out [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_chan_zig.zig reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_chan_zig.zig upper [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_file.c path [96] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_file.c result [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_file.c text [2500] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_file.c text [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_line.c g_echoed [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_ls_order.c offsets [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_ls_order.c offsets [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_ls_order.c out [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_ls_order.c pool [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_ls_order.c pool [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_ls_order.c pool [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_path.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cli_path.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_console_record.c g_region [WASMOS_RINGBUF_HDR_BYTES+RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_console_record.c got [VT_CONSOLE_RECORD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_console_record.c record [VT_CONSOLE_RECORD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_console_record.c text [VT_CONSOLE_RECORD_TEXT_MAX+40] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_cpu_features.c orders [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c ESP_GUID_BYTES [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c FAT_SERIAL [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c OTHER_UUID [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c OTHER_VOLUME_UUID [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c SERIAL [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c SYSTEM_UUID [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c SYSTEM_VOLUME_UUID [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c UUID_A [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c UUID_B [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c WFS_UUID [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c backing_id [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c file [DEVMGR_RULE_TEXT_CAP+64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c g_out [65536] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c g_test_env_boot_partition [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c g_test_env_system_volume [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c identity [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c line [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c line [192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c line [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c out [BLOCK_DESCRIPTOR_ID_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c overlong [BLOCK_DESCRIPTOR_ID_MAX+8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_block_rules.c summary [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_records.c id [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_records.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_records.c overlong [DEVMGR_IDENTITY_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_rules.c acpi [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_rules.c pci [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_rules.c pci [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_rules.c text [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_rules.c text [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c g [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c long_path [SPAWN_WATCH_PATH_MAX+2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c out [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c out [96] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c out [DM_WATCH_SPAWN_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c out [SUPERVISOR_CAPS_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c out [SUPERVISOR_SPEC_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c r [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_manager_unit.c small [24] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_window.c g_dropped [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_window.c g_flags [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_window.c g_mapped [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_device_window.c g_phys [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_diag_cpus.c threads [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c b [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c header [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c members [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c members [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c mods [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c mods [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c order [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c order [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c path [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_dylink.c scope [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_connect.c g_connected [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_connect.c g_handle_storage [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_connect.c g_published [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_connect.c handles [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_elf_load.c bytes [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_elf_load.c g_runs [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_elf_load.c g_sync_addr [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_elf_load.c g_sync_len [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_elf_load.c segs [EFI_ELF_LOAD_MAX_RUNS+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_efi_loader_alloc.c g_pool [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_block.c g_buffer_live [BUFFER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_block.c g_grant_buffers [QUEUE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_block.c g_grants [QUEUE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_block.c g_providers [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_block.c g_queue [QUEUE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_block.c g_sent [QUEUE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c clients [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_block_reads [BLOCK_READS_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_buffers [BUFFER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_eps [DRIVER_EP_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_grants [GRANT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_select_eps [DRIVER_EP_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_sync_waits [SYNC_WAIT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c g_work [WORK_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c name [11] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c path [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c path [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c payload [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c q [QUEUE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_bringup.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_dir.c ent [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_dir.c filler [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_dir.c g_stream [T_STREAM_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_dir.c k_target [11] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_dir.c name [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_image.c edge_path [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_image.c edge_text [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_image.c g_stream [STREAM_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_image.c g_xfer [XFER_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_image.c readback [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_read.c FRAG_RUNS [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_read.c contig [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_read.c g_xfer [XFER_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fat_read.c tail [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_bold_a [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_bold_box [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_bold_o_umlaut [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_grid [FBTEXT_MAX_ROWS*FBTEXT_MAX_COLS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_mapped [MAPPED_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_no_pixels [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_regular_a [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_regular_box [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_regular_euro [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_regular_o_umlaut [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_regular_zhe [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_script [SCRIPT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c strike [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fbtext_server.c under [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c ch [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c g_answered_context [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c g_dead [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c g_party [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c g_sent [SENT_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c name [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c p [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c ps [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.c st [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.zig c [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.zig chans [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.zig chans [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.zig contexts [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_backend_trust.zig out [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_init_chan.c d [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_init_chan.c p [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_init_chan.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.c g_out [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.c g_req [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.c got [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.c name [FS_LISTING_NAME_MAX+2u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.c path [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.c sink [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.zig sink [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.zig sink [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_listing.zig sink [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c backends [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c out [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_backends.c out [FSMGR_MOUNT_PATH_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c buf [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c buf [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c buf [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c endpoint [FSMGR_CLIENT_FD_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c fd [FSMGR_CLIENT_FD_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c got [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c got [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c got [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c path [FSMGR_PATH_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_clients.c seen [FSMGR_CLIENT_FD_CAP+3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c data [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c g_dead [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c g_party [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c held [63] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c held [HELD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c held_opcode [HELD_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c r [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c r [70] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_link.c subs [63] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_path.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_path.c out [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_path.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_path.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_path.c out_exact [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_path.c out_small [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_pending.c held [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_read_path.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_sink.c a [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_sink.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_sink.c words [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c args [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c name [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c name [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c name [SUPERVISOR_UNIT_NAME_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c spec [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c spec [SUPERVISOR_SPEC_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c table [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_manager_units.c table [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig all [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig buf [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig buf [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig content [150*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig g_fsh_last_payload [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig got [150*1024+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig listing [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig listing [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig name [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_request.zig tiny [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_sysfs_store.zig a [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_sysfs_store.zig buf [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_sysfs_store.zig buf [store.PATH_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_sysfs_store.zig g_released [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_sysfs_store.zig ids [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_sysfs_store.zig tiny [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig - [store.NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig - [store.NAME_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig - [store.NAME_MAX-1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig buf [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig buf [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig dst [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig dst [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig dst [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig dst [777] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig dst [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig path [store.NAME_MAX+8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig src [777] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_fs_tmpfs_store.zig tail [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_futex.c g_pool [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_futex.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_futex.c t [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_gfx_blit.zig src [4*2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_gfx_blit.zig src [4*4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_gfx_event_queue.zig out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_gfx_event_queue.zig out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_gfx_event_queue.zig out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_gfx_event_queue.zig told [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_hostcall_buffer.c field [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_io_region.c g_regs [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_io_region.c regions [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c again [IPC_SELECT_PER_CONTEXT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c all [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c both [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c ctxs [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c dest [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c drop [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c eps [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c eps [IPC_NOTIFY_GRANTS_PER_ENDPOINT_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c eps [IPC_SELECT_EPS_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c eps [IPC_SELECT_EPS_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c fresh [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c g_pool [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c got [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c held [IPC_REPLIES_OWED_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c held [IPC_SELECT_PER_CONTEXT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c ids [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c ids [IPC_SELECT_PER_CONTEXT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c ids [IPC_SELECT_PER_CONTEXT_MAX+4u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c keep [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c mine [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c offers [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c offers [IPC_OFFERS_OWED_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c service_eps [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c t [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc.c too_many [IPC_SELECT_EPS_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_call.zig Message [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_call.zig out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_call.zig queue [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c args [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c eps [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c g_pool [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c held [IPC_OFFERS_OWED_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c ids [IPC_SELECT_PER_CONTEXT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c next_expected [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ipc_concurrency.c th [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_irq_sharing.c g_delivered_to [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_irq_sharing.c g_mask_calls [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_irq_sharing.c g_unmask_calls [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c big [KENV_VAL_MAX+16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c key [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c line [KENV_KEY_MAX+16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c out [KENV_VAL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c over_long [KENV_KEY_MAX+16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kenv.c prefix [KENV_KEY_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c bogus [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c bundle [4096u*28u+64u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c der [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c der [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c der [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c got_path [KEYRING_ALLOW_PATH_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c id [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c longer [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c name [13] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c out [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c out [KEYRING_ALLOW_LINE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c path [KEYRING_ALLOW_PATH_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c small [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c text [4*KEYRING_ALLOW_LINE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_keyring_pem.c text [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_klog_backlog.c g_out [OUT_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_klog_backlog.c line [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_klog_backlog.c line [65] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_klog_backlog.c longline [101] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_klog_backlog.c want [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmem.c g_frames [16u*4096u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmem.c g_slab_arena [64u*1024u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c chunk [257] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c dead_context [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c out [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_kmsg.c sent [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ktable.c pad [90] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c back [2000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c out [3100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c out [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c seq [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c steps [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c two [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c z [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c z [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libbz2.c z [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_args.c back [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_args.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_args.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_args.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_args.c text [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_fs.c content [WASMOS_SYS_FS_IO_MAX+4096u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_fs_chan.c all [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_fs_chan.c buf [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_fs_chan.c g_content [200*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_fs_chan.c g_got [200*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_fs_chan.c tiny [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_ipc_call.c fields [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_ipc_call.c g_script [SCRIPT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c buf [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c data [4u*RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c fill [RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c frame [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c frame [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c frame [RING_CAP+16u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c g_script [SCRIPT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c mac [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c rx_region [WASMOS_RINGBUF_HDR_BYTES+RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_net.c tx_region [WASMOS_RINGBUF_HDR_BYTES+RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c body [400] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c body [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c expected [WASMOS_SCRIPT_LINE_MAX+64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c g_log [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c g_written [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c longline [WASMOS_SCRIPT_LINE_MAX+32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c names [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c names [320] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c out [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c paths [320] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c paths [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_script_runner.c piece [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c args [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c argv [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c argv [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c buf [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c buf [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c g_stub_buf [STUB_BUF_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c raw [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c raw [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_startup_argv.c wide [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdio.c buf [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdio.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdio.c lump [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdio.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdio.c rest [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdlib.c pad [13] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stdlib.c v [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c g_file [FAKE_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c line [160] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c line [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c out [3000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c out [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_stream.c word [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c a [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c a [40] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c b [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c b [40] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c buf [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c buf [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c dst [160] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c hi [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c last [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c lo [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c orig [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c src [160] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c top [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_string.c want [160] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libc_time.c k [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c blob [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c bytes [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c deep [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c got [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c text [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c text [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcbor.c text [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c alone [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c back [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c back [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c back [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c buf [4000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c bytes [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c chunk [1u<<20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c dir [96] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c e [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c e [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c e [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c frame [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c got [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c k_expect [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c name [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c offsets [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c out [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c out [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c path [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c path [96] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c path2 [96] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c tiny [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libcompress.c x [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c back [2000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c back [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c back7 [7000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c filters [LZMA_FILTERS_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c raw [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c raw_back [5000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c z [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c z [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_liblzma.c z [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c big [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c big [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c ch [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c data [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c data [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c data [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c dropped [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c fwd [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c g_dead [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c g_party [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c g_tsvc [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c got [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c held [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c held_chan [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c held_opcode [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c held_token [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c junk [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c last_payload [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c ops [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c order [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c pay [150] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c payload [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c q [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c r [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c r [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c r [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c r [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c r [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c rec [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c res [400] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan.c st [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan_loop.c g_svc [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan_loop.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan_native.c fill [65536] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_chan_native.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c buf [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c g_bell [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c g_select_added [SELECT_ADDED_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c ids [WASMOS_SYS_INTENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_bell [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_listen_eps [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_order [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_recv_log [RECV_LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_event_loop_native.c g_trace [TRACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c a [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c b [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c content [100*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c content [192*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c content [64*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got [64*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got_cwd [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got_link [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got_text [64*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c got_tty [64*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c long_path [WASMOS_SYS_FS_CHAN_MAX_REQUEST+8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c rec [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_fs.c rec [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_svc_watch.c g_buf [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_svc_watch.c g_buf [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_svc_watch.c g_buf_live [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_svc_watch.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_svc_watch.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_svc_watch.c packed [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_buf [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_buf_lender [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_buf_lender_rights [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_buf_lent_to [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_buf_live [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_buf_size [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_buf [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_buf_lent_flags [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_buf_lent_to [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_buf_live [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_buf_size [BUF_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_render [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libsys_sysfs_owner_native.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm.c bytes [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm.c narrow [4u*2u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm_nomem.c bytes [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm_nomem.c cells [10u*4u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm_nomem.c size [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm_zig.zig cells [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libterm_zig.zig g_reply [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_ca_store.c roots [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_ca_store.c roots [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_ca_store.c store [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c answer [RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c buf [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c data [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c data [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c data [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c fill [RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c last [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c queued [48] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c rx_region [WASMOS_RINGBUF_HDR_BYTES+RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_net.c tx_region [WASMOS_RINGBUF_HDR_BYTES+RING_CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_tls.c g_sessions [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_tls.c ids [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_tls.c ip [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_trust.c g_buffer_live [MAX_IDS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libtls_trust.c g_grant_buffer [MAX_IDS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_key_decode.c want [129] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_shim_alloc.c foreign [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c cols [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c cols [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c g_fetch_records [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c popup [160*44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c segs [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c utf8 [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_style.c w [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_text_cache.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_text_cache.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_text_cache.c utf8 [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c g_cat_surface [160*22] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c g_top_surface [160*22] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c ids [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c probes [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c taken [WASMOS_SYS_INTENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libui_window.c wins [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libvg.c big [16*8*4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libvg.c rgba [8*4*4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c out [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c small [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c steps [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c tiny [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c world [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libz.c z [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c back [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c g_wide_window [4u+2u+3u+100u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c in [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c out [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c out [3100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c steps [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c tiny [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c z [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_libzstd.c z [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_list.c slots [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_logger_stage.c big [24] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_logger_stage.c saved [24] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_midi_synth.c g_song [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_midi_synth.c song [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_midi_synth.c tmp [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_midi_synth.c track [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c argv [11] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c argv [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c image [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c path [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c path [700] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c root [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c sparse_path [700] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mkfs_wfs_cli.c tree [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_regions.c bytes [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_regions.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c back [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c back [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c bytes [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c bytes [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c bytes [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c expect [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c f [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c frames [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c frames [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c g_walk_frames [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c len [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c offset [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c pages [7] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c probe [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c ptr [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c spare [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c text [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c v [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_mm_user_access.c virts [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_msi_vectors.c g_delivered_index [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_msi_vectors.c g_delivered_to [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c all_continuations [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c args [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c continuations [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c continuations [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c coroutines [TEST_STRESS_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c coroutines [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c events [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c failed_all_continuations [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c failed_race_continuations [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c failed_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c failed_values [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c first_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c futures [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c inner_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c inputs [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c joiner_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c joiner_stacks [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c joiner_stacks [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c joiners [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c promises [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c race_continuations [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c results [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c returned_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c second_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c stack [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c stack [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c stacks [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c stacks [TEST_STRESS_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c stacks [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c statuses [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c target_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c valued_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c values [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c values [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.c values [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.zig continuations [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_coroutine.zig stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_image.c e_ident [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_image.c g_pieces [MAX_PIECES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c futures [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c g_bell_count [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c g_ep_ids [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c g_ep_queue [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c g_ep_queued [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c g_listen_eps [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c g_order [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c ids [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c operations [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_ipc_future.c root_stack [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_lib.c dyn [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_svc_watch.c g_buf [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_svc_watch.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_native_svc_watch.c g_sent [SENT_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_fibers.c args [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_fibers.c callback_args [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_fibers.c g_linmem [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c blocks [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c blocks [COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c g_native_object [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c live [SLOTS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c orders [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c run [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c size [SLOTS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_nbridge_heap.c sizes [COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_socket.c big [24] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_socket.c buf [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_socket.c bytes [40] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_socket.c bytes [48] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_socket.c more [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_socket.c small [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c codes [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_ca_ids [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_files [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_fsm [FSM_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_log [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_lookup_name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_lookup_names [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_lookup_names [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_lookup_ticks [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c g_released [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c held [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c held_file [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c path [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c reply [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c req [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_net_stack_fs.c slice_text [1025] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_partition_inflight.zig live [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_partition_inflight.zig live [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_partition_table.zig entries [16384] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_partition_table.zig name [72] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pci_config.c g_cfg [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pci_config.c g_touched [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_phys_map.c g_unmapped_pids [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_physmem.c g_map [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_physmem.c map [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pkg_probe.c g_sent [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pkg_wait.c g_inbox [INBOX_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_caps.c g_buf [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_caps.c irqs [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_caps.c irqs [WASMOS_IRQ_GRANT_LIMIT+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_caps.c mixed [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_caps.c ranges [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_client_buffers.c args [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_errors.c text [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_shutdown.c g_apps [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_shutdown.c g_procs [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_shutdown.c g_services [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c buf [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c digits [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c name [WASMOS_SVC_NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c other [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c out [3u*(WASMOS_SVC_NAME_MAX-1u)+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_pm_sysfs_format.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_poll.c order [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_poll.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_process_lifecycle.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_process_lifecycle.c g_dispatchers [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_process_lifecycle.c long_name [PROCESS_NAME_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_process_lifecycle.c pids [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ps_human.zig buf [24] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c a [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c a [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c b [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c b [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c big [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c big [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c bogus [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c buf [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c caps [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c dst [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c dst [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c dst [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c dst [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c exp [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c fill [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c g_cc_region [WASMOS_RINGBUF_HDR_BYTES+CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c g_region [WASMOS_RINGBUF_HDR_BYTES+CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c g_sw_region [WASMOS_RINGBUF_HDR_BYTES+CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c huge [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c junk [WASMOS_RINGBUF_HDR_BYTES+CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c msg [40] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c o [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c o [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c o [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c of [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c offs [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [41] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [53] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c out [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c pad [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c qidx [2048] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c qlen [2048] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c rbuf [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c rec [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c rec [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c rec [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c recs [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c recs [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c region [WASMOS_RINGBUF_HDR_BYTES+CAP+GUARD] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c region [WASMOS_RINGBUF_HDR_BYTES+SLOTS*SLOT_BYTES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c sink [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c small [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c src [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c src [20] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c src [30] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c src [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c src [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c src [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c stage [29] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c stage [37] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c two [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_ringbuf.c wbuf [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_concurrency.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_concurrency.c g_pool [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_concurrency.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_concurrency.c seen [POOL_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_event.c g_pool [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_event.c g_yield_deadlines [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_event.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_event.c th [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_event.c th [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_event.c th [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c band [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c band [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c band [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c expect [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c expect [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c follow [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c g_log [LOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c g_pool [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c idle [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c order [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c seen [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c seen_count [POOL_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c th [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_sched_runqueue.c victim_idx [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c class_name [SVC_CLASS_NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c g_dead [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c g_ev [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c name [SVC_CLASS_NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c out [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_class_registry.c toolong [SVC_CLASS_NAME_MAX+4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_name_watch.c g_dead [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_name_watch.c g_ev [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_service_name_watch.c longname [SVC_WATCH_NAME_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shuffle.h digits [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shuffle.h line [192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shuffle.h line [96] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shuffle.h order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shutdown_order.c g_needs [SHUTDOWN_ORDER_MAX*SHUTDOWN_ORDER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shutdown_order.c g_nodes [SHUTDOWN_ORDER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shutdown_order.c g_out [SHUTDOWN_ORDER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shutdown_order.c g_reach [SHUTDOWN_ORDER_MAX*SHUTDOWN_ORDER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_shutdown_order.c packed [SHUTDOWN_ORDER_MAX*SHUTDOWN_ORDER_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c der [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c g_file [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c hash [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c k_spki_prefix [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_signed_file.c seed_in [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c buf [SUPERVISOR_CAPS_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c buf [SUPERVISOR_CAPS_MAX+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c longpath [SV_PATH_MAX+8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c name [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c name [SV_UNIT_NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c out [SV_SYSFS_NAME_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c spec [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c spec [400] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_supervisor_unit.c spec [48] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_svc_name_from_mount.c a [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_svc_name_from_mount.c b [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_svc_name_from_mount.c expect [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_svc_name_from_mount.c out [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_svc_name_from_mount.c out [CAP] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_errors.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_ipc.c g_procs [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_ipc.c g_threads [POOL_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_ipc.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c args [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c args [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c in [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c log [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c out [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c text [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c text [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c watch [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_syscall_native.c watch [IPC_SELECT_EPS_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_terminal_grid.zig buf [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_terminal_keys.zig cases [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_terminal_keys.zig out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_termline.c b [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_timer_tick.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c buf [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c c [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c n [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c pa [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c path [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tinyvg.c pattern [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_deaf [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_invalidations [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_last_va [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_real_taken_as_foreign [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_signal_pending [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_signal_rc [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_tlb_shootdown.c g_signalled [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_virtio_gpu_damage.c r [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_virtio_gpu_damage.c r [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_virtio_input_events.c g_sent [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_virtio_pci_caps.c g_cfg [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vring.c bufs [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vring.c bufs [VRING_MAX_CHAIN+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vring.c g_region [64*1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c buf [VT_KEYMAP_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c buf [VT_KEYMAP_MAX+2u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c longest [VT_KEYMAP_NAME_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c longest [VT_KEYMAP_NAME_MAX+2u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c name [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c name [VT_KEYMAP_NAME_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c path [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c path [VT_KEYMAP_PATH_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap.c self_name [VT_KEYMAP_NAME_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap_load.c big [VT_KEYMAP_MAX+64u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_keymap_load.c g_path [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_ldisc.c committed [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_ldisc.c echoed [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_ldisc.c out [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_outmux.c buf [2048] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_outmux.c euros [46*3+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_outmux.c longline [VT_OUTMUX_LINE_MAX+16u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_outmux.c longlog [VT_OUTMUX_LINE_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c at [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c burst [RING+VT_PTY_BACKLOG_MAX+LOST] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c burst [VT_PTY_BACKLOG_MAX+10u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c closed [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c echoed [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c endpoints [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c fill [RING+VT_PTY_BACKLOG_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c got [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c got [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c got [VT_PTY_BACKLOG_MAX+4096u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c line [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c numbers [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c rung [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c tail [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_slots.c unmapped [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_sysfs.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_sysfs.c e [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_sysfs.c name [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_sysfs.c out [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_sysfs.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_sysfs.c path [24] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_ttydev.c out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_vt_ttydev.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c caps [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c compact [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c deep [2001] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c g_buf [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c g_pkg [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c kinds [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c s [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c t [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wap_meta.c t [WASMOS_APP_MANIFEST_MAX+64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_exception_checkpoint.c g_cpus [WASMOS_MAX_CPUS] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_jmp.c g_fps [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_jmp.c g_ints [10] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_jmp.c pad [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_r3_call_stub.c g_linmem [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_r3_call_stub.c params [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_warp_r3_hostcall_args.c stack [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c all_continuations [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c continuations [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c continuations [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c coroutines [TEST_STRESS_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c coroutines [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c events [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c failed_continuations [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c futures [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c inputs [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c inputs [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c joiners [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c live [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c promises [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c race_continuations [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c states [TEST_STRESS_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c states [TEST_WAITER_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c values [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c values [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c values [RACE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c with_foreign [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.c with_null [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.zig continuations [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.zig coroutines [count] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.zig futures [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.zig promises [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.zig states [count] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_coroutine.zig values [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_liba_pkg [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_libb_pkg [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_link_libs [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_main_pkg [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_mod [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_sec [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c g_wap [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c header [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c names [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c path [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c pkgs [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasm_imports.c wasm [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c der [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c g_blob [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c hash [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c hash [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c k_spki_prefix [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c out [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c payload [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_allow.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c bad [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c der [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c g_blob [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c hash [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c more [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c prefix [12] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c rec16 [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_aot.c system_der [44] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_assets.c g_blob [8192] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_assets.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_assets.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_assets.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_assets.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_assets.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_caps.c g_blob [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_caps.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c cap [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c deps [WASMOS_APP_MAX_DEPS+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c g_blob [2048] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c garbage [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c mods [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_deps.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_library.c cap [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_library.c g_blob [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_meta.c g_blob [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_meta.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c g_blob [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c rec16 [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_native.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_rsa.c digest [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_rsa.c g_blob [2048] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_rsa.c hash [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_rsa.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_rsa.c hints [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_start.c g_blob [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_start.c head [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_start.c pub [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_start.c secret [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_app_start.c seed [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_exec_format.c magic [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_exec_format.c plan_blob [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_exec_format.c subsystem_tag [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_io.zig buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_io.zig bytes [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_io.zig long [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_io.zig outer_buf [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_io.zig read_buf [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wasmos_io.zig storage [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wav.zig buf [128] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_dir.c big [WFS_NAME_MAX+8u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_dir.c seen [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_dir.c seen [WFS_NAME_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_dirent.c name [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_dirent.c too_long [WFS_NAME_MAX+2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_dirent.c too_long [WFS_NAME_MAX+3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_format.c ones [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_format.c zeros [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mkfs.c entries [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mkfs.c got [PROBE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mkfs.c plan [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mkfs.c seeds [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mkfs.c sizes [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mkfs.c wanted [PROBE_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_mount.c sizes [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c back [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c child_ext [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c entries [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c extents [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c path [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c path [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c plan [5+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c target [300] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_namespace.c target [WFS_INLINE_DATA_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_path.c g_entries [E_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_path.c g_plan [E_COUNT+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_path.c toolong [WFS_PATH_MAX+8u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c bad [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c big [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c e [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c entries [201] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c entries [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c far [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c g_entries [E_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c g_gen [E_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c g_plan [E_COUNT+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c longest [WFS_NAME_MAX+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c mid [130] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c names [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c names [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c plan [202] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c plan [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c plan [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_populate.c toolong [WFS_NAME_MAX+8u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c buf [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c buf [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c buf [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c g_entries [E_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c g_gen [E_COUNT] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c g_plan [E_COUNT+1u] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_read.c inline_bytes [WFS_INLINE_DATA_MAX] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c back [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c back [2048] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c back [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c back [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c back [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c entries [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c plan [2+1] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_truncate.c want [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c back [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c back [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c big [200] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c entries [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c logicals [6] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c patch [100] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c patch [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c patch [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c patch [600] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c patch [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c plan [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c tail [5000] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c tail [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_wfs_write.c want [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c apps [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c args [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c both [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c buf [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c buf [512] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c bytes [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c docs [3] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c exts [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c icon [5] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c l [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c m [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c m [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c out [2] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c out [4] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_catalog.c out [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c bytes [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c g_cwd [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c g_dirs [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c g_files [16] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c g_known_prefix [1024] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c g_links [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c g_sent [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c lines [32] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c lines [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c m [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c out [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c path [256] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_workbench_scan.c payload [WASMOS_SYS_FS_CHAN_MAX_REQUEST] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_xfer_buffer/xfer_buffer.c buf [64] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_xfer_buffer/xfer_buffer.c g_revoked [8] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_xfer_buffer/xfer_buffer.c in [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_xfer_buffer/xfer_buffer.c out [4096] fixture: a test's own scenario size, not a capacity of the system
+tests/unit/test_xfer_buffer_offer.c order [WASMOS_TEST_MAX_CASES] fixture: a test's own scenario size, not a capacity of the system

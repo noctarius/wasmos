@@ -40,12 +40,22 @@
  *                           print "dev-probe: tty-write ok"
  *
  * echo-read prints its "waiting" line too. An open that fails prints
- * "dev-probe: <mode> open FAILED". */
+ * "dev-probe: <mode> open FAILED".
+ *
+ * Both read modes announce READY once the stream is open, before they print
+ * "waiting" and block in the read: a reader started as a supervised unit is
+ * killed when it has not announced READY within the supervisor's
+ * ready_timeout_ms (docs/architecture/15-drivers-and-services.md,
+ * "Lifecycle"), and its read waits for as long as nothing is written. The
+ * announcement is the proc_notify_ready host call, which latches READY
+ * without an IPC exchange (docs/architecture/09-process-and-ipc.md); a shell
+ * running the probe in the foreground waits for its exit and ignores it. */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
 #include "sys/stat.h"
 #include "unistd.h"
+#include "wasmos/api.h"
 
 #define ENTROPY_BYTES 32
 
@@ -96,6 +106,8 @@ static int stream_read(const char* path, const char* mode, int line) {
         snprintf(check, sizeof(check), "%s open", mode);
         return failed(check);
     }
+    /* The stream is open: the reader is up, whatever its read waits for. */
+    (void)wasmos_proc_notify_ready();
     /* Only input typed after the open reaches a /dev/tty reader. */
     printf("dev-probe: %s waiting\n", mode);
     ssize_t n = 0;

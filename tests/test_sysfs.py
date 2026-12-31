@@ -482,6 +482,16 @@ class SysfsTest(unittest.TestCase):
         opener = self._value("/sys/test/echo_opener")
         self.assertEqual(opener, self._value(f"/sys/units/{READER}/pid"))
         self.assertEqual(self._value(f"/sys/proc/{opener.decode()}/name"), b"dev-probe")
+        # Regression: #1290 -- the reader never announced READY, so the
+        # supervisor killed it ready_timeout_ms (10 s) after the submit, and the
+        # write below found no reader whenever the commands between the submit
+        # and the write took longer than that (CI runs 52843124399,
+        # 52969801750). A reader whose stream is open is READY.
+        up = (b"running", b"stable")
+        self._until(
+            "the reader's READY",
+            lambda: self._value(f"/sys/units/{READER}/state") in up,
+        )
         time.sleep(1)
         self.assertEqual(
             self._value("/sys/test/echo_open"), b"1", "the READ did not wait"

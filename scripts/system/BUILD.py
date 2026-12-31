@@ -935,13 +935,14 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
     b.run_target("run-qemu-3d", cmd, deps=deps, description="QEMU (3D)")
 
 
-def bochs_targets(b, machine, esp_stamp, smp, memory_mb):
+def bochs_targets(b, machine, esp_stamp, system_image, smp, memory_mb):
     """run-bochs, run-bochs-ui and run-bochs-test: the ESP under Bochs, a second
     x86 implementation. scripts/run_bochs.sh fetches WASMOS_BOCHS_COMMIT from
     WASMOS_BOCHS_REPO into .cache/bochs on first use, builds it there per commit
     and CPU count (and again when its configure flags or SDL2's presence
     change), packs the ESP into an MBR-partitioned FAT16 image under
-    <builddir>/bochs, and boots it. The CPU count and
+    <builddir>/bochs, and boots it with `system_image` (wasmos.img, the /wasmos
+    system volume beside the ESP) as the primary slave disk. The CPU count and
     memory are the tree's, as for run-qemu. Bochs interprets every instruction
     on one host thread, so a boot to the CLI takes minutes; run-bochs-test is a
     manual portability check and belongs to no battery. x86_64 trees only."""
@@ -982,7 +983,7 @@ def bochs_targets(b, machine, esp_stamp, smp, memory_mb):
                 "--work",
                 b.out / "bochs",
             ],
-            deps=[esp_stamp],
+            deps=[esp_stamp, system_image],
             description=description,
         )
 
@@ -1138,7 +1139,7 @@ def run_targets(b, esp_stamp, images):
     )
 
     run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images)
-    bochs_targets(b, machine, esp_stamp, smp, b.cfg.WASMOS_QEMU_MEMORY_MB)
+    bochs_targets(b, machine, esp_stamp, "wasmos.img", smp, b.cfg.WASMOS_QEMU_MEMORY_MB)
 
     # Marker tests a ring-3 test configuration answers (WASMOS_RING3_SMOKE,
     # WASMOS_PM_TEST_HOOKS); run them in such a tree, or through the

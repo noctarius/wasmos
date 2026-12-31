@@ -1,0 +1,3 @@
+config WASMOS_PROBE_MEMTRACE_PROBE
+	bool "memtrace_probe (the copy trace's host calls and a known copy workload, libc.a and libc.wlp)"
+	default y

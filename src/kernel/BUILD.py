@@ -164,6 +164,7 @@ CORE = [
     "device_window.c",
     "io_region.c",
     "timer.c",
+    "trace_span.c",
     "process_manager.cpp",
     "xfer_buffer/xfer_buffer.c",
     "xfer_buffer/xfer_buffer_offer.c",

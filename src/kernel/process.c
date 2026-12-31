@@ -996,6 +996,9 @@ static void process_reset_slot(process_t* proc) {
         proc->name_storage[i] = '\0';
     }
     proc->name = 0;
+#if WASMOS_TRACE_MEM
+    proc->trace_spans = (trace_span_stats_t){0};
+#endif
 }
 
 /* ktable element initialiser: a pristine free slot. Runs on every slot of a
@@ -1385,6 +1388,10 @@ static void process_reap_teardown(process_t* proc) {
     if (proc->stack_alloc_base_phys && proc->stack_pages) {
         process_release_stack_frames((uint64_t)proc->stack_alloc_base_phys, proc->stack_pages);
     }
+#if WASMOS_TRACE_MEM
+    /* Every thread of the process is gone, so its totals are final. */
+    trace_span_report(&proc->trace_spans, proc->pid, proc->name);
+#endif
     /* Before anything is released and before the spawner hears of the exit:
      * until its function is quiesced the device may still master into the DMA
      * regions and borrows released below, or raise a vector msi_release_context

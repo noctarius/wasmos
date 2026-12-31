@@ -1,0 +1,21 @@
+version = 1
+
+[package]
+name = "memtrace-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# The workload buffers (3 MiB in all) come from malloc, which grows memory.
+initial_memory = 262144
+max_memory = 8388608
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

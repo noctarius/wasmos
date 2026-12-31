@@ -1328,3 +1328,24 @@ export declare function xfer_buffer_borrow_size(a0: i32): i32;
 // `ns` is not writable linear memory.
 @external("wasmos", "clock_monotonic_ns")
 export declare function clock_monotonic_ns(a0: i32): i32;
+// Open a trace span of `kind` (WASMOS_TRACE_KIND_*) on the calling
+// thread: the kernel reads its nanosecond clock as the last thing before
+// it returns. Spans do not nest; one thread has at most one open, and a
+// begin while one is open replaces it. Returns 0; WASMOS_INVAL for a kind
+// at or above WASMOS_TRACE_KIND_COUNT; WASMOS_UNSUPPORTED from a kernel
+// built without the copy trace (WASMOS_TRACE_MEM), which a caller takes
+// as the cue to stop tracing (docs/architecture/25-diagnostics-status.md,
+// "Copy Trace").
+@external("wasmos", "trace_begin")
+export declare function trace_begin(a0: i32): i32;
+// Close the calling thread's open span of `kind`, which covered `bytes`
+// bytes of work: the kernel reads its clock as the first thing it does
+// and adds the span to the calling process's totals for that kind and
+// the log2 bucket of `bytes` (the calls, the bytes and the nanoseconds),
+// or, for WASMOS_TRACE_KIND_CALIBRATE, to its host-call-pair cost.
+// Returns 0; WASMOS_NOENT when the thread has no open span of `kind`
+// (nothing is recorded); WASMOS_INVAL for a kind at or above
+// WASMOS_TRACE_KIND_COUNT; WASMOS_UNSUPPORTED from a kernel built without
+// the copy trace.
+@external("wasmos", "trace_end")
+export declare function trace_end(a0: i32, a1: i32): i32;

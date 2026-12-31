@@ -26,7 +26,13 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts.qemu_test_framework import QemuSession, find_echo, requires_package
+from scripts.qemu_test_framework import (
+    QemuSession,
+    command_output_lines,
+    find_echo,
+    requires_package,
+    shown_line,
+)
 
 CMD = "fs_leave_open /leakfds/held 8"
 PROMPT = b"/ wamos> "
@@ -220,6 +226,97 @@ class EchoEndTest(unittest.TestCase):
         )
         self.assertNotIn(BODY, after)
         self.assertTrue(after.startswith(b"[curl] connect failed"), after)
+
+
+# What `cat /boot/system/net/interfaces` printed (tests/test_wasmos_volume.py).
+INTERFACES = [
+    b"# Generated from Kconfig (Networking).",
+    b"iface eth0 inet static",
+    b"    address 10.0.2.15",
+    b"    netmask 255.255.255.0",
+    b"    gateway 10.0.2.2",
+    b"    dns-nameservers 10.0.2.3",
+]
+INTERFACES_TEXT = b"".join(line + b"\r\n" for line in INTERFACES)
+CAT_START = b"[warp-driver] start: cat\r\n[warp-driver] using AOT binary for cat\r\n"
+
+
+class CommandOutputLinesTest(unittest.TestCase):
+    """command_output_lines is what a command printed, however the console
+    around it was timed.
+
+    Regression: #1287 -- test_wasmos_volume compared two `cat` transcripts line
+    by line and failed when one held more of what followed the command than the
+    other: the CLI prints a second prompt after the first (CI runs 52969801750,
+    52969907073, 52930220143, 52960487814), and a log line arriving after it
+    erases it and is printed over it ("/ wamos> \\r\\x1b[K[workbench] ...").
+    Whether those bytes were read before the prompt wait returned depends on
+    the runner. Cost: a red vfs-mounts battery about one run in three, on
+    both architectures, with both files read back identically.
+    """
+
+    def test_a_second_prompt_is_not_output(self):
+        """The bytes CI captured: the same file, with and without the second
+        prompt read by the time the first one matched."""
+        one = CAT_START + INTERFACES_TEXT + b"/ wamos> "
+        two = CAT_START + INTERFACES_TEXT + b"/ wamos> \r\n/ wamos> "
+        self.assertEqual(command_output_lines(one), INTERFACES)
+        self.assertEqual(command_output_lines(two), INTERFACES)
+
+    def test_a_log_line_written_over_a_later_prompt_is_not_output(self):
+        transcript = (
+            CAT_START
+            + INTERFACES_TEXT
+            + b"/ wamos> \r\n/ wamos> \r\x1b[K[workbench] app 52: Calculator (icon)\r\n"
+            + b"/ wamos> "
+        )
+        self.assertEqual(command_output_lines(transcript), INTERFACES)
+
+    def test_a_log_line_written_over_an_open_output_line_is_not_output(self):
+        """The vt erases the open line, prints the log line, and repaints the
+        open line after it; the command's write completes the repaint."""
+        transcript = (
+            CAT_START
+            + INTERFACES_TEXT.replace(
+                b"    gateway 10.0.2.2\r\n",
+                b"    gateway 10.0.\r\x1b[K[rtc] driver ready (pl031)\r\n"
+                b"    gateway 10.0.2.2\r\n",
+            )
+            + b"/ wamos> "
+        )
+        self.assertEqual(command_output_lines(transcript), INTERFACES)
+
+    def test_the_first_line_is_output_too(self):
+        """The transcript starts where send_command's offset does: past the
+        echoed command and its newline, so its first line is no echo."""
+        self.assertEqual(
+            command_output_lines(INTERFACES_TEXT + b"/ wamos> "), INTERFACES
+        )
+
+
+class ShownLineTest(unittest.TestCase):
+    """shown_line is what a terminal shows for one line."""
+
+    def test_a_line_without_a_carriage_return_is_itself(self):
+        self.assertEqual(
+            shown_line(b"iface eth0 inet static"), b"iface eth0 inet static"
+        )
+
+    def test_an_erase_after_the_carriage_return_leaves_what_follows(self):
+        self.assertEqual(
+            shown_line(b"/ wamos> \r\x1b[K[workbench] app 52: Calculator (icon)"),
+            b"[workbench] app 52: Calculator (icon)",
+        )
+
+    def test_a_wrapped_erase_leaves_what_follows(self):
+        self.assertEqual(
+            shown_line(b"/ wamos> " + b"x" * 90 + b"\r\x1b[1A\x1b[J[calculator] ready"),
+            b"[calculator] ready",
+        )
+
+    def test_a_carriage_return_without_an_erase_overwrites_in_place(self):
+        self.assertEqual(shown_line(b"progress 10%\rprogress 50"), b"progress 50%")
+        self.assertEqual(shown_line(b"done\r"), b"done")
 
 
 if __name__ == "__main__":

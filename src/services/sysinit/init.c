@@ -46,8 +46,8 @@ typedef struct {
     int32_t buffer_id; /* -1 when none */
     uint32_t path_len;
     uint32_t args_len;
-    uint32_t attempts;                 /* spawn retries after PROC_PM_BUSY */
-    uint8_t retry_due;                 /* resend the spawn on the next loop tick */
+    uint32_t attempts;                 /* spawn/start retries after PROC_PM_BUSY */
+    uint8_t retry_due;                 /* resend the spawn/start on the next loop tick */
     char path[WASMOS_SCRIPT_LINE_MAX]; /* the path, the awaited name, or the unit spec */
     wasmos_sys_svc_watch_t watch;
 } sysinit_op_t;
@@ -273,6 +273,22 @@ static int sysinit_on_exec(void* user, const char* path, const char* args, int32
 
 /* ----------------------------------------------------------------- spawn */
 
+/* A PROC_IPC_ERROR carrying WASMOS_ERR_PROC_PM_BUSY, within
+ * SYSINIT_MAX_SPAWN_ATTEMPTS, marks the command in flight for a resend from the
+ * loop's next tick (sysinit_on_tick) and returns 1; the process manager has one
+ * slot for spawns answered at READY, which device-manager's driver spawns hold
+ * in turn. Returns 0 for any other reply, which the caller handles. */
+static int sysinit_op_retry_busy(const wasmos_ipc_message_t* msg) {
+    if (msg->type == PROC_IPC_ERROR && msg->arg1 == WASMOS_ERR_PROC_PM_BUSY &&
+        ++g_op.attempts < SYSINIT_MAX_SPAWN_ATTEMPTS) {
+        /* Resent from the loop's next tick, not from here, so a busy process
+         * manager is not answered with an immediate resend. */
+        g_op.retry_due = 1;
+        return 1;
+    }
+    return 0;
+}
+
 static int sysinit_spawn_send(void);
 
 static void sysinit_on_spawn_reply(void* user, const wasmos_ipc_message_t* msg) {
@@ -281,11 +297,7 @@ static void sysinit_on_spawn_reply(void* user, const wasmos_ipc_message_t* msg) 
         sysinit_op_finish(0, 0);
         return;
     }
-    if (msg->type == PROC_IPC_ERROR && msg->arg1 == WASMOS_ERR_PROC_PM_BUSY &&
-        ++g_op.attempts < SYSINIT_MAX_SPAWN_ATTEMPTS) {
-        /* Resent from the loop's next tick, not from here, so a busy process
-         * manager is not answered with an immediate resend. */
-        g_op.retry_due = 1;
+    if (sysinit_op_retry_busy(msg)) {
         return;
     }
     sysinit_log_failure("spawn", g_op.path, msg->type == PROC_IPC_ERROR ? msg->arg1 : 0);
@@ -327,12 +339,29 @@ static int sysinit_on_spawn(void* user, const char* path) {
 
 static void sysinit_on_start_reply(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    if (sysinit_op_retry_busy(msg)) {
+        return;
+    }
     if (msg->type != PROC_IPC_RESP || msg->arg0 < 0) {
         sysinit_log_failure("start", g_op.path, msg->type == PROC_IPC_ERROR ? msg->arg1 : 0);
         sysinit_op_finish(-1, 0);
         return;
     }
     sysinit_op_finish(0, 0);
+}
+
+static int sysinit_start_send(void) {
+    return wasmos_sys_intent_send(&g_loop,
+                                  g_state.proc_endpoint,
+                                  g_state.reply_endpoint,
+                                  PROC_IPC_SPAWN_PATH_SYNC,
+                                  0,
+                                  sysinit_op_path_word(),
+                                  0,
+                                  SYSINIT_START_TIMEOUT_MS,
+                                  sysinit_on_start_reply,
+                                  0,
+                                  0);
 }
 
 /* Script 'start': the process manager replies once the child sent
@@ -344,17 +373,7 @@ static int sysinit_on_start(void* user, const char* path) {
         sysinit_log_failure("start", path, 0);
         return -1;
     }
-    if (wasmos_sys_intent_send(&g_loop,
-                               g_state.proc_endpoint,
-                               g_state.reply_endpoint,
-                               PROC_IPC_SPAWN_PATH_SYNC,
-                               0,
-                               sysinit_op_path_word(),
-                               0,
-                               SYSINIT_START_TIMEOUT_MS,
-                               sysinit_on_start_reply,
-                               0,
-                               0) != 0) {
+    if (sysinit_start_send() != 0) {
         sysinit_op_release_buffer();
         g_op.kind = SYSINIT_OP_NONE;
         sysinit_log_failure("start", path, 0);
@@ -528,17 +547,21 @@ static int sysinit_on_export(void* user, const char* name, const char* value) {
 
 /* ------------------------------------------------------------- the loop */
 
-/* The loop's clock: wait-svc deadlines and the resend of a spawn the process
- * manager answered BUSY. */
+/* The loop's clock: wait-svc deadlines and the resend of a `spawn` or `start`
+ * the process manager answered BUSY (sysinit_op_retry_busy). */
 static void sysinit_on_tick(void* user) {
     (void)user;
     wasmos_sys_svc_watch_set_expire(&g_watches);
-    if (g_op.kind == SYSINIT_OP_SPAWN && g_op.retry_due) {
-        g_op.retry_due = 0;
-        if (sysinit_spawn_send() != 0) {
-            sysinit_log_failure("spawn", g_op.path, 0);
-            sysinit_op_finish(-1, 0);
-        }
+    if (!g_op.retry_due) {
+        return;
+    }
+    g_op.retry_due = 0;
+    if (g_op.kind == SYSINIT_OP_SPAWN && sysinit_spawn_send() != 0) {
+        sysinit_log_failure("spawn", g_op.path, 0);
+        sysinit_op_finish(-1, 0);
+    } else if (g_op.kind == SYSINIT_OP_START && sysinit_start_send() != 0) {
+        sysinit_log_failure("start", g_op.path, 0);
+        sysinit_op_finish(-1, 0);
     }
 }
 

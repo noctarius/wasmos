@@ -25,7 +25,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 
 *(no codes)*
 
-### `proc_spawn` (domain 1) — process-manager path-spawn failures (was PROC_SPAWN_ERR_*)
+### `proc_spawn` (domain 1) — process-manager spawn failures: a refused spawn of a path or a boot module (was PROC_SPAWN_ERR_*), and a spawn answered at the child's READY that ended without it
 
 | Code | Value | Description |
 |---|---|---|

@@ -1032,20 +1032,29 @@ response until the child is ready (`pm_handle_notify_ready`, or
 
 **Ready-gated spawn** (`PROC_IPC_SPAWN_SYNC`, `PROC_IPC_SPAWN_PATH_SYNC`,
 `PROC_IPC_SPAWN_CAPS_V2` with a timeout, and the deferred `PROC_IPC_SPAWN_PATH`
-above): the PM holds the request in its one spawn slot (`g_pm.spawn`; a second
-is refused with `WASMOS_ERR_PROC_PM_BUSY`) and `pm_poll_sync_spawn` answers it
-when the child settles, in this order:
+above, which has no deadline): the PM holds the request in its one spawn slot
+(`g_pm.spawn`; a second is refused with `WASMOS_ERR_PROC_PM_BUSY`) until the
+child settles. A `PROC_IPC_NOTIFY_READY` from the child is answered at once by
+`pm_handle_notify_ready`; every other outcome is found by `pm_poll_sync_spawn`
+once per PM dispatch, which judges in this order:
 
-| Outcome                                   | Reply                                                                   |
-|-------------------------------------------|-------------------------------------------------------------------------|
-| The deadline passes first                 | `PROC_IPC_ERROR`, `arg1 = WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT`; the child runs on |
-| The child is gone, a zombie, or exiting   | `PROC_IPC_ERROR`, `arg1 = WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY`      |
-| The child latched READY                   | `PROC_IPC_RESP`, `arg0 = child_pid`, `arg1 = app_flags`                 |
+| Outcome                                   | Reply                                                                                  |
+|-------------------------------------------|----------------------------------------------------------------------------------------|
+| The child latched READY                   | `PROC_IPC_RESP`, `arg0 = child_pid`, `arg1 = app_flags`                                |
+| The child is gone, a zombie, or exiting   | `PROC_IPC_ERROR`, `arg1 = WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY`, `arg2 = child_pid` |
+| The deadline passes                       | `PROC_IPC_ERROR`, `arg1 = WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT`, `arg2 = child_pid`; the child runs on |
 
-`arg0` of either error is `PROC_IPC_SPAWN_SYNC`, whichever request armed the
-slot. A timeout of 0 sets no deadline. An app (no explicit READY) latches READY
-at its first IPC receive, so an app that ends without one is
-`DIED_BEFORE_READY`.
+Both answer sites send the same `PROC_IPC_RESP`; `app_flags` is the package's
+for `PROC_IPC_SPAWN_PATH` and 0 for the other three. READY latched without IPC
+(the `proc_notify_ready` host call, `process_manager_on_child_ready`, an app's
+first receive) is seen only by the poll, and a child that latched it is
+answered READY even if it has ended since. A child already reaped when the
+poll looks has left no record of whether it latched READY first and is
+answered `DIED_BEFORE_READY`. `arg0` of either error is `PROC_IPC_SPAWN_SYNC`,
+whichever request armed the slot; `arg2` names the child for a spawner that
+waits on it or kills it. A timeout of 0 sets no deadline. An app (no explicit
+READY) latches READY at its first IPC receive, so an app that ends without one
+is `DIED_BEFORE_READY`.
 
 `wasmos_proc_notify_ready()` is a direct kernel hostcall that sets
 `proc->ready = 1` without sending an IPC.  `wasmos_sys_notify_ready()` (libsys)

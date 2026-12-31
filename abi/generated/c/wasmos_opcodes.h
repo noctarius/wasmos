@@ -58,8 +58,8 @@ enum {
      * wasmos_spawn_caps_v2_t with its region, DMA-window and interrupt
      * tails: arg0=module_index arg1=buffer_id arg2=payload_size_bytes
      * arg3=timeout_ms. With timeout_ms 0 the reply follows the spawn; with
-     * a timeout it waits for the child's NOTIFY_READY like the _SYNC
-     * spawns, and the child is auto-reaped on exit. Any cap_flags bit set
+     * a timeout it waits for the child's NOTIFY_READY and answers like
+     * PROC_IPC_SPAWN_SYNC, and the child is auto-reaped on exit. Any cap_flags bit set
      * requires the caller to hold spawn.grant: PROC_IPC_ERROR,
      * WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED otherwise, before a child
      * exists.
@@ -73,8 +73,10 @@ enum {
      * arg0=reserved(0) arg1=((buffer_id<<12)|(path_len&0xFFF)) arg2=args_len
      * arg3=reserved.
      * On success (app kind): PROC_IPC_RESP, arg0=child_pid, arg1=app_flags.
-     * For service/driver kinds the PM delays the PROC_IPC_RESP until the child
-     * calls PROC_IPC_NOTIFY_READY (behaves like SPAWN_PATH_SYNC internally).
+     * For service/driver kinds the PM delays the PROC_IPC_RESP (still
+     * arg1=app_flags) until the child calls PROC_IPC_NOTIFY_READY, with no
+     * deadline; a child that ends first is answered like
+     * PROC_IPC_SPAWN_SYNC's child death.
      */
     PROC_IPC_SPAWN_PATH = 0x209,
     /* Spawn by module index and block until the child calls NOTIFY_READY (or
@@ -84,7 +86,9 @@ enum {
      * On success: PROC_IPC_RESP, arg0=child_pid.
      * On timeout: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT
      * (the child runs on); on child death before ready: PROC_IPC_ERROR,
-     * arg1=WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY.
+     * arg1=WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY. Either error carries
+     * arg0=PROC_IPC_SPAWN_SYNC and arg2=child_pid. A child that latched
+     * READY is answered PROC_IPC_RESP even if it has ended since.
      */
     PROC_IPC_SPAWN_SYNC = 0x20B,
     /* Service sends this to proc_endpoint when it has finished initialising and

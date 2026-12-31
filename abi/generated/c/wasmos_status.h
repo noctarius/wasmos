@@ -30,7 +30,7 @@ enum {
 typedef uint16_t wasmos_error_domain_t;
 enum {
     WASMOS_ERR_DOMAIN_NONE = 0, /* no domain — success / empty chain frame */
-    WASMOS_ERR_DOMAIN_PROC_SPAWN = 1, /* process-manager path-spawn failures (was PROC_SPAWN_ERR_*) */
+    WASMOS_ERR_DOMAIN_PROC_SPAWN = 1, /* process-manager spawn failures: a refused spawn of a path or a boot module (was PROC_SPAWN_ERR_*), and a spawn answered at the child's READY that ended without it */
     WASMOS_ERR_DOMAIN_PROC_PM = 2, /* non-path process-manager IPC failures (was PROC_PM_ERR_*) */
     WASMOS_ERR_DOMAIN_LINMEM = 3, /* linear-memory overlay placement failures */
     WASMOS_ERR_DOMAIN_FS = 4, /* filesystem backend/VFS failures (was FS_ERR_*) */

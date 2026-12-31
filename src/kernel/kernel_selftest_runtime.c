@@ -494,8 +494,8 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
          * only once pm_spawn_from_buffer has succeeded, then answers right
          * after the unpark through the request's reserved reply, which cannot
          * fail. A ready-gated host would be answered by the sync-spawn poll
-         * instead, whose child-died PROC_IPC_ERROR carries no pid to hand
-         * over. */
+         * instead, whose PROC_IPC_ERROR names a child left behind in arg2,
+         * and the failure path below would have to hand that pid over too. */
         msg.type = PROC_IPC_SPAWN_PATH;
         msg.source = state->reply_endpoint;
         msg.destination = proc_ep;

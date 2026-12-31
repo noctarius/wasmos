@@ -1194,65 +1194,6 @@ static inline int32_t wasmos_sys_notify_ready_nowait(int32_t proc_endpoint) {
     return wasmos_ipc_send(proc_endpoint, ep, PROC_IPC_NOTIFY_READY, 0, 0, 0, 0, 0);
 }
 
-/* The outcome of a sync spawn: the child PID from PROC_IPC_RESP, the value a
- * PROC_IPC_ERROR carries in arg1 (arg0 names the request), or
- * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply. A child that misses
- * the deadline is WASMOS_ERR_PROC_SPAWN_READY_TIMEOUT, one that ends before
- * READY WASMOS_ERR_PROC_SPAWN_DIED_BEFORE_READY (pm_poll_sync_spawn). */
-static inline int32_t wasmos_sys_spawn_reply_status(const wasmos_ipc_message_t* reply) {
-    if (reply->type == PROC_IPC_RESP) {
-        return (int32_t)reply->arg0;
-    }
-    if (reply->type == PROC_IPC_ERROR && (int32_t)reply->arg1 < 0) {
-        return (int32_t)reply->arg1;
-    }
-    return WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
-}
-
-/* Spawn a module by index and block until the child signals ready or until
- * timeout_ms milliseconds have elapsed (0 = wait forever). Returns the child
- * PID, the status of a wasmos_ipc_call that failed, or the PM's verdict as
- * wasmos_sys_spawn_reply_status() reads it. */
-static inline int32_t wasmos_sys_spawn_sync(int32_t proc_endpoint, int32_t reply_endpoint,
-                                            int32_t module_index, int32_t timeout_ms,
-                                            int32_t request_id) {
-    wasmos_ipc_message_t reply;
-    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
-    const int32_t rc = wasmos_ipc_call(proc_endpoint,
-                                       reply_endpoint,
-                                       PROC_IPC_SPAWN_SYNC,
-                                       request_id,
-                                       module_index,
-                                       timeout_ms,
-                                       0,
-                                       0,
-                                       &reply);
-    return rc != 0 ? rc : wasmos_sys_spawn_reply_status(&reply);
-}
-
-/* Spawn by path and block until the child signals ready or until timeout_ms
- * milliseconds have elapsed (0 = wait forever). The caller must write the path
- * bytes to the xfer buffer before calling. Returns as wasmos_sys_spawn_sync
- * does.
- * FIXME(#667): no buffer id reaches the PM, which reads it from arg1's high
- * bits, so the PM refuses every call (WASMOS_ERR_PROC_SPAWN_CALLER_FSBUF). */
-static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t reply_endpoint,
-                                                 int32_t path_len, int32_t timeout_ms,
-                                                 int32_t request_id) {
-    wasmos_ipc_message_t reply;
-    /* TODO(#139): a synchronous exchange; the caller serves nothing until it ends. */
-    const int32_t rc = wasmos_ipc_call(proc_endpoint,
-                                       reply_endpoint,
-                                       PROC_IPC_SPAWN_PATH_SYNC,
-                                       request_id,
-                                       0,
-                                       path_len,
-                                       0,
-                                       timeout_ms,
-                                       &reply);
-    return rc != 0 ? rc : wasmos_sys_spawn_reply_status(&reply);
-}
-
 /* Resolve `service_name` through the process manager, retrying up to `attempts`
  * times (values <= 0 mean one attempt) and yielding between tries so a service
  * that has not registered yet gets a chance to run. Each attempt consumes one

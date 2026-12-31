@@ -447,13 +447,19 @@ linked feature documents for rationale and rollout plans.
 
 ### Process Lifecycle
 
-- A spawn answered at the child's READY (`pm_poll_sync_spawn`) fails with
-  `proc_spawn.READY_TIMEOUT` at its deadline (the child runs on) and with
-  `proc_spawn.DIED_BEFORE_READY` when the child ends first (#985, doc 09
-  "Spawn Variants"). sysinit's `start` names both in its failure line; the
-  kernel broker self-test names them and retries neither. Pinned by
-  `tests/test_spawn_ready_codes.py` (`start` of `examples/entry_status` and of
-  `examples/ready_never`, a service that never sends READY).
+- A spawn answered at the child's READY (`pm_poll_sync_spawn`) is answered
+  READY when the child latched it, even if it has ended since; otherwise it
+  fails with `proc_spawn.DIED_BEFORE_READY` when the child ended first and with
+  `proc_spawn.READY_TIMEOUT` at its deadline (the child runs on), each with the
+  child's pid in `arg2` (#985, doc 09 "Spawn Variants"). The READY answer of
+  `pm_handle_notify_ready` carries the same `app_flags` as the poll's. sysinit's
+  `start` names both codes in its failure line and resends while the PM is
+  busy, as `spawn` does; the kernel broker self-test names them and retries
+  neither. libsys's synchronous `wasmos_sys_spawn_sync` /
+  `wasmos_sys_spawn_path_sync` are retired. Pinned by
+  `tests/test_spawn_ready_codes.py` (sysinit `start` of `examples/entry_status`
+  and `examples/ready_never`; `examples/spawn_reply_probe`'s view of the reply
+  words, with `examples/ready_then_exit`).
 - A process may end with `PROC_EXIT_REASON_DEVICE_GONE` (#716, doc 43): by
   itself through the `proc_exit_reason` host call or the native `EXIT_REASON`
   syscall (18), which accept only `EXITED` and `DEVICE_GONE` and return

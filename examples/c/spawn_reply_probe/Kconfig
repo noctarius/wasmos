@@ -1,0 +1,3 @@
+config WASMOS_PROBE_SPAWN_REPLY_PROBE
+    bool "spawn_reply_probe"
+    default y

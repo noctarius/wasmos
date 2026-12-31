@@ -190,7 +190,7 @@ class OverridePersistenceTest(TempTree):
 
 class ShadowTreeTest(unittest.TestCase):
     """A ring-3 shadow tree (scripts/system/BUILD.py) is configured with its
-    parent's compiler launcher."""
+    parent's tools and compiler launcher."""
 
     def options(self, tools):
         system = runpy.run_path(str(ROOT / "scripts/system/BUILD.py"))
@@ -206,6 +206,13 @@ class ShadowTreeTest(unittest.TestCase):
         )
         # A parent configured before the launcher existed has no record.
         self.assertEqual(self.parsed({"clang": "/llvm/clang"}).ccache, "none")
+
+    def test_parent_cargo_is_the_shadow_trees(self):
+        # Regression: #1309 -- a parent given --cargo for the Rust library
+        # toolchain gave its shadow tree none, whose build then failed at
+        # libvector.wlp.
+        args = self.parsed({"clang": "/llvm/clang", "cargo": "/rust/bin/cargo"})
+        self.assertEqual(args.cargo, "/rust/bin/cargo")
 
     def test_parent_ccache_is_the_shadow_trees(self):
         args = self.parsed({"clang": "/llvm/clang", "ccache": "/opt/bin/ccache"})

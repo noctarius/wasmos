@@ -64,6 +64,7 @@ SHADOW_TOOLS = [
     "zig",
     "asc",
     "rustc",
+    "cargo",
     "tinygo",
     "wasm-opt",
     "qemu",
@@ -83,6 +84,32 @@ def shadow_tool_options(tools):
     options = [f"--{key}={tools[key]}" for key in SHADOW_TOOLS if tools.get(key)]
     ccache = tools.get("ccache")
     return options + ([f"--ccache={ccache}"] if ccache else ["--no-ccache"])
+
+
+# Kconfig switches a ring-3 shadow tree takes from its parent. The shadow tree
+# is reseeded from configs/wasmos_defconfig, which turns each of them on: an
+# offline tree (CA fetch off) keeps its shadow trees offline, and a tree built
+# without Rust or Go (RUST_ENABLE=n for a machine without RUST_LIBRARY_TOOLCHAIN,
+# whose Cargo-built libraries otherwise fail the build) builds its shadow trees
+# without them. AS_ENABLE and ZIG_ENABLE are forced on (WASMOS_CORE_LANGUAGES).
+SHADOW_SWITCHES = [
+    "WASMOS_TRACE",
+    "WASMOS_TLS_CA_BUNDLE_FETCH",
+    "RUST_ENABLE",
+    "GO_ENABLE",
+]
+
+
+def shadow_config_sets(machine, cfg):
+    """The configure --set assignments (SYMBOL=VALUE) of a ring-3 shadow
+    tree, applied over configs/wasmos_defconfig and the ring3-smoke fragment:
+    the parent's architecture and its value of each SHADOW_SWITCHES symbol,
+    and no SoundFont, since the gates play no music."""
+    return [
+        f"WASMOS_ARCH_{machine.name.upper()}=y",
+        *(f"{name}={'y' if cfg.get(name, False) else 'n'}" for name in SHADOW_SWITCHES),
+        "WASMOS_MIDI_SOUNDFONT_NONE=y",
+    ]
 
 
 # What run-qemu-bringup-test waits for on an architecture whose kernel cannot
@@ -1206,9 +1233,6 @@ def run_targets(b, esp_stamp, images):
     # this one, and run its marker check there. The tree takes the runtime of
     # configs/wasmos_defconfig (WARP).
     configure = [py, root / "configure"]
-    trace = "y" if b.cfg.WASMOS_TRACE else "n"
-    # An offline tree (CA fetch off) keeps its shadow trees offline too.
-    ca_fetch = "y" if b.cfg.WASMOS_TLS_CA_BUNDLE_FETCH else "n"
     shadows = [
         ("run-qemu-ring3-test", "ring3", "run-qemu-ring3-check", []),
         (
@@ -1229,14 +1253,7 @@ def run_targets(b, esp_stamp, images):
     inherited = shadow_tool_options(tools)
     for target, subdir, check, extra in shadows:
         tree = out / subdir
-        sets = [
-            f"WASMOS_ARCH_{machine.name.upper()}=y",
-            f"WASMOS_TRACE={trace}",
-            f"WASMOS_TLS_CA_BUNDLE_FETCH={ca_fetch}",
-            # The gates play no music: no SoundFont to download.
-            "WASMOS_MIDI_SOUNDFONT_NONE=y",
-            *extra,
-        ]
+        sets = shadow_config_sets(machine, b.cfg) + extra
         b.run_target(
             target,
             [

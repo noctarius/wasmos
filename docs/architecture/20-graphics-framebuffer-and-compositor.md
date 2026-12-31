@@ -1617,9 +1617,15 @@ than the component.
 **Canvas** (`libui_canvas.h`). A CANVAS is a component whose content the
 application paints: `ui_component_set_canvas(ctx, id, paint, key, user)`. The
 render pass calls `paint` with the canvas's bounds and a clip narrowed to them,
-so nothing it draws lands outside the canvas; it draws with `ui_canvas_fill` and
-the text helpers, in any of the window's faces. A canvas has no border or
-padding by default and lays out no children. A pointer callback
+so nothing it draws lands outside the canvas; it draws with `ui_canvas_fill`,
+`ui_canvas_blit` and the text helpers, in any of the window's faces.
+`ui_canvas_blit` copies an image the application rendered itself (four bytes
+per pixel, premultiplied, RGBA or the surface's own BGRA order) into the
+surface inside the clip, replacing what is there rather than blending; such an
+image may come from `libvector.wlp` (`wasmos/libvector.h`, antialiased paths,
+gradients and text; [Dynamic Libraries](41-dynamic-libraries.md)), whose
+premultiplied RGBA pixels it takes as they are (`examples/c/vello_anim`). A
+canvas has no border or padding by default and lays out no children. A pointer callback
 (`ui_component_set_canvas_pointer`) hears every pointer gesture over the
 canvas -- press, release, click, double click, drag -- with canvas-relative
 coordinates, before libui's own handling of it. Keyboard focus goes to any kind

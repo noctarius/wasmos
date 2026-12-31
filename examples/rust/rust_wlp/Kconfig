@@ -1,0 +1,4 @@
+config WASMOS_PROBE_RUST_WLP
+    bool "rust_wlp (a library written in Rust and C main modules that load it)"
+    default y
+    depends on RUST_ENABLE

@@ -658,6 +658,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_UI_SVG_INVALID` | -0x00220001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
 | `WASMOS_ERR_UI_ICON_UNKNOWN` | -0x00220002 | the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) |
 | `WASMOS_ERR_UI_TVG_INVALID` | -0x00220003 | the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing |
+| `WASMOS_ERR_UI_NO_COMPONENT` | -0x00220004 | the id names no component of the window |
+| `WASMOS_ERR_UI_WRONG_KIND` | -0x00220005 | the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys |
 
 ### `args` (domain 35) — command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)
 
@@ -958,3 +960,14 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_VSERIAL_PORT_REMOVED` | -0x0038000A | the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back |
 | `WASMOS_ERR_VSERIAL_CLOSED` | -0x0038000B | the handle was closed while the request was outstanding |
 | `WASMOS_ERR_VSERIAL_NOT_SERVING` | -0x0038000C | this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name |
+
+### `vector` (domain 57) — libvector (src/libvector, wasmos/libvector.h; docs/architecture/41-dynamic-libraries.md): 2D vector graphics rendered by Vello's CPU renderer, shared as libvector.wlp. A NULL argument, a non-finite number or an unknown join, cap or fill rule is WASMOS_INVAL; an allocation failure traps the process
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_VECTOR_SIZE` | -0x00390001 | a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES |
+| `WASMOS_ERR_VECTOR_NO_POINT` | -0x00390002 | a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset |
+| `WASMOS_ERR_VECTOR_GRADIENT` | -0x00390003 | a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it |
+| `WASMOS_ERR_VECTOR_FONT_INVALID` | -0x00390004 | the bytes are not an OpenType or TrueType font the library reads |
+| `WASMOS_ERR_VECTOR_TEXT_INVALID` | -0x00390005 | the text is not UTF-8 |
+| `WASMOS_ERR_VECTOR_RANGE` | -0x00390006 | a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels |

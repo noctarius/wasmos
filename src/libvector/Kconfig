@@ -1,0 +1,12 @@
+config WASMOS_LIB_VECTOR
+    bool "libvector.wlp (2D vector graphics rendered by Vello's CPU renderer, a Rust library)"
+    default y
+    depends on RUST_ENABLE
+    help
+      The shared library libvector.wlp in /boot/system/lib, its header
+      (<wasmos/libvector.h>) in the SDK, and the programs that use it
+      (libvector_probe, vello_anim). It is built from a Rust crate with
+      cargo of the pinned release (RUST_LIBRARY_TOOLCHAIN in
+      scripts/buildgen/toolchains.py) and the rust-src component; without
+      them the build fails and names what is missing. Off, none of it is
+      built or installed.

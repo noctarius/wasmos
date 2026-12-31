@@ -1,0 +1,12 @@
+# The global allocator of a Rust library loaded into a WASMOS link set
+# (docs/architecture/41-dynamic-libraries.md, "The Link-Set Profile", rule 5:
+# one allocator per link set, libc.wlp's). A path dependency of each Cargo
+# crate cargo_wasm_module builds (scripts/buildgen/wasmos_rules.py).
+[package]
+name = "wasmos-libc-alloc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"

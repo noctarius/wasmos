@@ -131,6 +131,10 @@ class OverrideConfig:
 
 
 class Graph:
+    # Whether this is the scratch graph of a switched-off component, whose
+    # edges nothing reads (_scratch_graph).
+    scratch = False
+
     def __init__(self, srcdir: Path, outdir: Path, cfg: Config, tools: dict):
         self.srcdir = srcdir
         self.outdir = outdir
@@ -237,6 +241,13 @@ class Builder:
         except ValueError:
             rel = Path("_ext") / source.name
         return str(Path(subdir) / rel) + suffix
+
+    @property
+    def switched_off(self) -> bool:
+        """Whether this Builder builds a switched-off component: its edges go
+        to a scratch graph nothing reads, so a problem with them is nobody's
+        to report."""
+        return self._g.scratch
 
     # subdirectories
     def subdir(self, *dirs):
@@ -464,6 +475,7 @@ def _scratch_graph(graph: Graph) -> Graph:
     scratch.aliases, scratch.defaults, scratch.outputs = {}, [], set()
     scratch.exports = copy.deepcopy(graph.exports)
     scratch.exports["esp.files"], scratch.exports["esp.files.off"] = [], []
+    scratch.scratch = True
     return scratch
 
 

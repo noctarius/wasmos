@@ -493,8 +493,101 @@ static void test_a_canvas_paints_only_inside_itself(void) {
     expect(g_fb[7 * FB_W + 10] != 0xFFFF0000u && g_fb[8 * FB_W + 30] != 0xFFFF0000u &&
                g_fb[20 * FB_W + 10] != 0xFFFF0000u && g_fb[8 * FB_W + 9] != 0xFFFF0000u,
            "nothing outside it is");
-    expect(ui_component_set_canvas(&g_ctx, g_ctx.root_id, probe_paint, NULL, &probe) == -1,
+    expect(ui_component_set_canvas(&g_ctx, g_ctx.root_id, probe_paint, NULL, &probe) ==
+               WASMOS_ERR_UI_WRONG_KIND,
            "only a canvas takes canvas callbacks");
+    close_drawable_window();
+}
+
+static void test_a_blit_converts_and_stays_inside_the_clip(void) {
+    /* A 3 x 2 RGBA image, rows 16 bytes apart (4 bytes of padding each), and
+     * the same pixels in the surface's B, G, R, A order. */
+    static const uint8_t rgba[2 * 16] = {
+        0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0x80, 0x70, 0x80, 0x90,
+        0x00, 0xEE, 0xEE, 0xEE, 0xEE, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+        0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0xEE, 0xEE, 0xEE, 0xEE,
+    };
+    static const uint8_t bgra[2 * 12] = {
+        0x30, 0x20, 0x10, 0xFF, 0x60, 0x50, 0x40, 0x80, 0x90, 0x80, 0x70, 0x00,
+        0x03, 0x02, 0x01, 0x04, 0x07, 0x06, 0x05, 0x08, 0x0B, 0x0A, 0x09, 0x0C,
+    };
+    open_drawable_window();
+    const ui_rect_t all = {0, 0, FB_W, FB_H};
+    ui_canvas_blit(&g_ctx, 4, 5, 3, 2, rgba, 16, UI_PIXELS_RGBA8_PREMUL, all);
+    expect(g_fb[5 * FB_W + 4] == 0xFF102030u && g_fb[5 * FB_W + 5] == 0x80405060u &&
+               g_fb[5 * FB_W + 6] == 0x00708090u,
+           "RGBA bytes land as 0xAARRGGBB, alpha kept and nothing blended");
+    expect(g_fb[6 * FB_W + 4] == 0x04010203u && g_fb[6 * FB_W + 6] == 0x0C090A0Bu,
+           "the second row is read one stride on");
+    expect(g_fb[5 * FB_W + 7] == 0 && g_fb[5 * FB_W + 3] == 0 && g_fb[4 * FB_W + 4] == 0 &&
+               g_fb[7 * FB_W + 4] == 0,
+           "nothing around the image changes");
+
+    memset(g_fb, 0, sizeof(g_fb));
+    ui_canvas_blit(&g_ctx, 4, 5, 3, 2, bgra, 12, UI_PIXELS_BGRA8_PREMUL, all);
+    expect(g_fb[5 * FB_W + 4] == 0xFF102030u && g_fb[6 * FB_W + 6] == 0x0C090A0Bu,
+           "BGRA bytes are copied as they are");
+
+    memset(g_fb, 0, sizeof(g_fb));
+    ui_canvas_blit(&g_ctx, 4, 5, 3, 2, rgba, 16, UI_PIXELS_RGBA8_PREMUL, (ui_rect_t){5, 6, 10, 10});
+    expect(g_fb[6 * FB_W + 5] == 0x08050607u && g_fb[6 * FB_W + 6] == 0x0C090A0Bu,
+           "the clipped image keeps its pixels' places");
+    expect(g_fb[5 * FB_W + 5] == 0 && g_fb[6 * FB_W + 4] == 0, "and nothing outside the clip");
+
+    memset(g_fb, 0, sizeof(g_fb));
+    ui_canvas_blit(&g_ctx, FB_W - 2, FB_H - 1, 3, 2, rgba, 16, UI_PIXELS_RGBA8_PREMUL, all);
+    expect(g_fb[(FB_H - 1) * FB_W + FB_W - 2] == 0xFF102030u &&
+               g_fb[(FB_H - 1) * FB_W + FB_W - 1] == 0x80405060u,
+           "an image over the surface's corner is cut to it");
+    ui_canvas_blit(&g_ctx, 0, 0, 3, 2, rgba, 16, 7u, all);
+    expect(g_fb[0] == 0, "an unknown format draws nothing");
+    close_drawable_window();
+}
+
+/* The canvas and focus calls are libui.wlp's API: each refusal is a packed code
+ * (abi/errors.yaml), never a bare -1. */
+static void test_the_canvas_calls_answer_packed_codes(void) {
+    canvas_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
+    open_drawable_window();
+    const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 16, 16});
+    const int32_t label = ui_component_create_label(&g_ctx);
+    const int32_t missing = 4096;
+    expect(ui_component_set_canvas(NULL, canvas, probe_paint, NULL, &probe) == WASMOS_INVAL,
+           "set_canvas: no context");
+    expect(ui_component_set_canvas(&g_ctx, missing, probe_paint, NULL, &probe) ==
+               WASMOS_ERR_UI_NO_COMPONENT,
+           "set_canvas: no such component");
+    expect(ui_component_set_canvas(&g_ctx, label, probe_paint, NULL, &probe) ==
+               WASMOS_ERR_UI_WRONG_KIND,
+           "set_canvas: not a canvas");
+    expect(ui_component_set_canvas_wheel(NULL, canvas, NULL) == WASMOS_INVAL,
+           "set_canvas_wheel: no context");
+    expect(ui_component_set_canvas_wheel(&g_ctx, missing, NULL) == WASMOS_ERR_UI_NO_COMPONENT,
+           "set_canvas_wheel: no such component");
+    expect(ui_component_set_canvas_wheel(&g_ctx, label, NULL) == WASMOS_ERR_UI_WRONG_KIND,
+           "set_canvas_wheel: not a canvas");
+    expect(ui_component_set_canvas_pointer(NULL, canvas, NULL) == WASMOS_INVAL,
+           "set_canvas_pointer: no context");
+    expect(ui_component_set_canvas_pointer(&g_ctx, missing, NULL) == WASMOS_ERR_UI_NO_COMPONENT,
+           "set_canvas_pointer: no such component");
+    expect(ui_component_set_canvas_pointer(&g_ctx, label, NULL) == WASMOS_ERR_UI_WRONG_KIND,
+           "set_canvas_pointer: not a canvas");
+    expect(ui_component_focus(NULL, canvas) == WASMOS_INVAL, "focus: no context");
+    expect(ui_component_focus(&g_ctx, missing) == WASMOS_ERR_UI_NO_COMPONENT,
+           "focus: no such component");
+    expect(ui_component_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND,
+           "focus: a kind that takes no keys");
+    expect(ui_component_set_default_focus(NULL, canvas) == WASMOS_INVAL,
+           "set_default_focus: no context");
+    expect(ui_component_set_default_focus(&g_ctx, missing) == WASMOS_ERR_UI_NO_COMPONENT,
+           "set_default_focus: no such component");
+    expect(ui_component_set_default_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND,
+           "set_default_focus: a kind that takes no keys");
+    expect(ui_component_set_canvas_wheel(&g_ctx, canvas, NULL) == WASMOS_ERR_NONE &&
+               ui_component_focus(&g_ctx, canvas) == WASMOS_ERR_NONE &&
+               ui_component_set_default_focus(&g_ctx, canvas) == WASMOS_ERR_NONE,
+           "and each accepts a canvas");
     close_drawable_window();
 }
 
@@ -527,7 +620,8 @@ static void test_keys_go_to_the_focused_canvas(void) {
     gfx_event_record_t up = key_event(0x1E, 'a', 0);
     (void)ui_loop_handle_event(&g_ctx, &up);
     expect(probe.keys == 3, "a key release is not a key");
-    expect(ui_component_focus(&g_ctx, label) == -1 && g_ctx.focused_component_id == canvas,
+    expect(ui_component_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND &&
+               g_ctx.focused_component_id == canvas,
            "a label takes no keys, so it cannot have focus");
     expect(ui_component_focus(&g_ctx, 0) == 0 && g_ctx.focused_component_id == 0,
            "focus can be cleared");
@@ -571,7 +665,8 @@ static void test_a_click_beside_the_default_focus_keeps_it(void) {
     open_drawable_window();
     const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
     const int32_t label = make_child(g_ctx.root_id);
-    expect(ui_component_set_default_focus(&g_ctx, label) == -1 && g_ctx.default_focus_id == 0,
+    expect(ui_component_set_default_focus(&g_ctx, label) == WASMOS_ERR_UI_WRONG_KIND &&
+               g_ctx.default_focus_id == 0,
            "a label takes no keys, so it cannot be the default");
     expect(ui_component_set_default_focus(&g_ctx, canvas) == 0, "a canvas can be the default");
     expect(g_ctx.focused_component_id == 0, "naming the default does not move focus");
@@ -1276,6 +1371,8 @@ static void test_a_window_asks_where_it_is(void) {
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a context menu opens at the pointer", test_a_context_menu_opens_at_the_pointer},
+        {"a blit converts and stays inside the clip",
+         test_a_blit_converts_and_stays_inside_the_clip},
         {"a context menu stays on the display", test_a_context_menu_stays_on_the_display},
         {"a submenu crossing the right edge opens to the left",
          test_a_submenu_crossing_the_right_edge_opens_to_the_left},
@@ -1310,6 +1407,7 @@ int main(void) {
         {"a refused face draws in the window font", test_a_refused_face_draws_in_the_window_font},
         {"a bad face is refused", test_a_bad_face_is_refused},
         {"a canvas paints only inside itself", test_a_canvas_paints_only_inside_itself},
+        {"the canvas calls answer packed codes", test_the_canvas_calls_answer_packed_codes},
         {"keys go to the focused canvas", test_keys_go_to_the_focused_canvas},
         {"a click focuses a canvas", test_a_click_focuses_a_canvas},
         {"a click beside the default focus keeps it",

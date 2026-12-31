@@ -722,6 +722,8 @@ domains:
       - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
       - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }
       - { name: TVG_INVALID,  description: "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing" }
+      - { name: NO_COMPONENT, description: "the id names no component of the window" }
+      - { name: WRONG_KIND,   description: "the component is not of a kind the call applies to: canvas callbacks on a component that is not a CANVAS, or keyboard focus on a kind that takes no keys" }
   args:
     id: 35
     description: "command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)"
@@ -1015,3 +1017,14 @@ domains:
       - { name: PORT_REMOVED,  description: "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back" }
       - { name: CLOSED,        description: "the handle was closed while the request was outstanding" }
       - { name: NOT_SERVING,   description: "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name" }
+
+  vector:
+    id: 57
+    description: "libvector (src/libvector, wasmos/libvector.h; docs/architecture/41-dynamic-libraries.md): 2D vector graphics rendered by Vello's CPU renderer, shared as libvector.wlp. A NULL argument, a non-finite number or an unknown join, cap or fill rule is WASMOS_INVAL; an allocation failure traps the process"
+    codes:
+      - { name: SIZE,         description: "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES" }
+      - { name: NO_POINT,     description: "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset" }
+      - { name: GRADIENT,     description: "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it" }
+      - { name: FONT_INVALID, description: "the bytes are not an OpenType or TrueType font the library reads" }
+      - { name: TEXT_INVALID, description: "the text is not UTF-8" }
+      - { name: RANGE,        description: "a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels" }

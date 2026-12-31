@@ -61,6 +61,13 @@ SWITCHED_LIBRARIES = {
     "liblzma": "WASMOS_LIB_LZMA",
     "libcompress": "WASMOS_LIB_COMPRESS",
 }
+# The switched libraries that have no language bindings yet: only their
+# headers are staged when on, and their link stub is removed when off.
+# TODO(#1301): bind libvector.wlp for Zig, Rust, Go and AssemblyScript and move
+# it to SWITCHED_LIBRARIES.
+UNBOUND_SWITCHED_LIBRARIES = {
+    "libvector": "WASMOS_LIB_VECTOR",
+}
 AS_SOURCES = [
     "src/libc/assemblyscript/wasmos.ts",
     "src/libc/assemblyscript/coroutine.ts",
@@ -185,6 +192,9 @@ def build(b):
         argv += ["--include-subdir", d]
     for name, symbol in SWITCHED_LIBRARIES.items():
         argv += ["--library" if b.cfg.get(symbol, False) else "--library-off", name]
+    for name, symbol in UNBOUND_SWITCHED_LIBRARIES.items():
+        if not b.cfg.get(symbol, False):
+            argv += ["--library-off", name]
     for name, tool in (
         ("ar", "llvm-ar"),
         ("nm", "llvm-nm"),

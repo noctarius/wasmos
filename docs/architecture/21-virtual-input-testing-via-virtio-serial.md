@@ -69,7 +69,9 @@ The control queue carries `struct { le32 id; le16 event; le16 value; }`. The
 driver posts its control receive buffers before DRIVER_OK -- QEMU drops a
 control message it has no buffer for -- then sends DEVICE_READY, answers each
 DEVICE_ADD with PORT_READY, records PORT_NAME (the name follows the header in
-the same buffer, without a NUL, up to `VIRTIO_SERIAL_NAME_MAX` = 248 bytes),
+the same buffer and ends at the first NUL or at the end of the message --
+the spec sends no NUL, QEMU 8.2 appends one -- up to `VIRTIO_SERIAL_NAME_MAX`
+= 248 bytes),
 CONSOLE_PORT and the host side's PORT_OPEN. A port is answered PORT_READY(1)
 when the driver can use it -- port 0 with its transmit queue, any other port
 with both its queues -- and PORT_READY(0) otherwise (§5.3.6.1). CONSOLE_PORT is

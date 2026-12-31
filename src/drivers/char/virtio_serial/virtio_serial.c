@@ -847,17 +847,27 @@ static void vs_on_ctrl(const uint8_t* buf, uint32_t len) {
     case VS_CTRL_PORT_OPEN:
         p->host_connected = msg.value != 0u;
         break;
-    case VS_CTRL_PORT_NAME:
-        if (len - VS_CTRL_HDR >= VIRTIO_SERIAL_NAME_MAX) {
+    case VS_CTRL_PORT_NAME: {
+        /* The name is the bytes after the header up to the first NUL, if any:
+         * the spec sends it without a terminator (§5.3.6.2), QEMU 8.2
+         * appends one (hw/char/virtio-serial-bus.c, buffer_len =
+         * sizeof(cpkt) + strlen(name) + 1). */
+        const uint8_t* name = buf + VS_CTRL_HDR;
+        uint32_t name_len = 0;
+        while (name_len < len - VS_CTRL_HDR && name[name_len] != 0u) {
+            name_len++;
+        }
+        if (name_len >= VIRTIO_SERIAL_NAME_MAX) {
             /* A name filling the buffer may have been cut by the device. */
             p->name_too_long = 1;
             p->name_len = 0;
         } else {
             p->name_too_long = 0;
-            p->name_len = len - VS_CTRL_HDR;
-            memcpy(p->name, buf + VS_CTRL_HDR, p->name_len);
+            p->name_len = name_len;
+            memcpy(p->name, name, name_len);
         }
         break;
+    }
     case VS_CTRL_RESIZE:
         /* TODO(#1275): console geometry is not tracked. */
     default:

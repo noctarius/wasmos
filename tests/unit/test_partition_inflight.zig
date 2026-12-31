@@ -589,3 +589,158 @@ test "forgetting an ended endpoint drops the lends the kernel revoked" {
     try env.table.lendTo(a, 40);
     try std.testing.expectEqual(@as(usize, 1), env.kernel.activeLendsTo(40));
 }
+
+// --- the client pays -----------------------------------------------------------
+//
+// A client's outstanding transfers are bounded by what it owns: a READ or WRITE
+// holds the byte range of the client's buffer it names until it is answered,
+// and a second one of the same client naming an overlapping range is refused
+// BUSY. A FLUSH of a client that has one outstanding for the same disk joins
+// it. Without that, a client sending READs in a loop while its disk's driver
+// restarts grew the table until memory ran out, and every other client --
+// /boot's filesystem among them -- was then refused NO_MEMORY.
+
+/// Opaque request types: the table compares them, never decodes them.
+const READ: i32 = 1;
+const FLUSH: i32 = 3;
+
+fn transfer(ctx: i32, ep: i32, id: i32, buffer: i32, offset: u64, bytes: u64) inf.Request {
+    return .{
+        .client = ep,
+        .client_request_id = id,
+        .client_ctx = ctx,
+        .disk = 0,
+        .req_type = READ,
+        .dst_buffer = buffer,
+        .dst_offset = offset,
+        .dst_bytes = bytes,
+    };
+}
+
+fn flush(ctx: i32, ep: i32, id: i32, disk: usize) inf.Request {
+    return .{
+        .client = ep,
+        .client_request_id = id,
+        .client_ctx = ctx,
+        .disk = disk,
+        .req_type = FLUSH,
+        .flush = true,
+    };
+}
+
+/// Admit `r` as a new entry and mark it live, as the driver does once it is
+/// forwarded or held.
+fn admitLive(env: *Env, r: inf.Request) !*inf.Inflight {
+    const e = switch (try env.table.admit(r)) {
+        .entry => |e| e,
+        .joined => return error.Joined,
+    };
+    e.in_use = true;
+    return e;
+}
+
+fn liveCount(env: *Env) usize {
+    var n: usize = 0;
+    var it = env.table.iterator();
+    while (it.next()) |e| {
+        if (e.in_use) n += 1;
+    }
+    return n;
+}
+
+// Regression: #1276 -- one client could grow the table without limit while a
+// disk was held, and its neighbours were refused once memory ran out.
+test "an overlapping destination of the same client is refused until the first is answered" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const first = try admitLive(&env, transfer(7, 70, 1, 5, 0, 4096));
+    try std.testing.expectError(error.Busy, env.table.admit(transfer(7, 70, 2, 5, 2048, 4096)));
+    try std.testing.expectError(error.Busy, env.table.admit(transfer(7, 71, 3, 5, 0, 512)));
+    try std.testing.expectEqual(@as(usize, 1), liveCount(&env));
+
+    env.table.release(first);
+    const second = try admitLive(&env, transfer(7, 70, 2, 5, 2048, 4096));
+    try std.testing.expectEqual(@as(i32, 2), second.client_request_id);
+}
+
+test "disjoint ranges of one buffer are both admitted" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    _ = try admitLive(&env, transfer(7, 70, 1, 5, 0, 4096));
+    _ = try admitLive(&env, transfer(7, 70, 2, 5, 4096, 4096));
+    _ = try admitLive(&env, transfer(7, 70, 3, 6, 0, 4096));
+    try std.testing.expectEqual(@as(usize, 3), liveCount(&env));
+}
+
+test "the same range from two clients is admitted for each" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    _ = try admitLive(&env, transfer(7, 70, 1, 5, 0, 4096));
+    _ = try admitLive(&env, transfer(8, 80, 1, 5, 0, 4096));
+    try std.testing.expectEqual(@as(usize, 2), liveCount(&env));
+}
+
+// Regression: #1276 -- holding is exactly when a looping client grew the table:
+// a held transfer keeps its range, so it bounds the client as a live one does.
+test "a held transfer still holds its range" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const first = try admitLive(&env, transfer(7, 70, 1, 5, 0, 4096));
+    inf.Table.hold(first);
+    try std.testing.expectError(error.Busy, env.table.admit(transfer(7, 70, 2, 5, 0, 4096)));
+    try std.testing.expectEqual(@as(usize, 1), liveCount(&env));
+}
+
+// Regression: #1276 -- a FLUSH names no range, so it would bound nothing; a
+// second one of the same client for the same disk joins the first instead of
+// taking an entry, and both are answered by its one completion.
+test "a second FLUSH joins the first, and both are answered once" {
+    var env: Env = undefined;
+    env.setUp();
+    defer env.deinit();
+
+    const first = try admitLive(&env, flush(7, 70, 1, 2));
+    switch (try env.table.admit(flush(7, 71, 2, 2))) {
+        .joined => |e| try std.testing.expect(e == first),
+        .entry => return error.NotJoined,
+    }
+    try std.testing.expectEqual(@as(usize, 1), liveCount(&env));
+
+    // The same endpoint already waits on it: refused, not joined twice.
+    try std.testing.expectError(error.Busy, env.table.admit(flush(7, 71, 3, 2)));
+    try std.testing.expectError(error.Busy, env.table.admit(flush(7, 70, 4, 2)));
+    // Another disk, or another client, gets its own.
+    _ = try admitLive(&env, flush(7, 70, 5, 3));
+    _ = try admitLive(&env, flush(8, 80, 1, 2));
+    try std.testing.expectEqual(@as(usize, 3), liveCount(&env));
+
+    // Its completion answers each waiter exactly once.
+    var answered: [2]struct { ep: i32, id: i32 } = undefined;
+    var n: usize = 0;
+    var it = first.recipients();
+    while (it.next()) |r| : (n += 1) {
+        if (n >= answered.len) return error.AnsweredTwice;
+        answered[n] = .{ .ep = r.endpoint, .id = r.request_id };
+    }
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expectEqual(@as(i32, 70), answered[0].ep);
+    try std.testing.expectEqual(@as(i32, 1), answered[0].id);
+    try std.testing.expectEqual(@as(i32, 71), answered[1].ep);
+    try std.testing.expectEqual(@as(i32, 2), answered[1].id);
+
+    // Released, it is gone with its joiners: the next FLUSH starts afresh.
+    env.table.release(first);
+    const next = try admitLive(&env, flush(7, 71, 6, 2));
+    var again = next.recipients();
+    var m: usize = 0;
+    while (again.next()) |_| m += 1;
+    try std.testing.expectEqual(@as(usize, 1), m);
+}

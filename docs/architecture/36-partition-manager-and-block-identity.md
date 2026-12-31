@@ -674,6 +674,31 @@ process lives on (a disk instance REMOVEd without the process ending) is
 unborrowed, so the ADD that follows lends afresh rather than being refused
 `ALREADY_BORROWED`.
 
+**The client pays.** The table is shared by every client of every partition,
+and nothing in it is sized per client; what keeps one client from taking it
+over (doc 35, obligation 4: the neighbour still works) is that a client's
+entries are paid for with what it owns. A READ or WRITE holds the byte range
+of the client's buffer it names, `dst_offset` for `sector_count` sectors after
+the clamp, until it is answered, whether it is in flight or held for a
+restarting driver. A second READ or WRITE of the same client whose range
+overlaps it, in the same buffer, is refused `WASMOS_ERR_BLOCK_DEV_BUSY` and
+nothing is forwarded: the contract fs-manager keeps for overlapping channel
+targets (doc 33, "Overlapping targets", `WASMOS_ERR_FS_BUSY`), final, since
+the earlier request owns the range until its answer. A FLUSH names no range: a
+FLUSH from a client that has one outstanding for the same disk joins it,
+takes no entry, and is answered by its one completion; a FLUSH from an
+endpoint already waiting on that FLUSH is refused `BUSY`. So a client's
+entries are bounded by the transfer-buffer memory it owns plus one FLUSH per
+disk, and the FLUSHes joined to one by its own endpoints, all of them kernel
+objects the kernel already bounds per owner. That is why the bound needs no
+constant: a client that loops sending READs while its disk is held runs out of
+its own buffers, or is answered `BUSY`, long before the manager runs out of
+memory. "The same client" is the context owning the sender's endpoint, as the
+kernel answers it, the identity the lend check of the destination uses; never
+an id the client wrote. Every in-tree block client keeps one transfer
+outstanding at a time (fs-fat and fs-wfs per mount, the volume manager's prefix
+read, `blkinfo`, `fsck_wfs`, `mkfs_wfs`), so none is refused by this.
+
 The manager is an **async service** (`entry = "async_initialize"`), not a
 drain-and-select loop: the runner polls only when the root task parks, so there
 is no coroutine per request.

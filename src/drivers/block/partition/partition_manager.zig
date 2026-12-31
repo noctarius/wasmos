@@ -1757,9 +1757,36 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         return;
     }
 
-    const slot = g_inflight.claim() catch |err| {
-        sendError(msg.source, msg.request_id, inflightCode(err));
+    // The client pays for what it keeps outstanding (inflight.zig, "The client
+    // pays"): charged to the context owning the sender's endpoint, which the
+    // kernel answers, and to the destination the lend check above confirmed.
+    const client_ctx = driver.endpointOwner(msg.source);
+    if (client_ctx <= 0) {
+        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_NOT_LENT);
         return;
+    }
+    const admission = g_inflight.admit(.{
+        .client = msg.source,
+        .client_request_id = msg.request_id,
+        .client_ctx = client_ctx,
+        .disk = part.disk,
+        .req_type = msg.type,
+        .flush = is_flush,
+        .dst_buffer = req.dst_buffer_id,
+        .dst_offset = req.dst_offset,
+        .dst_bytes = @as(u64, req.sector_count) * SECTOR_BYTES,
+    }) catch |err| {
+        const code = switch (err) {
+            error.Busy => status.WASMOS_ERR_BLOCK_DEV_BUSY,
+            error.OutOfMemory, error.Refused => |e| inflightCode(e),
+        };
+        sendError(msg.source, msg.request_id, code);
+        return;
+    };
+    const slot = switch (admission) {
+        .entry => |e| e,
+        // Answered by the outstanding FLUSH's completion.
+        .joined => return,
     };
 
     req.target = disk.instance;
@@ -1782,11 +1809,8 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         return;
     }
 
-    // Field by field: replacing the entry would reset its slot.
-    slot.client = msg.source;
-    slot.client_request_id = msg.request_id;
-    slot.disk = part.disk;
-    slot.req_type = msg.type;
+    // Field by field: replacing the entry would reset its slot. `admit` set
+    // the client's identity and destination.
     slot.up_borrow_id = up_borrow;
     slot.sectors = req.sector_count;
     slot.resp_type = switch (msg.type) {
@@ -1880,20 +1904,22 @@ fn handleDownstreamReply(msg: *const co.IpcMessage) void {
         driver.bufferUnborrow(slot.down_borrow_id);
     }
     if (msg.type == op.BLOCK_IPC_ERROR) {
-        sendError(slot.client, slot.client_request_id, msg.arg0);
-    } else {
-        _ = driver.send(
-            slot.client,
-            endpoint(),
-            slot.resp_type,
-            slot.client_request_id,
-            0,
-            msg.arg1,
-            0,
-            0,
-        );
+        failInflight(slot, msg.arg0);
+        return;
     }
-    slot.in_use = false;
+    var it = slot.recipients();
+    while (it.next()) |r| {
+        _ = driver.send(r.endpoint, endpoint(), slot.resp_type, r.request_id, 0, msg.arg1, 0, 0);
+    }
+    g_inflight.release(slot);
+}
+
+/// Answer every recipient of `slot` -- its client and any FLUSH that joined
+/// it -- with `code`, and free the entry.
+fn failInflight(slot: *inf.Inflight, code: i32) void {
+    var it = slot.recipients();
+    while (it.next()) |r| sendError(r.endpoint, r.request_id, code);
+    g_inflight.release(slot);
 }
 
 /// An existence event for the `block` class: arg0 names the kind, arg1 the
@@ -2014,11 +2040,7 @@ fn diskRebind(index: usize, ep: i32) void {
     line.end();
     while (g_inflight.nextHeld(index)) |slot| {
         const code = forward(slot);
-        if (code != 0) {
-            sendError(slot.client, slot.client_request_id, code);
-            slot.held = false;
-            slot.in_use = false;
-        }
+        if (code != 0) failInflight(slot, code);
     }
     armHoldTimer();
 }
@@ -2066,9 +2088,7 @@ fn holdOpen(index: usize) bool {
 /// WASMOS_ERR_BLOCK_DEV_GONE and free its entry.
 fn failHeld(index: usize) void {
     while (g_inflight.nextHeld(index)) |slot| {
-        sendError(slot.client, slot.client_request_id, status.WASMOS_ERR_BLOCK_DEV_GONE);
-        slot.held = false;
-        slot.in_use = false;
+        failInflight(slot, status.WASMOS_ERR_BLOCK_DEV_GONE);
     }
     armHoldTimer();
 }

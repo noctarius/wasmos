@@ -455,6 +455,7 @@ pub const WASMOS_ERR_BLOCK_DEV_GONE: i32 = -0x0019000C; // the device's driver e
 pub const WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND: i32 = -0x0019000D; // the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names
 pub const WASMOS_ERR_BLOCK_DEV_NOT_LENT: i32 = -0x0019000E; // the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names
 pub const WASMOS_ERR_BLOCK_DEV_NO_MEMORY: i32 = -0x0019000F; // a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed
+pub const WASMOS_ERR_BLOCK_DEV_BUSY: i32 = -0x00190010; // the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33)
 pub const WASMOS_ERR_SUPERVISOR_BAD_DESC: i32 = -0x001A0001; // the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor
 pub const WASMOS_ERR_SUPERVISOR_BAD_SPEC: i32 = -0x001A0002; // the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option
 pub const WASMOS_ERR_SUPERVISOR_EXISTS: i32 = -0x001A0003; // a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed
@@ -1188,6 +1189,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "block_dev.DESTINATION_KIND",
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => "block_dev.NOT_LENT",
         WASMOS_ERR_BLOCK_DEV_NO_MEMORY => "block_dev.NO_MEMORY",
+        WASMOS_ERR_BLOCK_DEV_BUSY => "block_dev.BUSY",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "supervisor.BAD_DESC",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "supervisor.BAD_SPEC",
         WASMOS_ERR_SUPERVISOR_EXISTS => "supervisor.EXISTS",
@@ -1835,6 +1837,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => "the request's dst_kind is not BLOCK_DST_XFER_BUFFER. A destination named by physical address (the retired block-buffer kind, 0) is refused: an address is not an authorization, and a device pointed at one writes wherever it names",
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => "the request's transfer buffer was not lent to this server by the request's sender, or not with the right the transfer needs (WRITE for a read, READ for a write); a server acts only on the grant the kernel says the sender made, never on a borrow id the request names",
         WASMOS_ERR_BLOCK_DEV_NO_MEMORY => "a service in front of the device could not grow what it needs to forward this request -- its table of transfers in flight, or the transfer buffer the forwarded request is staged in: its own heap or the kernel's buffer memory is exhausted. Retryable once memory is freed",
+        WASMOS_ERR_BLOCK_DEV_BUSY => "the request names what the same client's own outstanding request -- in flight or held for a restarting driver -- still holds: a destination range overlapping one of its earlier transfers in the same buffer, or, for a FLUSH, an endpoint already waiting on that device's outstanding FLUSH. Nothing was forwarded. Final: the client's earlier request owns the range until it is answered (the contract of WASMOS_ERR_FS_BUSY for overlapping channel targets, doc 33)",
         WASMOS_ERR_SUPERVISOR_BAD_DESC => "the submission descriptor was short, of an unknown version, or its spec is not NUL-terminated within the descriptor",
         WASMOS_ERR_SUPERVISOR_BAD_SPEC => "the unit spec does not parse: a missing unit name or path, a name or path too long, or an unknown or malformed option",
         WASMOS_ERR_SUPERVISOR_EXISTS => "a unit of that name is already recorded; a name stays taken while its unit runs, waits to restart, or has failed",
@@ -3591,6 +3594,7 @@ pub const BlockDevError = error{
     BlockDevDestinationKind,
     BlockDevNotLent,
     BlockDevNoMemory,
+    BlockDevBusy,
 };
 /// The `BlockDevError` a packed `block_dev` code names, or null for any other code.
 pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
@@ -3610,6 +3614,7 @@ pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
         WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND => error.BlockDevDestinationKind,
         WASMOS_ERR_BLOCK_DEV_NOT_LENT => error.BlockDevNotLent,
         WASMOS_ERR_BLOCK_DEV_NO_MEMORY => error.BlockDevNoMemory,
+        WASMOS_ERR_BLOCK_DEV_BUSY => error.BlockDevBusy,
         else => null,
     };
 }
@@ -3631,6 +3636,7 @@ pub fn blockDevErrorCode(e: anyerror) ?i32 {
         error.BlockDevDestinationKind => WASMOS_ERR_BLOCK_DEV_DESTINATION_KIND,
         error.BlockDevNotLent => WASMOS_ERR_BLOCK_DEV_NOT_LENT,
         error.BlockDevNoMemory => WASMOS_ERR_BLOCK_DEV_NO_MEMORY,
+        error.BlockDevBusy => WASMOS_ERR_BLOCK_DEV_BUSY,
         else => null,
     };
 }

@@ -48,6 +48,23 @@
 //! never refused ALREADY_BORROWED (docs/architecture/12-dma-transfers.md, one
 //! borrow per object per borrower).
 //!
+//! The client pays
+//! ---------------
+//! Nothing in the table is sized per client, yet one client cannot take it
+//! over (doc 35, obligation 4: the neighbour still works). A READ or WRITE
+//! holds the byte range of the client's buffer it names until it is answered,
+//! in flight or held, and `admit` refuses BUSY a second transfer of the same
+//! client whose range overlaps it -- the contract fs-manager keeps for
+//! overlapping channel targets (docs/architecture/33-completion-ports.md,
+//! "Overlapping targets"). A FLUSH names no range; one from a client that has
+//! a FLUSH outstanding for the same disk joins it and is answered by its one
+//! completion, and one from an endpoint already waiting on that FLUSH is
+//! refused BUSY. So a client's entries are bounded by the transfer-buffer
+//! memory it owns, plus one FLUSH per disk, and its joiners by its own
+//! endpoints -- both kernel objects the kernel bounds per owner. "Same client"
+//! is the kernel's answer, the context owning the sender's endpoint, never an
+//! id the client wrote.
+//!
 //! Pure and separate from the driver so all of this is tested on the host
 //! (tests/unit/test_partition_inflight.zig). The transfer-buffer calls are
 //! injected (`Buffers`); the table makes no host call of its own.
@@ -71,11 +88,32 @@ pub const Buffers = struct {
     unlend: *const fn (ctx: ?*anyopaque, borrow_id: i32) i32,
 };
 
+/// Whom to answer and under which id: the client that asked, or a FLUSH that
+/// joined its request.
+pub const Recipient = struct {
+    endpoint: i32,
+    request_id: i32,
+};
+
 pub const Inflight = struct {
     /// The requesting client's endpoint, and the request id it will match a
     /// reply against. Both belong to the client, not to us.
     client: i32 = -1,
     client_request_id: i32 = 0,
+    /// The context owning `client`, as the kernel resolves it: who the
+    /// transfer's destination range, or its FLUSH, is charged to.
+    client_ctx: i32 = 0,
+    /// A FLUSH, which names no destination.
+    flush: bool = false,
+    /// The client's buffer the transfer lands in or is taken from, and the
+    /// byte range of it the transfer holds until it is answered. Zero bytes
+    /// for a FLUSH.
+    dst_buffer: i32 = 0,
+    dst_offset: u64 = 0,
+    dst_bytes: u64 = 0,
+    /// FLUSHes of the same client and disk that joined this one, answered with
+    /// its completion after `client`.
+    joiners: std.ArrayList(Recipient) = .empty,
     /// The id we used downstream, which is what the reply carries back; 0
     /// while the transfer is held, since nothing is on the wire.
     down_request_id: i32 = 0,
@@ -114,6 +152,49 @@ pub const Inflight = struct {
     /// The chunk holding this entry, whose lends `lendTo` consults.
     chunk: ?*Chunk = null,
     in_use: bool = false,
+
+    /// Everyone this transfer's completion answers, each once: the client,
+    /// then every FLUSH that joined it.
+    pub fn recipients(e: *const Inflight) RecipientIterator {
+        return .{ .entry = e };
+    }
+};
+
+pub const RecipientIterator = struct {
+    entry: *const Inflight,
+    index: usize = 0,
+
+    pub fn next(it: *RecipientIterator) ?Recipient {
+        const e = it.entry;
+        defer it.index += 1;
+        if (it.index == 0) return .{ .endpoint = e.client, .request_id = e.client_request_id };
+        if (it.index - 1 < e.joiners.items.len) return e.joiners.items[it.index - 1];
+        it.index -= 1;
+        return null;
+    }
+};
+
+/// A transfer as the driver has validated it, for `admit`.
+pub const Request = struct {
+    client: i32,
+    client_request_id: i32,
+    /// The kernel's owner of `client`.
+    client_ctx: i32,
+    disk: usize,
+    req_type: i32,
+    flush: bool = false,
+    /// The destination: a buffer the client lent this driver (checked by the
+    /// caller) and the bytes of it the transfer moves. Ignored for a FLUSH.
+    dst_buffer: i32 = 0,
+    dst_offset: u64 = 0,
+    dst_bytes: u64 = 0,
+};
+
+/// What `admit` made of a request: an entry to stage and send, or the
+/// outstanding FLUSH it joined, which answers it.
+pub const Admission = union(enum) {
+    entry: *Inflight,
+    joined: *Inflight,
 };
 
 /// A lend of a chunk's buffer: the endpoint it was made to and the borrow id
@@ -167,6 +248,13 @@ pub const Table = struct {
         Refused,
     };
 
+    pub const AdmitError = Error || error{
+        /// The client's own outstanding request holds what this one names: an
+        /// overlapping range of the same buffer, or, for a FLUSH, the same
+        /// endpoint already waiting on the disk's outstanding FLUSH. Final.
+        Busy,
+    };
+
     /// An empty table whose chunks are `chunk_bytes` buffers holding slots
     /// `desc_bytes` apart. It holds nothing until the first `claim`.
     pub fn init(allocator: std.mem.Allocator, buffers: Buffers, desc_bytes: u32, chunk_bytes: u32) Table {
@@ -190,6 +278,74 @@ pub const Table = struct {
             if (!e.in_use) return e;
         }
         return self.grow();
+    }
+
+    /// Admit `r`: refuse it BUSY when the same client's outstanding request
+    /// holds what it names, join a FLUSH to the client's outstanding one for
+    /// the same disk, or claim an entry carrying `r`'s identity and range. A
+    /// claimed entry is not reserved until the caller sets `in_use`, as with
+    /// `claim`.
+    pub fn admit(self: *Table, r: Request) AdmitError!Admission {
+        if (r.flush) {
+            if (self.flushOf(r.client_ctx, r.disk)) |e| {
+                try self.join(e, r.client, r.client_request_id);
+                return .{ .joined = e };
+            }
+        } else if (self.overlapping(r.client_ctx, r.dst_buffer, r.dst_offset, r.dst_bytes) != null) {
+            return error.Busy;
+        }
+        const e = try self.claim();
+        // Field by field: replacing the entry would reset its slot.
+        e.client = r.client;
+        e.client_request_id = r.client_request_id;
+        e.client_ctx = r.client_ctx;
+        e.disk = r.disk;
+        e.req_type = r.req_type;
+        e.flush = r.flush;
+        e.dst_buffer = if (r.flush) 0 else r.dst_buffer;
+        e.dst_offset = if (r.flush) 0 else r.dst_offset;
+        e.dst_bytes = if (r.flush) 0 else r.dst_bytes;
+        return .{ .entry = e };
+    }
+
+    /// The outstanding transfer, in flight or held, of the client `ctx` whose
+    /// destination overlaps `bytes` bytes at `offset` of `buffer`.
+    pub fn overlapping(self: *Table, ctx: i32, buffer: i32, offset: u64, bytes: u64) ?*Inflight {
+        var it = self.iterator();
+        while (it.next()) |e| {
+            if (!e.in_use or e.flush or e.client_ctx != ctx or e.dst_buffer != buffer) continue;
+            if (offset < e.dst_offset + e.dst_bytes and e.dst_offset < offset + bytes) return e;
+        }
+        return null;
+    }
+
+    /// The outstanding FLUSH of the client `ctx` for `disk`.
+    pub fn flushOf(self: *Table, ctx: i32, disk: usize) ?*Inflight {
+        var it = self.iterator();
+        while (it.next()) |e| {
+            if (e.in_use and e.flush and e.client_ctx == ctx and e.disk == disk) return e;
+        }
+        return null;
+    }
+
+    /// Answer `endpoint`'s FLUSH `request_id` with `e`'s completion. An
+    /// endpoint already waiting on `e` is refused BUSY: one wait per endpoint
+    /// is what bounds the joiners by the client's endpoints.
+    fn join(self: *Table, e: *Inflight, endpoint: i32, request_id: i32) AdmitError!void {
+        var it = e.recipients();
+        while (it.next()) |r| {
+            if (r.endpoint == endpoint) return error.Busy;
+        }
+        try e.joiners.append(self.allocator, .{ .endpoint = endpoint, .request_id = request_id });
+    }
+
+    /// `e` has been answered, to every recipient: free it and its joiners, so
+    /// its slot and its range pass on.
+    pub fn release(self: *Table, e: *Inflight) void {
+        e.joiners.deinit(self.allocator);
+        e.joiners = .empty;
+        e.held = false;
+        e.in_use = false;
     }
 
     /// Add one chunk and answer its first entry.
@@ -259,6 +415,7 @@ pub const Table = struct {
         while (c) |chunk| {
             c = chunk.next;
             self.buffers.release(self.buffers.ctx, chunk.buffer_id);
+            for (chunk.entries) |*e| e.joiners.deinit(self.allocator);
             chunk.lends.deinit(self.allocator);
             self.allocator.free(chunk.entries);
             self.allocator.destroy(chunk);

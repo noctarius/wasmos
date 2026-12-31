@@ -100,7 +100,9 @@ def main() -> int:
     ap.add_argument("--cargo", default="")
     ap.add_argument("--vendor", default="")
     ap.add_argument("crates", nargs="*")
-    args = ap.parse_args()
+    # The mode and the crates are positionals on either side of the options,
+    # which parse_args of older Python releases refuses.
+    args = ap.parse_intermixed_args()
     if not args.crates:
         return 0
     if not rust_enabled(args.build_dir):

@@ -439,15 +439,21 @@ are absolute constants.
 - **`/examples` layout:** grouped by role (`hello/`, `probes/`) or by
   language (today's `examples/<lang>`).
 - **Per-test images:** overlays by default and private images only for
-  durability and `volume_prepare` tests, or private images throughout; the
-  cost of `mkfs_wfs --populate` per prepared session is unmeasured.
+  durability and `volume_prepare` tests, or private images throughout. A
+  prepared session's copy and `mkfs_wfs --sparse --populate` cost 0.4-0.6 s
+  (87 MiB image from a 66 MiB tree, aarch64 host, five runs), against a boot
+  of about 5 s.
 - **Boot time:** one more mount before sysinit, against package reads through
   fs-wfs instead of vvfat. The mount's share, measured at step 1 (#1254)
   against the previous `main`, boot to the CLI prompt, interleaved boots of
   the WARP SMP trees: aarch64 under HVF 2.16 s against 2.09 s (median of
   six), x86_64 under TCG 24.1 s against 23.4 s (median of four), both within
-  the run-to-run spread. The read side is measured when step 2 moves the
-  packages.
+  the run-to-run spread. With step 2 (#1255) reading every package through
+  fs-wfs, measured the same way against the previous `main`: aarch64 under
+  HVF 4.84 s against 4.73 s (median of six, on a busier host than step 1's),
+  x86_64 under KVM on a Linux host 4.47 s against 5.97 s (median of eight).
+  The x86_64 boot reads its packages over virtio-blk where the previous
+  `main` read the ESP over IDE.
 - **Volume identity:** `system.volume=` on the command line, or a GPT
   partition type, which needs a partition table the bare image lacks.
 - **`LIB_PATH` before the system directory** for debugging a system library,

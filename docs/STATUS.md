@@ -1762,7 +1762,9 @@ linked feature documents for rationale and rollout plans.
   `wasmos/libvector.h`, error domain `vector`, id 57) is `vello_cpu` 0.5.0
   (unpatched, from crates.io) behind a flat C API of canvases (paths, solid
   and linear-gradient paint, strokes, fill rules, transforms) and fonts
-  (TrueType from memory, glyph runs without shaping). `cargo_wasm_module`
+  (TrueType from memory, glyph runs without shaping), every argument checked
+  before `vello_cpu` sees it, magnitudes included (2^24-pixel geometry,
+  2 GiB of canvas pixels), since a panic ends the process. `cargo_wasm_module`
   builds it with Rust 1.94.0 (`RUST_LIBRARY_TOOLCHAIN`, `RUSTC_BOOTSTRAP=1`
   for `-Zbuild-std` and `-Zdefault-visibility`) offline from
   `.cache/cargo-vendor/rust-1.94.0`; it imports only the link set and
@@ -1774,7 +1776,7 @@ linked feature documents for rationale and rollout plans.
   and takes 1.2-1.3 ms per frame on aarch64 HVF; the 640x400 Vello playground
   scene of `examples/c/vello_anim` (text included) about 4 ms, and
   `ui_canvas_blit` copies it into a libui window in 0.5-0.6 ms (62 fps paced,
-  130-165 fps unpaced). `tests/test_libvector.py` (23 API checks, oracle, import
+  130-165 fps unpaced). `tests/test_libvector.py` (29 API checks, oracle, import
   set, AOT), `tests/test_rust_wlp.py` (`librustwlp.wlp`: constructor, statics,
   function pointers both ways, 16- and 64-byte-aligned boxes, `core::fmt`) and
   `tests/test_vello_anim.py` (oracle frames, on-screen pixels). A tree without

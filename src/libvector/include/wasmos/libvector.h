@@ -16,7 +16,10 @@
  * program in those languages declares the imports itself.
  *
  * Coordinates are pixels, x right and y down, as doubles; every one must be
- * finite. Colours are 0xRRGGBBAA with straight (not premultiplied) alpha.
+ * finite and at most WASMOS_VECTOR_MAX_COORD in magnitude, as must radii,
+ * stroke widths, font sizes and gradient points, and the extent of what a
+ * fill, stroke or text records once the transform maps it. Colours are
+ * 0xRRGGBBAA with straight (not premultiplied) alpha.
  *
  * A canvas records a scene: a path is built point by point, then filled or
  * stroked with the canvas's current paint, stroke, fill rule and transform,
@@ -30,13 +33,24 @@
  * negative packed code: a WASMOS_ERR_VECTOR_* code (abi/errors.yaml, domain
  * vector), or WASMOS_INVAL for a NULL argument, a non-finite number, a
  * negative radius, width or size, or an unknown join, cap or fill rule. A
- * failed call changes nothing. Memory the library cannot allocate traps the
- * process, as any Rust allocation failure does. */
+ * failed call changes nothing. Memory the library cannot allocate within
+ * those bounds traps the process, as any Rust allocation failure does. */
 
 #include <stdint.h>
 
 /* The largest canvas edge, in pixels: vello_cpu sizes its contexts in 16 bits. */
 #define WASMOS_VECTOR_MAX_PX 65535u
+
+/* The most bytes of pixels a canvas holds (width * height * 4): the largest
+ * size a wasm32 allocation can describe. */
+#define WASMOS_VECTOR_MAX_BYTES 2147483647u
+
+/* The largest magnitude, in pixels, of any coordinate, radius, width, font
+ * size or gradient point, and of anything recorded once the transform maps
+ * it (WASMOS_ERR_VECTOR_RANGE beyond it): 2^24, where vello_cpu's f32 device
+ * coordinates still resolve whole pixels, and the bound on how many segments
+ * a shape or curve is cut into. */
+#define WASMOS_VECTOR_MAX_COORD 16777216.0
 
 /* Joins of a stroke's segments (wasmos_vector_set_stroke). */
 #define WASMOS_VECTOR_JOIN_MITER 0u /* miter limit 4, beveled beyond it */
@@ -58,7 +72,8 @@ typedef struct wasmos_vector_font wasmos_vector_font_t;
 /* --- Canvas, scene and pixels ------------------------------------------- */
 
 /* A `width` x `height` canvas, its pixels transparent, in *out.
- * WASMOS_ERR_VECTOR_SIZE when an edge is 0 or above WASMOS_VECTOR_MAX_PX. */
+ * WASMOS_ERR_VECTOR_SIZE when an edge is 0 or above WASMOS_VECTOR_MAX_PX, or
+ * width * height * 4 is above WASMOS_VECTOR_MAX_BYTES. */
 int32_t wasmos_vector_canvas_new(uint32_t width, uint32_t height, wasmos_vector_canvas_t** out);
 
 /* Frees a canvas and its pixels; NULL is ignored. */
@@ -134,7 +149,10 @@ int32_t wasmos_vector_set_fill_rule(wasmos_vector_canvas_t* canvas, uint32_t rul
 
 /* Fill the path's subpaths (open ones closed) by the fill rule, or stroke it,
  * with the paint, then start a new, empty path. An empty path records
- * nothing. */
+ * nothing. WASMOS_ERR_VECTOR_RANGE, keeping the path, when its bounding box
+ * mapped by the transform (for a stroke, grown by twice the width times the
+ * transform's stretch, which holds miter joins) reaches beyond
+ * WASMOS_VECTOR_MAX_COORD. */
 int32_t wasmos_vector_fill(wasmos_vector_canvas_t* canvas);
 int32_t wasmos_vector_stroke(wasmos_vector_canvas_t* canvas);
 
@@ -161,7 +179,9 @@ int32_t wasmos_vector_measure_text(const wasmos_vector_font_t* font, const char*
 
 /* Fills the text with the paint under the transform, unhinted, the first
  * glyph's origin at (x, y) on the baseline. Its advance width goes to *advance
- * unless `advance` is NULL. */
+ * unless `advance` is NULL. WASMOS_ERR_VECTOR_RANGE when the run's box (its
+ * advance across, an em above and below the baseline) mapped by the transform
+ * reaches beyond WASMOS_VECTOR_MAX_COORD. */
 int32_t wasmos_vector_fill_text(wasmos_vector_canvas_t* canvas, const wasmos_vector_font_t* font,
                                 const char* text, uint32_t len, float size, float x, float y,
                                 float* advance);

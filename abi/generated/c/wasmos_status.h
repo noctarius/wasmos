@@ -755,11 +755,12 @@ enum {
     WASMOS_ERR_VSERIAL_PORT_REMOVED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 10), /* the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back */
     WASMOS_ERR_VSERIAL_CLOSED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 11), /* the handle was closed while the request was outstanding */
     WASMOS_ERR_VSERIAL_NOT_SERVING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VSERIAL, 12), /* this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name */
-    WASMOS_ERR_VECTOR_SIZE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 1), /* a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX */
+    WASMOS_ERR_VECTOR_SIZE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 1), /* a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES */
     WASMOS_ERR_VECTOR_NO_POINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 2), /* a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset */
     WASMOS_ERR_VECTOR_GRADIENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 3), /* a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it */
     WASMOS_ERR_VECTOR_FONT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 4), /* the bytes are not an OpenType or TrueType font the library reads */
     WASMOS_ERR_VECTOR_TEXT_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 5), /* the text is not UTF-8 */
+    WASMOS_ERR_VECTOR_RANGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VECTOR, 6), /* a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -1526,6 +1527,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VECTOR_GRADIENT: return "vector.GRADIENT";
     case WASMOS_ERR_VECTOR_FONT_INVALID: return "vector.FONT_INVALID";
     case WASMOS_ERR_VECTOR_TEXT_INVALID: return "vector.TEXT_INVALID";
+    case WASMOS_ERR_VECTOR_RANGE: return "vector.RANGE";
     default: return "unknown";
     }
 }
@@ -2189,11 +2191,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VSERIAL_PORT_REMOVED: return "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back";
     case WASMOS_ERR_VSERIAL_CLOSED: return "the handle was closed while the request was outstanding";
     case WASMOS_ERR_VSERIAL_NOT_SERVING: return "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name";
-    case WASMOS_ERR_VECTOR_SIZE: return "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX";
+    case WASMOS_ERR_VECTOR_SIZE: return "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES";
     case WASMOS_ERR_VECTOR_NO_POINT: return "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset";
     case WASMOS_ERR_VECTOR_GRADIENT: return "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it";
     case WASMOS_ERR_VECTOR_FONT_INVALID: return "the bytes are not an OpenType or TrueType font the library reads";
     case WASMOS_ERR_VECTOR_TEXT_INVALID: return "the text is not UTF-8";
+    case WASMOS_ERR_VECTOR_RANGE: return "a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels";
     default: return "unknown error";
     }
 }

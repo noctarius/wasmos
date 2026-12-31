@@ -730,3 +730,4 @@ code vector.NO_POINT = 2
 code vector.GRADIENT = 3
 code vector.FONT_INVALID = 4
 code vector.TEXT_INVALID = 5
+code vector.RANGE = 6

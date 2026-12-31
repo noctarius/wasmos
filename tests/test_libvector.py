@@ -5,8 +5,9 @@ src/libvector builds libvector.wlp from a Cargo crate that wraps vello_cpu
 0.5.0 (crates.io; no std, libm, u8 pipeline, glyph runs) in a C API, staged in
 /boot/system/lib and NEEDING libc.wlp. examples/c/libvector_probe is a
 position-independent C main module linked against it (-lvector) that checks
-the API's answers -- the size, path, gradient, font and text codes, refused
-NULL and non-finite arguments, a refused call leaving the paint as it was,
+the API's answers -- the size, path, gradient, font, text and range codes
+(a canvas too large to allocate, geometry beyond WASMOS_VECTOR_MAX_COORD
+before and under the transform), refused NULL and non-finite arguments, a refused call leaving the paint as it was,
 the non-zero and even-odd rules, a 16-byte-aligned pixmap, text that outlives
 its font -- each on a line of its own, then renders a 256x256 scene (a
 gradient-filled circle, a translucent cubic shape, a round-joined and a
@@ -49,6 +50,7 @@ LIBVECTOR = "system/lib/libvector.wlp"
 CHECKS = [
     "size-zero",
     "size-max",
+    "size-bytes",
     "null-out",
     "null-canvas",
     "pixels-aligned",
@@ -56,6 +58,11 @@ CHECKS = [
     "no-point-close",
     "non-finite",
     "negative-radius",
+    "radius-range",
+    "corner-range",
+    "coordinate-range",
+    "width-range",
+    "transform-range",
     "join",
     "cap",
     "fill-rule",

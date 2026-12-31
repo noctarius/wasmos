@@ -1022,8 +1022,9 @@ domains:
     id: 57
     description: "libvector (src/libvector, wasmos/libvector.h; docs/architecture/41-dynamic-libraries.md): 2D vector graphics rendered by Vello's CPU renderer, shared as libvector.wlp. A NULL argument, a non-finite number or an unknown join, cap or fill rule is WASMOS_INVAL; an allocation failure traps the process"
     codes:
-      - { name: SIZE,         description: "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX" }
+      - { name: SIZE,         description: "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES" }
       - { name: NO_POINT,     description: "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset" }
       - { name: GRADIENT,     description: "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it" }
       - { name: FONT_INVALID, description: "the bytes are not an OpenType or TrueType font the library reads" }
       - { name: TEXT_INVALID, description: "the text is not UTF-8" }
+      - { name: RANGE,        description: "a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels" }

@@ -734,11 +734,12 @@ pub const WASMOS_ERR_VSERIAL_NOT_CONNECTED: i32 = -0x00380009; // the host side 
 pub const WASMOS_ERR_VSERIAL_PORT_REMOVED: i32 = -0x0038000A; // the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back
 pub const WASMOS_ERR_VSERIAL_CLOSED: i32 = -0x0038000B; // the handle was closed while the request was outstanding
 pub const WASMOS_ERR_VSERIAL_NOT_SERVING: i32 = -0x0038000C; // this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name
-pub const WASMOS_ERR_VECTOR_SIZE: i32 = -0x00390001; // a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX
+pub const WASMOS_ERR_VECTOR_SIZE: i32 = -0x00390001; // a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES
 pub const WASMOS_ERR_VECTOR_NO_POINT: i32 = -0x00390002; // a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset
 pub const WASMOS_ERR_VECTOR_GRADIENT: i32 = -0x00390003; // a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it
 pub const WASMOS_ERR_VECTOR_FONT_INVALID: i32 = -0x00390004; // the bytes are not an OpenType or TrueType font the library reads
 pub const WASMOS_ERR_VECTOR_TEXT_INVALID: i32 = -0x00390005; // the text is not UTF-8
+pub const WASMOS_ERR_VECTOR_RANGE: i32 = -0x00390006; // a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -1494,6 +1495,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_VECTOR_GRADIENT => "vector.GRADIENT",
         WASMOS_ERR_VECTOR_FONT_INVALID => "vector.FONT_INVALID",
         WASMOS_ERR_VECTOR_TEXT_INVALID => "vector.TEXT_INVALID",
+        WASMOS_ERR_VECTOR_RANGE => "vector.RANGE",
         else => "unknown",
     };
 }
@@ -2156,11 +2158,12 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VSERIAL_PORT_REMOVED => "the device removed the port (DEVICE_REMOVE) while the handle was open, and has not added it back",
         WASMOS_ERR_VSERIAL_CLOSED => "the handle was closed while the request was outstanding",
         WASMOS_ERR_VSERIAL_NOT_SERVING => "this driver instance serves no named ports: the process manager refused its registration, because another virtio console's instance holds the service name",
-        WASMOS_ERR_VECTOR_SIZE => "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX",
+        WASMOS_ERR_VECTOR_SIZE => "a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES",
         WASMOS_ERR_VECTOR_NO_POINT => "a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset",
         WASMOS_ERR_VECTOR_GRADIENT => "a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it",
         WASMOS_ERR_VECTOR_FONT_INVALID => "the bytes are not an OpenType or TrueType font the library reads",
         WASMOS_ERR_VECTOR_TEXT_INVALID => "the text is not UTF-8",
+        WASMOS_ERR_VECTOR_RANGE => "a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels",
         else => "unknown error",
     };
 }
@@ -5033,6 +5036,7 @@ pub const VectorError = error{
     VectorGradient,
     VectorFontInvalid,
     VectorTextInvalid,
+    VectorRange,
 };
 /// The `VectorError` a packed `vector` code names, or null for any other code.
 pub fn vectorErrorFromCode(c: i32) ?VectorError {
@@ -5042,6 +5046,7 @@ pub fn vectorErrorFromCode(c: i32) ?VectorError {
         WASMOS_ERR_VECTOR_GRADIENT => error.VectorGradient,
         WASMOS_ERR_VECTOR_FONT_INVALID => error.VectorFontInvalid,
         WASMOS_ERR_VECTOR_TEXT_INVALID => error.VectorTextInvalid,
+        WASMOS_ERR_VECTOR_RANGE => error.VectorRange,
         else => null,
     };
 }
@@ -5053,6 +5058,7 @@ pub fn vectorErrorCode(e: anyerror) ?i32 {
         error.VectorGradient => WASMOS_ERR_VECTOR_GRADIENT,
         error.VectorFontInvalid => WASMOS_ERR_VECTOR_FONT_INVALID,
         error.VectorTextInvalid => WASMOS_ERR_VECTOR_TEXT_INVALID,
+        error.VectorRange => WASMOS_ERR_VECTOR_RANGE,
         else => null,
     };
 }

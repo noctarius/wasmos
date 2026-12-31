@@ -18,7 +18,13 @@
 //! bidirectional text.
 //!
 //! Every argument is checked before vello_cpu sees it, since a panic ends the
-//! process (panic = "abort").
+//! process (panic = "abort"): finiteness, enumerations, and magnitudes. A
+//! coordinate, radius, width, font size or gradient point, and the extent of
+//! anything recorded once the transform maps it, stays within MAX_COORD
+//! pixels: kurbo cuts a circle or flattens a curve into a number of segments
+//! that grows with its size, so an unbounded finite size would allocate
+//! without end. A canvas's pixels stay within MAX_BYTES, which also keeps the
+//! size arithmetic vello_cpu does in usize from overflowing on wasm32.
 #![no_std]
 
 extern crate alloc;
@@ -29,7 +35,9 @@ use core::panic::PanicInfo;
 use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, Shape, Stroke};
+use vello_cpu::kurbo::{
+    Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Shape, Stroke,
+};
 use vello_cpu::peniko::{
     Blob, ColorStop, ColorStops, Extend, Fill, FontData, Gradient, LinearGradientPosition,
 };
@@ -45,8 +53,8 @@ mod status;
 
 use status::{
     WASMOS_ERR_NONE, WASMOS_ERR_VECTOR_FONT_INVALID, WASMOS_ERR_VECTOR_GRADIENT,
-    WASMOS_ERR_VECTOR_NO_POINT, WASMOS_ERR_VECTOR_SIZE, WASMOS_ERR_VECTOR_TEXT_INVALID,
-    WASMOS_INVAL,
+    WASMOS_ERR_VECTOR_NO_POINT, WASMOS_ERR_VECTOR_RANGE, WASMOS_ERR_VECTOR_SIZE,
+    WASMOS_ERR_VECTOR_TEXT_INVALID, WASMOS_INVAL,
 };
 
 #[global_allocator]
@@ -72,6 +80,17 @@ fn panic(_info: &PanicInfo) -> ! {
 /// WASMOS_VECTOR_MAX_PX: vello_cpu sizes its contexts and pixmaps in u16.
 const MAX_PX: u32 = u16::MAX as u32;
 
+/// WASMOS_VECTOR_MAX_BYTES: the most bytes of pixels a canvas holds, the
+/// largest size a wasm32 allocation can describe (isize::MAX there). The same
+/// bound applies on every target, so a host build refuses what WASMOS does.
+const MAX_BYTES: u64 = i32::MAX as u64;
+
+/// WASMOS_VECTOR_MAX_COORD: the largest magnitude, in pixels, of a coordinate,
+/// radius, width, font size or gradient point, and of anything recorded once
+/// the transform maps it. 2^24, where f32 (vello_cpu's device coordinates)
+/// still resolves whole pixels.
+const MAX_COORD: f64 = 16_777_216.0;
+
 /// The tolerance, in pixels, of the cubic segments a circle or a rounded
 /// corner is approximated by.
 const SHAPE_TOLERANCE: f64 = 0.1;
@@ -92,6 +111,10 @@ pub struct Canvas {
     resources: Resources,
     pixmap: Pixmap,
     path: BezPath,
+    /// The transform and stroke the RenderContext holds, kept to bound what
+    /// fill, stroke and text record (device_extent).
+    transform: Affine,
+    stroke_width: f64,
 }
 
 pub struct Font {
@@ -109,6 +132,38 @@ fn color(rgba: u32) -> AlphaColor<Srgb> {
 
 fn finite(values: &[f64]) -> bool {
     values.iter().all(|v| v.is_finite())
+}
+
+/// WASMOS_ERR_NONE when every value is finite and within MAX_COORD; else
+/// WASMOS_INVAL for a non-finite one or WASMOS_ERR_VECTOR_RANGE.
+fn coords(values: &[f64]) -> i32 {
+    if !finite(values) {
+        WASMOS_INVAL
+    } else if values.iter().any(|v| v.abs() > MAX_COORD) {
+        WASMOS_ERR_VECTOR_RANGE
+    } else {
+        WASMOS_ERR_NONE
+    }
+}
+
+/// WASMOS_ERR_NONE when `rect`, mapped by `transform` and grown by `margin`
+/// device pixels on every side, lies within MAX_COORD; else
+/// WASMOS_ERR_VECTOR_RANGE.
+fn device_extent(transform: Affine, rect: Rect, margin: f64) -> i32 {
+    let r = transform.transform_rect_bbox(rect).inflate(margin, margin);
+    if coords(&[r.x0, r.y0, r.x1, r.y1]) == WASMOS_ERR_NONE {
+        WASMOS_ERR_NONE
+    } else {
+        WASMOS_ERR_VECTOR_RANGE
+    }
+}
+
+/// An upper bound of how far `transform` stretches a unit length: the sum of
+/// the magnitudes of its linear part, which is at least its largest singular
+/// value.
+fn stretch(transform: Affine) -> f64 {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    a.abs() + b.abs() + c.abs() + d.abs()
 }
 
 /// The canvas `c` names, None for NULL.
@@ -142,6 +197,9 @@ pub unsafe extern "C" fn wasmos_vector_canvas_new(
     if width == 0 || height == 0 || width > MAX_PX || height > MAX_PX {
         return WASMOS_ERR_VECTOR_SIZE;
     }
+    if u64::from(width) * u64::from(height) * 4 > MAX_BYTES {
+        return WASMOS_ERR_VECTOR_SIZE;
+    }
     let (w, h) = (width as u16, height as u16);
     let settings = RenderSettings {
         level: level(),
@@ -152,6 +210,8 @@ pub unsafe extern "C" fn wasmos_vector_canvas_new(
         resources: Resources::new(),
         pixmap: Pixmap::new(w, h),
         path: BezPath::new(),
+        transform: Affine::IDENTITY,
+        stroke_width: 1.0,
     });
     unsafe { out.write(Box::into_raw(c)) };
     WASMOS_ERR_NONE
@@ -179,6 +239,8 @@ pub unsafe extern "C" fn wasmos_vector_reset(c: *mut Canvas) -> i32 {
     };
     c.ctx.reset();
     c.path.truncate(0);
+    c.transform = Affine::IDENTITY;
+    c.stroke_width = 1.0;
     WASMOS_ERR_NONE
 }
 
@@ -189,8 +251,9 @@ pub unsafe extern "C" fn wasmos_vector_move_to(c: *mut Canvas, x: f64, y: f64) -
     let Some(c) = (unsafe { canvas(c) }) else {
         return WASMOS_INVAL;
     };
-    if !finite(&[x, y]) {
-        return WASMOS_INVAL;
+    let rc = coords(&[x, y]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
     }
     c.path.move_to((x, y));
     WASMOS_ERR_NONE
@@ -203,8 +266,9 @@ pub unsafe extern "C" fn wasmos_vector_line_to(c: *mut Canvas, x: f64, y: f64) -
     let Some(c) = (unsafe { canvas(c) }) else {
         return WASMOS_INVAL;
     };
-    if !finite(&[x, y]) {
-        return WASMOS_INVAL;
+    let rc = coords(&[x, y]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
     }
     extend(c, vello_cpu::kurbo::PathEl::LineTo(Point::new(x, y)))
 }
@@ -224,8 +288,9 @@ pub unsafe extern "C" fn wasmos_vector_cubic_to(
     let Some(c) = (unsafe { canvas(c) }) else {
         return WASMOS_INVAL;
     };
-    if !finite(&[x1, y1, x2, y2, x, y]) {
-        return WASMOS_INVAL;
+    let rc = coords(&[x1, y1, x2, y2, x, y]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
     }
     extend(
         c,
@@ -255,6 +320,10 @@ pub unsafe extern "C" fn wasmos_vector_circle(c: *mut Canvas, cx: f64, cy: f64, 
     if !finite(&[cx, cy, r]) || r < 0.0 {
         return WASMOS_INVAL;
     }
+    let rc = coords(&[cx - r, cy - r, cx + r, cy + r]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
+    }
     for el in Circle::new((cx, cy), r).path_elements(SHAPE_TOLERANCE) {
         c.path.push(el);
     }
@@ -279,6 +348,10 @@ pub unsafe extern "C" fn wasmos_vector_rounded_rect(
     };
     if !finite(&[x0, y0, x1, y1, r]) || r < 0.0 {
         return WASMOS_INVAL;
+    }
+    let rc = coords(&[x0, y0, x1, y1, r]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
     }
     for el in RoundedRect::new(x0, y0, x1, y1, r).path_elements(SHAPE_TOLERANCE) {
         c.path.push(el);
@@ -306,7 +379,8 @@ pub unsafe extern "C" fn wasmos_vector_set_transform(
     if !finite(&[a, b, cc, d, e, f]) {
         return WASMOS_INVAL;
     }
-    c.ctx.set_transform(Affine::new([a, b, cc, d, e, f]));
+    c.transform = Affine::new([a, b, cc, d, e, f]);
+    c.ctx.set_transform(c.transform);
     WASMOS_ERR_NONE
 }
 
@@ -340,8 +414,12 @@ pub unsafe extern "C" fn wasmos_vector_set_linear_gradient(
     let Some(c) = (unsafe { canvas(c) }) else {
         return WASMOS_INVAL;
     };
-    if offsets.is_null() || colors.is_null() || !finite(&[x0, y0, x1, y1]) {
+    if offsets.is_null() || colors.is_null() {
         return WASMOS_INVAL;
+    }
+    let rc = coords(&[x0, y0, x1, y1]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
     }
     if count < 2 {
         return WASMOS_ERR_VECTOR_GRADIENT;
@@ -402,6 +480,10 @@ pub unsafe extern "C" fn wasmos_vector_set_stroke(
     if !width.is_finite() || width < 0.0 {
         return WASMOS_INVAL;
     }
+    if width > MAX_COORD {
+        return WASMOS_ERR_VECTOR_RANGE;
+    }
+    c.stroke_width = width;
     c.ctx
         .set_stroke(Stroke::new(width).with_join(join).with_caps(cap));
     WASMOS_ERR_NONE
@@ -430,6 +512,12 @@ pub unsafe extern "C" fn wasmos_vector_fill(c: *mut Canvas) -> i32 {
     let Some(c) = (unsafe { canvas(c) }) else {
         return WASMOS_INVAL;
     };
+    if !c.path.elements().is_empty() {
+        let rc = device_extent(c.transform, c.path.bounding_box(), 0.0);
+        if rc != WASMOS_ERR_NONE {
+            return rc;
+        }
+    }
     c.ctx.fill_path(&c.path);
     c.path.truncate(0);
     WASMOS_ERR_NONE
@@ -442,6 +530,14 @@ pub unsafe extern "C" fn wasmos_vector_stroke(c: *mut Canvas) -> i32 {
     let Some(c) = (unsafe { canvas(c) }) else {
         return WASMOS_INVAL;
     };
+    if !c.path.elements().is_empty() {
+        // A miter join reaches at most 4 half-widths out (kurbo's miter limit).
+        let margin = 2.0 * c.stroke_width * stretch(c.transform);
+        let rc = device_extent(c.transform, c.path.bounding_box(), margin);
+        if rc != WASMOS_ERR_NONE {
+            return rc;
+        }
+    }
     c.ctx.stroke_path(&c.path);
     c.path.truncate(0);
     WASMOS_ERR_NONE
@@ -555,6 +651,9 @@ pub unsafe extern "C" fn wasmos_vector_measure_text(
     if text.is_null() || advance.is_null() || !size.is_finite() || size < 0.0 {
         return WASMOS_INVAL;
     }
+    if f64::from(size) > MAX_COORD {
+        return WASMOS_ERR_VECTOR_RANGE;
+    }
     let text = match unsafe { utf8(text, len) } {
         Ok(t) => t,
         Err(e) => return e,
@@ -585,14 +684,32 @@ pub unsafe extern "C" fn wasmos_vector_fill_text(
     let (Some(c), Some(font)) = (unsafe { canvas(c) }, unsafe { f.as_ref() }) else {
         return WASMOS_INVAL;
     };
-    if text.is_null() || !size.is_finite() || size < 0.0 || !x.is_finite() || !y.is_finite() {
+    if text.is_null() || !size.is_finite() || size < 0.0 {
         return WASMOS_INVAL;
+    }
+    let rc = coords(&[f64::from(x), f64::from(y), f64::from(size)]);
+    if rc != WASMOS_ERR_NONE {
+        return rc;
     }
     let text = match unsafe { utf8(text, len) } {
         Ok(t) => t,
         Err(e) => return e,
     };
     let (glyphs, width) = layout(font, text, size, x, y);
+    // The run's box: its advance across, and an em above and below the
+    // baseline, which holds every outline a font draws at that size but
+    // the rare ones that reach further.
+    let (rx, ry, em, run_width) = (
+        f64::from(x),
+        f64::from(y),
+        f64::from(size),
+        f64::from(width),
+    );
+    let run = Rect::new(rx, ry - em, rx + run_width, ry + em);
+    let rc = device_extent(c.transform, run, em * stretch(c.transform));
+    if rc != WASMOS_ERR_NONE {
+        return rc;
+    }
     // The error names glyphs glifo skipped for want of an outline (a bitmap-
     // only glyph); they draw nothing and every other glyph draws.
     let _ = c

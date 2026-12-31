@@ -949,12 +949,18 @@ close_notify) and `EOF` (the transport ended without one).
 
 `libvector.wlp` answers packed codes in the `vector` domain (id 57),
 `WASMOS_ERR_VECTOR_<name>`: `SIZE` (a canvas edge of 0 or above
-`WASMOS_VECTOR_MAX_PX`), `NO_POINT` (a segment or close with no current
-point), `GRADIENT` (fewer than two stops, or offsets outside 0..1 or not
-ascending), `FONT_INVALID` (font bytes that do not parse as a TrueType or
-OpenType font) and `TEXT_INVALID` (text that is not UTF-8). A NULL argument,
-a non-finite number, a negative size and an unknown join, cap or fill rule
-are `WASMOS_INVAL`. A refused call changes nothing.
+`WASMOS_VECTOR_MAX_PX`, or more than `WASMOS_VECTOR_MAX_BYTES` of pixels),
+`NO_POINT` (a segment or close with no current point), `GRADIENT` (fewer
+than two stops, or offsets outside 0..1 or not ascending), `FONT_INVALID`
+(font bytes that do not parse as a TrueType or OpenType font),
+`TEXT_INVALID` (text that is not UTF-8) and `RANGE` (a coordinate, radius,
+width, font size or gradient point, or the transformed extent of a fill,
+stroke or text run, beyond `WASMOS_VECTOR_MAX_COORD`, 2^24 pixels). A NULL
+argument, a non-finite number, a negative size and an unknown join, cap or
+fill rule are `WASMOS_INVAL`. A refused call changes nothing. The bounds
+exist because a panic ends the process: kurbo cuts a shape into a number of
+segments that grows with its size, and vello_cpu sizes pixmaps in `usize`,
+so an unbounded finite argument would allocate without end or overflow.
 
 ### ABI
 

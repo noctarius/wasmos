@@ -965,8 +965,9 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 
 | Code | Value | Description |
 |---|---|---|
-| `WASMOS_ERR_VECTOR_SIZE` | -0x00390001 | a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX |
+| `WASMOS_ERR_VECTOR_SIZE` | -0x00390001 | a canvas edge is 0 or larger than WASMOS_VECTOR_MAX_PX, or its pixels (width * height * 4 bytes) exceed WASMOS_VECTOR_MAX_BYTES |
 | `WASMOS_ERR_VECTOR_NO_POINT` | -0x00390002 | a line, curve or close names no current point: the path is empty, started by no move_to, circle or rounded rectangle since it was last filled, stroked or reset |
 | `WASMOS_ERR_VECTOR_GRADIENT` | -0x00390003 | a gradient has fewer than two stops, or a stop offset lies outside 0..1 or below the one before it |
 | `WASMOS_ERR_VECTOR_FONT_INVALID` | -0x00390004 | the bytes are not an OpenType or TrueType font the library reads |
 | `WASMOS_ERR_VECTOR_TEXT_INVALID` | -0x00390005 | the text is not UTF-8 |
+| `WASMOS_ERR_VECTOR_RANGE` | -0x00390006 | a coordinate, radius, stroke width, font size or gradient point, or the extent a fill, stroke or text has under the transform, lies beyond WASMOS_VECTOR_MAX_COORD pixels |

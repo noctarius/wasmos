@@ -120,6 +120,10 @@ static void api_checks(const char* font_path) {
     check("size-zero", rc, WASMOS_ERR_VECTOR_SIZE, c == NULL, 0);
     rc = wasmos_vector_canvas_new(WASMOS_VECTOR_MAX_PX + 1u, 1, &c);
     check("size-max", rc, WASMOS_ERR_VECTOR_SIZE, c == NULL, 0);
+    /* Both edges legal, but 65535 * 65535 * 4 bytes of pixels: more than a
+     * wasm32 allocation can describe. */
+    rc = wasmos_vector_canvas_new(WASMOS_VECTOR_MAX_PX, WASMOS_VECTOR_MAX_PX, &c);
+    check("size-bytes", rc, WASMOS_ERR_VECTOR_SIZE, c == NULL, 0);
     check("null-out", wasmos_vector_canvas_new(1, 1, NULL), WASMOS_INVAL, 1, 0);
     check("null-canvas",
           wasmos_vector_fill(NULL),
@@ -142,6 +146,25 @@ static void api_checks(const char* font_path) {
     check("no-point-close", wasmos_vector_close(c), WASMOS_ERR_VECTOR_NO_POINT, 1, 0);
     check("non-finite", wasmos_vector_move_to(c, __builtin_nan(""), 0), WASMOS_INVAL, 1, 0);
     check("negative-radius", wasmos_vector_circle(c, 8, 8, -1), WASMOS_INVAL, 1, 0);
+    /* Finite but beyond WASMOS_VECTOR_MAX_COORD: a circle that large would be
+     * cut into more segments than memory holds. */
+    check("radius-range", wasmos_vector_circle(c, 8, 8, 1e60), WASMOS_ERR_VECTOR_RANGE, 1, 0);
+    check("corner-range",
+          wasmos_vector_rounded_rect(c, 0, 0, 16, 16, 1e60),
+          WASMOS_ERR_VECTOR_RANGE,
+          1,
+          0);
+    check("coordinate-range", wasmos_vector_move_to(c, 1e30, 0), WASMOS_ERR_VECTOR_RANGE, 1, 0);
+    check("width-range",
+          wasmos_vector_set_stroke(c, 1e30, WASMOS_VECTOR_JOIN_MITER, WASMOS_VECTOR_CAP_BUTT),
+          WASMOS_ERR_VECTOR_RANGE,
+          1,
+          0);
+    /* Every point in range, but the transform scales the square past it. */
+    (void)wasmos_vector_set_transform(c, 1e30, 0, 0, 1e30, 0, 0);
+    (void)wasmos_vector_rounded_rect(c, 0, 0, 16, 16, 0);
+    check("transform-range", wasmos_vector_fill(c), WASMOS_ERR_VECTOR_RANGE, 1, 0);
+    (void)wasmos_vector_reset(c);
     check("join", wasmos_vector_set_stroke(c, 1, 3u, WASMOS_VECTOR_CAP_BUTT), WASMOS_INVAL, 1, 0);
     check("cap", wasmos_vector_set_stroke(c, 1, WASMOS_VECTOR_JOIN_MITER, 3u), WASMOS_INVAL, 1, 0);
     check("fill-rule", wasmos_vector_set_fill_rule(c, 2u), WASMOS_INVAL, 1, 0);

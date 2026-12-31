@@ -2297,9 +2297,11 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in, uint32_t p
         return;
     }
     desc.label[sizeof(desc.label) - 1u] = '\0';
-    /* SYSTEM is this service's verdict, not the publisher's claim
-     * (abi/constants.yaml): only mark_volume_if_system sets it. */
-    desc.flags &= ~(uint32_t)VOLUME_DESCRIPTOR_FLAG_SYSTEM;
+    /* BOOT and SYSTEM are this service's verdicts, not the publisher's claims
+     * (abi/constants.yaml): only mark_volume_if_booted and
+     * mark_volume_if_system set them. A claimed BOOT would also make the volume
+     * the firmware named lose the mark to it. */
+    desc.flags &= ~(uint32_t)(VOLUME_DESCRIPTOR_FLAG_BOOT | VOLUME_DESCRIPTOR_FLAG_SYSTEM);
     record = dm_publish(DEVMGR_RECORD_KIND_VOLUME, desc.canonical_id, publisher, &created, &status);
     if (!record) {
         dm_log_unrecorded(desc.canonical_id, status);

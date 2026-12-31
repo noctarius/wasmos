@@ -328,7 +328,9 @@ enum {
  * active flag or the ESP type GUID: a table may mark any number of
  * partitions bootable, on any disk, including one nothing booted from, and
  * UEFI ignores the MBR flag entirely. Which volume was booted is a property
- * of the BOOT, known only to the bootloader, and travels here from there.
+ * of the BOOT, known only to the bootloader, and travels here from there:
+ * the device manager sets it from `boot.partition` and discards a BOOT bit
+ * a publisher sets.
  *
  * SYSTEM marks the volume whose uuid the kernel command line names as
  * `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-paths.md):
@@ -348,13 +350,13 @@ enum {
     VOLUME_DESCRIPTOR_FLAG_HAS_LABEL = 0x2,
     /* The format carries a volume id; `uuid` is it. */
     VOLUME_DESCRIPTOR_FLAG_HAS_UUID = 0x4,
-    /* This system booted from this volume, as reported by the bootloader. */
+    /* This system booted from this volume, as reported by the bootloader; set by the device manager only. */
     VOLUME_DESCRIPTOR_FLAG_BOOT = 0x8,
     /* A filesystem service has mounted it; advisory, not enforced. */
     VOLUME_DESCRIPTOR_FLAG_CLAIMED = 0x10,
     /* The backing device refuses writes. */
     VOLUME_DESCRIPTOR_FLAG_READ_ONLY = 0x20,
-    /* The volume carries the uuid `system.volume` names on the kernel command line. */
+    /* The volume carries the uuid `system.volume` names on the kernel command line; set by the device manager only. */
     VOLUME_DESCRIPTOR_FLAG_SYSTEM = 0x40,
 };
 

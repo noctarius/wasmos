@@ -292,7 +292,9 @@ const VOLUME_DESCRIPTOR_ID_MAX int32 = 64
 // active flag or the ESP type GUID: a table may mark any number of
 // partitions bootable, on any disk, including one nothing booted from, and
 // UEFI ignores the MBR flag entirely. Which volume was booted is a property
-// of the BOOT, known only to the bootloader, and travels here from there.
+// of the BOOT, known only to the bootloader, and travels here from there:
+// the device manager sets it from `boot.partition` and discards a BOOT bit
+// a publisher sets.
 //
 // SYSTEM marks the volume whose uuid the kernel command line names as
 // `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-paths.md):
@@ -310,13 +312,13 @@ const VOLUME_DESCRIPTOR_FLAG_PRESENT int32 = 0x1
 const VOLUME_DESCRIPTOR_FLAG_HAS_LABEL int32 = 0x2
 // The format carries a volume id; `uuid` is it.
 const VOLUME_DESCRIPTOR_FLAG_HAS_UUID int32 = 0x4
-// This system booted from this volume, as reported by the bootloader.
+// This system booted from this volume, as reported by the bootloader; set by the device manager only.
 const VOLUME_DESCRIPTOR_FLAG_BOOT int32 = 0x8
 // A filesystem service has mounted it; advisory, not enforced.
 const VOLUME_DESCRIPTOR_FLAG_CLAIMED int32 = 0x10
 // The backing device refuses writes.
 const VOLUME_DESCRIPTOR_FLAG_READ_ONLY int32 = 0x20
-// The volume carries the uuid `system.volume` names on the kernel command line.
+// The volume carries the uuid `system.volume` names on the kernel command line; set by the device manager only.
 const VOLUME_DESCRIPTOR_FLAG_SYSTEM int32 = 0x40
 
 // svc_class_event

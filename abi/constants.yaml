@@ -326,7 +326,9 @@ groups:
       active flag or the ESP type GUID: a table may mark any number of
       partitions bootable, on any disk, including one nothing booted from, and
       UEFI ignores the MBR flag entirely. Which volume was booted is a property
-      of the BOOT, known only to the bootloader, and travels here from there.
+      of the BOOT, known only to the bootloader, and travels here from there:
+      the device manager sets it from `boot.partition` and discards a BOOT bit
+      a publisher sets.
 
       SYSTEM marks the volume whose uuid the kernel command line names as
       `system.volume=<uuid>` (docs/architecture/42-system-volumes-and-search-paths.md):
@@ -342,10 +344,10 @@ groups:
       - { symbol: VOLUME_DESCRIPTOR_FLAG_PRESENT, value: 0x1, doc: "The volume exists and can be mounted." }
       - { symbol: VOLUME_DESCRIPTOR_FLAG_HAS_LABEL, value: 0x2, doc: "The format carries a label; `label` is it, possibly empty." }
       - { symbol: VOLUME_DESCRIPTOR_FLAG_HAS_UUID, value: 0x4, doc: "The format carries a volume id; `uuid` is it." }
-      - { symbol: VOLUME_DESCRIPTOR_FLAG_BOOT, value: 0x8, doc: "This system booted from this volume, as reported by the bootloader." }
+      - { symbol: VOLUME_DESCRIPTOR_FLAG_BOOT, value: 0x8, doc: "This system booted from this volume, as reported by the bootloader; set by the device manager only." }
       - { symbol: VOLUME_DESCRIPTOR_FLAG_CLAIMED, value: 0x10, doc: "A filesystem service has mounted it; advisory, not enforced." }
       - { symbol: VOLUME_DESCRIPTOR_FLAG_READ_ONLY, value: 0x20, doc: "The backing device refuses writes." }
-      - { symbol: VOLUME_DESCRIPTOR_FLAG_SYSTEM, value: 0x40, doc: "The volume carries the uuid `system.volume` names on the kernel command line." }
+      - { symbol: VOLUME_DESCRIPTOR_FLAG_SYSTEM, value: 0x40, doc: "The volume carries the uuid `system.volume` names on the kernel command line; set by the device manager only." }
 
   - name: svc_class_event
     doc: |

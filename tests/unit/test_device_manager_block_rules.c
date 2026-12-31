@@ -246,8 +246,9 @@ static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, cons
  * LBA RANGE, and only a partition has one: a whole-disk record reports 0/0.
  * `lba_start`/`lba_count` are what the firmware's HARDDRIVE node is compared
  * against. */
-static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t slot,
-                                        uint64_t lba_start, uint64_t lba_count, uint32_t fs_type) {
+static void publish_volume_on_partition_flagged(uint8_t backend, uint8_t unit, uint32_t slot,
+                                                uint64_t lba_start, uint64_t lba_count,
+                                                uint32_t fs_type, uint32_t extra_flags) {
     wasmos_block_descriptor_t part;
     wasmos_volume_descriptor_t desc;
     char backing_id[64];
@@ -277,9 +278,14 @@ static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t 
     desc.backing_instance = wasmos_block_fingerprint(backing_id);
     desc.sector_bytes = 512u;
     desc.lba_count = lba_count;
-    desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT;
+    desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT | extra_flags;
     (void)snprintf(desc.canonical_id, sizeof(desc.canonical_id), "volume:%s", backing_id);
     registry_add_volume(&desc, TEST_PUBLISHER);
+}
+
+static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t slot,
+                                        uint64_t lba_start, uint64_t lba_count, uint32_t fs_type) {
+    publish_volume_on_partition_flagged(backend, unit, slot, lba_start, lba_count, fs_type, 0u);
 }
 
 /* Load one rule line through the real parser, so these cases exercise the
@@ -923,6 +929,41 @@ static void without_a_boot_partition_nothing_is_the_boot_volume(void) {
         (uint8_t)BLOCK_BACKEND_ATA, 0u, 1u, 63u, 1032129u, (uint32_t)FS_TYPE_FAT);
     check(g_dm.block_fs_rules[0].queued == 0u,
           "no volume is the boot volume when the firmware named none");
+}
+
+/* Regression: #1269.
+ * BOOT is the device manager's verdict, like SYSTEM: a publisher setting it on
+ * a volume whose partition is not the one `boot.partition` names has the bit
+ * discarded, so an ATTR{boot} rule does not select that volume, and the volume
+ * the firmware named is still marked and selected. */
+static void a_publisher_cannot_claim_the_boot_flag(void) {
+    harness_reset();
+    (void)snprintf(g_test_env_boot_partition, sizeof(g_test_env_boot_partition), "%s", "3f:fbfc1");
+    load_boot_partition();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", "
+                    "ENV{MOUNT}=\"/boot\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 1,
+          "the boot-volume rule parses");
+    publish_volume_on_partition_flagged((uint8_t)BLOCK_BACKEND_ATA,
+                                        0u,
+                                        2u,
+                                        2048u,
+                                        128991u,
+                                        (uint32_t)FS_TYPE_FAT,
+                                        (uint32_t)VOLUME_DESCRIPTOR_FLAG_BOOT);
+    check((find_volume_record("volume:block:ata:0p2")->desc.flags & VOLUME_DESCRIPTOR_FLAG_BOOT) ==
+              0u,
+          "a BOOT bit the publisher set on another partition is discarded");
+    check(g_dm.block_fs_rules[0].queued == 0u && !g_dm.rule_spawn_pending,
+          "and the boot-volume rule does not select that volume");
+    publish_volume_on_partition(
+        (uint8_t)BLOCK_BACKEND_ATA, 0u, 1u, 63u, 1032129u, (uint32_t)FS_TYPE_FAT);
+    check((find_volume_record("volume:block:ata:0p1")->desc.flags & VOLUME_DESCRIPTOR_FLAG_BOOT) !=
+              0u,
+          "the volume covering the firmware's LBA range is still marked");
+    check(g_dm.block_fs_rules[0].queued == 1u ||
+              (g_dm.rule_spawn_pending && g_dm.active_rule_spawn_index == 0),
+          "and selected by the rule");
+    g_test_env_boot_partition[0] = '\0';
 }
 
 /* ATTR{boot} on a block or partition rule can never fire: the flag lives on a
@@ -1887,6 +1928,7 @@ int main(void) {
     the_boot_volume_is_the_one_the_firmware_named();
     without_a_boot_partition_nothing_is_the_boot_volume();
     a_boot_matcher_outside_a_volume_rule_is_refused();
+    a_publisher_cannot_claim_the_boot_flag();
     the_system_volume_is_the_one_the_command_line_names();
     without_a_system_volume_nothing_is_the_system_volume();
     a_system_matcher_outside_a_volume_rule_is_refused();

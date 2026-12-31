@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from toolchains import RUST_LIBRARY_TOOLCHAIN, arch
+from toolchains import CARGO_CRATES, RUST_LIBRARY_TOOLCHAIN, arch
 
 # SDK drivers by source language. Every one accepts
 # `--emit-wasm --wasmos-manifest=<m> <sources> -o <x>.wasm`.
@@ -520,23 +520,15 @@ LIBRARY_LDFLAGS = [
 # library nor reached through a GOT entry.
 RUST_LIBRARY_RUSTFLAGS = "-C relocation-model=pic -Zdefault-visibility=hidden"
 
-# Every Cargo crate in the tree, relative to the source root. One vendor
-# directory serves them all (scripts/fetch_cargo_vendor.py), keyed on each
-# one's lockfile, and scripts/quality.sh lints each with clippy.
-CARGO_CRATES = (
-    "src/libvector",
-    "src/shared/rust/libc_alloc",
-    "examples/rust/rust_wlp",
-)
-
 _cargo_warned = set()
 
 
 def _refuse(b, outputs, message, description):
     """An edge that fails, printing `message`, for `outputs`: a piece of the
     toolchain is missing, so the build stops at whatever needs them instead of
-    leaving them out. The generator prints the message as a warning once."""
-    if message not in _cargo_warned:
+    leaving them out. The generator prints the message as a warning once,
+    unless the edge belongs to a switched-off component."""
+    if message not in _cargo_warned and not b.switched_off:
         _cargo_warned.add(message)
         print(f"buildgen: warning: {message}", file=sys.stderr)
     b.command(
@@ -551,10 +543,10 @@ def cargo_problem(b):
     and rustc of RUST_LIBRARY_TOOLCHAIN (toolchains.py) with the rust-src
     component."""
     release = RUST_LIBRARY_TOOLCHAIN
-    if "cargo-vendor" not in b.tools:
+    if "cargo-vendor-cache" not in b.tools:
         return (
-            f"{b.out} was configured before the Rust library toolchain was "
-            f"pinned; re-run ./configure {b.out}"
+            f"{b.out} was configured before the Rust library toolchain and "
+            f"its vendor cache were set up; re-run ./configure {b.out}"
         )
     install = (
         f"rustup toolchain install {release} --profile minimal "
@@ -587,10 +579,22 @@ def cargo_problem(b):
     return None
 
 
+def cargo_vendor_link(b) -> Path:
+    """The build directory's link to the vendor set its Cargo crates read
+    crates.io from (scripts/fetch_cargo_vendor.py --link)."""
+    return Path(b.out) / "cargo/vendor"
+
+
 def cargo_vendor(b):
-    """The stamp of the vendor directory every Cargo crate reads crates.io
-    from (scripts/fetch_cargo_vendor.py, b.tools "cargo-vendor"), and the
-    `cargo-vendor` target that fills it. Defined once per graph."""
+    """The stamp of the vendor set every Cargo crate reads crates.io from
+    (scripts/fetch_cargo_vendor.py: a set in the b.tools "cargo-vendor-cache"
+    directory, which cargo_vendor_link names), and the `cargo-vendor` target
+    that fills it.
+    The step runs on every build: it depends on `cargo-vendor-check`, a phony
+    without inputs that ninja always considers out of date, so a set removed
+    under a current stamp is vendored again; restat keeps the cargo edges
+    behind it from rebuilding while the stamp is unchanged. Defined once per
+    graph."""
     stamp = b.exports.get("cargo.vendor")
     if stamp:
         return stamp
@@ -601,6 +605,7 @@ def cargo_vendor(b):
     else:
         script = b.root / "scripts/fetch_cargo_vendor.py"
         crates = [b.root / c for c in CARGO_CRATES]
+        b.alias("cargo-vendor-check")
         b.command(
             [stamp],
             [
@@ -608,18 +613,21 @@ def cargo_vendor(b):
                 script,
                 "--cargo",
                 b.tools["cargo"],
-                "--dir",
-                b.tools["cargo-vendor"],
+                "--cache",
+                b.tools["cargo-vendor-cache"],
+                "--link",
+                cargo_vendor_link(b),
                 "--stamp",
                 stamp,
                 *crates,
             ],
             implicit=[
                 script,
+                "cargo-vendor-check",
                 *(c / f for c in crates for f in ("Cargo.toml", "Cargo.lock")),
             ],
             restat=True,
-            description=f"CARGO-VENDOR {b.tools['cargo-vendor']}",
+            description="CARGO-VENDOR",
         )
     b.alias("cargo-vendor", stamp)
     b.exports["cargo.vendor"] = stamp
@@ -692,7 +700,7 @@ def cargo_wasm_module(b, crate, output, libs=()):
             "--config",
             'source.crates-io.replace-with="wasmos-vendor"',
             "--config",
-            f'source.wasmos-vendor.directory="{b.tools["cargo-vendor"]}"',
+            f'source.wasmos-vendor.directory="{cargo_vendor_link(b)}"',
         ],
         inputs=_crate_inputs(b, crate),
         implicit=[stamp],

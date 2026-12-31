@@ -107,8 +107,8 @@ directory keeps the toolchain it was configured with.
 | `ninja` 1.10+ | executes the build | on `PATH` |
 | `zig` 0.17.x, `asc` | required: core components are written in Zig and AssemblyScript (`WASMOS_CORE_LANGUAGES`) | `--zig=`, `--asc=` |
 | `rustc`, `tinygo` + `wasm-opt` | optional guest languages | `--rustc=`, `--tinygo=`, `--wasm-opt=` |
-| `cargo` of Rust `RUST_LIBRARY_TOOLCHAIN` (`scripts/buildgen/toolchains.py`, 1.94.0) with `rust-src`, `clippy`, `rustfmt` and the `wasm32-unknown-unknown` target | Rust libraries (`libvector.wlp`, `librustwlp.wlp`; `cargo_wasm_module`): core and alloc rebuilt position-independent (`-Zbuild-std`, offline); `cargo fmt` and `cargo clippy` in the quality gates. Found among rustup's toolchains (never installed by configure); without it each Rust library's edge fails naming what is missing, unless `RUST_ENABLE` is off. `.github/scripts/install-rust.sh` installs it | `--cargo=` (its sibling `rustc` must be that release) |
-| `.cache/cargo-vendor/rust-<release>` (`scripts/fetch_cargo_vendor.py`, target `cargo-vendor`) | the crates.io sources of every Cargo crate (`CARGO_CRATES` in `wasmos_rules.py`) and of the release's standard library, read offline; vendored again, with network access, only when the release or a lockfile changes. Shared by the build directories and worktrees of a checkout; CI caches it | none |
+| `cargo` of Rust `RUST_LIBRARY_TOOLCHAIN` (`scripts/buildgen/toolchains.py`, 1.94.0) with `rust-src`, `clippy`, `rustfmt` and the `wasm32-unknown-unknown` target | Rust libraries (`libvector.wlp`, `librustwlp.wlp`; `cargo_wasm_module`): core and alloc rebuilt position-independent (`-Zbuild-std`, offline); `cargo fmt` and `cargo clippy` in the quality gates. Found among rustup's toolchains (never installed by configure). With `RUST_ENABLE` on (the default) and `WASMOS_LIB_VECTOR` on (the default), a tree without it fails the default build, `run-kernel-unit-tests` (the SDK stages `libvector.wlp`) and `lint` naming what is missing, and configure warns; `--set RUST_ENABLE=n` builds and gates such a tree without Rust (no Rust library, no Cargo crate formatted or linted). `.github/scripts/install-rust.sh` installs it | `--cargo=` (its sibling `rustc` must be that release) |
+| `.cache/cargo-vendor/rust-<release>-<key>` (`scripts/fetch_cargo_vendor.py`, target `cargo-vendor`), linked as `<build-dir>/cargo/vendor` | the crates.io sources of every Cargo crate (`CARGO_CRATES` in `toolchains.py`) and of the release's standard library, read offline. A set is named by its key (the release and every crate's manifest and lockfile), filled once beside its name and renamed into place, and never changed afterwards, so the build directories and worktrees of a checkout share sets without disturbing each other; a new release or lockfile vendors a new set, with network access. The step runs on every build and vendors a missing set again. Sets no build directory links stay until removed by hand. CI caches the directory under the set's key (`install-rust.sh`'s `vendor-key`) | none |
 | `qemu-system-x86_64`, OVMF firmware | x86_64 run and test targets | `--qemu=`, `--ovmf-code=`, `--ovmf-vars=` |
 | `qemu-system-aarch64`, edk2 aarch64 firmware | aarch64 run and test targets | `--qemu-aarch64=`, `--aavmf-code=`, `--aavmf-vars=` |
 | a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
@@ -379,7 +379,7 @@ part only when the other is on.
 - `cargo_wasm_module(b, crate, output, libs=())` — link a Cargo crate (a
   `staticlib`, listed in `CARGO_CRATES`) into the library module `output`
   NEEDING `libs`, with cargo of the pinned Rust release, offline against the
-  vendor directory (`cargo_vendor(b)`, target `cargo-vendor`); `pack(...,
+  vendor set (`cargo_vendor(b)`, target `cargo-vendor`); `pack(...,
   ext="wlp")` packs it. It never returns `None`: a tree without the toolchain
   gets an edge that fails naming what is missing, and configure warns.
 - `asc_tool(b, name, source, wasm, manifest=None)` — a single-file AssemblyScript tool built
@@ -514,11 +514,13 @@ macOS. The WARP host coroutine test builds on x86_64 hosts.
 
 `fmt`, `fmt-check`, `lint` and `quality` run `scripts/quality.sh` with the
 tools the tree resolved and `QUALITY_BUILD_DIR` set to the tree; `lint` builds
-the wasmos clang-tidy plugin first and fills the cargo vendor directory. The
-sources of a Cargo crate are formatted with `cargo fmt` and linted with
-`cargo clippy -- -Dwarnings` (offline, `--locked`, for
-`wasm32-unknown-unknown`) by the pinned Rust release; every other Rust source
-with `rustfmt` and `rustc`. Run directly, the script reads the same tool
+the wasmos clang-tidy plugin first and, with `RUST_ENABLE` on, fills the cargo
+vendor set. The sources of a Cargo crate are formatted with `cargo fmt` and
+linted with `cargo clippy -- -Dwarnings` (offline, `--locked`, for
+`wasm32-unknown-unknown`) by the pinned Rust release, its own `rustc` and
+`rustfmt` whatever `RUSTC` and `RUSTFMT` name (`scripts/cargo_quality.py`);
+every other Rust source with `rustfmt` and `rustc`. A tree with `RUST_ENABLE`
+off skips the Cargo crates, so its gates need neither cargo nor the network. Run directly, the script reads the same tool
 paths from `$QUALITY_BUILD_DIR/buildgen-tools.json` (default `out/default`).
 
 `compile_commands.json` carries every first-party source with the flags of the

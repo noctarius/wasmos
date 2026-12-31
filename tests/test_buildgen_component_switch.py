@@ -8,6 +8,7 @@ follow a tree's switched-off packages (scripts/qemu_test_framework.py).
 Nothing is configured or built.
 """
 
+import io
 import os
 import runpy
 import sys
@@ -118,6 +119,40 @@ class LoadManifestSwitchTest(unittest.TestCase):
         buildgen.load_manifest(g, self.src / "group")
         self.assertEqual(g.edges, [])
         self.assertEqual(g.exports["esp.files.off"], ["system/drivers/inner.wap"])
+
+    def rust_library(self, symbol):
+        # A Rust library component in a tree without the pinned cargo.
+        write(
+            self.src / "lib/BUILD.py",
+            f"""\
+            from wasmos_rules import cargo_wasm_module
+
+            CONFIG = "{symbol}"
+
+
+            def build(b):
+                cargo_wasm_module(b, b.dir / "crate", "libx.wasm")
+            """,
+        )
+        write(self.src / "lib/crate/Cargo.toml", '[package]\nname = "x"\n')
+
+    def test_a_switched_off_rust_library_warns_of_no_missing_toolchain(self):
+        self.rust_library("WASMOS_LIB_X")
+        g = self.graph({"WASMOS_LIB_X": False})
+        g.tools["cargo-vendor-cache"] = str(self.out / "cache")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            buildgen.load_manifest(g, self.src / "lib")
+        self.assertEqual(g.edges, [])
+        self.assertNotIn("warning", err.getvalue())
+
+    def test_a_switched_on_rust_library_fails_and_warns_without_the_toolchain(self):
+        self.rust_library("WASMOS_LIB_Y")
+        g = self.graph({"WASMOS_LIB_Y": True})
+        g.tools["cargo-vendor-cache"] = str(self.out / "cache")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            buildgen.load_manifest(g, self.src / "lib")
+        self.assertIn("RUST_ENABLE=n", err.getvalue())
+        self.assertTrue(any("libx.wasm" in e and "exit 1" in e for e in g.edges))
 
     def test_config_naming_no_kconfig_symbol_fails_configure(self):
         self.component("drv", "WASMOS_DRV_TYPO", "a")

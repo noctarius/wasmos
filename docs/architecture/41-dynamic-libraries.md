@@ -330,15 +330,19 @@ its behaviour under those two flags does not move until the pin does. Modules
 release.
 
 The crates.io dependencies are read offline (`cargo --offline --locked`) from
-one vendor directory per checkout and release,
-`.cache/cargo-vendor/rust-<release>` (`scripts/fetch_cargo_vendor.py`, ninja
-target `cargo-vendor`). It also holds the crates.io dependencies of the
-release's standard library, which `-Zbuild-std` resolves through the same
-source replacement. A missing toolchain piece (the pinned release, `rust-src`,
-the vendor directory without network access) fails the build of each Rust
-library with a message naming it; nothing is left out silently. CI installs
+a vendor set, `.cache/cargo-vendor/rust-<release>-<key>`
+(`scripts/fetch_cargo_vendor.py`, ninja target `cargo-vendor`), that the build
+directory links as `cargo/vendor`. A set is named by its key (the release and
+every crate's manifest and lockfile) and never changed once filled, so the
+worktrees of a checkout share sets without disturbing each other. It also
+holds the crates.io dependencies of the release's standard library, which
+`-Zbuild-std` resolves through the same source replacement. A missing
+toolchain piece (the pinned release, `rust-src`, a set to vendor without
+network access) fails the build of each Rust library with a message naming
+it; nothing is left out silently. A tree configured with
+`--set RUST_ENABLE=n` builds no Rust library and needs none of it. CI installs
 the release with `.github/scripts/install-rust.sh` and caches the vendor
-directory keyed on the release and the crates' lockfiles.
+directory under the set's key.
 
 `libvector.wlp` (`src/libvector`, `wasmos/libvector.h`) is the first such
 library: `vello_cpu` 0.5.0 behind a flat C API of canvases (path building,

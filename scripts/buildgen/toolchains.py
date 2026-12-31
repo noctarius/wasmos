@@ -257,6 +257,15 @@ def check_zig_version(zig: str) -> None:
 # release.
 RUST_LIBRARY_TOOLCHAIN = "1.94.0"
 
+# Every Cargo crate in the tree, relative to the source root. One vendor set
+# serves them all (scripts/fetch_cargo_vendor.py), keyed on each one's
+# manifest and lockfile; scripts/quality.sh formats and lints each.
+CARGO_CRATES = (
+    "src/libvector",
+    "src/shared/rust/libc_alloc",
+    "examples/rust/rust_wlp",
+)
+
 
 def _rustc_release(rustc: str) -> str:
     """The release `rustc --version` names ("1.94.0"), or "" when it does not
@@ -469,12 +478,10 @@ def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
     )
     # cargo of the pinned release builds and lints the Rust libraries
     # (cargo_wasm_module in wasmos_rules.py); a module wasmos-rustc builds
-    # needs only rustc. Their crates.io sources are vendored once per checkout
-    # and release into cargo-vendor (scripts/fetch_cargo_vendor.py).
+    # needs only rustc. Their crates.io sources are vendored into sets in the
+    # checkout's cargo-vendor cache (scripts/fetch_cargo_vendor.py).
     tools["cargo"] = find_rust_library_toolchain(overrides, home)
-    tools["cargo-vendor"] = str(
-        checkout_root(srcdir) / ".cache/cargo-vendor" / f"rust-{RUST_LIBRARY_TOOLCHAIN}"
-    )
+    tools["cargo-vendor-cache"] = str(checkout_root(srcdir) / ".cache/cargo-vendor")
     tools["tinygo"] = (
         overrides.get("tinygo") or _find("tinygo", [], required=False) or ""
     )

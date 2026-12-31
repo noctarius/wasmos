@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 import mbedtls_modules
-from wasmos_rules import cargo_vendor, install
+from wasmos_rules import cargo_vendor, cargo_vendor_link, install
 
 
 def build(b):
@@ -209,7 +209,6 @@ QUALITY_TOOLS = {
     "RUSTFMT": "rustfmt",
     "RUSTC": "rustc",
     "CARGO": "cargo",
-    "CARGO_VENDOR_DIR": "cargo-vendor",
     "ASC": "asc",
     "BLACK": "black",
     "RUFF": "ruff",
@@ -232,8 +231,12 @@ def quality(b):
     # those sources and needs them to exist.
     lint_deps = ([plugin] if plugin else []) + list(b.exports.get("lint.inputs", []))
     # clippy reads the Cargo crates' crates.io dependencies from the vendor
-    # directory, offline.
-    lint_deps.append(cargo_vendor(b))
+    # set, offline. A tree with RUST_ENABLE off builds no Cargo crate, and
+    # scripts/cargo_quality.py skips them there, so its gates need neither
+    # cargo nor the network.
+    if b.cfg.RUST_ENABLE:
+        lint_deps.append(cargo_vendor(b))
+        env["CARGO_VENDOR_DIR"] = cargo_vendor_link(b)
     b.run_target(
         "fmt", script + ["format"], env=env, description="quality: format in place"
     )

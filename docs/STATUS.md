@@ -1766,8 +1766,8 @@ linked feature documents for rationale and rollout plans.
   before `vello_cpu` sees it, magnitudes included (2^24-pixel geometry,
   2 GiB of canvas pixels), since a panic ends the process. `cargo_wasm_module`
   builds it with Rust 1.94.0 (`RUST_LIBRARY_TOOLCHAIN`, `RUSTC_BOOTSTRAP=1`
-  for `-Zbuild-std` and `-Zdefault-visibility`) offline from
-  `.cache/cargo-vendor/rust-1.94.0`; it imports only the link set and
+  for `-Zbuild-std` and `-Zdefault-visibility`) offline from a vendor set in
+  `.cache/cargo-vendor`, named by its key; it imports only the link set and
   `libc.wlp`'s allocator (`wasmos-libc-alloc`, `src/shared/rust/libc_alloc`).
   1.2 MB of wasm, 5.2 MB packed with its aarch64 AOT binary. Behind
   `WASMOS_LIB_VECTOR` (default y, needs `RUST_ENABLE`); staged for C only
@@ -1779,9 +1779,12 @@ linked feature documents for rationale and rollout plans.
   130-165 fps unpaced). `tests/test_libvector.py` (29 API checks, oracle, import
   set, AOT), `tests/test_rust_wlp.py` (`librustwlp.wlp`: constructor, statics,
   function pointers both ways, 16- and 64-byte-aligned boxes, `core::fmt`) and
-  `tests/test_vello_anim.py` (oracle frames, on-screen pixels). A tree without
-  the pinned toolchain fails the build of each Rust library naming what is
-  missing; the tests skip only when the switches are off. libvg (#1302) and
+  `tests/test_vello_anim.py` (oracle frames, on-screen pixels);
+  `tests/test_cargo_vendor.py` and `tests/test_cargo_quality.py` cover the
+  vendor sets and the Cargo crates' gates. A tree without the pinned
+  toolchain fails the build of each Rust library, `run-kernel-unit-tests` and
+  `lint` naming what is missing, unless configured `--set RUST_ENABLE=n`; the
+  tests skip only when the switches are off. libvg (#1302) and
   libui (#1303) do not draw through it yet.
 - Deflate, zlib and gzip are a system library (#826, doc 41): `libz.wlp` is
   zlib-ng 2.3.3 (`libs/zlib-ng`, unmodified) in zlib-compat mode with

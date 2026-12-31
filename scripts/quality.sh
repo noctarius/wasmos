@@ -47,7 +47,7 @@ adopt_tool GO go
 adopt_tool RUSTFMT rustfmt
 adopt_tool RUSTC rustc
 adopt_tool CARGO cargo
-adopt_tool CARGO_VENDOR_DIR cargo-vendor
+[[ -n "${CARGO_VENDOR_DIR:-}" ]] || export CARGO_VENDOR_DIR="${build_dir}/cargo/vendor"
 adopt_tool ASC asc
 adopt_tool BLACK black
 adopt_tool RUFF ruff
@@ -98,7 +98,8 @@ Environment overrides:
                       (RUST_LIBRARY_TOOLCHAIN, scripts/buildgen/toolchains.py),
                       which formats and lints the Cargo crates
   CARGO_VENDOR_DIR    The vendored crates.io sources clippy reads offline
-                      (ninja -C <build-dir> cargo-vendor fills it)
+                      (default: QUALITY_BUILD_DIR/cargo/vendor, which
+                      ninja -C <build-dir> cargo-vendor fills)
   ASC                 Path to the AssemblyScript compiler
   BLACK               Path to black (Python formatter)
   RUFF                Path to ruff (Python linter)
@@ -443,29 +444,21 @@ run_rustfmt() {
     fi
 }
 
-# cargo of the pinned release, for the Cargo crates.
-require_cargo() {
-    require_tool CARGO "cargo of Rust RUST_LIBRARY_TOOLCHAIN (scripts/buildgen/toolchains.py) is required for the Cargo crates (${cargo_crates[*]}). Install it (rustup toolchain install <release> --component rust-src,clippy,rustfmt --target wasm32-unknown-unknown) and re-run ./configure, or set CARGO."
-}
-
-run_cargo_fmt() {
+# The Cargo crates, with cargo of the pinned release (scripts/cargo_quality.py).
+run_cargo() {
     if [[ ${#cargo_crates[@]} -eq 0 ]]; then
         return 0
     fi
-    local cargo bin crate
-    cargo="$(require_cargo)"
-    # cargo fmt runs the rustfmt beside it: the pinned release's.
-    bin="$(dirname "$cargo")"
+    "${PYTHON:-python3}" "$repo_root/scripts/cargo_quality.py" "$1" \
+        --build-dir "$build_dir" --cargo "${CARGO:-}" \
+        --vendor "${CARGO_VENDOR_DIR:-}" "${cargo_crates[@]}"
+}
+
+run_cargo_fmt() {
     if [[ "$check_mode" -eq 1 ]]; then
-        step "Checking Rust formatting of Cargo crates (cargo fmt)..."
-        for crate in "${cargo_crates[@]}"; do
-            PATH="$bin:$PATH" "$cargo" fmt --manifest-path "$crate/Cargo.toml" -- --check
-        done
+        run_cargo fmt-check
     else
-        step "Formatting Rust sources of Cargo crates (cargo fmt)..."
-        for crate in "${cargo_crates[@]}"; do
-            PATH="$bin:$PATH" "$cargo" fmt --manifest-path "$crate/Cargo.toml"
-        done
+        run_cargo fmt
     fi
 }
 
@@ -822,32 +815,10 @@ run_rust_lint() {
     done
 }
 
-# clippy over every Cargo crate for the target it is built for, offline and
-# --locked against the vendored crates.io sources, every warning an error. The
-# check build uses rustup's prebuilt wasm32 core; position independence is a
-# matter of the real build (cargo_wasm_module), not of the lint.
+# clippy over every Cargo crate, offline against the vendored crates.io
+# sources (scripts/cargo_quality.py).
 run_cargo_clippy() {
-    if [[ ${#cargo_crates[@]} -eq 0 ]]; then
-        return 0
-    fi
-    local cargo bin crate vendor
-    cargo="$(require_cargo)"
-    bin="$(dirname "$cargo")"
-    vendor="${CARGO_VENDOR_DIR:-}"
-    if [[ -z "$vendor" || ! -d "$vendor" ]]; then
-        echo "error: the vendored crates.io sources (${vendor:-CARGO_VENDOR_DIR unset}) are missing; fill them with: ninja -C ${build_dir} cargo-vendor" >&2
-        exit 1
-    fi
-    step "Linting Cargo crates (cargo clippy -Dwarnings)..."
-    for crate in "${cargo_crates[@]}"; do
-        PATH="$bin:$PATH" "$cargo" clippy --quiet --offline --locked \
-            --manifest-path "$crate/Cargo.toml" \
-            --target wasm32-unknown-unknown \
-            --target-dir "${build_dir}/cargo-clippy" \
-            --config 'source.crates-io.replace-with="wasmos-vendor"' \
-            --config "source.wasmos-vendor.directory=\"${vendor}\"" \
-            -- -Dwarnings
-    done
+    run_cargo clippy
 }
 
 copy_if_needed() {

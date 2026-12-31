@@ -7,7 +7,10 @@
 # finds the release among rustup's toolchains; the runner's default toolchain,
 # which wasmos-rustc modules use, is left as it is.
 #
-# The release is read from toolchains.py, so the pin is written down once.
+# The release is read from toolchains.py, so the pin is written down once. The
+# step's outputs are `release` and `vendor-key`, the key of the vendor set the
+# build reads (scripts/fetch_cargo_vendor.py --print-key): a cache of
+# .cache/cargo-vendor named by it changes exactly when the set does.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -20,4 +23,10 @@ fi
 rustup toolchain install "$release" --profile minimal \
     --component rust-src,clippy,rustfmt --target wasm32-unknown-unknown
 "$(rustup which --toolchain "$release" rustc)" --version
-echo "release=$release" >> "${GITHUB_OUTPUT:-/dev/null}"
+key="$(python3 "$root/scripts/fetch_cargo_vendor.py" --print-key \
+    --cargo "$(rustup which --toolchain "$release" cargo)")"
+echo "vendor set key: $key"
+{
+    echo "release=$release"
+    echo "vendor-key=$key"
+} >> "${GITHUB_OUTPUT:-/dev/null}"

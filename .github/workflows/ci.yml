@@ -90,7 +90,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/cargo-vendor
-          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
+          key: cargo-vendor-${{ steps.rust.outputs.vendor-key }}
 
       # configure runs the C/C++ compiles through ccache, with its cache in
       # .cache/ccache (docs/BUILD_SYSTEM.md, "Compiler Cache"). A saved key is
@@ -234,15 +234,16 @@ jobs:
           .github/scripts/install-rust.sh
 
       # The crates.io sources the Cargo crates read offline
-      # (scripts/fetch_cargo_vendor.py; the build fills a missing or stale
-      # directory). The key changes with the Rust release, whose standard
-      # library's dependencies are vendored too, and with every crate's lockfile
-      # (CARGO_CRATES, scripts/buildgen/wasmos_rules.py).
+      # (scripts/fetch_cargo_vendor.py; the build fills a missing set). The
+      # key is the set's own (install-rust.sh's vendor-key output): the Rust
+      # release, whose standard library's dependencies are vendored too, and
+      # every crate's manifest and lockfile (CARGO_CRATES,
+      # scripts/buildgen/toolchains.py).
       - name: Cache vendored crates
         uses: actions/cache@v4
         with:
           path: .cache/cargo-vendor
-          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
+          key: cargo-vendor-${{ steps.rust.outputs.vendor-key }}
 
       - name: Install TinyGo
         run: |
@@ -582,15 +583,16 @@ jobs:
           .github/scripts/install-rust.sh
 
       # The crates.io sources the Cargo crates read offline
-      # (scripts/fetch_cargo_vendor.py; the build fills a missing or stale
-      # directory). The key changes with the Rust release, whose standard
-      # library's dependencies are vendored too, and with every crate's lockfile
-      # (CARGO_CRATES, scripts/buildgen/wasmos_rules.py).
+      # (scripts/fetch_cargo_vendor.py; the build fills a missing set). The
+      # key is the set's own (install-rust.sh's vendor-key output): the Rust
+      # release, whose standard library's dependencies are vendored too, and
+      # every crate's manifest and lockfile (CARGO_CRATES,
+      # scripts/buildgen/toolchains.py).
       - name: Cache vendored crates
         uses: actions/cache@v4
         with:
           path: .cache/cargo-vendor
-          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
+          key: cargo-vendor-${{ steps.rust.outputs.vendor-key }}
 
       - name: Install TinyGo
         run: |

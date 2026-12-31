@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/cargo-vendor
-          key: cargo-vendor-${{ steps.rust.outputs.release }}-${{ hashFiles('src/libvector/Cargo.lock', 'src/shared/rust/libc_alloc/Cargo.lock', 'examples/rust/rust_wlp/Cargo.lock') }}
+          key: cargo-vendor-${{ steps.rust.outputs.vendor-key }}
 
       - name: Install Zig
         run: |

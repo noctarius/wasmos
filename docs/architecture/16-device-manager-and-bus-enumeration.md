@@ -72,7 +72,16 @@ target from `next_spawn_target()`, in this order:
 2. `HW_SPAWN_ACPI_BUS`: spawned synchronously, but its records arrive later
    through the inventory drain. A failed spawn is logged and startup goes on.
 3. `HW_SPAWN_RULE_PATH`: the next queued rule. Queued always-spawn rules come
-   first, then PCI, ACPI, and block rules, one rule in flight at a time.
+   first, then PCI, ACPI, and block rules, one rule in flight at a time. A
+   rule naming a filesystem type is a mount request to fs-manager; every other
+   rule's target is spawned by path with `PROC_IPC_SPAWN_WATCHED`
+   (`dm_spawn_armed_rule_driver`), never with a ready-gated `_SYNC` spawn:
+   kernel init holds the process manager's single ready-gated slot while
+   sysinit starts, which is when the system rules load. The child's READY
+   retires the rule. A driver that misses its READY deadline is given up, not
+   respawned, since it is still running: `DM_SPAWN_TIMEOUT_MS` (5 s), and
+   `DM_BLOCK_FS_READY_TIMEOUT_MS` (45 s) for a block-filesystem driver, which
+   mounts its volume first.
 
 The manager has no FAT-specific target. A FAT volume comes up through a rule:
 the `/boot` volume through an initfs `volume` rule naming
@@ -125,10 +134,10 @@ Wildcard sentinel for numeric fields:
 #### Rule File Locations
 
 Rules are loaded from two path roots: the initfs root during startup, and the
-system root once `/wasmos` and `/boot` are both mounted. The second load
-replaces every rule table, so a bootstrap rule applies only until the system
-rules are in; waiting for both mounts keeps the replace from dropping the
-bootstrap mount rule that has not run yet:
+system root once `/wasmos` is mounted. The second load replaces every rule
+table, so a bootstrap rule applies only until the system rules are in. The
+system rules carry a copy of the `/boot` mount rule, which may not have run
+by then; the copy stands down when `/boot` is mounted already:
 
 ```c
 #define DEVMGR_RULES_INIT_ROOT "/init/devmgr/rules"

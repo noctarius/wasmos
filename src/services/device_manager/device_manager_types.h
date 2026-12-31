@@ -14,10 +14,11 @@
 #define MATCH_ANY_U16 0xFFFFu /* wildcard for vendor/device ID fields */
 /* The two rule roots, read in this order: the initfs copy is available before
  * any storage driver exists and carries the bootstrap rules, which mount /boot
- * and /wasmos; the system volume's copy is read once both are mounted and
+ * and /wasmos; the system volume's copy is read once /wasmos is mounted and
  * replaces the matching tables (each dm_rules_load_* call clears its table
- * first, so loading is a replace, not a merge). Waiting for /boot as well as
- * /wasmos keeps the replace from dropping the /boot rule before it has run
+ * first, so loading is a replace, not a merge). The system rules carry a copy
+ * of the /boot rule, so the replace drops no bootstrap rule that has yet to
+ * run, and the copy stands down when /boot is mounted already
  * (docs/architecture/42-system-volumes-and-search-paths.md, "The Bootstrap
  * Set"). */
 #define DEVMGR_RULES_INIT_ROOT "/init/devmgr/rules"

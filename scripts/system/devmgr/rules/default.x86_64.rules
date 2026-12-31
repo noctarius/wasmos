@@ -1,8 +1,12 @@
 # WASMOS device-manager system rules (the system volume, /wasmos)
 # virtio-blk is not here: it carries /wasmos and is a bootstrap rule (initfs).
-# Loaded from /wasmos/system/devmgr/rules once /wasmos and /boot are mounted;
-# they replace the initfs bootstrap rules of each kind they hold, so the /boot
-# and /wasmos rules, which have run by then, are not repeated here.
+# Loaded from /wasmos/system/devmgr/rules once /wasmos is mounted; they replace
+# the initfs bootstrap rules of each kind they hold. The /wasmos rule has run by
+# then and is not repeated here. The /boot rule may not have: /boot mounts in
+# parallel and nothing at run time waits for it, so the rule below is a copy of
+# the bootstrap one. It stands down when /boot is mounted already, and
+# otherwise mounts it with the system volume's fs_fat.
+SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
 # /user is one specific FAT volume, wherever it is. The rule names no disk, no
 # unit, no backend, no partition and no position in the table: move the image to
 # another controller, add a disk ahead of it, repartition around it, and the

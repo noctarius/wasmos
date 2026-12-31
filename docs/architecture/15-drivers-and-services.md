@@ -1282,9 +1282,10 @@ kernel init
             ├─ initfs rules          ata or virtio_blk, partition-manager,
             │                        volume-manager, fs-fat mount=/boot,
             │                        fs-wfs mount=/wasmos, net-stack, chardev
-            └─ /wasmos rules         once /wasmos and /boot are mounted: drivers
-                                     spawned directly, or (ENV{RESTART})
-                                     submitted to the supervisor as units
+            └─ /wasmos rules         once /wasmos is mounted: drivers spawned
+                                     watched, or (ENV{RESTART}) submitted to
+                                     the supervisor as units; a copy of the
+                                     /boot rule stands down if /boot is in
 
 kernel init (once fs-manager answers FSMGR_IPC_MOUNT_WAIT_REQ for /wasmos)
   └─ sysinit                    from /wasmos

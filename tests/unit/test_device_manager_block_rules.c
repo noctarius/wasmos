@@ -1159,19 +1159,18 @@ static void a_refusal_after_a_reload_rearms_from_the_new_table(void) {
     g_test_env_system_volume[0] = '\0';
 }
 
-/* The system rules load from /wasmos, and loading them replaces the bootstrap
- * volume rules, so they are due only once BOTH bootstrap mounts are live: with
- * /wasmos mounted first the /boot rule has not run, and the replace would drop
- * it (DEVMGR_RULES_SYSTEM_ROOT). The completed rule marks its mount ready. */
-static void the_system_rules_wait_for_both_bootstrap_mounts(void) {
+/* The system rules load from /wasmos and are due once it is mounted, whether
+ * /boot is or not: they carry a copy of the /boot rule, so replacing the
+ * bootstrap volume rules drops none that has yet to run, and /boot hinges on
+ * nothing the system configuration needs (DEVMGR_RULES_SYSTEM_ROOT). The
+ * completed rule marks its mount live. */
+static void the_system_rules_are_due_once_the_system_volume_mounts(void) {
     arm_the_initfs_system_volume_rule();
-    check(!dm_system_rules_due(), "nothing is due before a bootstrap mount completes");
+    check(!dm_system_rules_due(), "nothing is due before /wasmos is mounted");
     rule_spawn_complete(1);
     check(g_dm.system_mount_ready && !g_dm.boot_mount_ready,
           "the completed /wasmos rule marks the system mount ready");
-    check(!dm_system_rules_due(), "the system rules wait for /boot as well");
-    g_dm.boot_mount_ready = 1;
-    check(dm_system_rules_due(), "and are due once /boot is mounted too");
+    check(dm_system_rules_due(), "and the system rules are due without /boot");
     g_test_env_system_volume[0] = '\0';
 }
 
@@ -1657,6 +1656,7 @@ static void removal_reset(void) {
     g_test_sender_context = TEST_PUBLISHER;
     g_test_sender_has_cap = 1;
     g_test_desc = 0;
+    g_test_xfer_ok = 0;
 }
 
 /* The nth (from 0) message of `type` sent since the reset, or NULL. */
@@ -1863,6 +1863,73 @@ static void a_driver_given_up_at_its_deadline_is_stopped_by_a_removal(void) {
           "and the still-running driver is killed DEVICE_GONE");
 }
 
+/* A block-filesystem driver mounts its volume before it latches READY, so its
+ * watched spawn waits DM_BLOCK_FS_READY_TIMEOUT_MS -- the span the retried
+ * synchronous spawn it replaces waited -- where another driver waits
+ * DM_SPAWN_TIMEOUT_MS. Either is given up at its deadline, not retried. */
+static void a_filesystem_driver_has_the_longer_ready_deadline(void) {
+    const uint32_t short_ticks = (DM_SPAWN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    const uint32_t long_ticks = (DM_BLOCK_FS_READY_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = 81};
+    removal_reset();
+    add_block_fs_rule((uint8_t)BLOCK_BACKEND_ATA, 0u, "/boot");
+    publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
+    queue_block_fs_rule_spawns();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS,
+          "the block rule is armed");
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_bid = -1;
+    dm_on_watch_spawn_reply(0, &answer);
+    check(g_dm.watch_spawn_deadline == g_test_ticks + long_ticks,
+          "its driver's READY deadline is DM_BLOCK_FS_READY_TIMEOUT_MS away");
+    g_test_ticks += short_ticks;
+    dm_watch_spawn_check_deadline();
+    check(g_dm.watch_spawn_pending && g_dm.rule_spawn_pending,
+          "past DM_SPAWN_TIMEOUT_MS the driver is still waited for");
+    g_test_ticks += long_ticks - short_ticks;
+    dm_watch_spawn_check_deadline();
+    check(!g_dm.watch_spawn_pending && !g_dm.rule_spawn_pending && out_has("never became ready"),
+          "and at its deadline the rule is given up");
+
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_bid = -1;
+    answer.arg0 = 82;
+    dm_on_watch_spawn_reply(0, &answer);
+    check(g_dm.watch_spawn_deadline == g_test_ticks + short_ticks,
+          "a PCI driver's READY deadline is DM_SPAWN_TIMEOUT_MS away");
+}
+
+/* An always-spawn rule's package is spawned watched -- from the system volume
+ * when the initfs carries no such module -- and never synchronously: kernel init
+ * holds the process manager's ready-gated spawn slot while sysinit starts,
+ * which is when the system rules load, and a _SYNC spawn there is refused
+ * PM_BUSY. */
+static void an_always_spawn_rule_is_spawned_watched(void) {
+    static const char path[] = "/wasmos/system/drivers/rtc_efi.wap";
+    removal_reset();
+    g_dm.system_mount_ready = 1;
+    dm_rules_load_always_spawn(&g_dm, "SUBSYSTEM==\"boot\", RUN+=\"system/drivers/rtc_efi.wap\"\n");
+    queue_always_spawn_rules();
+    queue_block_fs_rule_spawns();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ALWAYS,
+          "the always-spawn rule is armed");
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    check(sent_of(PROC_IPC_SPAWN_WATCHED, 0u) && g_dm.watch_spawn_pending,
+          "its package is spawned watched");
+    check(!sent_of(PROC_IPC_SPAWN_PATH_SYNC, 0u) && !sent_of(PROC_IPC_SPAWN_SYNC, 0u),
+          "and no synchronous spawn is sent");
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    check(desc->path_len == (uint32_t)(sizeof(path) - 1u) &&
+              strncmp(
+                  (const char*)g_dm_watch_spawn_req + desc->path_off, path, sizeof(path) - 1u) == 0,
+          "from the system volume, as the initfs carries no such module");
+    g_test_xfer_ok = 0;
+}
+
 /* Occupy all but `free_slots` of a loop's intent slots. */
 static void occupy_intents(wasmos_sys_event_loop_t* loop, int32_t free_slots) {
     for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
@@ -1910,6 +1977,8 @@ int main(void) {
     a_device_removed_during_its_spawn_does_not_keep_the_driver();
     a_dead_publishers_records_are_held_then_removed();
     a_driver_given_up_at_its_deadline_is_stopped_by_a_removal();
+    a_filesystem_driver_has_the_longer_ready_deadline();
+    an_always_spawn_rule_is_spawned_watched();
     queued_stops_leave_a_slot_and_follow_their_child();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();
@@ -1950,7 +2019,7 @@ int main(void) {
     a_publisher_cannot_claim_the_system_flag();
     a_reload_rearms_an_armed_block_rule_from_the_new_table();
     a_refusal_after_a_reload_rearms_from_the_new_table();
-    the_system_rules_wait_for_both_bootstrap_mounts();
+    the_system_rules_are_due_once_the_system_volume_mounts();
     an_empty_label_matcher_selects_the_blank_label();
     an_empty_label_matcher_outside_a_volume_rule_is_refused();
     an_empty_partition_name_matcher_is_refused();

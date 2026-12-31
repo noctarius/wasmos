@@ -39,8 +39,8 @@ static struct {
 /* What the device-record removal tests control and observe: the context and
  * capability every sender has, the scheduler clock, one request descriptor a
  * sender lent (read back from buffer g_test_desc_bid), and every message sent.
- * Sends of a kill, a retraction or an unpublish answer succeed; every other
- * send still fails, as above. */
+ * Sends of a kill, a retraction or an unpublish answer succeed, and a watched
+ * spawn's while g_test_xfer_ok is set; every other send still fails, as above. */
 uint32_t g_test_sender_context;
 int32_t g_test_sender_has_cap = 1;
 uint32_t g_test_ticks;
@@ -194,7 +194,8 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
             (test_sent_t){dest, type, request_id, arg0, arg1, arg2, arg3};
     }
     if (type == (int32_t)PROC_IPC_KILL || type == (int32_t)SUPERVISOR_IPC_RETRACT_REQ ||
-        type == (int32_t)DEVMGR_UNPUBLISH_RESP) {
+        type == (int32_t)DEVMGR_UNPUBLISH_RESP ||
+        (g_test_xfer_ok && type == (int32_t)PROC_IPC_SPAWN_WATCHED)) {
         return 0;
     }
     return -1;
@@ -204,9 +205,14 @@ int32_t wasmos_sched_yield(void) {
     return 0;
 }
 
+/* Transfer buffers fail unless g_test_xfer_ok is set; then every acquire is
+ * TEST_XFER_BID, every write and loan succeeds, and a watched spawn's send is
+ * taken. */
+int32_t g_test_xfer_ok;
+
 int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
     (void)minimum_size;
-    return -1;
+    return g_test_xfer_ok ? TEST_XFER_BID : -1;
 }
 
 int32_t wasmos_xfer_buffer_size(void) {
@@ -215,9 +221,8 @@ int32_t wasmos_xfer_buffer_size(void) {
 
 int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t flags) {
     (void)grantee;
-    (void)buffer_id;
     (void)flags;
-    return -1;
+    return g_test_xfer_ok && buffer_id == TEST_XFER_BID ? 0 : -1;
 }
 
 /* Reads back the request descriptor a sender lent (g_test_desc). */
@@ -307,11 +312,10 @@ int32_t wasmos_env_get(const char* name, int32_t name_len, char* buf, int32_t bu
  * rules load schedules. No module resolves here, so a refetched rule is left
  * without declared windows. */
 int32_t wasmos_xfer_buffer_write(int32_t buffer_id, const void* src, int32_t len, int32_t offset) {
-    (void)buffer_id;
     (void)src;
     (void)len;
     (void)offset;
-    return g_test_fs_file ? 0 : -1;
+    return g_test_fs_file || (g_test_xfer_ok && buffer_id == TEST_XFER_BID) ? 0 : -1;
 }
 
 int32_t wasmos_boot_module_name(int32_t index, int32_t out, int32_t out_len) {

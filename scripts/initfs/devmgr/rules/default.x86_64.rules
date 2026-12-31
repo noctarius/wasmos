@@ -43,5 +43,6 @@ SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", RUN+="system/drivers/f
 # rule names no uuid and the initfs fits any built image -- the argument the
 # /boot rule makes for ATTR{boot}. fs-manager places it from the initfs copy of
 # fs_wfs. The system rules on /wasmos, which replace this set's volume rules,
-# load only once this rule and the /boot rule have run.
+# load once this rule has run; they carry a copy of the /boot rule, which may
+# not have run by then.
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"

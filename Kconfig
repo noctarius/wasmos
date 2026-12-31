@@ -230,7 +230,7 @@ choice
     depends on WASMOS_SVC_MIDI
     help
       The instrument bank the midi service plays General MIDI with,
-      installed as /boot/system/sounds/gm.sf2 with its license beside it
+      installed as /wasmos/system/sounds/gm.sf2 with its license beside it
       (docs/architecture/39-audio.md, "Music"). Each is downloaded once per
       checkout, pinned by URL and SHA-256 in scripts/fetch_soundfont.py, and
       cached in .cache/soundfonts. The midi service holds the whole bank in
@@ -269,7 +269,7 @@ endmenu
 menu "User interface"
 
 # The keyboard layouts: a switch per layout file installed under
-# /boot/system/keymaps and the vt's default layout, generated from XKB by
+# /wasmos/system/keymaps and the vt's default layout, generated from XKB by
 # scripts/gen_keymaps.py (doc 19, "Keymap files").
 rsource "scripts/system/keymaps/Kconfig"
 
@@ -296,10 +296,10 @@ config WASMOS_FONTS_ALL_WEIGHTS
     depends on WASMOS_SVC_FONTSVC
     help
       The font service loads Roboto, Roboto Mono and Roboto Serif Regular
-      (/boot/system/fonts/roboto*.ttf) and the Lucide icon font
-      (/boot/system/fonts/icons.ttf), and only those are installed by
+      (/wasmos/system/fonts/roboto*.ttf) and the Lucide icon font
+      (/wasmos/system/fonts/icons.ttf), and only those are installed by
       default. This also installs all 50 weights and italics of the three
-      families under /boot/system/fonts/roboto/ (about 7 MiB), for apps that
+      families under /wasmos/system/fonts/roboto/ (about 7 MiB), for apps that
       open a font file themselves. The build generates every face from the
       pinned upstream fonts (scripts/buildgen/font_sources.py), which it
       downloads once into .cache/fonts; with this option that takes about a
@@ -326,7 +326,7 @@ config WASMOS_APP_SIGNING_KEY
     default ""
     help
       The Ed25519 seed for apps that ask for no privilege. Its public key is
-      installed in the keyring directory as /boot/system/keys/apps.pem and is
+      installed in the keyring directory as /wasmos/system/keys/apps.pem and is
       NOT compiled into the kernel: it is trusted only once the keyring has
       registered it, and a package signed with it is a publisher's: AOT code,
       ipc.basic and the app kinds (dma.buffer), never a critical capability.
@@ -339,7 +339,7 @@ config WASMOS_TEST_SIGNING_KEYS
     depends on WASMOS_PROBE_PRIV_PROBE
     help
       Generates two RSA test keys in the build directory (signing/), installs
-      the first one's public half as /boot/system/keys/rsa-test.pem, and packs
+      the first one's public half as /wasmos/system/keys/rsa-test.pem, and packs
       the RSA-signed test fixtures. Every package signed with that key starts
       as a publisher's, and its private half lies unprotected in the build
       directory: turn this off for an image anyone else runs. The RSA cases of
@@ -466,7 +466,7 @@ endmenu
 
 menu "Networking"
 
-# These become /boot/system/net/interfaces (scripts/system/BUILD.py), which
+# These become /wasmos/system/net/interfaces (scripts/system/BUILD.py), which
 # net-stack reads when eth0 comes up (src/services/net_stack/net_stack_ifcfg.c).
 
 choice
@@ -519,7 +519,7 @@ config WASMOS_TLS_CA_BUNDLE_FETCH
     help
       Fetches curl.se's dated Mozilla CA bundle (pinned by URL and SHA-256 in
       scripts/fetch_ca_certs.py, cached once per checkout in .cache/ca-certs)
-      and installs it as /boot/system/net/certificates/ca-certs.pem, the trust
+      and installs it as /wasmos/system/net/certificates/ca-certs.pem, the trust
       store net-stack verifies every TLS server certificate against. Off, the
       build stays offline and installs scripts/system/net/certificates/
       ca-certs.pem when that file exists, else an empty store: net-stack then

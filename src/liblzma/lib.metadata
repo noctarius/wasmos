@@ -2,7 +2,7 @@ version = 1
 
 # liblzma.wlp, xz-utils' liblzma behind the API of wasmos/liblzma.h and
 # liblzma's own (lzma.h) as a shared library
-# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# (docs/architecture/41-dynamic-libraries.md): staged in /wasmos/system/lib,
 # NEEDS libc.wlp.
 [package]
 name = "liblzma"

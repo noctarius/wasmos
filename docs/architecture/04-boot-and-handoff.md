@@ -510,10 +510,12 @@ the boot-time physical alias, as on x86_64.
 10. `device-manager` starts `pci-bus` and `acpi-bus` and applies the initfs rules to
     what they report: the boot disk's driver (`ata` on x86_64, `virtio_blk` on
     aarch64), `partition_manager`, `volume_manager`, and `fs_fat` for the boot
-    volume, which is mounted at `/boot`.
-11. `init` waits for the `/boot` mount (`FSMGR_IPC_MOUNT_WAIT_REQ`, at most 60 s;
-    then it panics with `init_no_boot_mount`) and spawns
-    `/boot/system/services/sysinit.wap`.
+    volume, which is mounted at `/boot`, and `fs_wfs` for the system volume
+    `kernel.cmdline` names (`system.volume=<uuid>`), which is mounted at
+    `/wasmos` (doc 42).
+11. `init` waits for the `/wasmos` mount (`FSMGR_IPC_MOUNT_WAIT_REQ`, at most
+    60 s; then it logs the uuid it looked for and panics with
+    `init_no_system_mount`) and spawns `/wasmos/system/services/sysinit.wap`.
 12. `sysinit` interprets the `sysinit.rc` script, which starts the remaining
     services and submits the supervised ones to `supervisor`.
 
@@ -531,7 +533,7 @@ of the above, providing diagnostic output before any driver is online.
 | `_start`      | bootstrap page tables, CR3 load (aarch64: EL drop, TTBR0/TTBR1, MMU on) |
 | `_start_high` | BSS clear, stack setup, `kmain` call                             |
 | `kmain`       | core subsystem init, permanent page tables, `init` task spawn    |
-| `init`        | system bootstrap sequencing (process manager → `supervisor` → `/boot` → `sysinit`) |
+| `init`        | system bootstrap sequencing (process manager → `supervisor` → `/wasmos` → `sysinit`) |
 | `supervisor`  | the critical boot units and restart of supervised services       |
 | `device-manager` | bus enumeration, driver and mount startup from rules          |
 | `sysinit`     | service startup from the `sysinit.rc` script                     |

@@ -45,8 +45,8 @@ from tests.test_audio_playback import (
     tone_level,
 )
 
-PLAYER = "/boot/system/utils/player.wap"
-SOUNDS = "/boot/system/sounds"
+PLAYER = "/wasmos/system/utils/player.wap"
+SOUNDS = "/wasmos/system/sounds"
 # The SoundFont loads on the first song: tens of MB read and converted, slow
 # under emulation.
 MIDI_TIMEOUT_S = 600

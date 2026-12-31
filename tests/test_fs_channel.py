@@ -16,10 +16,10 @@ modes are described in its header. One session, the methods run by name:
 - c: a channel closed with a READ forwarded to a backend is acknowledged only
   after that READ completed: the attached range it targets already holds the
   file's bytes when the acknowledgement ends the request;
-- d: two channel clients keep the /user and /boot backends busy past every
+- d: two channel clients keep the /user and /wasmos backends busy past every
   bound and a plain-IPC client floods fs-manager's service endpoint with
   FS_IPC_* requests, every one refused fs.NOT_AUTHORIZED, while
-  process-manager spawns by path from /boot and from /user and a third
+  process-manager spawns by path from /wasmos and from /user and a third
   channel client are served; no channel flood request fails;
 - e: a client exits with READs and OPENs in flight, and the next client's
   channel is not completed by their late answers;
@@ -38,7 +38,7 @@ modes are described in its header. One session, the methods run by name:
   lookup per process (doc 33, "Plain IPC");
 - j: a process that never drains its endpoint and keeps sending fs-manager
   FSMGR_IPC_* requests it refuses at intake costs fs-manager one send per
-  answer: a spawn by path from /boot (the process manager's module reads)
+  answer: a spawn by path from /wasmos (the process manager's module reads)
   and another client's STATs are served about as fast as without it
   (Regression: #1233);
 - z: /user unmounts afterwards: no descriptor was left open by an OPEN whose
@@ -61,9 +61,9 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-PROBE = "/boot/examples/fsc_probe"
-PROBE_WAP = "/boot/examples/fsc_probe.wap"
-SYSFS_PROBE = "/boot/examples/sysfs_probe.wap"
+PROBE = "/wasmos/examples/fsc_probe"
+PROBE_WAP = "/wasmos/examples/fsc_probe.wap"
+SYSFS_PROBE = "/wasmos/examples/sysfs_probe.wap"
 SYSFS_UNIT = "sysfs-probe"
 USER_COPY = "/user/fscb.wap"
 STOP = "/home/user/fscstop"
@@ -216,7 +216,7 @@ class FsChannelTest(unittest.TestCase):
                 self._syslog_wait(
                     rf"\[fsc\] (?:ipc)?flood tag={tag} running", before[tag] + 1
                 )
-            # Spawns by path from /boot and from /user while the floods run.
+            # Spawns by path from /wasmos and from /user while the floods run.
             self._proto()
             out = self._run(f"{USER_COPY} copy {PROBE_WAP} /home/user/fscb2.wap")
             self.assertRegex(
@@ -294,7 +294,7 @@ class FsChannelTest(unittest.TestCase):
         # time: of UNMOUNTs sent at once, one that arrives while the probe's
         # earlier one resolves is refused MOUNT_PENDING, and every other finds
         # no mount at the path.
-        out = self._run(f"{PROBE} resolveflood /boot/examples 16 32", timeout_s=120)
+        out = self._run(f"{PROBE} resolveflood /wasmos/examples 16 32", timeout_s=120)
         line = re.search(
             rb"\[fsc\] resolveflood rounds=(\d+) pending=(\d+) nobackend=(\d+) "
             rb"other=(\d+)\r?\n",
@@ -312,11 +312,11 @@ class FsChannelTest(unittest.TestCase):
         self._ipc_refused(forge=True, expected=b"DENIED")
 
     def _stat_latency(self) -> tuple:
-        """Spawn the probe by path and time STAT_RUNS STATs of /boot/examples:
+        """Spawn the probe by path and time STAT_RUNS STATs of /wasmos/examples:
         (the command's wall-clock seconds, the probe's total_ms)."""
         began = time.monotonic()
         out = self._run(
-            f"{PROBE} statlatency /boot/examples {STAT_RUNS}", timeout_s=120
+            f"{PROBE} statlatency /wasmos/examples {STAT_RUNS}", timeout_s=120
         )
         wall = time.monotonic() - began
         line = re.search(

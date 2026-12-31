@@ -1,7 +1,7 @@
 """sched_sleep_ms blocks a guest for at least the time it asks for.
 
 examples/c/sleep_probe measures its sleeps against the scheduler clock and
-prints one verdict line (staged in /boot/examples, examples/c/BUILD.py): a sleep lasts at least the ticks its milliseconds round
+prints one verdict line (staged in /wasmos/examples, examples/c/BUILD.py): a sleep lasts at least the ticks its milliseconds round
 up to, a message queued on the caller's own endpoint does not end it, sleep(0)
 returns 0, a negative duration is refused with WASMOS_INVAL, and libc usleep and
 sleep go through the same call.
@@ -41,8 +41,8 @@ class SchedSleepTest(unittest.TestCase):
 
     def test_sleep_lasts_its_duration_and_refuses_a_negative_one(self):
         mark = self.session.mark()
-        self.session.send("cd /boot/examples")
-        self.session.expect_from(mark, b"/boot/examples wamos>", timeout_s=10)
+        self.session.send("cd /wasmos/examples")
+        self.session.expect_from(mark, b"/wasmos/examples wamos>", timeout_s=10)
         mark = self.session.mark()
         self.session.send("sleep_probe")
         self.session.expect_from(mark, b"sleep-probe: ", timeout_s=60)

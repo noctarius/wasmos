@@ -587,7 +587,7 @@ fn readSectors(disk: *const Disk, lba: u64, count: u32, out: []u8) bool {
 ///
 /// Asynchronous because a probe runs while this process forwards transfers, and
 /// the process manager may be blocked on one of them: it reads every module it
-/// spawns from /boot, through this process. A registration that waited for the
+/// spawns from /wasmos, through this process. A registration that waited for the
 /// process manager here waited on a reply that waited on this process, until
 /// the process manager's fs timeout broke the cycle.
 fn publishPartition(part: *Partition) void {
@@ -2046,7 +2046,7 @@ fn diskLive(index: usize) bool {
 /// (abi/constants.yaml, block_hold): the disk is the same disk once a successor
 /// serves it, so the transfer is resent there rather than failed. Holding stalls
 /// nothing else -- fs-manager never waits on the filesystem above, so the
-/// restarted driver's own module read from /boot is served meanwhile. The disk
+/// restarted driver's own module read from /wasmos is served meanwhile. The disk
 /// keeps its partitions and waits for `diskRebind`.
 fn diskGone(index: usize) void {
     const disk = &g_disks[index];
@@ -2454,7 +2454,7 @@ fn diskIndex(instance: u32) ?usize {
 /// The bound holds only while the disk being probed is the one thing a probe
 /// waits on. Anything answered by the process manager -- a class registration
 /// above all -- goes out asynchronously and is finished on the message loop,
-/// because the process manager reads the modules it spawns from /boot through
+/// because the process manager reads the modules it spawns from /wasmos through
 /// this process and does not answer while such a read is outstanding.
 /// TODO: drive the probe over the loop's IpcFuture instead, so a disk arriving
 /// under load does not pause transfers on the disks already published. That is a

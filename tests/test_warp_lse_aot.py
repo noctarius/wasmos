@@ -126,7 +126,7 @@ class WarpLseAotWithoutLseTest(_ProbeMixin, unittest.TestCase):
         cls.session = _boot(cfg)
 
     def test_a_the_kernel_finds_no_lse(self) -> None:
-        self._run_probe("/boot/examples/atomic_probe")
+        self._run_probe("/wasmos/examples/atomic_probe")
         self.assertTrue(
             self._log(_ISA_NONE),
             f"the kernel did not report a system without LSE\n--- kernel log ---\n"
@@ -140,7 +140,7 @@ class WarpLseAotWithoutLseTest(_ProbeMixin, unittest.TestCase):
         self.assertTrue(self._log(want), f"no {want!r}\n{self.session.syslog_tail()}")
 
     def test_b_an_lse_aot_binary_falls_back_to_the_jit(self) -> None:
-        self._run_probe("/boot/examples/atomic_probe_lse")
+        self._run_probe("/wasmos/examples/atomic_probe_lse")
         if build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
             self.assertTrue(
                 self._log(_LSE_FALLBACK),
@@ -160,7 +160,7 @@ class WarpLseAotWithoutLseTest(_ProbeMixin, unittest.TestCase):
             )
 
     def test_c_the_jit_fallback_loses_no_update(self) -> None:
-        self._run_contention("/boot/examples/atomic_probe_lse")
+        self._run_contention("/wasmos/examples/atomic_probe_lse")
 
 
 @requires_arch("aarch64", reason="LSE is an aarch64 extension")
@@ -173,7 +173,7 @@ class WarpLseAotDefaultCpuTest(_ProbeMixin, unittest.TestCase):
         cls.session = _boot(default_config())
 
     def test_the_lse_aot_binary_runs_where_lse_is_offered(self) -> None:
-        self._run_probe("/boot/examples/atomic_probe_lse")
+        self._run_probe("/wasmos/examples/atomic_probe_lse")
         log = self.session.syslog_tail(1 << 22)
         self.assertTrue(
             _ISA_LSE in log or _ISA_NONE in log,
@@ -194,7 +194,7 @@ class WarpLseAotDefaultCpuTest(_ProbeMixin, unittest.TestCase):
             self.assertNotIn(_LSE_FALLBACK if offered else _LSE_AOT_USED, log)
 
     def test_the_lse_package_loses_no_update(self) -> None:
-        self._run_contention("/boot/examples/atomic_probe_lse")
+        self._run_contention("/wasmos/examples/atomic_probe_lse")
 
 
 if __name__ == "__main__":

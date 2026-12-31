@@ -1,6 +1,6 @@
 menu "Utilities"
 
-# The command-line and graphical tools under /boot/system/utils. mkdir has no
+# The command-line and graphical tools under /wasmos/system/utils. mkdir has no
 # switch: sysinit runs it at boot. A switch is defined beside its utility and
 # named by CONFIG in its BUILD.py (docs/BUILD_SYSTEM.md Section 7).
 

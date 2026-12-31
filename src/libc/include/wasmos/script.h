@@ -7,12 +7,15 @@
 
 /* Interpreter limits. IF_DEPTH bounds only the else-once bookkeeping array (see
  * seen_else below), not how deep if-blocks may nest. The two ENV maxima and
- * LINE_MAX are buffer sizes INCLUDING the terminator, so they admit 32-, 128-
+ * LINE_MAX are buffer sizes INCLUDING the terminator, so they admit 32-, 255-
  * and 255-character values; anything longer is truncated by the snprintf that
- * stores it, or fails expansion when the expanded result no longer fits. */
+ * stores it, or fails expansion when the expanded result no longer fits.
+ * ENV_VAL_MAX is the CLI's CLI_ENV_VALUE_MAX (src/services/cli/cli_types.h):
+ * `source` and `script` carry the shell's variables through this state and
+ * back, so every value the shell holds survives the round trip. */
 #define WASMOS_SCRIPT_IF_DEPTH 64
 #define WASMOS_SCRIPT_ENV_NAME_MAX 33
-#define WASMOS_SCRIPT_ENV_VAL_MAX 129
+#define WASMOS_SCRIPT_ENV_VAL_MAX 256
 #define WASMOS_SCRIPT_LINE_MAX 256
 
 /* One variable binding, stored by value (no pointers into the script text). */

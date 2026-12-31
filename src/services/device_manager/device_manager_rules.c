@@ -489,6 +489,7 @@ static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* o
     out_rule->active = 1;
     out_rule->queued = 1;
     out_rule->spawned = 0;
+    out_rule->given_up = 0;
     str_copy(out_rule->spawn_path, sizeof(out_rule->spawn_path), path);
     str_copy(out_rule->mount, sizeof(out_rule->mount), mount);
     str_copy(out_rule->fstype, sizeof(out_rule->fstype), fstype);
@@ -504,6 +505,7 @@ void dm_rules_load_always_spawn(device_manager_state_t* state, const char* text)
         state->always_spawn_rules[i].active = 0;
         state->always_spawn_rules[i].queued = 0;
         state->always_spawn_rules[i].spawned = 0;
+        state->always_spawn_rules[i].given_up = 0;
     }
     for (int32_t i = 0;;) {
         int32_t line_start = i;

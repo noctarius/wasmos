@@ -49,8 +49,8 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, build_config_enabled, default_config
 
-PROBE = "/boot/examples/native_probe"
-DLOPEN_PROBE = "/boot/examples/dlopen_probe"
+PROBE = "/wasmos/examples/native_probe"
+DLOPEN_PROBE = "/wasmos/examples/dlopen_probe"
 # The line end is part of the pattern: `ep=16` of an owner printing `ep=164`
 # would otherwise already match.
 _OWNER_EP = re.compile(rb"\[nb-ro\] owner ep=(\d+)\r?\n")

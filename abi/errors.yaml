@@ -307,7 +307,7 @@ domains:
       - { name: KEYMAP_NOT_AUTHORIZED, description: "the sender does not hold keymap.set, which changing the keyboard layout needs" }
       - { name: KEYMAP_BAD_REQUEST,  description: "the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with" }
       - { name: KEYMAP_BAD_NAME,     description: "the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)" }
-      - { name: KEYMAP_NOT_INSTALLED, description: "no layout file of that name is installed under /boot/system/keymaps" }
+      - { name: KEYMAP_NOT_INSTALLED, description: "no layout file of that name is installed under /wasmos/system/keymaps" }
       - { name: KEYMAP_MALFORMED,    description: "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept" }
       - { name: KEYMAP_BUSY,         description: "the vt is reading a layout already; it reads one at a time" }
       - { name: KEYMAP_BAD_CONFIG,   description: "the keyboard configuration file's first setting is not a layout line (layout <name>)" }
@@ -637,7 +637,7 @@ domains:
       - { name: BAD_REQUEST,    description: "the request's payload cannot be read from the caller's buffer, or its size is wrong for the request" }
       - { name: NOT_A_KEY,      description: "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key" }
       - { name: BUSY,           description: "the keyring is serving as many requests as it queues; the request was not taken" }
-      - { name: PERSIST,        description: "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart" }
+      - { name: PERSIST,        description: "the change is in force but could not be written to /wasmos/system/keys, so it does not survive a restart" }
       - { name: NO_MATCH,       description: "no trusted key or allowed package has an id or digest starting with the given hex digits" }
       - { name: AMBIGUOUS,      description: "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them" }
       - { name: FULL,           description: "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed" }

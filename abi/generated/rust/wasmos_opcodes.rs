@@ -196,7 +196,7 @@ pub const PROC_IPC_APP_VERIFY: i32 = 0x218;
 /// The payload of the signed file at a filesystem path
 /// (wasmos_signed_file_format.h), once its signature has been checked
 /// with the keys packages are checked with: the build's app catalog
-/// (/boot/system/apps.catalog) is one. The request is a
+/// (/wasmos/system/apps.catalog) is one. The request is a
 /// wasmos_signed_file_desc_t in a transfer buffer the caller owns and
 /// has lent READ|WRITE to the process manager: arg0=buffer_id
 /// arg1=offset arg2=size of the region; the path and the data area lie
@@ -949,7 +949,7 @@ pub const VT_IPC_GET_WINSIZE_REQ: i32 = 0x710;
 /// naming the layout (wasmos/keymap.h), arg0=buffer_id, arg1=byte offset,
 /// arg2=size, in a buffer the sender owns and has lent the vt READ.  The
 /// sender needs keymap.set.  The vt reads
-/// /boot/system/keymaps/<name>.kmap and answers once it has: RESP
+/// /wasmos/system/keymaps/<name>.kmap and answers once it has: RESP
 /// arg0=the rows applied; ERROR KEYMAP_NOT_AUTHORIZED, KEYMAP_BAD_REQUEST,
 /// KEYMAP_BAD_NAME, KEYMAP_BUSY, FS_NOT_READY, KEYMAP_NOT_INSTALLED,
 /// KEYMAP_MALFORMED or the read's own code, and the layout in use is kept.
@@ -1915,14 +1915,14 @@ pub const DISPLAY_IPC_ERROR: i32 = 0x11FF;
 /// keyring, READ for a payload and WRITE for an answer
 /// (xfer_buffer_lent_by). The digest is registered with the kernel and
 /// appended to
-/// /boot/system/keys/allow.lst before the answer.
+/// /wasmos/system/keys/allow.lst before the answer.
 pub const KEYRING_IPC_ALLOW_REQ: i32 = 0x1200;
 /// Trust a publisher's key: the payload is a PEM "PUBLIC KEY" file
 /// (Ed25519, or RSA of 2048 to 4096 bits; at most 4096 bytes) in a
 /// transfer buffer the caller owns and has lent READ to the keyring:
 /// arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The key
 /// is registered with the kernel and written to
-/// /boot/system/keys/<first 8 hex digits of its id>.pem before the answer.
+/// /wasmos/system/keys/<first 8 hex digits of its id>.pem before the answer.
 pub const KEYRING_IPC_ADD_KEY_REQ: i32 = 0x1201;
 /// Describe what the keyring trusts, as text: a line "key <Ed25519|RSA>
 /// <id, 32 hex digits> <file>" per key and "allow <digest, first 32 hex
@@ -1937,7 +1937,7 @@ pub const KEYRING_IPC_LIST_REQ: i32 = 0x1202;
 /// the key's id, in a transfer buffer the caller owns and has lent READ:
 /// arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The key
 /// is withdrawn from the kernel and its file deleted from
-/// /boot/system/keys before the answer. Packages it signed are refused
+/// /wasmos/system/keys before the answer. Packages it signed are refused
 /// from the next spawn on; running ones keep what they were granted.
 pub const KEYRING_IPC_REMOVE_KEY_REQ: i32 = 0x1203;
 /// Withdraw an allowed package: the payload is hex digits (8 to 128)
@@ -1946,7 +1946,7 @@ pub const KEYRING_IPC_REMOVE_KEY_REQ: i32 = 0x1203;
 /// allow.lst rewritten before the answer.
 pub const KEYRING_IPC_DISALLOW_REQ: i32 = 0x1204;
 /// Copy the system's TLS CA roots into the caller's buffer: the
-/// CERTIFICATE blocks of /boot/system/net/certificates/ca-certs.pem as
+/// CERTIFICATE blocks of /wasmos/system/net/certificates/ca-certs.pem as
 /// DER, read once at the keyring's start, behind a header and an
 /// offset/length table (wasmos_keyring_ca_store_t, wasmos_driver_abi.h).
 /// arg0 = a transfer buffer the caller owns and has lent the keyring

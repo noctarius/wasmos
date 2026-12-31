@@ -71,13 +71,19 @@ enum {
  * removal retracts, or a process this service spawned itself (pid), which a
  * removal kills with PROC_EXIT_REASON_DEVICE_GONE. Entries live in a table of
  * their own, keyed by their id, so they outlive the record they were started
- * for until their stop is answered. */
+ * for until their stop is answered.
+ *
+ * An `abandoned` entry is a block-filesystem driver given up on at its READY
+ * deadline, recorded under generation 0 for no record: it is killed with reason
+ * 0 (KILLED), since its volume is still there, so the volume never has two
+ * backends (device_manager.c dm_stop_abandoned_driver). */
 typedef struct {
     idtable_header_t header; /* id: the entry's handle */
     uint32_t generation;     /* the record it was started for */
     uint32_t pid;            /* 0 for a supervised unit */
     uint32_t state;          /* DM_DRIVER_* */
     int32_t stop_bid;        /* the retraction's transfer buffer while STOP_SENT, else -1 */
+    uint32_t abandoned;      /* 1: killed KILLED, not DEVICE_GONE */
     char unit[SUPERVISOR_UNIT_NAME_MAX + 1];
 } dm_driver_t;
 

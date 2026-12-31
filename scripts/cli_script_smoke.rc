@@ -6,9 +6,9 @@ exec lsipc
 echo [cli-rc] lsipc status=${?}
 exec cli_rc_no_such_command
 echo [cli-rc] missing status=${?}
-spawn /boot/examples/svc_exit.wap
+spawn /wasmos/examples/svc_exit.wap
 echo [cli-rc] spawned
-exec /boot/examples/svc_exit.wap
+exec /wasmos/examples/svc_exit.wap
 echo [cli-rc] service status=${?}
 echo [cli-rc] wait absent
 wait-svc cli.rc.absent

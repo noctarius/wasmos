@@ -28,7 +28,8 @@
 #            SDL2 (brew install sdl2) for ui
 #
 # Usage: run_bochs.sh --commit SHA [--repo URL] [--mode test|serial|ui]
-#                     [--smp N] [--memory MB] [--esp DIR] [--work DIR]
+#                     [--smp N] [--memory MB] [--esp DIR] [--system IMG]
+#                     [--work DIR]
 #                     [--timeout SECONDS] [--quiet]
 #
 #   --commit SHA  the full hash of the Bochs commit to fetch and build (required)
@@ -39,6 +40,8 @@
 #                 roughly 300s against 130s for one
 #   --memory MB   guest memory, default 512
 #   --esp DIR     ESP tree to boot, default out/default/esp
+#   --system IMG  the /wasmos system volume, default wasmos.img beside the ESP
+#                 tree; the guest boots a copy of it in the work directory
 #   --work DIR    image, bochsrc, serial and log directory, default
 #                 out/default/bochs
 #   --timeout S   test mode: seconds to wait for the CLI prompt, default 600
@@ -46,7 +49,8 @@
 #
 # Flags win over the equivalent environment variables:
 #   WASMOS_BOCHS_COMMIT / WASMOS_BOCHS_REPO
-#   WASMOS_ESP_DIR / WASMOS_BOCHS_WORK / WASMOS_BOCHS_SMP / WASMOS_BOCHS_MEMORY
+#   WASMOS_ESP_DIR / WASMOS_SYSTEM_IMAGE / WASMOS_BOCHS_WORK / WASMOS_BOCHS_SMP /
+#   WASMOS_BOCHS_MEMORY
 #   WASMOS_BOCHS_TIMEOUT / WASMOS_BOCHS_QUIET
 #   WASMOS_BOCHS_SERIAL_PORT  loopback port of COM1 in serial/ui (default random)
 #   WASMOS_BOCHS_CACHE    Bochs checkout + build cache (default .cache/bochs)
@@ -61,6 +65,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BOCHS_REPO="${WASMOS_BOCHS_REPO:-https://github.com/bochs-emu/Bochs.git}"
 BOCHS_COMMIT="${WASMOS_BOCHS_COMMIT:-}"
 ESP_DIR="${WASMOS_ESP_DIR:-$REPO_ROOT/out/default/esp}"
+SYSTEM_SRC="${WASMOS_SYSTEM_IMAGE:-}"
 WORK="${WASMOS_BOCHS_WORK:-$REPO_ROOT/out/default/bochs}"
 CACHE="${WASMOS_BOCHS_CACHE:-$REPO_ROOT/.cache/bochs}"
 # Captured before the assignment below shadows it, so a bare `SMP=4 run_bochs.sh`
@@ -83,11 +88,12 @@ while [ $# -gt 0 ]; do
         --smp)     SMP="${2:?--smp needs a CPU count}"; SMP_EXPLICIT=1; shift 2 ;;
         --memory)  MEMORY="${2:?--memory needs MiB}"; shift 2 ;;
         --esp)     ESP_DIR="${2:?--esp needs a directory}"; shift 2 ;;
+        --system)  SYSTEM_SRC="${2:?--system needs an image}"; shift 2 ;;
         --work)    WORK="${2:?--work needs a directory}"; shift 2 ;;
         --timeout) TIMEOUT="${2:?--timeout needs seconds}"; shift 2 ;;
         --quiet)   QUIET=1; shift ;;
         -h|--help)
-            sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,58p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *) printf 'unknown argument: %s (try --help)\n' "$1" >&2; exit 2 ;;
     esac
@@ -138,6 +144,7 @@ BUILD_DIR="$CACHE/build-${BOCHS_COMMIT:0:12}-smp$SMP"
 BOCHS_BIN="$BUILD_DIR/bochs"
 IMG="$WORK/esp.img"
 PART="$WORK/esp-part.img"
+SYSTEM_IMG="$WORK/wasmos.img"
 BOCHSRC="$WORK/wasmos.bochsrc"
 SERIAL="$WORK/serial.out"
 BOCHS_LOG="$WORK/bochs.log"
@@ -355,6 +362,26 @@ make_image() {
     say "esp.img ready (MBR, ${IMG_MB} MiB FAT16 partition at LBA $PART_START)"
 }
 
+# The system volume (docs/architecture/42-system-volumes-and-search-paths.md):
+# kernel init spawns sysinit from /wasmos and panics with init_no_system_mount
+# when it never mounts. Bochs emulates no virtio-blk, so the image is the
+# primary channel's slave disk; the initfs rule mounts it by the uuid
+# kernel.cmdline names, whichever disk carries it. The guest writes to a copy,
+# rounded up to whole cylinders as the ESP image is.
+make_system_image() {
+    [ -n "$SYSTEM_SRC" ] || SYSTEM_SRC="$(dirname "$ESP_DIR")/wasmos.img"
+    [ -f "$SYSTEM_SRC" ] || die "system volume not found at $SYSTEM_SRC (ninja -C <builddir> wasmos.img)"
+    local bytes sectors
+    bytes="$(wc -c < "$SYSTEM_SRC" | tr -d ' ')"
+    sectors=$(((bytes + 511) / 512))
+    sectors=$(((sectors + CYL_SECTORS - 1) / CYL_SECTORS * CYL_SECTORS))
+    rm -f "$SYSTEM_IMG" "$SYSTEM_IMG.lock"
+    cp "$SYSTEM_SRC" "$SYSTEM_IMG" || die "cannot copy $SYSTEM_SRC"
+    dd if=/dev/zero of="$SYSTEM_IMG" bs=512 count=0 seek="$sectors" 2>/dev/null \
+        || die "cannot pad $SYSTEM_IMG"
+    say "wasmos.img ready ($((sectors / 2048)) MiB, from $SYSTEM_SRC)"
+}
+
 # ----------------------------------------------------------------- 4. bochsrc
 write_bochsrc() {
     local ovmf="$BOCHS_SRC/bios/OVMF/RELEASEX64_OVMF.fd"
@@ -407,6 +434,7 @@ pci: enabled=1, chipset=i440fx, slot1=pcivga
 
 ata0: enabled=1, ioaddr1=0x1f0, ioaddr2=0x3f0, irq=14
 ata0-master: type=disk, path="$IMG", mode=flat
+ata0-slave: type=disk, path="$SYSTEM_IMG", mode=flat
 boot: disk
 
 $com1
@@ -558,6 +586,7 @@ if [ "$MODE" = ui ] && ! grep -q 'sdl2=1' "$BUILD_DIR/.wasmos-build-config"; the
     die "run-bochs-ui needs Bochs built with SDL2: $SDL2_HINT"
 fi
 make_image
+make_system_image
 write_bochsrc
 if [ "$MODE" = test ]; then
     run_test

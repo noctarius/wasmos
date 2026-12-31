@@ -198,14 +198,14 @@ static void test_each_launcher_is_an_entry(void) {
     app_catalog_t c = {0};
     table_t t;
     editor_table(&t);
-    expect(app_catalog_add_package(&c, "/boot/apps/editor.wap", t.bytes, t.size, t.count) ==
+    expect(app_catalog_add_package(&c, "/wasmos/apps/editor.wap", t.bytes, t.size, t.count) ==
                WASMOS_ERR_NONE,
            "a package with two launchers is added");
     expect(c.count == 2, "as two entries");
     const app_entry_t* plain = &c.items[0];
     expect(strcmp(plain->name, "Editor") == 0 && strcmp(plain->category, "Utilities") == 0,
            "a launcher without name or category takes the app's");
-    expect(strcmp(plain->path, "/boot/apps/editor.wap") == 0 && plain->args_len == 0,
+    expect(strcmp(plain->path, "/wasmos/apps/editor.wap") == 0 && plain->args_len == 0,
            "its path is the package's and it has no arguments");
     expect(plain->icon_size == sizeof(ICON_A) - 1 &&
                memcmp(plain->icon, ICON_A, plain->icon_size) == 0 &&
@@ -298,13 +298,13 @@ static void test_documents_of_a_package_without_launchers(void) {
     app_catalog_t c = {0};
     const doc_t docs[1] = {{"viewer", {"wav", "OGG", NULL}}};
     const app_doc_t* out[4];
-    expect(add_doc_package(&c, "/boot/apps/player.wap", "Player", docs, 1, 0) == WASMOS_ERR_NONE,
+    expect(add_doc_package(&c, "/wasmos/apps/player.wap", "Player", docs, 1, 0) == WASMOS_ERR_NONE,
            "a package with documents and no launchers is accepted");
     expect(c.count == 0, "and has no menu entry");
     expect(c.doc_count == 2, "but a record per extension");
     app_catalog_sort(&c);
     expect(app_catalog_openers(&c, "/user/music/song.ogg", out, 4) == 1 &&
-               strcmp(out[0]->path, "/boot/apps/player.wap") == 0 &&
+               strcmp(out[0]->path, "/wasmos/apps/player.wap") == 0 &&
                strcmp(out[0]->app, "Player") == 0 && out[0]->role == APP_DOC_VIEWER,
            "a file of a claimed extension has the package as its opener");
     expect(app_catalog_openers(&c, "SONG.WAV", out, 4) == 1, "extensions match whatever the case");
@@ -409,7 +409,7 @@ static void test_registry_records_are_entries(void) {
     static const uint8_t icon[5] = {1, 2, 3, 4, 5};
     uint32_t n = record(
         buf, "Notes", "Office", "/user/apps/notes.wap", "a\0b", 4, icon, 5, 0 /* UNSIGNED */, 0);
-    n += record(buf + n, "Clock", "", "/boot/apps/clock.wap", "", 0, NULL, 0, 1 /* SYSTEM */, 0);
+    n += record(buf + n, "Clock", "", "/wasmos/apps/clock.wap", "", 0, NULL, 0, 1 /* SYSTEM */, 0);
     uint32_t used = 0;
     expect(app_catalog_add_record(&c, buf, n, &used) == WASMOS_ERR_NONE,
            "the first record is read");

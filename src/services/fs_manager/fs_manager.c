@@ -1790,7 +1790,7 @@ static const fsmgr_fstype_t g_fstypes[] = {
     {"tmpfs", "/init/system/drivers/fs_tmpfs.wap", 0},
     {"fat", "/init/system/drivers/fs_fat.wap", 1},
     {"wfs", "/init/system/drivers/fs_wfs.wap", 1},
-    {"sysfs", "/boot/system/drivers/fs_sysfs.wap", 0},
+    {"sysfs", "/wasmos/system/drivers/fs_sysfs.wap", 0},
 };
 
 /* Request ids of what fs-manager asks the supervisor and the process manager

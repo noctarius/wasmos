@@ -26,10 +26,11 @@
 #include <stdint.h>
 
 /* Where the installed layouts are: one <name>.kmap per layout. */
-#define VT_KEYMAP_DIR "/boot/system/keymaps"
+#define VT_KEYMAP_DIR "/wasmos/system/keymaps"
 
-/* The boot configuration: the layout the vt loads when the filesystem comes
- * up. Text; `#` begins a comment line, and the first other line is
+/* The boot configuration, on the system volume beside system/ (doc 42,
+ * "Volume Layout"): the layout the vt loads when the filesystem comes up. Text; `#` begins a
+ * comment line, and the first other line is
  *
  *     layout <name>
  *
@@ -38,13 +39,8 @@
  * keyboard layout").
  *
  * keymap.set gates only the live switch (VT_IPC_SET_KEYMAP_REQ); this file is
- * protected by nothing but the write permissions of the volume it is on.
- *
- * TODO(#1239): the file is on /boot, which
- * docs/architecture/42-system-volumes-and-search-paths.md step 3 makes
- * read-only; until it moves to /wasmos/etc/keyboard (step 2) a read-only
- * /boot would make `keymap set --save` fail. */
-#define VT_KEYMAP_CONFIG_PATH "/boot/system/keyboard"
+ * protected by nothing but the write permissions of the volume it is on. */
+#define VT_KEYMAP_CONFIG_PATH "/wasmos/etc/keyboard"
 
 /* The active layout's name, one line, rendered by the vt
  * (docs/architecture/40-sysfs.md, "`tty/`"); "builtin" while the vt's

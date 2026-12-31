@@ -3,7 +3,7 @@
 //!
 //! An app hands the service a Standard MIDI File (MIDI_IPC_OPEN_REQ, the file
 //! in a buffer the app owns) and controls it by request; the service plays it
-//! with the General MIDI SoundFont at /boot/system/sounds/gm.sf2 through an
+//! with the General MIDI SoundFont at /wasmos/system/sounds/gm.sf2 through an
 //! audio-service stream of its own, one per song, S16LE stereo at 48 kHz.
 //!
 //! Synthesis and sequencing are midi_synth.c over TinySoundFont. A song's
@@ -33,7 +33,7 @@ const cmem = @import("cmem.zig");
 const midi_malloc = cmem.midi_malloc;
 const midi_free = cmem.midi_free;
 
-const FONT_PATH = "/boot/system/sounds/gm.sf2";
+const FONT_PATH = "/wasmos/system/sounds/gm.sf2";
 /// Every song plays at the canonical rate, so the audio service never
 /// resamples it.
 const RATE: u32 = 48000;

@@ -29,7 +29,7 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 HELLO_TEXT = b"hello from the WFS volume"
 # scripts/wfs/docs/big.txt, the volume's multi-block file.
 BIG_TXT = os.path.join(ROOT, "scripts", "wfs", "docs", "big.txt")
-PROBE = "/boot/examples/fsb_probe"
+PROBE = "/wasmos/examples/fsb_probe"
 
 
 class WfsMountReadTest(unittest.TestCase):

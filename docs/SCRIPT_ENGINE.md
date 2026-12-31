@@ -58,7 +58,7 @@ Spawn the app at `<path>` and, under sysinit, **block until it reports ready**
 a fatal error.
 
 ```
-start /boot/system/services/myservice.wap
+start /wasmos/system/services/myservice.wap
 ```
 
 Use `start` for a one-off service that must be fully initialised before the next
@@ -71,7 +71,7 @@ Spawn the app at `<path>` and **continue** without waiting for it.  A failure
 does not fail the script.
 
 ```
-spawn /boot/apps/calculator.wap
+spawn /wasmos/apps/calculator.wap
 ```
 
 Use `spawn` for background services or apps that don't need to signal readiness
@@ -94,8 +94,8 @@ supervisor has **accepted** the unit, not once it runs; a refused unit is logged
 and the script goes on.  Only sysinit implements the hook.
 
 ```
-service gfxcomp /boot/system/services/gfxcomp.wap class=required
-service cli@tty1 /boot/system/services/cli.wap restart=always class=required tty=1
+service gfxcomp /wasmos/system/services/gfxcomp.wap class=required
+service cli@tty1 /wasmos/system/services/cli.wap restart=always class=required tty=1
 ```
 
 ### `exec <path> [args]`
@@ -121,9 +121,9 @@ registry, bounded per host as in the table above.  sysinit waits on a name watch
 rather than polling.  The script continues after an expired wait.
 
 ```
-service gfxcomp /boot/system/services/gfxcomp.wap class=required
+service gfxcomp /wasmos/system/services/gfxcomp.wap class=required
 wait-svc gfx
-spawn /boot/apps/calculator.wap
+spawn /wasmos/apps/calculator.wap
 ```
 
 Use `wait-svc` after a `service` or `spawn` when the next command needs the
@@ -221,8 +221,8 @@ and in a `source`d file it leaks into the caller.
 **File test**
 
 ```
-if -f /boot/system/services/fontsvc.wap then
-    start /boot/system/services/fontsvc.wap
+if -f /wasmos/system/services/fontsvc.wap then
+    start /wasmos/system/services/fontsvc.wap
 endif
 ```
 
@@ -262,7 +262,7 @@ endif
 Prefix any condition with `!` to invert it.
 
 ```
-if ! -f /boot/apps/optional.wap then
+if ! -f /wasmos/apps/optional.wap then
     echo "optional app not present, skipping"
 endif
 ```
@@ -282,7 +282,7 @@ endif
 | Tracked `else` depth                | `WASMOS_SCRIPT_IF_DEPTH`       | 64 levels |
 | Nested `script`/`source` files, the top one included | `WASMOS_SCRIPT_NEST_MAX` | 8 |
 | Variable name length                | `WASMOS_SCRIPT_ENV_NAME_MAX` = 33 | 32 characters; a longer name is ignored |
-| Variable value length               | `WASMOS_SCRIPT_ENV_VAL_MAX` = 129 | 128 characters; the value as written is cut there, and an assignment whose expansion exceeds it is ignored |
+| Variable value length               | `WASMOS_SCRIPT_ENV_VAL_MAX` = 256 | 255 characters, the CLI's `CLI_ENV_VALUE_MAX`; the value as written is cut there, and an assignment whose expansion exceeds it is ignored |
 
 ## Hosting the Interpreter
 
@@ -327,30 +327,30 @@ Abridged from `scripts/system/sysinit.rc`:
 ```sh
 echo "Starting system services..."
 
-service vt /boot/system/services/vt.wap class=required
+service vt /wasmos/system/services/vt.wap class=required
 
-service keyring /boot/system/services/keyring.wap class=required
+service keyring /wasmos/system/services/keyring.wap class=required
 wait-svc keyring
 
-exec /boot/system/utils/mkdir.wap -p /var/log /tmp
-if -f /boot/system/services/logger.wap then
-    service logger /boot/system/services/logger.wap
+exec /wasmos/system/utils/mkdir.wap -p /var/log /tmp
+if -f /wasmos/system/services/logger.wap then
+    service logger /wasmos/system/services/logger.wap
 endif
 
-if -f /boot/system/services/fontsvc.wap then
-    service fontsvc /boot/system/services/fontsvc.wap
+if -f /wasmos/system/services/fontsvc.wap then
+    service fontsvc /wasmos/system/services/fontsvc.wap
 endif
 
-service gfxcomp /boot/system/services/gfxcomp.wap class=required
+service gfxcomp /wasmos/system/services/gfxcomp.wap class=required
 wait-svc gfx
 
-export APP_PATH=/boot/apps:/boot/examples:/boot/system/utils
+export APP_PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/utils
 
-if -f /boot/apps/calculator.wap then
-    spawn /boot/apps/calculator.wap
+if -f /wasmos/apps/calculator.wap then
+    spawn /wasmos/apps/calculator.wap
 endif
 
-service cli@tty1 /boot/system/services/cli.wap restart=always class=required tty=1
+service cli@tty1 /wasmos/system/services/cli.wap restart=always class=required tty=1
 ```
 
 ## Source locations

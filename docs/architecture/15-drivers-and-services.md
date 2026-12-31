@@ -803,7 +803,7 @@ Their death is named like any critical unit's and ends the system; nothing
 stands in for the filesystem or for device-manager.
 
 **It is a separate service, not sysinit**, for three reasons. It must exist
-before the first thing it supervises, and sysinit is read from `/boot` long
+before the first thing it supervises, and sysinit is read from `/wasmos` long
 after device-manager has started drivers. It must never block, and sysinit is
 a script runner whose commands wait. And sysinit is not a second bootstrap
 coordinator (doc 03, invariant 1): it stays a client that turns `sysinit.rc`
@@ -1042,7 +1042,7 @@ when it dies; liveness for the boot services; a guard against reboot loops under
 - **Kind:** WASM service on the libsys event loop
 - **Entry bindings:** `proc.endpoint`
 
-Intentionally narrow: reads `/boot/system/sysinit.rc` and runs it with the
+Intentionally narrow: reads `/wasmos/system/sysinit.rc` and runs it with the
 `wasmos_script` engine, resumably, from its event loop. The script hands the
 long-running services to the supervisor:
 
@@ -1059,7 +1059,7 @@ registered. At the end of the script sysinit sends
 
 Every service the script starts follows its peers by name, so the order of the
 `service` lines is not a correctness property. Kernel init spawns sysinit once
-fs-manager reports `/boot` mounted (`FSMGR_IPC_MOUNT_WAIT_REQ`), the one real
+fs-manager reports `/wasmos` mounted (`FSMGR_IPC_MOUNT_WAIT_REQ`), the one real
 precondition: its image lives there.
 
 #### `logger` — Kernel Log to `/var/log/messages`
@@ -1120,7 +1120,7 @@ These have documents of their own or are described in their source.
 
 **The keyring's TLS CA roots.** The keyring is the system's trust authority
 for TLS too. Before it registers its name it reads the CA bundle
-`/boot/system/net/certificates/ca-certs.pem` (one `FS_IPC_READ_PATH_REQ` of
+`/wasmos/system/net/certificates/ca-certs.pem` (one `FS_IPC_READ_PATH_REQ` of
 the libsys fs layer on its loop's fs channel, into a 1 MiB heap buffer; a read
 that fails for want of a resource -- a full queue, a busy or not yet ready
 backend -- is made again up to five times in all, 50 ms apart and doubling, the pause a timeout
@@ -1163,7 +1163,7 @@ parser is in `src/services/device_manager/device_manager_rules.c`.
 | Path                                      | When loaded                               | Effect                       |
 |-------------------------------------------|-------------------------------------------|------------------------------|
 | `/init/devmgr/rules/default.rules`        | Bootstrap; loaded from initfs             | In force until the next load |
-| `/boot/system/devmgr/rules/default.rules` | After `boot_mount_ready`; loaded from FAT | Replaces every rule table    |
+| `/wasmos/system/devmgr/rules/default.rules` | After `boot_mount_ready`; loaded from FAT | Replaces every rule table    |
 
 Both files use the filename `DEVMGR_RULE_FILE = "default.rules"`.
 Rule text buffer cap: `DEVMGR_RULE_TEXT_CAP = 16384` bytes per file.
@@ -1251,7 +1251,7 @@ SUBSYSTEM=="pci", ATTR{class}=="0x01", ATTR{subclass}=="0x01", ENV{RESTART}="on-
 SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", RUN+="system/drivers/fs_fat.wap"
 ```
 
-**`/boot/system/devmgr/rules/default.rules`** (boot-volume rules, excerpt):
+**`/wasmos/system/devmgr/rules/default.rules`** (system rules, excerpt):
 ```
 SUBSYSTEM=="volume", ATTR{uuid}=="49d6938d", ENV{MOUNT}="/user", ENV{FSTYPE}="fat"
 SUBSYSTEM=="pci", ATTR{class}=="0x03", ATTR{subclass}=="0x00", ATTR{prog_if}=="0x00", RUN+="system/drivers/fbpci.wap"
@@ -1264,11 +1264,11 @@ SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1005", ENV{RESTART}="
 SUBSYSTEM=="boot", ENV{MOUNT}="/home/user", ENV{FSTYPE}="tmpfs"
 ```
 
-The boot-volume file also carries the wfs volumes, `mouse`, `rtc`, `virtio_blk`,
+The system file also carries the wfs volumes, `mouse`, `rtc`, `virtio_blk`,
 `virtio_snd`, `ac97`, `virtio_gpu`, and `framebuf`. The build appends the
 configured aarch64 RTC rule and the sysfs mount of `/sys`
 (`scripts/system/BUILD.py`). On aarch64 the bootstrap file starts `virtio_blk`
-instead of `ata`, and the boot-volume file starts `pl011`, `fbramfb`, and
+instead of `ata`, and the system file starts `pl011`, `fbramfb`, and
 `virtio_input` instead of the PC devices.
 
 ---
@@ -1285,13 +1285,16 @@ kernel init
        └─ device-manager        critical
             ├─ pci-bus, acpi-bus     publish device records -> devmgr.inv
             ├─ initfs rules          ata or virtio_blk, partition-manager,
-            │                        volume-manager, fs-fat mount=/boot, net-stack, chardev
-            └─ /boot rules           drivers spawned directly, or (ENV{RESTART})
-                                     submitted to the supervisor as units
+            │                        volume-manager, fs-fat mount=/boot,
+            │                        fs-wfs mount=/wasmos, net-stack, chardev
+            └─ /wasmos rules         once /wasmos is mounted: drivers spawned
+                                     watched, or (ENV{RESTART}) submitted to
+                                     the supervisor as units; a copy of the
+                                     /boot rule stands down if /boot is in
 
-kernel init (once fs-manager answers FSMGR_IPC_MOUNT_WAIT_REQ for /boot)
-  └─ sysinit                    from /boot
-       └─ /boot/system/sysinit.rc
+kernel init (once fs-manager answers FSMGR_IPC_MOUNT_WAIT_REQ for /wasmos)
+  └─ sysinit                    from /wasmos
+       └─ /wasmos/system/sysinit.rc
             ├─ service vt, keyring, logger, audio, midi, fontsvc, gfxcomp, appreg,
             │          workbench, filechooser, cli@tty1  -> supervisor
             ├─ spawn chardevc, gfx_smoke, calculator; exec mkdir, ln
@@ -1301,20 +1304,23 @@ kernel init (once fs-manager answers FSMGR_IPC_MOUNT_WAIT_REQ for /boot)
 Only the filesystem itself -- fs-manager, fs-tmpfs and fs-init -- has to be
 started from boot modules (`SPAWN_WATCH_FLAG_MODULE`): nothing can be read by
 path before it exists. device-manager may be started either way. Every driver a
-rule names is spawned by PATH through fs-manager, from `/init` before `/boot`
-is mounted and from `/boot` afterwards, so a driver the boot depends on must be
-in the initfs, image and rule both. A PCI or ACPI rule driver is spawned with
-`PROC_IPC_SPAWN_WATCHED` (path, startup args, and a capability descriptor with
-every declared window and the PCI function); device-manager does not wait on
-it, and retires the rule when the child's `PROC_IPC_CHILD_READY` arrives,
+rule names is spawned by PATH through fs-manager, from `/init` before `/wasmos`
+is mounted and from `/wasmos` afterwards unless it is an initfs module, so a driver the boot depends on must be
+in the initfs, image and rule both; the `/boot` rule's `fs_fat` is the
+initfs copy whichever bootstrap volume mounts first. A PCI, ACPI or block-filesystem
+rule driver is spawned with `PROC_IPC_SPAWN_WATCHED` (path, startup args, and a
+capability descriptor with every declared window and the PCI function, empty
+for a filesystem), which never takes the process manager's single ready-gated
+spawn slot that kernel init holds while sysinit starts; device-manager does
+not wait on it, and retires the rule when the child's `PROC_IPC_CHILD_READY` arrives,
 retries it when the child exits first, and gives the device up when neither
 happens within 5 s -- a driver still running is never spawned a second time.
 pci-bus and acpi-bus are still started by boot-module index.
 
-Kernel init waits for exactly one thing: `/boot` mounted, because sysinit's
+Kernel init waits for exactly one thing: `/wasmos` mounted, because sysinit's
 image is on it. It subscribes to `fs.vfs`, sends the mount wait to fs-manager,
-and panics with `init_no_boot_mount` if no answer comes within 60 s of the
-supervisor's spawn. device-manager's READY says its endpoints are live, like
+and panics with `init_no_system_mount` if no answer comes within 60 s of the
+supervisor's spawn, after logging the `system.volume` uuid it looked for. device-manager's READY says its endpoints are live, like
 every service's; it is not a milestone anyone waits on.
 
 ---

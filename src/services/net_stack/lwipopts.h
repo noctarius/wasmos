@@ -78,7 +78,7 @@
 #define LWIP_ALTCP_TLS 1
 #define LWIP_ALTCP_TLS_MBEDTLS 1
 /* The client requires a certificate chain that validates to the CA trust store
- * loaded from /boot/system/net/certificates/ca-certs.pem, and net-stack
+ * loaded from /wasmos/system/net/certificates/ca-certs.pem, and net-stack
  * additionally sets a per-connection hostname (mbedtls_ssl_set_hostname) so the
  * server certificate CN/SAN is checked. altcp_tls_mbedtls.c passes this token to
  * mbedtls_ssl_conf_authmode(); it resolves at its use site, after mbedtls/ssl.h

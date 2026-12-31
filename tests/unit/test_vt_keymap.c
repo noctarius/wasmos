@@ -462,8 +462,8 @@ static void test_a_name_selects_its_file(void) {
     memset(longest, 'a', VT_KEYMAP_NAME_MAX);
     longest[VT_KEYMAP_NAME_MAX] = '\0';
     CHECK(vt_keymap_path("de-nodeadkeys", path, sizeof(path)) ==
-                  (int32_t)strlen("/boot/system/keymaps/de-nodeadkeys.kmap") &&
-              strcmp(path, "/boot/system/keymaps/de-nodeadkeys.kmap") == 0,
+                  (int32_t)strlen("/wasmos/system/keymaps/de-nodeadkeys.kmap") &&
+              strcmp(path, "/wasmos/system/keymaps/de-nodeadkeys.kmap") == 0,
           "the layout's file");
     CHECK(vt_keymap_path(longest, path, sizeof(path)) > 0, "the longest name fits");
     CHECK(vt_keymap_path("us", path, 10u) == WASMOS_ERR_VT_KEYMAP_BAD_NAME, "a short buffer");

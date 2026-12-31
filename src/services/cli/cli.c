@@ -327,10 +327,11 @@ static int cli_env_set(const char* name, const char* value, int is_export) {
 
 static void cli_env_init_defaults(void) {
     cli_env_clear();
-    (void)cli_env_set("PATH",
-                      "/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:"
-                      "/boot/system/utils",
-                      1);
+    (void)cli_env_set(
+        "PATH",
+        "/wasmos/apps:/wasmos/examples:/wasmos/system/services:/wasmos/system/drivers:"
+        "/wasmos/system/utils",
+        1);
     (void)cli_env_set("?", "0", 0);
 }
 
@@ -1746,6 +1747,11 @@ static int cli_script_scope_put(wasmos_script_env_node_t** table, const char* na
     *table = it;
     return 0;
 }
+
+/* `source` and `script` hand every shell variable to the script state and take
+ * them back (cli_scope_from_script), so a script value holds any shell value. */
+_Static_assert(CLI_ENV_VALUE_MAX <= WASMOS_SCRIPT_ENV_VAL_MAX,
+               "a shell variable must fit a script variable");
 
 static void cli_scope_to_script(wasmos_script_state_t* state, int include_locals) {
     if (!state) {

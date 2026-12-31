@@ -627,7 +627,7 @@ def _native_ring3_probe(b):
 
 
 def _dylink_probe(b):
-    # A library staged where the loader looks first (/boot/system/lib), and a
+    # A library staged where the loader looks first (/wasmos/system/lib), and a
     # fixed-layout main module that names it in its manifest
     # (docs/architecture/41-dynamic-libraries.md).
     wlp = guest(
@@ -656,7 +656,7 @@ def _dlopen_probe(b):
     # A position-independent main module that loads libraries while it runs
     # (docs/architecture/41-dynamic-libraries.md, "dlopen"): libdla.wlp, by
     # path, which needs libdlb.wlp from the same directory, and libdlc.wlp, by
-    # name from /boot/system/lib, whose unresolved import dlopen refuses.
+    # name from /wasmos/system/lib, whose unresolved import dlopen refuses.
     libdlb = guest(
         b,
         "libdlb",

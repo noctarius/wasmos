@@ -38,7 +38,7 @@
  *     (PROC_IPC_APP_VERIFY, #530) and prints "[test] open_probe verify <path>
  *     status=<code name> trust=<level> size=<size> key=<key id in hex>".
  *   open_probe badverify <case>
- *     sends PROC_IPC_APP_VERIFY for /boot/apps/hello_c.wap with one thing
+ *     sends PROC_IPC_APP_VERIFY for /wasmos/apps/hello_c.wap with one thing
  *     wrong, by hand, and prints "[test] open_probe badverify <case>
  *     status=<code name>". The cases: version, nopath (path_len 0), longpath
  *     (path_len past SPAWN_WATCH_PATH_MAX), pathinside (path_off inside the
@@ -521,7 +521,7 @@ static void on_bad_verify(void* user, const wasmos_ipc_message_t* msg) {
 
 /* PROC_IPC_APP_VERIFY with the one fault `which` names. */
 static int ask_bad_verify(int32_t proc_endpoint, int32_t endpoint, const char* which) {
-    static const char path[] = "/boot/apps/hello_c.wap";
+    static const char path[] = "/wasmos/apps/hello_c.wap";
     const int32_t size = 4096;
     wasmos_app_verify_desc_t d;
     int32_t region_size = size;

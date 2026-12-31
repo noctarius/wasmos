@@ -5,7 +5,7 @@ native payload is mbedTLS, Monocypher's Ed25519 (libs/monocypher), the bridge
 runtime and the library's native functions; the facade is the generated bridge
 (abi/generated/nlib/libtls) under the hand-written C API. The facade module is
 staged in the sysroot beside libc.wlp, so the SDK drivers read its NEEDED
-list; scripts/sdk/BUILD.py packs it with the payload into /boot/system/lib."""
+list; scripts/sdk/BUILD.py packs it with the payload into /wasmos/system/lib."""
 
 from wasmos_rules import NATIVE_PAYLOAD_CFLAGS, native_payload
 

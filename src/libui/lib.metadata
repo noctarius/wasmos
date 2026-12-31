@@ -1,7 +1,7 @@
 version = 1
 
 # libui.wlp, the widget toolkit as a shared library
-# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# (docs/architecture/41-dynamic-libraries.md): staged in /wasmos/system/lib,
 # NEEDS libc.wlp, which carries the service runtime as well.
 [package]
 name = "libui"

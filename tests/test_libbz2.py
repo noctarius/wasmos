@@ -1,7 +1,7 @@
 """libbz2.wlp (wasmos/libbz2.h and libbzip2's API; docs/architecture/41-dynamic-libraries.md).
 
 examples/c/libbz2_probe is a position-independent main module that needs
-libbz2.wlp from /boot/system/lib: the stream the bzip2 CLI wrote,
+libbz2.wlp from /wasmos/system/lib: the stream the bzip2 CLI wrote,
 concatenated streams and trailing bytes, round trips at the fastest and the
 default level, streams moved in small steps (the decompressing one with the
 small-memory decoder), a stream's block size cap refusing a larger block,
@@ -83,7 +83,7 @@ class Libbz2ProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -142,7 +142,7 @@ class Libbz2LanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

@@ -202,13 +202,13 @@ Boot sequence (high level):
 2. Kernel boots, initializes core subsystems, starts `init`
 3. `init` starts the `supervisor`, which starts `fs-manager`, `fs-tmpfs` (the in-memory filesystem for `/`), `fs-init`, and `device-manager` as critical units
 4. `device-manager` starts `pci-bus` and `acpi-bus`, consumes inventory, and applies policy rules to spawn drivers/services, handing the restartable ones to the supervisor
-5. Storage drivers publish block devices; `fs-fat` mounts `/boot` (and optional `/user`), then runtime policy from `/boot/system/devmgr/rules` is loaded
-6. Once fs-manager reports `/boot` mounted, `init` starts `sysinit` from it, which hands the configured services to the supervisor; the supervisor logs `boot complete` when every required one is up
+5. Storage drivers publish block devices; `fs-fat` mounts `/boot` (the ESP), `fs-wfs` mounts `/wasmos` (the system volume), and once both are mounted the runtime policy from `/wasmos/system/devmgr/rules` is loaded
+6. Once fs-manager reports `/wasmos` mounted, `init` starts `sysinit` from it, which hands the configured services to the supervisor; the supervisor logs `boot complete` when every required one is up
 
 Key policy/runtime notes:
 - Driver matching is metadata-driven (`linker.metadata` in WASMOS-APP packages) and resolved through process-manager module metadata queries.
-- `fs-manager` is the canonical VFS endpoint (`fs.vfs`) and routes `/init`, `/boot`, and `/user` mounts.
-- `device-manager` rules are split between bootstrap (`/init/devmgr/rules`) and runtime override (`/boot/system/devmgr/rules`).
+- `fs-manager` is the canonical VFS endpoint (`fs.vfs`) and routes `/init`, `/boot`, `/wasmos`, and `/user` mounts.
+- `device-manager` rules are split between bootstrap (`/init/devmgr/rules`) and runtime override (`/wasmos/system/devmgr/rules`).
 
 ## Repository Layout
 - `src/boot/`: UEFI bootloader
@@ -220,7 +220,7 @@ Key policy/runtime notes:
 - `examples/`: sample/smoke apps
 - `userfs/`: contents of the `/user` volume, built into a GPT disk image (`scripts/make_gpt_image.py`) and attached as a second drive in QEMU
 - `scripts/initfs/devmgr/rules/`: bootstrap device-manager rules packaged into initfs at `/init/devmgr/rules`
-- `scripts/system/devmgr/rules/`: runtime override rules copied to ESP at `/boot/system/devmgr/rules`
+- `scripts/system/devmgr/rules/`: runtime override rules copied to ESP at `/wasmos/system/devmgr/rules`
 - `tests/`: QEMU-driven tests
 - `scripts/`: build/test helpers
 - `docs/`: architecture/design docs
@@ -263,7 +263,7 @@ menuconfig, under *Emulation (QEMU) → Devices of the interactive run targets*:
   backend but user-mode needs DHCP in the guest (`WASMOS_NET_DHCP`).
 - **Sound card**: virtio sound, played through Core Audio on macOS or
   PulseAudio, PipeWire or ALSA on Linux, recorded to `<build dir>/run/audio.wav`,
-  or silent. Try it with `/boot/system/utils/play.wap --tone 440`.
+  or silent. Try it with `/wasmos/system/utils/play.wap --tone 440`.
 - **Entropy source** and the **extra disks** (the WFS test volumes, the games disk).
 
 A device whose driver is switched off under *Drivers* defaults to absent. The

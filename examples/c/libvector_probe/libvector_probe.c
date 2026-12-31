@@ -14,7 +14,7 @@
  *   "libvector_probe: frames <n> ticks <t> (<hz> Hz)": n frames (scene built
  *     and rendered from scratch) took t scheduler ticks of 1/hz s each.
  *
- * The text checks read Roboto from /boot/system/fonts/roboto.ttf, the face the
+ * The text checks read Roboto from /wasmos/system/fonts/roboto.ttf, the face the
  * font service loads.
  *
  * The same source builds on the host (LIBVECTOR_HOST) against a native build
@@ -44,7 +44,7 @@
 
 #define SIZE 256
 #define FRAMES 100
-#define FONT_PATH "/boot/system/fonts/roboto.ttf"
+#define FONT_PATH "/wasmos/system/fonts/roboto.ttf"
 
 static int g_passed;
 static int g_failed;

@@ -11,7 +11,7 @@
  * Data plane:
  *   - Binds one lwIP Ethernet netif per `net.ifc` class provider (virtio.net)
  *     and moves frames over borrowed xfer buffers.
- *   - Addressing comes from /boot/system/net/interfaces (static or DHCP);
+ *   - Addressing comes from /wasmos/system/net/interfaces (static or DHCP);
  *     nothing is hardcoded.
  *   - UDP sockets drain the client TX datagram ring and deliver received
  *     datagrams into the client RX ring.
@@ -64,7 +64,7 @@
  * g_entropy_pool at startup and mbedtls_hardware_poll() drains it.
  *
  * A single shared client config carries the CA trust store loaded from
- * /boot/system/net/certificates/ca-certs.pem (async FS read, mirroring the
+ * /wasmos/system/net/certificates/ca-certs.pem (async FS read, mirroring the
  * interfaces loader); authmode is MBEDTLS_SSL_VERIFY_REQUIRED
  * (ALTCP_MBEDTLS_AUTHMODE in lwipopts.h). The config is built lazily on the first
  * TLS open, once entropy AND the CA store are ready. Each TLS pcb additionally
@@ -1144,7 +1144,7 @@ static void net_stack_finish_bind(net_interface_slot_t* interface, uint8_t link_
     if (!interface->netif_installed) {
         ip4_addr_t zero;
         IP4_ADDR(&zero, 0, 0, 0, 0);
-        /* Address is assigned later from /boot/system/net/interfaces (static)
+        /* Address is assigned later from /wasmos/system/net/interfaces (static)
          * or via DHCP; the netif is brought up unconfigured so DHCP has an
          * up, link-up interface to exchange DISCOVER/OFFER on. */
         if (netif_add(&interface->netif,

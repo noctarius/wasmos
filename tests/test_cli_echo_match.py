@@ -138,7 +138,7 @@ class _ScriptedSession(QemuSession):
 
 
 BODY = b"wasmos-verify-body-42"
-SPAWN = "spawn /boot/system/utils/curl https://10.0.2.2:5583/hello"
+SPAWN = "spawn /wasmos/system/utils/curl https://10.0.2.2:5583/hello"
 
 
 @requires_package("system/drivers/virtio_net.wap")

@@ -49,7 +49,7 @@ class WasmAtomicsTest(unittest.TestCase):
 
     def test_atomic_loads_and_stores_round_trip(self) -> None:
         mark = self.session.send_command(
-            "spawn /boot/examples/atomics_smoke", timeout_s=30
+            "spawn /wasmos/examples/atomics_smoke", timeout_s=30
         )
         self.assertTrue(
             self.session.expect_from(mark, b"[test] atomics ok", timeout_s=30),
@@ -58,7 +58,7 @@ class WasmAtomicsTest(unittest.TestCase):
 
     def test_misaligned_atomic_traps(self) -> None:
         mark = self.session.send_command(
-            "spawn /boot/examples/atomics_smoke misaligned", timeout_s=30
+            "spawn /wasmos/examples/atomics_smoke misaligned", timeout_s=30
         )
         # The trap ends the app's entry with a failure.
         self.assertTrue(

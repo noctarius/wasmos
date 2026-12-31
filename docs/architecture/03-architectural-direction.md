@@ -185,7 +185,7 @@ rules against records.
 
 **Data-driven driver matching.**
 Rules in `/init/devmgr/rules` (bootstrap, from initfs) and
-`/boot/system/devmgr/rules` (runtime override, from FAT) select driver paths and
+`/wasmos/system/devmgr/rules` (runtime override, from FAT) select driver paths and
 capability profiles from device records. No hardcoded spawn order in the manager.
 The runtime rules replace the bootstrap tables when they load. The boot disk's
 driver and the `/boot` mount are declared in the initfs rules only.
@@ -395,7 +395,7 @@ freely, but they must preserve these:
    name or class instead of polling for them, and answers a request that needs
    a missing peer later rather than blocking on it. READY means "my endpoint is
    live", never "my dependencies are up". The only start precondition is that a
-   module's image is reachable (`/boot` mounted before anything is read from
+   module's image is reachable (`/wasmos` mounted before anything is read from
    it). Declared dependencies (`[deps]`) order shutdown and are checked for
    cycles at build time; they never gate a start, because gating starts on them
    turns every dependency edge back into a wait, and a cycle of waits is a

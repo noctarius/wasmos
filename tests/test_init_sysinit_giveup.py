@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """A boot that cannot spawn sysinit PANICS, instead of hanging forever.
 
-sysinit ships on the ESP rather than in the initfs, so init cannot spawn it
-until device enumeration has mounted /boot. The spawn therefore RETRIES -- and
-retried without any bound, so a boot where /boot never became readable asked
-forever. One CI capture logged `[pm] spawn_path fs read failed:
-/boot/system/services/sysinit.wap` **17,081 times across 14 minutes**, pegging a
+sysinit ships on the system volume rather than in the initfs, so init cannot
+spawn it until device enumeration has mounted /wasmos. The spawn therefore
+RETRIES -- and retried without any bound, so a boot where its volume never
+became readable asked forever. One CI capture logged `[pm] spawn_path fs read
+failed: /boot/system/services/sysinit.wap` **17,081 times across 14 minutes**, pegging a
 CPU and reaching no prompt. That is the whole of `[BUG][P0]`: the guest never
 dies, so there is no panic and no reset, and it never progresses, so whichever
 battery happened to open a session first went red with an unrelated-looking
 message.
 
-The failure is induced by giving the guest an ESP with sysinit.wap removed,
+The failure is induced by giving the guest a system volume with sysinit.wap
+removed (QemuConfig.volume_prepare),
 which is the one condition that reproduces it deterministically. Everything else
 about the boot is normal, so what is measured is the retry bound and nothing
 else.
@@ -33,9 +34,7 @@ Regression: 2026-10-18-init-retried-the-sysinit-spawn-forever
 
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -52,21 +51,16 @@ MAX_ATTEMPTS = 512
 
 
 class InitSysinitGiveUpTest(unittest.TestCase):
-    """An ESP without sysinit, which is the only way to reach the bound."""
+    """A system volume without sysinit, which is the only way to reach the
+    bound."""
 
     session: QemuSession | None = None
-    tmpdir: str | None = None
 
     @classmethod
     def setUpClass(cls) -> None:
         cfg = default_config()
-        cls.tmpdir = tempfile.mkdtemp(prefix="wasmos-nosysinit-")
-        esp = os.path.join(cls.tmpdir, "esp")
-        # A private copy: the real ESP is shared with every other target, and a
-        # test that deleted from it would break the rest of the suite.
-        shutil.copytree(cfg.esp_dir, esp)
-        os.remove(os.path.join(esp, SYSINIT))
-        cfg.esp_dir = esp
+        # A private image: the shared one is booted by every other test.
+        cfg.volume_prepare = lambda tree: os.remove(os.path.join(tree, SYSINIT))
         # The only test that MEANS to panic the guest, so the only one that
         # opts out of the harness ending the session on one.
         cls.session = QemuSession(cfg, timeout_s=300, echo=False, panic_is_fatal=False)
@@ -81,9 +75,6 @@ class InitSysinitGiveUpTest(unittest.TestCase):
             cls.session.force_stop()
             cls.session.close()
             cls.session = None
-        if cls.tmpdir:
-            shutil.rmtree(cls.tmpdir, ignore_errors=True)
-            cls.tmpdir = None
 
     def test_the_boot_panics_rather_than_retrying_forever(self) -> None:
         assert self.session is not None
@@ -131,12 +122,12 @@ class InitSysinitGiveUpTest(unittest.TestCase):
 
         PM logs one line per failed read, so counting them counts the retries.
         Asserted as a ceiling rather than an equality: the boot may fail to read
-        other ESP modules too, and those lines are not sysinit's.
+        other modules too, and those lines are not sysinit's.
         """
         assert self.session is not None
         attempts = len(
             re.findall(
-                rb"spawn_path fs read failed: /boot/system/services/sysinit\.wap",
+                rb"spawn_path fs read failed: /wasmos/system/services/sysinit\.wap",
                 self.session.buf,
             )
         )

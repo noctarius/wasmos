@@ -311,7 +311,7 @@ enum {
     WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 24), /* the sender does not hold keymap.set, which changing the keyboard layout needs */
     WASMOS_ERR_VT_KEYMAP_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 25), /* the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with */
     WASMOS_ERR_VT_KEYMAP_BAD_NAME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 26), /* the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -) */
-    WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 27), /* no layout file of that name is installed under /boot/system/keymaps */
+    WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 27), /* no layout file of that name is installed under /wasmos/system/keymaps */
     WASMOS_ERR_VT_KEYMAP_MALFORMED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 28), /* the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept */
     WASMOS_ERR_VT_KEYMAP_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 29), /* the vt is reading a layout already; it reads one at a time */
     WASMOS_ERR_VT_KEYMAP_BAD_CONFIG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 30), /* the keyboard configuration file's first setting is not a layout line (layout <name>) */
@@ -508,7 +508,7 @@ enum {
     WASMOS_ERR_KEYRING_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 6), /* the request's payload cannot be read from the caller's buffer, or its size is wrong for the request */
     WASMOS_ERR_KEYRING_NOT_A_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 7), /* the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key */
     WASMOS_ERR_KEYRING_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 8), /* the keyring is serving as many requests as it queues; the request was not taken */
-    WASMOS_ERR_KEYRING_PERSIST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 9), /* the change is in force but could not be written to /boot/system/keys, so it does not survive a restart */
+    WASMOS_ERR_KEYRING_PERSIST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 9), /* the change is in force but could not be written to /wasmos/system/keys, so it does not survive a restart */
     WASMOS_ERR_KEYRING_NO_MATCH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 10), /* no trusted key or allowed package has an id or digest starting with the given hex digits */
     WASMOS_ERR_KEYRING_AMBIGUOUS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 11), /* more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them */
     WASMOS_ERR_KEYRING_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 12), /* the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed */
@@ -1747,7 +1747,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED: return "the sender does not hold keymap.set, which changing the keyboard layout needs";
     case WASMOS_ERR_VT_KEYMAP_BAD_REQUEST: return "the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with";
     case WASMOS_ERR_VT_KEYMAP_BAD_NAME: return "the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -)";
-    case WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: return "no layout file of that name is installed under /boot/system/keymaps";
+    case WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED: return "no layout file of that name is installed under /wasmos/system/keymaps";
     case WASMOS_ERR_VT_KEYMAP_MALFORMED: return "the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept";
     case WASMOS_ERR_VT_KEYMAP_BUSY: return "the vt is reading a layout already; it reads one at a time";
     case WASMOS_ERR_VT_KEYMAP_BAD_CONFIG: return "the keyboard configuration file's first setting is not a layout line (layout <name>)";
@@ -1944,7 +1944,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_BAD_REQUEST: return "the request's payload cannot be read from the caller's buffer, or its size is wrong for the request";
     case WASMOS_ERR_KEYRING_NOT_A_KEY: return "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key";
     case WASMOS_ERR_KEYRING_BUSY: return "the keyring is serving as many requests as it queues; the request was not taken";
-    case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart";
+    case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /wasmos/system/keys, so it does not survive a restart";
     case WASMOS_ERR_KEYRING_NO_MATCH: return "no trusted key or allowed package has an id or digest starting with the given hex digits";
     case WASMOS_ERR_KEYRING_AMBIGUOUS: return "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them";
     case WASMOS_ERR_KEYRING_FULL: return "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed";

@@ -17,7 +17,7 @@
 #include "wasmos/libui_svg.h"
 
 /* The explorer, which opens a directory given as its one argument. */
-#define EXPLORER_PATH "/boot/system/utils/explorer.wap"
+#define EXPLORER_PATH "/wasmos/system/utils/explorer.wap"
 
 /* The grid: cells of CELL_W x CELL_H filled top to bottom, then left to
  * right, from GRID_LEFT and below the menu bar (BAR_H, ui_open_menu_bar's

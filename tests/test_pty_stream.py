@@ -32,7 +32,7 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, requires_package
 
-PROBE = "/boot/examples/pty_stream_probe.wap"
+PROBE = "/wasmos/examples/pty_stream_probe.wap"
 # The child prints this many 64-byte lines: 128 KiB, the 1 KiB ring's size
 # many times over and half the vt's backlog for a slot (VT_PTY_BACKLOG_MAX).
 LINES = 2048

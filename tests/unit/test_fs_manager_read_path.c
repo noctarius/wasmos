@@ -93,7 +93,7 @@ static fsmgr_reply_sink_t chan_sink(void) {
 /* Regression: #1241 -- a READ_PATH of an existing empty file failed with
  * fs.RANGE: the READ step took the backend's answer of 0 bytes for a count
  * outside the requested capacity, and the answer treated a result of 0 as a
- * failure. A client reading an emptied file (the vt's /boot/system/keyboard)
+ * failure. A client reading an emptied file (the vt's /wasmos/etc/keyboard)
  * was told the read failed instead of getting a file of 0 bytes. */
 static void test_an_empty_file_is_a_read_of_0_bytes(void) {
     const int32_t outcome = fsmgr_read_path_outcome(FS_IPC_RESP, 0, READ_CAP);

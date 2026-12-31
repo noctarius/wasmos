@@ -16,7 +16,7 @@
  * result buffer holds the interfaces file's slice; the CA bundle is read
  * straight into the loader's own buffer, attached to the channel.
  *
- * Each loader retries a failed attempt (the file not there yet, /boot not
+ * Each loader retries a failed attempt (the file not there yet, /wasmos not
  * mounted yet, fs-manager gone) a bounded number of times, then gives up and
  * logs it. Single-threaded: every entry point runs on the owner's loop. */
 #ifndef NET_STACK_FS_H
@@ -27,7 +27,7 @@
 #include "net_stack_ifcfg.h"
 #include "wasmos/libsys_native.h"
 
-#define NET_STACK_IFCFG_PATH "/boot/system/net/interfaces"
+#define NET_STACK_IFCFG_PATH "/wasmos/system/net/interfaces"
 /* Read size for the interfaces file; a larger file is truncated to this. */
 #define NET_STACK_IFCFG_CAP 1024u
 #define NET_STACK_IFCFG_RETRY_TICKS 25u  /* ~100 ms at 250 Hz between attempts */
@@ -38,7 +38,7 @@
  * to be NUL terminated and the length to include that NUL, so the loader
  * appends a NUL and hands over bytes + 1. The full Mozilla bundle is
  * ~250 KiB; the hermetic test uses a tiny self-signed CA. */
-#define NET_STACK_CA_PATH "/boot/system/net/certificates/ca-certs.pem"
+#define NET_STACK_CA_PATH "/wasmos/system/net/certificates/ca-certs.pem"
 #define NET_STACK_CA_CAP (512u * 1024u) /* xfer buffer for the read (<= ~2 MiB) */
 #define NET_STACK_CA_RETRY_TICKS 25u    /* ~100 ms at 250 Hz between attempts */
 #define NET_STACK_CA_MAX_ATTEMPTS 50u   /* bounded retry, then give up (TLS off) */

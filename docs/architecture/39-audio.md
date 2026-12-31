@@ -370,7 +370,7 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | virtio-snd driver | `src/drivers/sound/virtio_snd/`, spawned by the device-manager rule for `1AF4:1059` |
 | AC'97 driver | `src/drivers/sound/ac97/`, spawned by the x86_64 rule for `8086:2415` |
 | Renderer and requests (C) | `src/libsys/wasm/include/wasmos/audio_client.h`, the C face of `audio.zig` |
-| `play` | `src/utils/play/`; picks WAV, MIDI or a decoder by the file's first bytes; `--volume` sets the stream's own volume, the tone and decoded files are rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
+| `play` | `src/utils/play/`; picks WAV, MIDI or a decoder by the file's first bytes; `--volume` sets the stream's own volume, the tone and decoded files are rendered on space, and the position is reported before close; ships `/wasmos/system/sounds/tone880.wav` |
 | Decoders | `src/libaudiocodec/audiocodec.c` over `libs/stb/stb_vorbis.c` and `libs/dr_libs`; the Zig embedder and binding `zig/audiocodec.zig` |
 | Media player | `src/utils/player/player.zig`: a libui window over the audio and midi services, files added through the file chooser (doc 20, "File Chooser") |
 | midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation `cmem.zig`; math libc's (`-lc`) |
@@ -557,7 +557,7 @@ file chooser over the player's window, and play in order without a gap.
 #### The midi service
 
 `src/services/midi` (Zig, class `midi`) plays Standard MIDI Files with the
-General MIDI SoundFont at `/boot/system/sounds/gm.sf2`. Synthesis and
+General MIDI SoundFont at `/wasmos/system/sounds/gm.sf2`. Synthesis and
 sequencing are TinySoundFont and TinyMidiLoader (`libs/tinysoundfont`),
 wrapped by `midi_synth.c`.
 

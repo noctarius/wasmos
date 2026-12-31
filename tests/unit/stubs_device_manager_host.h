@@ -31,6 +31,18 @@ extern const void* g_test_desc;        /* read back from buffer g_test_desc_bid 
 extern int32_t g_test_desc_len;
 extern int32_t g_test_desc_bid;
 extern test_sent_t g_test_sent[TEST_SENT_MAX];
+/* Non-zero: transfer buffers succeed (TEST_XFER_BID) and a watched spawn's
+ * send is taken. */
+#define TEST_XFER_BID 90
+extern int32_t g_test_xfer_ok;
+/* Non-NULL: fs-manager's mount listing, one "/<name> ..." line per mount, and a
+ * QUERY_MOUNTS call (is_mount_already_active) is answered with it. */
+extern const char* g_test_mounts;
+/* Non-zero: an initfs module lookup (PROC_IPC_MODULE_META_PATH, source
+ * initfs) finds every path asked about, at TEST_INITFS_INDEX. Needs
+ * g_test_xfer_ok for the request's buffer. */
+#define TEST_INITFS_INDEX 5
+extern int32_t g_test_initfs_holds;
 extern uint32_t g_test_sent_count;
 
 #endif

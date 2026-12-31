@@ -1,9 +1,9 @@
 """General MIDI through the midi service, measured from the card's recording.
 
-`play /boot/system/sounds/notes.mid` hands the midi service a Standard MIDI
+`play /wasmos/system/sounds/notes.mid` hands the midi service a Standard MIDI
 File (src/utils/play/make_notes_mid.py): General MIDI flute, A4 for 500 ms,
 then A5 from the moment A4 ends. The service plays it with the system's
-SoundFont (/boot/system/sounds/gm.sf2) through an audio stream of its own
+SoundFont (/wasmos/system/sounds/gm.sf2) through an audio stream of its own
 (docs/architecture/39-audio.md, "Music"), and QEMU records what the card plays.
 
 The recording must hold the song at its pitches and its timing: 440 Hz first,
@@ -44,7 +44,7 @@ from tests.test_audio_playback import (
     tone_level,
 )
 
-SONG = "/boot/system/sounds/notes.mid"
+SONG = "/wasmos/system/sounds/notes.mid"
 # The SoundFont loads on the first song: tens of MB read and converted, slow
 # under emulation.
 PLAY_TIMEOUT_S = 600
@@ -120,7 +120,7 @@ class MidiPlaybackTest(unittest.TestCase):
         space announcement, so a song that rendered nothing never ended and
         `play` waited for it forever.
         """
-        start = self.session.send_command(f"{PLAY} /boot/system/sounds/empty.mid")
+        start = self.session.send_command(f"{PLAY} /wasmos/system/sounds/empty.mid")
         done = re.compile(rb"play: (done|.*\(-?\d+\))")
         ok = self.session.expect_from(start, done, timeout_s=120)
         self.assertTrue(

@@ -3,7 +3,7 @@ config WASMOS_LIB_COMPRESS
     default y
     depends on WASMOS_LIB_ZLIB
     help
-      The shared library libcompress.wlp in /boot/system/lib: streams and
+      The shared library libcompress.wlp in /wasmos/system/lib: streams and
       one-shot calls for deflate, zlib, gzip and each method whose library
       is switched on (zstd, bzip2, .xz and .lzma), format detection, and zip
       archives over minizip-ng; its static libcompress.a, its header

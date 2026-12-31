@@ -246,8 +246,9 @@ static void publish_volume(uint8_t backend, uint8_t unit, uint32_t fs_type, cons
  * LBA RANGE, and only a partition has one: a whole-disk record reports 0/0.
  * `lba_start`/`lba_count` are what the firmware's HARDDRIVE node is compared
  * against. */
-static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t slot,
-                                        uint64_t lba_start, uint64_t lba_count, uint32_t fs_type) {
+static void publish_volume_on_partition_flagged(uint8_t backend, uint8_t unit, uint32_t slot,
+                                                uint64_t lba_start, uint64_t lba_count,
+                                                uint32_t fs_type, uint32_t extra_flags) {
     wasmos_block_descriptor_t part;
     wasmos_volume_descriptor_t desc;
     char backing_id[64];
@@ -277,9 +278,14 @@ static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t 
     desc.backing_instance = wasmos_block_fingerprint(backing_id);
     desc.sector_bytes = 512u;
     desc.lba_count = lba_count;
-    desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT;
+    desc.flags = VOLUME_DESCRIPTOR_FLAG_PRESENT | extra_flags;
     (void)snprintf(desc.canonical_id, sizeof(desc.canonical_id), "volume:%s", backing_id);
     registry_add_volume(&desc, TEST_PUBLISHER);
+}
+
+static void publish_volume_on_partition(uint8_t backend, uint8_t unit, uint32_t slot,
+                                        uint64_t lba_start, uint64_t lba_count, uint32_t fs_type) {
+    publish_volume_on_partition_flagged(backend, unit, slot, lba_start, lba_count, fs_type, 0u);
 }
 
 /* Load one rule line through the real parser, so these cases exercise the
@@ -309,8 +315,8 @@ static void publish_after_rules_reports_the_match(void) {
 
 /* Regression: 2026-08-28-block-rule-match-silent-on-rescan.
  *
- * The override rule set lives on /boot, so it cannot load until the boot volume
- * is mounted -- which is itself the result of the first rule. A second disk that
+ * The system rule set lives on /wasmos, so it cannot load until the system
+ * volume is mounted -- which is itself the result of a bootstrap rule. A second disk that
  * publishes inside that window is registered with no rule to match, and only the
  * re-scan run at rule-load time can match it. Both halves are asserted: that the
  * rule is queued (the matcher was never broken) and that the match is REPORTED
@@ -326,7 +332,7 @@ static void rescan_after_late_rules_reports_the_match(void) {
 
     check(!out_has("driver=ata unit=1"), "a device with no rule yet is not reported as matched");
 
-    /* /boot is mounted; the override set naming unit 1 loads and the devices
+    /* /wasmos is mounted; the system set naming unit 1 loads and the devices
      * already registered are re-scanned. */
     add_block_fs_rule((uint8_t)BLOCK_BACKEND_ATA, 1u, "user");
     queue_block_fs_rules_for_known_devices();
@@ -925,6 +931,41 @@ static void without_a_boot_partition_nothing_is_the_boot_volume(void) {
           "no volume is the boot volume when the firmware named none");
 }
 
+/* Regression: #1269.
+ * BOOT is the device manager's verdict, like SYSTEM: a publisher setting it on
+ * a volume whose partition is not the one `boot.partition` names has the bit
+ * discarded, so an ATTR{boot} rule does not select that volume, and the volume
+ * the firmware named is still marked and selected. */
+static void a_publisher_cannot_claim_the_boot_flag(void) {
+    harness_reset();
+    (void)snprintf(g_test_env_boot_partition, sizeof(g_test_env_boot_partition), "%s", "3f:fbfc1");
+    load_boot_partition();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", "
+                    "ENV{MOUNT}=\"/boot\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 1,
+          "the boot-volume rule parses");
+    publish_volume_on_partition_flagged((uint8_t)BLOCK_BACKEND_ATA,
+                                        0u,
+                                        2u,
+                                        2048u,
+                                        128991u,
+                                        (uint32_t)FS_TYPE_FAT,
+                                        (uint32_t)VOLUME_DESCRIPTOR_FLAG_BOOT);
+    check((find_volume_record("volume:block:ata:0p2")->desc.flags & VOLUME_DESCRIPTOR_FLAG_BOOT) ==
+              0u,
+          "a BOOT bit the publisher set on another partition is discarded");
+    check(g_dm.block_fs_rules[0].queued == 0u && !g_dm.rule_spawn_pending,
+          "and the boot-volume rule does not select that volume");
+    publish_volume_on_partition(
+        (uint8_t)BLOCK_BACKEND_ATA, 0u, 1u, 63u, 1032129u, (uint32_t)FS_TYPE_FAT);
+    check((find_volume_record("volume:block:ata:0p1")->desc.flags & VOLUME_DESCRIPTOR_FLAG_BOOT) !=
+              0u,
+          "the volume covering the firmware's LBA range is still marked");
+    check(g_dm.block_fs_rules[0].queued == 1u ||
+              (g_dm.rule_spawn_pending && g_dm.active_rule_spawn_index == 0),
+          "and selected by the rule");
+    g_test_env_boot_partition[0] = '\0';
+}
+
 /* ATTR{boot} on a block or partition rule can never fire: the flag lives on a
  * volume. Refused at load, on the same terms as every other cross-subsystem
  * matcher. */
@@ -1047,14 +1088,14 @@ static const uint8_t OTHER_VOLUME_UUID[16] = {
     "SUBSYSTEM==\"volume\", ATTR{fstype}==\"wfs\", ATTR{system}==\"1\", "                          \
     "ENV{MOUNT}=\"/wasmos\", ENV{FSTYPE}=\"wfs\"\n"
 
-/* The boot rules as they arrive once /boot is mounted: another volume rule
- * first, so the copy of the system-volume rule sits at index 1, not at the
+/* A replacement rule table carrying a copy of the armed rule: another volume
+ * rule first, so the copy of the system-volume rule sits at index 1, not at the
  * index the initfs rule was armed at. */
 #define BOOT_RULES_WITH_SYSTEM_COPY                                                                \
     "SUBSYSTEM==\"volume\", ATTR{label}==\"GAMES\", ENV{MOUNT}=\"/games\", "                       \
     "ENV{FSTYPE}=\"wfs\"\n" SYSTEM_VOLUME_RULE
 
-/* The boot-rules reload as poll_boot_rules_async runs it: the block table is
+/* A rule-table reload as poll_system_rules_async runs it: the block table is
  * replaced, its rules re-queued for the devices already known, and the queue
  * re-driven. */
 static void reload_boot_rules(void) {
@@ -1064,8 +1105,7 @@ static void reload_boot_rules(void) {
 }
 
 /* The system volume's rule armed from the initfs table, its mount request not
- * yet sent: next_spawn_target holds it while /boot is mounted and the boot
- * rules are loading. */
+ * yet sent: next_spawn_target holds it while a replacement table loads. */
 static void arm_the_initfs_system_volume_rule(void) {
     harness_reset();
     (void)snprintf(g_test_env_system_volume,
@@ -1085,7 +1125,7 @@ static void arm_the_initfs_system_volume_rule(void) {
           "the initfs system-volume rule is armed for the system volume");
 }
 
-/* A boot-rules reload while the initfs rule is armed but unsent disarms it, and
+/* A reload while the initfs rule is armed but unsent disarms it, and
  * the new table's copy is armed for the same volume -- instead of a spawn with
  * no row that is retried to a give-up naming no path. */
 static void a_reload_rearms_an_armed_block_rule_from_the_new_table(void) {
@@ -1116,6 +1156,21 @@ static void a_refusal_after_a_reload_rearms_from_the_new_table(void) {
               g_dm.active_rule_spawn_index == 1 && g_dm.rule_spawn_retries == 0u,
           "the refusal arms the boot copy of the rule");
     check(!out_has("gave up"), "and gives nothing up");
+    g_test_env_system_volume[0] = '\0';
+}
+
+/* The system rules load from /wasmos and are due once it is mounted, whether
+ * /boot is or not: they carry a copy of the /boot rule, so replacing the
+ * bootstrap volume rules drops none that has yet to run, and /boot hinges on
+ * nothing the system configuration needs (DEVMGR_RULES_SYSTEM_ROOT). The
+ * completed rule marks its mount live. */
+static void the_system_rules_are_due_once_the_system_volume_mounts(void) {
+    arm_the_initfs_system_volume_rule();
+    check(!dm_system_rules_due(), "nothing is due before /wasmos is mounted");
+    rule_spawn_complete(1);
+    check(g_dm.system_mount_ready && !g_dm.boot_mount_ready,
+          "the completed /wasmos rule marks the system mount ready");
+    check(dm_system_rules_due(), "and the system rules are due without /boot");
     g_test_env_system_volume[0] = '\0';
 }
 
@@ -1601,6 +1656,9 @@ static void removal_reset(void) {
     g_test_sender_context = TEST_PUBLISHER;
     g_test_sender_has_cap = 1;
     g_test_desc = 0;
+    g_test_xfer_ok = 0;
+    g_test_mounts = 0;
+    g_test_initfs_holds = 0;
 }
 
 /* The nth (from 0) message of `type` sent since the reset, or NULL. */
@@ -1807,6 +1865,249 @@ static void a_driver_given_up_at_its_deadline_is_stopped_by_a_removal(void) {
           "and the still-running driver is killed DEVICE_GONE");
 }
 
+/* A block-filesystem driver mounts its volume before it latches READY, so its
+ * watched spawn waits DM_BLOCK_FS_READY_TIMEOUT_MS -- nine DM_SPAWN_TIMEOUT_MS
+ * spans, a rule's whole retry budget -- where another driver waits
+ * DM_SPAWN_TIMEOUT_MS. Either is given up at its deadline, not retried. */
+static void a_filesystem_driver_has_the_longer_ready_deadline(void) {
+    const uint32_t short_ticks = (DM_SPAWN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    const uint32_t long_ticks = (DM_BLOCK_FS_READY_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = 81};
+    removal_reset();
+    add_block_fs_rule((uint8_t)BLOCK_BACKEND_ATA, 0u, "/boot");
+    publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
+    queue_block_fs_rule_spawns();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS,
+          "the block rule is armed");
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_bid = -1;
+    dm_on_watch_spawn_reply(0, &answer);
+    check(g_dm.watch_spawn_deadline == g_test_ticks + long_ticks,
+          "its driver's READY deadline is DM_BLOCK_FS_READY_TIMEOUT_MS away");
+    g_test_ticks += short_ticks;
+    dm_watch_spawn_check_deadline();
+    check(g_dm.watch_spawn_pending && g_dm.rule_spawn_pending,
+          "past DM_SPAWN_TIMEOUT_MS the driver is still waited for");
+    g_test_ticks += long_ticks - short_ticks;
+    dm_watch_spawn_check_deadline();
+    check(!g_dm.watch_spawn_pending && !g_dm.rule_spawn_pending && out_has("never became ready"),
+          "and at its deadline the rule is given up");
+
+    removal_reset();
+    add_pci_device_and_rule();
+    queue_block_fs_rule_spawns();
+    g_dm.watch_spawn_pending = 1;
+    g_dm.watch_spawn_bid = -1;
+    answer.arg0 = 82;
+    dm_on_watch_spawn_reply(0, &answer);
+    check(g_dm.watch_spawn_deadline == g_test_ticks + short_ticks,
+          "a PCI driver's READY deadline is DM_SPAWN_TIMEOUT_MS away");
+}
+
+/* An always-spawn rule's package is spawned watched -- from the system volume
+ * when the initfs carries no such module -- and never synchronously: kernel init
+ * holds the process manager's ready-gated spawn slot while sysinit starts,
+ * which is when the system rules load, and a _SYNC spawn there is refused
+ * PM_BUSY. */
+static void an_always_spawn_rule_is_spawned_watched(void) {
+    static const char path[] = "/wasmos/system/drivers/rtc_efi.wap";
+    removal_reset();
+    g_dm.system_mount_ready = 1;
+    dm_rules_load_always_spawn(&g_dm, "SUBSYSTEM==\"boot\", RUN+=\"system/drivers/rtc_efi.wap\"\n");
+    queue_always_spawn_rules();
+    queue_block_fs_rule_spawns();
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ALWAYS,
+          "the always-spawn rule is armed");
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    check(sent_of(PROC_IPC_SPAWN_WATCHED, 0u) && g_dm.watch_spawn_pending,
+          "its package is spawned watched");
+    check(!sent_of(PROC_IPC_SPAWN_PATH_SYNC, 0u) && !sent_of(PROC_IPC_SPAWN_SYNC, 0u),
+          "and no synchronous spawn is sent");
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    check(desc->path_len == (uint32_t)(sizeof(path) - 1u) &&
+              strncmp(
+                  (const char*)g_dm_watch_spawn_req + desc->path_off, path, sizeof(path) - 1u) == 0,
+          "from the system volume, as the initfs carries no such module");
+    g_test_xfer_ok = 0;
+}
+
+/* An always-spawn rule whose package the initfs holds at the rule's path is
+ * spawned from the initfs, watched as well: before /wasmos is mounted that is
+ * the only copy there is. */
+static void an_always_spawn_rule_spawns_the_initfs_copy_when_there_is_one(void) {
+    static const char path[] = "/init/system/drivers/partition_manager.wap";
+    removal_reset();
+    g_dm.request_id = 1;
+    g_dm_call_select_id = 1;
+    g_test_xfer_ok = 1;
+    g_test_initfs_holds = 1;
+    dm_rules_load_always_spawn(
+        &g_dm, "SUBSYSTEM==\"boot\", RUN+=\"system/drivers/partition_manager.wap\"\n");
+    queue_always_spawn_rules();
+    queue_block_fs_rule_spawns();
+    dm_spawn_armed_rule_driver();
+    check(sent_of(PROC_IPC_MODULE_META_PATH, 0u) && sent_of(PROC_IPC_SPAWN_WATCHED, 0u),
+          "the initfs is asked for the package, and it is spawned watched");
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    check(desc->path_len == (uint32_t)(sizeof(path) - 1u) &&
+              strncmp(
+                  (const char*)g_dm_watch_spawn_req + desc->path_off, path, sizeof(path) - 1u) == 0,
+          "from the initfs, which holds it at the rule's path");
+    g_dm_call_select_id = -1;
+}
+
+/* Arm `rule_line`'s always-spawn rule and send its watched spawn, which the PM
+ * answers with `pid`. */
+static void spawn_an_always_rule_as(const char* rule_line, int32_t pid) {
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = pid};
+    g_dm.system_mount_ready = 1;
+    g_test_xfer_ok = 1;
+    dm_rules_load_always_spawn(&g_dm, rule_line);
+    queue_always_spawn_rules();
+    queue_block_fs_rule_spawns();
+    dm_spawn_armed_rule_driver();
+    dm_on_watch_spawn_reply(0, &answer);
+}
+
+/* What the main loop does with whatever the queue left armed: spawn it. */
+static void spawn_whatever_is_armed(void) {
+    if (g_dm.rule_spawn_pending && !g_dm.watch_spawn_pending) {
+        dm_spawn_armed_rule_driver();
+    }
+}
+
+static uint32_t count_sent(int32_t type) {
+    uint32_t n = 0;
+    while (sent_of(type, n)) {
+        n++;
+    }
+    return n;
+}
+
+/* An always-spawn package that misses its READY deadline is still running, so
+ * its rule is given up and stays given up: neither the queue re-drive that
+ * follows the give-up nor a later mount going live spawns a second instance
+ * (doc 16, "given up, not respawned"). */
+static void an_always_spawn_rule_given_up_at_its_deadline_stays_given_up(void) {
+    static const char rule[] = "SUBSYSTEM==\"boot\", RUN+=\"system/services/net_stack.wap\"\n";
+    removal_reset();
+    spawn_an_always_rule_as(rule, 85);
+    g_test_ticks += (DM_SPAWN_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    dm_watch_spawn_check_deadline();
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "the given-up rule is not armed again");
+    dm_note_mount_live("/wasmos");
+    queue_block_fs_rule_spawns();
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "nor after a mount goes live");
+    check(count_sent(PROC_IPC_SPAWN_WATCHED) == 1u, "exactly one instance is spawned");
+}
+
+/* An always-spawn package that exits 0 before READY declined to run: its rule
+ * is given up, not respawned, or a package that always exits 0 would be
+ * spawned for good. */
+static void an_always_spawn_rule_whose_package_exits_before_ready_stays_given_up(void) {
+    static const char rule[] = "SUBSYSTEM==\"boot\", RUN+=\"system/services/net_stack.wap\"\n";
+    wasmos_ipc_message_t exited = {.arg0 = 86, .arg1 = 0};
+    removal_reset();
+    spawn_an_always_rule_as(rule, 86);
+    dm_on_child_exited(0, &exited);
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "the declined rule is not armed again");
+    dm_note_mount_live("/wasmos");
+    queue_block_fs_rule_spawns();
+    spawn_whatever_is_armed();
+    check(!g_dm.rule_spawn_pending, "nor after a mount goes live");
+    check(count_sent(PROC_IPC_SPAWN_WATCHED) == 1u, "exactly one instance is spawned");
+}
+
+/* The index in g_test_sent of the nth (from 0) message of `type`, or -1. */
+static int32_t sent_index_of(int32_t type, uint32_t nth) {
+    for (uint32_t k = 0; k < g_test_sent_count; ++k) {
+        if (g_test_sent[k].type == type && nth-- == 0u) {
+            return (int32_t)k;
+        }
+    }
+    return -1;
+}
+
+/* A volume never has two filesystem backends. A block-filesystem driver that
+ * misses its READY deadline is stopped (PROC_IPC_KILL, reason 0: KILLED, not
+ * DEVICE_GONE, since the volume is still there), so a later rule for the same
+ * volume -- the system rules' copy of the /boot rule among them -- starts a
+ * backend only after the given-up one's stop is sent. */
+static void a_filesystem_driver_given_up_at_its_deadline_is_stopped(void) {
+    wasmos_ipc_message_t answer = {.type = PROC_IPC_RESP, .arg0 = 87};
+    removal_reset();
+    add_block_fs_rule((uint8_t)BLOCK_BACKEND_ATA, 0u, "/boot");
+    publish_block_device((uint8_t)BLOCK_BACKEND_ATA, 0u);
+    queue_block_fs_rule_spawns();
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    dm_on_watch_spawn_reply(0, &answer);
+    g_test_ticks += (DM_BLOCK_FS_READY_TIMEOUT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    dm_watch_spawn_check_deadline();
+    const test_sent_t* kill = sent_of(PROC_IPC_KILL, 0u);
+    check(kill && kill->arg0 == 87 && kill->arg2 == 0,
+          "the given-up driver is killed, with reason KILLED");
+    queue_block_fs_rules_for_known_devices();
+    spawn_whatever_is_armed();
+    const int32_t respawn = sent_index_of(PROC_IPC_SPAWN_WATCHED, 1u);
+    check(respawn < 0 || respawn > sent_index_of(PROC_IPC_KILL, 0u),
+          "and a later backend for the volume is spawned only after that stop");
+}
+
+/* The /boot rule as the system rules carry it. */
+#define BOOT_COPY_RULE                                                                             \
+    "SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "                             \
+    "RUN+=\"system/drivers/fs_fat.wap\"\n"
+
+/* The system rules' copy of the /boot rule matching the boot volume, with
+ * fs-manager's mount listing `mounts`. */
+static void match_the_boot_copy_with_mounts(const char* mounts) {
+    removal_reset();
+    g_dm.system_mount_ready = 1;
+    g_dm.request_id = 1;
+    g_dm_call_select_id = 1;
+    g_test_mounts = mounts;
+    (void)snprintf(g_test_env_boot_partition, sizeof(g_test_env_boot_partition), "%s", "3f:fbfc1");
+    load_boot_partition();
+    check(load_rule(BOOT_COPY_RULE) == 1, "the /boot copy parses");
+    publish_volume_on_partition(
+        (uint8_t)BLOCK_BACKEND_ATA, 0u, 1u, 63u, 1032129u, (uint32_t)FS_TYPE_FAT);
+    g_test_mounts = 0;
+    g_dm_call_select_id = -1;
+}
+
+/* /boot mounted by the bootstrap rule: the copy stands down -- retired as if it
+ * had run, with /boot marked live -- and spawns nothing. */
+static void the_boot_copy_stands_down_when_boot_is_mounted(void) {
+    match_the_boot_copy_with_mounts("/boot fat\n/wasmos wfs\n");
+    check(!g_dm.rule_spawn_pending && g_dm.block_fs_rules[0].spawned &&
+              !g_dm.block_fs_rules[0].queued,
+          "the copy is retired without being armed");
+    check(g_dm.boot_mount_ready, "and /boot is marked live");
+    check(out_has("mount already active; skipping rule mount=/boot"), "which the log says");
+    g_test_env_boot_partition[0] = '\0';
+}
+
+/* /boot not mounted: the copy mounts it, spawning the system volume's fs_fat. */
+static void the_boot_copy_mounts_boot_from_the_system_volume(void) {
+    static const char path[] = "/wasmos/system/drivers/fs_fat.wap";
+    match_the_boot_copy_with_mounts("/wasmos wfs\n");
+    check(g_dm.rule_spawn_pending && g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS,
+          "the copy is armed for the boot volume");
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    check(sent_of(PROC_IPC_SPAWN_WATCHED, 0u) && desc->path_len == (uint32_t)(sizeof(path) - 1u) &&
+              strncmp(
+                  (const char*)g_dm_watch_spawn_req + desc->path_off, path, sizeof(path) - 1u) == 0,
+          "and spawns fs_fat from /wasmos");
+    g_test_env_boot_partition[0] = '\0';
+}
+
 /* Occupy all but `free_slots` of a loop's intent slots. */
 static void occupy_intents(wasmos_sys_event_loop_t* loop, int32_t free_slots) {
     for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
@@ -1854,6 +2155,14 @@ int main(void) {
     a_device_removed_during_its_spawn_does_not_keep_the_driver();
     a_dead_publishers_records_are_held_then_removed();
     a_driver_given_up_at_its_deadline_is_stopped_by_a_removal();
+    a_filesystem_driver_has_the_longer_ready_deadline();
+    an_always_spawn_rule_is_spawned_watched();
+    an_always_spawn_rule_spawns_the_initfs_copy_when_there_is_one();
+    an_always_spawn_rule_given_up_at_its_deadline_stays_given_up();
+    an_always_spawn_rule_whose_package_exits_before_ready_stays_given_up();
+    a_filesystem_driver_given_up_at_its_deadline_is_stopped();
+    the_boot_copy_stands_down_when_boot_is_mounted();
+    the_boot_copy_mounts_boot_from_the_system_volume();
     queued_stops_leave_a_slot_and_follow_their_child();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();
@@ -1887,12 +2196,14 @@ int main(void) {
     the_boot_volume_is_the_one_the_firmware_named();
     without_a_boot_partition_nothing_is_the_boot_volume();
     a_boot_matcher_outside_a_volume_rule_is_refused();
+    a_publisher_cannot_claim_the_boot_flag();
     the_system_volume_is_the_one_the_command_line_names();
     without_a_system_volume_nothing_is_the_system_volume();
     a_system_matcher_outside_a_volume_rule_is_refused();
     a_publisher_cannot_claim_the_system_flag();
     a_reload_rearms_an_armed_block_rule_from_the_new_table();
     a_refusal_after_a_reload_rearms_from_the_new_table();
+    the_system_rules_are_due_once_the_system_volume_mounts();
     an_empty_label_matcher_selects_the_blank_label();
     an_empty_label_matcher_outside_a_volume_rule_is_refused();
     an_empty_partition_name_matcher_is_refused();

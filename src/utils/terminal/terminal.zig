@@ -216,7 +216,7 @@ const BUFFER_GRANT_WRITE: i32 = 0x2;
 // ---------------------------------------------------------------------------
 
 /// The shell the terminal hosts.
-const SHELL_PATH = "/boot/system/services/cli.wap";
+const SHELL_PATH = "/wasmos/system/services/cli.wap";
 
 /// Grid geometry the window opens with; the canvas decides it from then on.
 const COLS: u16 = 80;

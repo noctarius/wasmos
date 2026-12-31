@@ -8,7 +8,7 @@ description: Create, wire, and validate a new WASMOS system service (WASM or nat
 ## Overview
 
 A service is a `.wap` package under `src/services/<name>/`, placed on the mounted
-FS at `/boot/system/services/<name>.wap` (or in the initfs image), and started by
+FS at `/wasmos/system/services/<name>.wap` (or in the initfs image), and started by
 `sysinit` (`scripts/system/sysinit.rc`) or a device-manager rule. It exports a
 single entry that **owns its own event loop** and registers itself with the
 process manager. WASM services (`native = false`) export `initialize`; native
@@ -154,9 +154,10 @@ Services load by absolute VFS path (no directory scan). Place via:
   (`path = "system/services/<name>.wap"`, `source = "<name>.wap"`); built into
   `out/<dir>/initfs.img`. The initfs step finds `<name>.wap` by name in the
   build directory, so an initfs-only service has no `install(...)` call.
-- **ESP/FAT** (`/boot`): `install(b, "system/services/<name>.wap", wap)` stages it;
-  the `esp` target (part of the default build) copies it to
-  `out/<dir>/esp/system/services/<name>.wap`.
+- **System volume** (`/wasmos`, WFS): `install(b, "system/services/<name>.wap", wap)`
+  stages it; the `esp` target (part of the default build) copies it to
+  `out/<dir>/wasmos/system/services/<name>.wap`, which `wasmos.img` carries
+  (and, until doc 42 step 3, to the ESP as well).
 
 ## Step 6: Startup wiring
 
@@ -169,13 +170,13 @@ script engine, `src/services/sysinit/init.c:340`):
 - `if -f <path> then … endif`, `echo`, `export`, `exec`.
 
 ```
-start /boot/system/services/vt.wap
-if -f /boot/system/services/fontsvc.wap then
-    start /boot/system/services/fontsvc.wap
+start /wasmos/system/services/vt.wap
+if -f /wasmos/system/services/fontsvc.wap then
+    start /wasmos/system/services/fontsvc.wap
 endif
-spawn /boot/system/services/gfxcomp.wap
+spawn /wasmos/system/services/gfxcomp.wap
 wait-svc gfx
-start /boot/system/services/cli.wap
+start /wasmos/system/services/cli.wap
 ```
 
 For very-early bring-up (before sysinit), use a device-manager rule instead

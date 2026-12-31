@@ -24,7 +24,7 @@
 
 /* A file the boot filesystem always carries, used when no path is given so the
  * filesystem claim is tested on a bare `sdkhello` too. */
-#define SDK_HELLO_DEFAULT_PATH "/boot/system/net/interfaces"
+#define SDK_HELLO_DEFAULT_PATH "/wasmos/system/net/interfaces"
 
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : SDK_HELLO_DEFAULT_PATH;

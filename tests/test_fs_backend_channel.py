@@ -57,7 +57,7 @@ from qemu_test_framework import (
 )
 
 PROMPT = b"wamos> "
-PROBE = "/boot/examples/fsb_probe"
+PROBE = "/wasmos/examples/fsb_probe"
 # fs-init's fs.backend class instance: FSMGR_BACKEND_INSTANCE(PSEUDO=2, 0).
 FS_INIT = "200"
 # abi/constants.yaml: FSMGR_BACKEND_PSEUDO, FS_TYPE_INITFS.

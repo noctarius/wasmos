@@ -2,7 +2,7 @@ version = 1
 
 # libcbor.wlp, TinyCBOR with the reader and writer of wasmos/libcbor.h and the
 # app-manifest reader of wasmos/wap_meta.h as a shared library
-# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# (docs/architecture/41-dynamic-libraries.md): staged in /wasmos/system/lib,
 # NEEDS libc.wlp.
 [package]
 name = "libcbor"

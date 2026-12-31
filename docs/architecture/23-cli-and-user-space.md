@@ -175,7 +175,7 @@ characters.
 
 | Name   | Value                                                                      | Exported |
 |--------|----------------------------------------------------------------------------|----------|
-| `PATH` | `/boot/apps:/boot/examples:/boot/system/services:/boot/system/drivers:/boot/system/utils` | yes      |
+| `PATH` | `/wasmos/apps:/wasmos/examples:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils` | yes      |
 | `PWD`  | `/`; follows `g_cwd` after each `cd`, unset when the path exceeds 95 characters | yes      |
 | `?`    | `0`                                                                        | no       |
 
@@ -226,7 +226,7 @@ order; the first match wins.
 
 Everything else is a program. The standalone tools (`src/utils/`: `ps`, `cat`,
 `mount`, `lsipc`, `lsof`, `pkg`, `svc`, and others) are installed in the ESP at
-`system/utils/<name>.wap` and run by name, since `/boot/system/utils` is on the
+`system/utils/<name>.wap` and run by name, since `/wasmos/system/utils` is on the
 default `PATH`. The behavior of some is documented below.
 
 #### `ps` Output Format (standalone `ps` tool)
@@ -570,7 +570,7 @@ beyond the next pass. A package that cannot be read is listed `invalid` and
 marked unchecked.
 
 **The app catalog.** The passes before the first refresh take the packages the
-build installed from the build's app catalog, `/boot/system/apps.catalog`
+build installed from the build's app catalog, `/wasmos/system/apps.catalog`
 (doc 13, "Signed Files"), instead of reading and verifying each. The registry
 reads it once, at start, through `PROC_IPC_SIGNED_FILE_READ` (doc 09, "Signed
 File Read") while the first pass waits for `/user`, and uses it only when the

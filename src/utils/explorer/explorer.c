@@ -224,8 +224,8 @@ typedef struct {
 static const explorer_place_t k_places[] = {
     {"Computer", "/", UI_ICON_MONITOR},
     {"Boot volume", "/boot", UI_ICON_HARD_DRIVE},
-    {"Applications", "/boot/apps", UI_ICON_APP_WINDOW},
-    {"System", "/boot/system", UI_ICON_SETTINGS},
+    {"Applications", "/wasmos/apps", UI_ICON_APP_WINDOW},
+    {"System", "/wasmos/system", UI_ICON_SETTINGS},
 };
 #define EXPLORER_PLACES ((int32_t)(sizeof(k_places) / sizeof(k_places[0])))
 

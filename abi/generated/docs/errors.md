@@ -275,7 +275,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_KEYMAP_NOT_AUTHORIZED` | -0x00080018 | the sender does not hold keymap.set, which changing the keyboard layout needs |
 | `WASMOS_ERR_VT_KEYMAP_BAD_REQUEST` | -0x00080019 | the keymap request descriptor was not lent to the vt READ by the requester, cannot be read, is of another version, or does not fit the size it was sent with |
 | `WASMOS_ERR_VT_KEYMAP_BAD_NAME` | -0x0008001A | the layout name is empty, longer than VT_KEYMAP_NAME_MAX, or holds a character other than A-Z a-z 0-9 _ - (or begins with _ or -) |
-| `WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED` | -0x0008001B | no layout file of that name is installed under /boot/system/keymaps |
+| `WASMOS_ERR_VT_KEYMAP_NOT_INSTALLED` | -0x0008001B | no layout file of that name is installed under /wasmos/system/keymaps |
 | `WASMOS_ERR_VT_KEYMAP_MALFORMED` | -0x0008001C | the layout file holds no row the vt can apply, or is longer than the vt reads (VT_KEYMAP_MAX); the layout in use is kept |
 | `WASMOS_ERR_VT_KEYMAP_BUSY` | -0x0008001D | the vt is reading a layout already; it reads one at a time |
 | `WASMOS_ERR_VT_KEYMAP_BAD_CONFIG` | -0x0008001E | the keyboard configuration file's first setting is not a layout line (layout <name>) |
@@ -573,7 +573,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KEYRING_BAD_REQUEST` | -0x001C0006 | the request's payload cannot be read from the caller's buffer, or its size is wrong for the request |
 | `WASMOS_ERR_KEYRING_NOT_A_KEY` | -0x001C0007 | the payload holds no PEM "PUBLIC KEY" block of an Ed25519 or RSA key |
 | `WASMOS_ERR_KEYRING_BUSY` | -0x001C0008 | the keyring is serving as many requests as it queues; the request was not taken |
-| `WASMOS_ERR_KEYRING_PERSIST` | -0x001C0009 | the change is in force but could not be written to /boot/system/keys, so it does not survive a restart |
+| `WASMOS_ERR_KEYRING_PERSIST` | -0x001C0009 | the change is in force but could not be written to /wasmos/system/keys, so it does not survive a restart |
 | `WASMOS_ERR_KEYRING_NO_MATCH` | -0x001C000A | no trusted key or allowed package has an id or digest starting with the given hex digits |
 | `WASMOS_ERR_KEYRING_AMBIGUOUS` | -0x001C000B | more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them |
 | `WASMOS_ERR_KEYRING_FULL` | -0x001C000C | the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed |

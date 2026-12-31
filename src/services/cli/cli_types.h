@@ -22,9 +22,10 @@ typedef enum {
  * slot is a full copy of the 128-byte input line, so this is a static cost. */
 #define CLI_HISTORY_MAX 8
 /* Capacities of one shell variable, including the NUL.  A `set`/assignment whose
- * name or value reaches the limit is refused, not truncated. */
+ * name or value reaches the limit is refused, not truncated.  The value holds
+ * the default PATH (cli_env_init_defaults), five /wasmos segments of 97 bytes. */
 #define CLI_ENV_NAME_MAX 24
-#define CLI_ENV_VALUE_MAX 96
+#define CLI_ENV_VALUE_MAX 256
 /* Capacity of a working-directory path, NUL included: fs-manager's
  * FSMGR_PATH_MAX (src/services/fs_manager/fs_manager_types.h), the longest
  * working directory it keeps and reports. */

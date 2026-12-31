@@ -36,7 +36,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-PROBE = "/boot/examples/r3probe.wap"
+PROBE = "/wasmos/examples/r3probe.wap"
 FAULT_MODES = ("fault-unmapped", "fault-kernel", "fault-null")
 API_STEPS = (
     "abi",
@@ -61,7 +61,7 @@ UNIT_BYTES = {b"B": 1, b"KB": 1 << 10, b"MB": 1 << 20, b"GB": 1 << 30}
 # Regression: #986 -- the unanchored pattern matched "hold pid=7" while the
 # probe was still printing "hold pid=79", and the test read /sys/proc/7.
 HOLD = re.compile(rb"\[r3probe\] hold pid=(\d+)\r?\n")
-R0_PROBE = "/boot/examples/r0probe.wap"
+R0_PROBE = "/wasmos/examples/r0probe.wap"
 R0_HOLD = re.compile(rb"\[r0probe\] hold pid=(\d+)\r?\n")
 # WASMOS_ERR_DRIVER_ABI_MISMATCH: -((WASMOS_ERR_DOMAIN_DRIVER 7 << 16) | 8)
 # (abi/errors.yaml).

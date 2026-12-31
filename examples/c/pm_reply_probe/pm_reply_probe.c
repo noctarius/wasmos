@@ -51,7 +51,7 @@
 #define PROBE_ID_CHILD_STATUS 0x13B03
 /* This probe's own path, spawned as the child of the deferred step, and the
  * argument list that makes it one. */
-#define PROBE_PATH "/boot/examples/pm_reply_probe.wap"
+#define PROBE_PATH "/wasmos/examples/pm_reply_probe.wap"
 #define PROBE_CHILD_ARGS "child"
 /* How long the child lives: past the spawn reply and the wait request. */
 #define PROBE_CHILD_MS 4000

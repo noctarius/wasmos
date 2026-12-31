@@ -24,7 +24,7 @@
 /* The directories a library name is looked for in, in order (doc 41,
  * "Naming and Search"); a library a dlopened library needs is also looked for
  * in the directory that library was read from. */
-static const char* const k_dl_dirs[] = {"/boot/system/lib", "/user/lib"};
+static const char* const k_dl_dirs[] = {"/wasmos/system/lib", "/user/lib"};
 
 /* Bytes of the package moved per read into the transfer buffer. */
 #define DL_CHUNK 4096u

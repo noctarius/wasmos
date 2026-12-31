@@ -85,7 +85,7 @@ typedef struct {
 
 /* Write the unit name for the driver at `module_path` serving `mount` into
  * `out`: the module's file name without its extension, '@', the mount path
- * ("/boot/system/drivers/fs_wfs.wap", "/wfs" -> "fs_wfs@/wfs"). Returns the
+ * ("/wasmos/system/drivers/fs_wfs.wap", "/wfs" -> "fs_wfs@/wfs"). Returns the
  * name's length, or WASMOS_ERR_FS_PATH_TOO_LONG when it would exceed
  * SUPERVISOR_UNIT_NAME_MAX or `cap` -- a unit name is a service name's length,
  * shorter than a mount path may be, and a truncated name would not be unique.

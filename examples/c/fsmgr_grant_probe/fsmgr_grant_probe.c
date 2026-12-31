@@ -70,7 +70,7 @@
 #define PROBE_NAMED_BYTES 16
 /* The files the fd ops open: one any app may read, and one on the writable
  * /user volume, unlinked afterwards. */
-#define PROBE_READ_PATH "/boot/examples/fsmgr_grant_probe.wap"
+#define PROBE_READ_PATH "/wasmos/examples/fsmgr_grant_probe.wap"
 #define PROBE_WRITE_PATH "/user/fgp_copy.bin"
 /* chanwrite's channel: no result buffer, records of a WRITE header. */
 #define PROBE_CHAN_SQ_BYTES 1024u

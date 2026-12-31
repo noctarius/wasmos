@@ -21,7 +21,7 @@ from qemu_test_framework import (
     requires_arch,
 )
 
-PROBE = "/boot/examples/sv_probe.wap"
+PROBE = "/wasmos/examples/sv_probe.wap"
 # The exit status of a process whose entry trapped: the packed
 # app_entry.TRAPPED (abi/errors.yaml), -((domain << 16) | code).
 APP_ENTRY_TRAPPED = -((43 << 16) | 4)
@@ -127,7 +127,7 @@ class SupervisorTests(unittest.TestCase):
             log, r"\[supervisor\] boot complete at \d+ ms: 8 required units up"
         )
         self.assertEqual(log.count("[supervisor] boot complete"), 1)
-        # Kernel init spawns sysinit on fs-manager's word that /boot is
+        # Kernel init spawns sysinit on fs-manager's word that /wasmos is
         # mounted, so the one spawn reads it: no failed read, no retry.
         #
         # Regression: 2026-11-19-fsmgr-mount-reply-pulls-pm -- with sysinit no
@@ -137,7 +137,7 @@ class SupervisorTests(unittest.TestCase):
         # for the backend class, while the PM was waiting for fs-manager to
         # answer its read of the next module. Each waited on the other until
         # the PM gave up, and gfx_smoke never started.
-        self.assertEqual(log.count("[init] /boot is mounted; spawning sysinit"), 1)
+        self.assertEqual(log.count("[init] /wasmos is mounted; spawning sysinit"), 1)
         self.assertNotIn("[pm] spawn_path fs read failed", log)
         # Regression: #546 -- under x86_64 TCG the workbench and the file
         # chooser missed the supervisor's 10 s readiness deadline on every

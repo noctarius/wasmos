@@ -483,7 +483,10 @@ firmware-specific (`QEMU VVFAT` here), and an MBR gives it no partition label an
 no PARTUUID — so it comes from the bootloader, which reads the MEDIA/HARDDRIVE
 node of its own device path into `boot_info`; the kernel publishes the LBA range
 as the `boot.partition` kernel-environment variable, and the device manager marks
-the volume whose backing partition covers it.
+the volume whose backing partition covers it. The flag is the device manager's
+alone: a BOOT bit a publisher sets in its descriptor is discarded on arrival
+(`registry_add_volume`, `src/services/device_manager/device_manager.c`), as is a
+SYSTEM bit, so no block driver can claim the boot or the system volume.
 
 `fs_fat` parses no partition table. `partition_table.zig` is the only parser in
 the system, used by the partition manager to publish partitions and by this

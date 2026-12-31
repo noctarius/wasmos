@@ -14,8 +14,8 @@ The fixtures (examples/c/BUILD.py _registry_fixtures, _trust_fixtures):
 - reg_altered.wap, signed and then altered by one byte: no trusted key verifies
   it, so the registry refuses to install it.
 
-The test boots its own copy of the ESP without an allowlist, so reg_altered is
-not allowed, and its own copy of the /user image with the snapshot off: what it
+The test boots its own system volume without an allowlist
+(QemuConfig.volume_prepare), so reg_altered is not allowed, and its own copy of the /user image with the snapshot off: what it
 installs has to reach the image to be there after the restart the last test
 makes, and must not reach the build's image, which every other test boots.
 """
@@ -50,6 +50,12 @@ INSTALLED = re.compile(rb"installed (/\S+) \((\w+), generation (\d+)\)")
 REMOVED = re.compile(rb"removed (/\S+) \(generation (\d+)\)")
 
 
+def _without_allow_list(tree: str) -> None:
+    allow = os.path.join(tree, "system", "keys", "allow.lst")
+    if os.path.exists(allow):
+        os.remove(allow)
+
+
 @requires_package(
     "system/services/appreg.wap",
     "system/utils/pkg.wap",
@@ -64,11 +70,6 @@ class PkgInstallTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.root = tempfile.mkdtemp(prefix="wasmos-pkg-")
-        cls.esp = os.path.join(cls.root, "esp")
-        shutil.copytree(default_config().esp_dir, cls.esp)
-        allow = os.path.join(cls.esp, "system", "keys", "allow.lst")
-        if os.path.exists(allow):
-            os.remove(allow)
         source = default_config().userfs_image
         skip_unless_built(source, reason="no /user image to copy")
         cls.user = os.path.join(cls.root, "user.img")
@@ -77,7 +78,7 @@ class PkgInstallTest(unittest.TestCase):
 
     @classmethod
     def boot(cls) -> QemuSession:
-        cfg = replace(default_config(), esp_dir=cls.esp, isolate_esp=False)
+        cfg = replace(default_config(), volume_prepare=_without_allow_list)
         # Assignment rather than replace(): replace() re-runs __post_init__,
         # which refills userfs_image from the environment.
         cfg.userfs_image = cls.user
@@ -122,7 +123,7 @@ class PkgInstallTest(unittest.TestCase):
         return m
 
     def test_1_an_unsigned_package_installs_under_its_file_name(self):
-        m = self.install("/boot/examples/reg_unsigned.wap")
+        m = self.install("/wasmos/examples/reg_unsigned.wap")
         self.assertEqual(m.group(1), b"/user/apps/reg_unsigned.wap")
         self.assertEqual(m.group(2), b"unsigned")
         entries = self.listing()
@@ -134,7 +135,7 @@ class PkgInstallTest(unittest.TestCase):
         )
 
     def test_2_a_signed_package_keeps_its_trust(self):
-        m = self.install("/boot/examples/launch_probe.wap")
+        m = self.install("/wasmos/examples/launch_probe.wap")
         self.assertEqual(m.group(2), b"publisher")
         entries = self.listing()
         self.assertEqual(
@@ -144,7 +145,7 @@ class PkgInstallTest(unittest.TestCase):
         )
 
     def test_3_an_altered_package_is_not_installed(self):
-        out = self.command("pkg install /boot/examples/reg_altered.wap")
+        out = self.command("pkg install /wasmos/examples/reg_altered.wap")
         self.assertIn(b"install failed", out, out)
         self.assertIn(b"ALTERED", out, out)
         self.assertNotIn("/user/apps/reg_altered.wap", self.listing())
@@ -154,7 +155,7 @@ class PkgInstallTest(unittest.TestCase):
         self.assertNotIn(b".part", listed, listed)
 
     def test_4_without_apps_install_nothing_changes(self):
-        out = self.command("pkg_noinstall install /boot/examples/reg_altered.wap")
+        out = self.command("pkg_noinstall install /wasmos/examples/reg_altered.wap")
         self.assertIn(b"NOT_AUTHORIZED", out, out)
         out = self.command("pkg_noinstall remove launch_probe")
         self.assertIn(b"NOT_AUTHORIZED", out, out)

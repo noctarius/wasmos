@@ -72,7 +72,22 @@ target from `next_spawn_target()`, in this order:
 2. `HW_SPAWN_ACPI_BUS`: spawned synchronously, but its records arrive later
    through the inventory drain. A failed spawn is logged and startup goes on.
 3. `HW_SPAWN_RULE_PATH`: the next queued rule. Queued always-spawn rules come
-   first, then PCI, ACPI, and block rules, one rule in flight at a time.
+   first, then PCI, ACPI, and block rules, one rule in flight at a time. A
+   rule naming a filesystem type is a mount request to fs-manager; every other
+   rule's target is spawned by path with `PROC_IPC_SPAWN_WATCHED`
+   (`dm_spawn_armed_rule_driver`), never with a ready-gated `_SYNC` spawn:
+   kernel init holds the process manager's single ready-gated slot while
+   sysinit starts, which is when the system rules load. The child's READY
+   retires the rule. A driver that misses its READY deadline is given up, not
+   respawned, since it is still running: `DM_SPAWN_TIMEOUT_MS` (5 s), and
+   `DM_BLOCK_FS_READY_TIMEOUT_MS` (45 s) for a block-filesystem driver, which
+   mounts its volume first. An always-spawn rule given up that way, or whose
+   package ends cleanly before READY, is marked given up and never queued
+   again (`always_spawn_rule_t.given_up`). A block-filesystem driver given up
+   at its deadline is killed (reason `KILLED`, `dm_stop_abandoned_driver`):
+   a volume never has two filesystem backends, and a later rule for the same
+   volume, such as the system rules' copy of the `/boot` rule, starts the
+   only one.
 
 The manager has no FAT-specific target. A FAT volume comes up through a rule:
 the `/boot` volume through an initfs `volume` rule naming
@@ -125,12 +140,14 @@ Wildcard sentinel for numeric fields:
 #### Rule File Locations
 
 Rules are loaded from two path roots: the initfs root during startup, and the
-boot root once `/boot` is mounted. The second load replaces every rule table,
-so a bootstrap rule applies only until the boot rules are in:
+system root once `/wasmos` is mounted. The second load replaces every rule
+table, so a bootstrap rule applies only until the system rules are in. The
+system rules carry a copy of the `/boot` mount rule, which may not have run
+by then; the copy stands down when `/boot` is mounted already:
 
 ```c
 #define DEVMGR_RULES_INIT_ROOT "/init/devmgr/rules"
-#define DEVMGR_RULES_BOOT_ROOT "/boot/system/devmgr/rules"
+#define DEVMGR_RULES_SYSTEM_ROOT "/wasmos/system/devmgr/rules"
 #define DEVMGR_RULE_FILE       "default.rules"
 ```
 

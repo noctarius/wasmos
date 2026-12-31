@@ -139,7 +139,7 @@ static int test_classify_real_wap_fixtures(void) {
     }
 
     memset(&match, 0, sizeof(match));
-    if (wasmos_exec_format_classify("/boot/apps/demo.jar",
+    if (wasmos_exec_format_classify("/wasmos/apps/demo.jar",
                                     (const uint8_t*)&wap_current,
                                     (uint32_t)sizeof(wap_current),
                                     &match) != 0) {
@@ -149,7 +149,7 @@ static int test_classify_real_wap_fixtures(void) {
         return __LINE__;
 
     memset(&match, 0, sizeof(match));
-    if (wasmos_exec_format_classify("/boot/apps/legacy.wap",
+    if (wasmos_exec_format_classify("/wasmos/apps/legacy.wap",
                                     (const uint8_t*)&wap_retired,
                                     (uint32_t)sizeof(wap_retired),
                                     &match) != 0) {
@@ -171,7 +171,8 @@ static int test_classify_real_wap_fixtures(void) {
     wap_v9.header.version = 9u;
     memset(&match, 0, sizeof(match));
     if (wasmos_exec_format_classify(
-            "/boot/apps/old.wap", (const uint8_t*)&wap_v9, (uint32_t)sizeof(wap_v9), &match) != 0) {
+            "/wasmos/apps/old.wap", (const uint8_t*)&wap_v9, (uint32_t)sizeof(wap_v9), &match) !=
+        0) {
         return __LINE__;
     }
     if (match.kind != WASMOS_EXEC_FORMAT_NONE)
@@ -250,9 +251,9 @@ static int test_validate_broker_plan(void) {
 
     host_path_offset = off;
     memcpy(plan_blob + off,
-           "/boot/system/brokers/java-host.wap",
-           sizeof("/boot/system/brokers/java-host.wap"));
-    off += (uint32_t)sizeof("/boot/system/brokers/java-host.wap");
+           "/wasmos/system/brokers/java-host.wap",
+           sizeof("/wasmos/system/brokers/java-host.wap"));
+    off += (uint32_t)sizeof("/wasmos/system/brokers/java-host.wap");
     /* host_args is an argument list: each argument NUL-terminated, the length
      * counting every byte. */
     static const char args[] = "--guest=/user/My Tools/tool.jar\0--verbose\0";
@@ -264,7 +265,7 @@ static int test_validate_broker_plan(void) {
     plan->version = WASMOS_BROKER_SPAWN_PLAN_VERSION;
     plan->plan_kind = WASMOS_BROKER_PLAN_KIND_WAP_PATH;
     plan->host_path_offset = host_path_offset;
-    plan->host_path_len = (uint32_t)sizeof("/boot/system/brokers/java-host.wap") - 1u;
+    plan->host_path_len = (uint32_t)sizeof("/wasmos/system/brokers/java-host.wap") - 1u;
     plan->host_args_offset = host_args_offset;
     plan->host_args_len = (uint32_t)sizeof(args) - 1u;
     memcpy(plan->request_tag, handler->request_tag, sizeof(plan->request_tag));
@@ -273,7 +274,7 @@ static int test_validate_broker_plan(void) {
     if (wasmos_exec_broker_plan_validate(plan_blob, off, handler, &parsed) != 0) {
         return __LINE__;
     }
-    if (!parsed.host_path || strcmp(parsed.host_path, "/boot/system/brokers/java-host.wap") != 0)
+    if (!parsed.host_path || strcmp(parsed.host_path, "/wasmos/system/brokers/java-host.wap") != 0)
         return __LINE__;
     /* Regression: #537 -- host_args had to be ONE string with no NUL inside,
      * so a plan could hand the host only one argument, split at whitespace by
@@ -291,7 +292,7 @@ static int test_validate_broker_plan(void) {
     plan->host_path_len = 3u;
     if (wasmos_exec_broker_plan_validate(plan_blob, off, handler, &parsed) == 0)
         return __LINE__;
-    plan->host_path_len = (uint32_t)sizeof("/boot/system/brokers/java-host.wap") - 1u;
+    plan->host_path_len = (uint32_t)sizeof("/wasmos/system/brokers/java-host.wap") - 1u;
 
     memcpy(plan->runtime_tag, "BOGUS", sizeof("BOGUS"));
     if (wasmos_exec_broker_plan_validate(plan_blob, off, handler, &parsed) == 0)

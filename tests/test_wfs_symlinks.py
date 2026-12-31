@@ -101,7 +101,7 @@ class WfsSymlinkTest(unittest.TestCase):
         """Targets on tmpfs and FAT: fs-manager routes them, not the driver."""
         self._ok("mkdir -p /tmp/wsl/inner")
         self._ok("ln -s /tmp/wsl /wfs/to_tmp")
-        self._ok("ln -s /boot/system/sysinit.rc /wfs/to_boot")
+        self._ok("ln -s /wasmos/system/sysinit.rc /wfs/to_boot")
         out = self._run("cat /wfs/to_boot")
         self.assertIn(
             SYSINIT_FIRST_LINE, out, f"read through a WFS link into FAT\n{out!r}"

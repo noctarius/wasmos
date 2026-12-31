@@ -311,7 +311,7 @@ which is what makes it a loop rather than a one-shot.
 A probe blocks this whole process, forwarding included, so it may wait on the
 disk being probed and on nothing else. Registering each partition under the
 `block` class is the exception it cannot make synchronously: the process manager
-reads every module it spawns from `/boot`, through this process, and does not
+reads every module it spawns from its volume, through this process, and does not
 answer a registration while such a read is outstanding. A probe that waited for
 its registration therefore waited on a reply that waited on itself, until the
 process manager's 15 s fs timeout broke the cycle. The registration goes out with
@@ -340,7 +340,7 @@ are:
   the wire — and so is every transfer for one of its partitions that arrives
   while the window is open. Holding stalls nothing else: fs-manager never
   waits on the filesystem above (doc 18, "Deferred Replies"), so it serves the
-  restarted driver's own module read from `/boot` meanwhile.
+  restarted driver's own module read meanwhile.
 - **A new instance registers.** An ADD naming the disk's instance and another
   endpoint rebinds the disk to it: the new endpoint is lent the probe
   buffers, and every held transfer is resent there under a new request id,
@@ -800,7 +800,7 @@ device manager's inventory), and no hardware capabilities at all — the manager
 It is an INITFS payload, spawned from the bootstrap rules by relative path
 (`RUN+="system/drivers/partition_manager.wap"`), and it is not staged on the ESP
 at all. It has to be: `/boot` is mounted from a volume, and a manager spawned
-from the boot rules — which load off `/boot` — could never publish the thing that
+from the system rules — which load off `/wasmos` — could never publish the thing that
 selects `/boot`. That is the bootstrap circle, and initfs is what breaks it.
 
 Being spawned ahead of every disk driver makes the class subscription the ONLY

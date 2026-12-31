@@ -68,7 +68,7 @@ class SpawnRefusalTest(unittest.TestCase):
     def test_a_refusal_writes_its_chain_into_the_descriptor(self):
         # A script without a "#!" line is neither a package nor anything an exec
         # handler claims: a step of the process manager's own, with no cause.
-        match = self._refusal("/boot/system/sysinit.rc")
+        match = self._refusal("/wasmos/system/sysinit.rc")
         head, chain, flags = match.group(1), match.group(2), match.group(3)
         self.assertEqual(head, b"proc_spawn.BAD_PACKAGE")
         frames = chain.split(b" <- ")
@@ -88,7 +88,7 @@ class SpawnRefusalTest(unittest.TestCase):
         probe, unsigned; signed with the build's app key the same probe
         starts."""
         before = len(self.session.buf)
-        match = self._refusal("--verified /boot/examples/reg_unsigned.wap")
+        match = self._refusal("--verified /wasmos/examples/reg_unsigned.wap")
         self.assertEqual(match.group(1), b"proc_spawn.NOT_VERIFIED")
         self.assertEqual(
             match.group(2).split(b" <- ")[0].partition(b"@")[0],
@@ -102,7 +102,7 @@ class SpawnRefusalTest(unittest.TestCase):
             "the refused package ran",
         )
         start = self.session.send_command(
-            "spawn_refusal --verified /boot/examples/launch_probe.wap", timeout_s=20
+            "spawn_refusal --verified /wasmos/examples/launch_probe.wap", timeout_s=20
         )
         self.assertTrue(
             self.session.expect_from(start, b"[test] launch_probe argv=", timeout_s=30),

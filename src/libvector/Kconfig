@@ -3,7 +3,7 @@ config WASMOS_LIB_VECTOR
     default y
     depends on RUST_ENABLE
     help
-      The shared library libvector.wlp in /boot/system/lib, its header
+      The shared library libvector.wlp in /wasmos/system/lib, its header
       (<wasmos/libvector.h>) in the SDK, and the programs that use it
       (libvector_probe, vello_anim). It is built from a Rust crate with
       cargo of the pinned release (RUST_LIBRARY_TOOLCHAIN in

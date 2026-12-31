@@ -68,7 +68,7 @@ class WasmAtomicRmwTest(unittest.TestCase):
     def test_a_every_operation_returns_the_old_value(self) -> None:
         assert self.session is not None
         mark = self.session.send_command(
-            "spawn /boot/examples/atomic_probe", timeout_s=30
+            "spawn /wasmos/examples/atomic_probe", timeout_s=30
         )
         self.assertTrue(
             self.session.expect_from(mark, b"[atomic-rmw] ok", timeout_s=60),
@@ -86,7 +86,7 @@ class WasmAtomicRmwTest(unittest.TestCase):
         assert self.session is not None
         before = self.session.syslog_tail(1 << 20).count(_UNALIGNED_TRAP)
         mark = self.session.send_command(
-            "spawn /boot/examples/atomic_probe misaligned", timeout_s=30
+            "spawn /wasmos/examples/atomic_probe misaligned", timeout_s=30
         )
         # The trap ends the app's entry with a failure.
         self.assertTrue(
@@ -109,14 +109,14 @@ class WasmAtomicRmwTest(unittest.TestCase):
     def test_c_two_processes_lose_no_update(self) -> None:
         assert self.session is not None
         mark = self.session.mark()
-        self.session.send("spawn /boot/examples/atomic_probe peer")
+        self.session.send("spawn /wasmos/examples/atomic_probe peer")
         if not self.session.expect_from(mark, _PEER_EP, timeout_s=60):
             self.fail(
                 "the peer never printed its endpoint.\n--- tail ---\n"
                 f"{self.session.tail()}\n"
             )
         ep = _PEER_EP.search(self.session.buf[mark:]).group(1).decode()
-        self.session.send(f"spawn /boot/examples/atomic_probe owner {ep}")
+        self.session.send(f"spawn /wasmos/examples/atomic_probe owner {ep}")
         self.assertTrue(
             self.session.expect_from(mark, _CONTENTION_OK, timeout_s=240),
             f"the contention run did not complete\n--- tail ---\n"

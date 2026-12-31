@@ -33,7 +33,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 from tests.test_audio_playback import DEVICE_READY, PLAY, segments
 
-SOUNDS = "/boot/system/sounds"
+SOUNDS = "/wasmos/system/sounds"
 # What play is run on, in order: (file, --start in ms, what play reports for
 # it, frequency, length in seconds). Each tone plays whole, then each again
 # from a start position, which seeks its decoder before the first frame.

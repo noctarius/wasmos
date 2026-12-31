@@ -645,7 +645,7 @@ static int32_t vt_switch_tty(uint32_t tty_index) {
 
 /* The active keyboard layout (vt_keymap.h), the system's only decoder: the
  * built-in US layout until vt_keymap_load applies a file from
- * /boot/system/keymaps (vt_parse_keymap); on any failure the layout in use
+ * /wasmos/system/keymaps (vt_parse_keymap); on any failure the layout in use
  * stays. */
 static vt_keymap_t g_km;
 
@@ -1123,7 +1123,7 @@ static void vt_blit_init(void) {
  * a human both read as "the machine is ready", and spawning it from the vt (which
  * comes up early) would put that prompt in the middle of boot and invite every
  * caller to start driving a half-started system. */
-#define VT_CLI_PATH "/boot/system/services/cli.wap"
+#define VT_CLI_PATH "/wasmos/system/services/cli.wap"
 
 static int32_t g_proc_ep = -1;
 /* Transfer buffer holding the path of an in-flight spawn request.  PM reads the

@@ -11,7 +11,7 @@ again. Without network access and without a valid cached bundle the script fails
 and says so; it never stages an unverified bundle.
 
 The build runs it when WASMOS_TLS_CA_BUNDLE_FETCH is set (scripts/system/BUILD.py)
-and installs the result as /boot/system/net/certificates/ca-certs.pem, the path
+and installs the result as /wasmos/system/net/certificates/ca-certs.pem, the path
 net-stack reads (src/services/net_stack/net_stack.c, NET_STACK_CA_PATH).
 
 Usage: fetch_ca_certs.py --cache-dir DIR --out FILE

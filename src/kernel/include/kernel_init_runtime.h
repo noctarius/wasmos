@@ -3,7 +3,7 @@
  * The init process drives early system bring-up: it spawns the process manager
  * and the supervisor (which starts the boot chain -- fs-manager, fs-tmpfs,
  * fs-init, device-manager -- as critical units), then requests sysinit from
- * /boot once fs-manager reports /boot mounted.
+ * /wasmos once fs-manager reports /wasmos mounted.
  * init_state_t is the cooperative state machine persisted across yields. */
 #ifndef WASMOS_KERNEL_INIT_RUNTIME_H
 #define WASMOS_KERNEL_INIT_RUNTIME_H
@@ -36,16 +36,16 @@ typedef struct {
     uint32_t smoke_index;
     uint32_t supervisor_index;
     /* Attempts made to spawn sysinit by path. It is spawned once fs-manager
-     * reports /boot mounted, so a healthy boot needs one; the bound only keeps
+     * reports /wasmos mounted, so a healthy boot needs one; the bound only keeps
      * a read that fails anyway from retrying forever, which once ran 17,081
      * times across 14 minutes in a CI capture and reached no prompt
      * (`[BUG][P0]`). */
     uint32_t sysinit_attempts;
-    /* The wait for /boot (phases 6-9): fs-manager is found by its name
-     * ("fs.vfs") and asked to answer once /boot is mounted. The deadline is in
+    /* The wait for /wasmos (phases 6-9): fs-manager is found by its name
+     * ("fs.vfs") and asked to answer once /wasmos is mounted. The deadline is in
      * timer ticks; the endpoint is IPC_ENDPOINT_NONE until the name is bound.
      * init owns both request buffers and releases each on its reply. */
-    uint64_t boot_mount_deadline;
+    uint64_t system_mount_deadline;
     uint32_t fsmgr_endpoint;
     xfer_buffer_owner_t name_sub_buf;
     xfer_buffer_owner_t mount_wait_buf;

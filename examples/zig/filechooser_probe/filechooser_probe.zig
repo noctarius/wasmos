@@ -3,9 +3,9 @@
 //! Chooser"), for tests/test_filechooser.py.
 //!
 //!     filechooser_probe file      a request it does not lend is refused, then
-//!                                 one for a sound in /boot/system/sounds
-//!     filechooser_probe folder    a directory, starting in /boot/system
-//!     filechooser_probe withdraw  a request in /boot the test ends the probe
+//!                                 one for a sound in /wasmos/system/sounds
+//!     filechooser_probe folder    a directory, starting in /wasmos/system
+//!     filechooser_probe withdraw  a request in /wasmos the test ends the probe
 //!                                 during (run as a unit, killed with svc)
 //!
 //! Each step prints a `[test] filechooser` marker; the paths the user chose
@@ -56,9 +56,9 @@ fn send(dest: i32, msg_type: i32, args: [4]i32, next: State) i32 {
 /// The dialog request of this mode.
 fn ask() i32 {
     const ok = switch (g_mode) {
-        .file => g_call.prepare(g_service, "Probe: a sound", ".ogg;.mp3", "/boot/system/sounds", 0, 0, 256),
-        .folder => g_call.prepare(g_service, "Probe: a folder", "", "/boot/system", fc.FLAG_DIRECTORY, 0, 256),
-        .withdraw => g_call.prepare(g_service, "Probe: withdrawn", "", "/boot", 0, 0, 256),
+        .file => g_call.prepare(g_service, "Probe: a sound", ".ogg;.mp3", "/wasmos/system/sounds", 0, 0, 256),
+        .folder => g_call.prepare(g_service, "Probe: a folder", "", "/wasmos/system", fc.FLAG_DIRECTORY, 0, 256),
+        .withdraw => g_call.prepare(g_service, "Probe: withdrawn", "", "/wasmos", 0, 0, 256),
     };
     if (!ok) return fail("cannot prepare the request", status.WASMOS_NOMEM);
     say("[test] filechooser asked", .{});

@@ -210,7 +210,7 @@ static int test_exec_handler_registration_lookup(void) {
         return __LINE__;
 
     memset(&probe, 0, sizeof(probe));
-    probe.path = "/boot/apps/demo.lua";
+    probe.path = "/wasmos/apps/demo.lua";
     handler =
         (wasmos_subsystem_registry_find_exec_handler(&probe, &handler_val) == 0) ? &handler_val : 0;
     if (!handler)
@@ -234,7 +234,7 @@ static int test_exec_handler_registration_lookup(void) {
         return __LINE__;
 
     memset(&probe, 0, sizeof(probe));
-    probe.path = "/boot/apps/tool.jar";
+    probe.path = "/wasmos/apps/tool.jar";
     probe.initial_bytes = jar_bytes;
     probe.initial_size = sizeof(jar_bytes);
     handler =
@@ -247,7 +247,7 @@ static int test_exec_handler_registration_lookup(void) {
         return __LINE__;
 
     memset(&probe, 0, sizeof(probe));
-    probe.path = "/boot/apps/bad.jar";
+    probe.path = "/wasmos/apps/bad.jar";
     probe.initial_bytes = (const uint8_t*)"NOPE";
     probe.initial_size = 4u;
     handler =

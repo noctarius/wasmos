@@ -32,7 +32,7 @@ from qemu_test_framework import (
     requires_package,
 )
 
-PLAY = "/boot/system/utils/play.wap"
+PLAY = "/wasmos/system/utils/play.wap"
 # What the audio service logs once it has adopted a card.
 DEVICE_READY = b"[audio] device stream open"
 
@@ -248,7 +248,7 @@ class _PlaybackCases:
         """The sample sound: 880 Hz for 500 ms, mono S16 at 22050 Hz, which the
         service duplicates to stereo and resamples to 48 kHz."""
         self._play(
-            "/boot/system/sounds/tone880.wav", b"play: 22050 Hz, 1 channel(s), 16-bit"
+            "/wasmos/system/sounds/tone880.wav", b"play: 22050 Hz, 1 channel(s), 16-bit"
         )
 
     def test_b_quieter_stream_plays_at_its_own_volume(self):
@@ -266,7 +266,7 @@ class _PlaybackCases:
         service would never announce and never finished.
         """
         self._play(
-            "/boot/system/sounds/tone660.wav", b"play: 44100 Hz, 2 channel(s), 16-bit"
+            "/wasmos/system/sounds/tone660.wav", b"play: 44100 Hz, 2 channel(s), 16-bit"
         )
 
     def test_d_two_streams_play_at_once(self):
@@ -275,7 +275,7 @@ class _PlaybackCases:
         assert self.session is not None
         mark = self.session.mark()
         self.session.send(f"spawn {PLAY} --tone 440 --ms 2000")
-        self._play("/boot/system/sounds/tone880.wav")
+        self._play("/wasmos/system/sounds/tone880.wav")
         ok = self.session.expect_from(
             mark, re.compile(rb"play: done[\s\S]*play: done"), timeout_s=60
         )

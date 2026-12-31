@@ -54,7 +54,7 @@
 
 #include "keyring_pem.h"
 
-#define KEYRING_DIR "/boot/system/keys"
+#define KEYRING_DIR "/wasmos/system/keys"
 #define KEYRING_LISTING_MAX 2048u
 #define KEYRING_PEM_MAX 4096
 #define KEYRING_DER_MAX 1024u
@@ -77,7 +77,7 @@
  * longer file comes back truncated to it, docs/architecture/
  * 33-completion-ports.md "Completion encoding"). A bundle that fills it may
  * be cut short, and yields no root. */
-#define KEYRING_CA_BUNDLE "/boot/system/net/certificates/ca-certs.pem"
+#define KEYRING_CA_BUNDLE "/wasmos/system/net/certificates/ca-certs.pem"
 #define KEYRING_CA_BUNDLE_MAX (1024u * 1024u)
 
 typedef enum {

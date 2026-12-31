@@ -6,13 +6,13 @@
  *
  *   (none)  The layout the vt decodes with, as /sys/tty/keymap names it;
  *           "builtin" while the vt's built-in US layout decodes.
- *   list    The installed layouts: the files of /boot/system/keymaps, one
+ *   list    The installed layouts: the files of /wasmos/system/keymaps, one
  *           name per line without ".kmap" (Kconfig "Keyboard layouts" picks
  *           which the build installs).
  *   set     Switch every console and graphical session to <layout> now. The
  *           vt answers once the layout is loaded; the layout in use stays when
  *           it is not installed or cannot be read. --save also writes
- *           /boot/system/keyboard, so the vt loads <layout> at every boot.
+ *           /wasmos/etc/keyboard, so the vt loads <layout> at every boot.
  *
  * Exit status: 0 done, 1 failed (the message names the code the vt or
  * fs-manager answered with), 2 a usage error.
@@ -39,13 +39,11 @@
 /* One READ_PATH of /sys/tty/keymap, or one READDIR chunk. */
 #define KEYMAP_CHUNK 4096u
 /* The configuration file --save writes: a comment and the layout line. It is
- * truncated and written in place. A temporary file renamed over it would make
- * the replacement atomic, and fs-fat's RENAME replaces an existing
- * destination, but QEMU's fat:rw: backend (vvfat), which every QEMU run's
- * /boot is, aborts on that replacing rename; TODO(#1239): the configuration's
- * move to the system volume (WFS) is where the save becomes a rename. Until
- * then a write that fails part-way leaves a truncated file, which the vt reads
- * as naming no layout or as malformed and answers with the default. */
+ * truncated and written in place. TODO(#1270): a temporary file renamed over it
+ * would make the replacement atomic, but fs-wfs's RENAME refuses an existing
+ * destination (WASMOS_ERR_FS_EXISTS), so a write that fails part-way leaves a
+ * truncated file, which the vt reads as naming no layout or as malformed and
+ * answers with the default. */
 #define KEYMAP_CONFIG_MAX 256u
 
 static wasmos_wasm_runtime_t g_runtime;

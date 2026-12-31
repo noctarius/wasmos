@@ -3,7 +3,7 @@
 
 menu "Keyboard layouts"
 
-comment "Each layout installs /boot/system/keymaps/<layout>[-<variant>].kmap"
+comment "Each layout installs /wasmos/system/keymaps/<layout>[-<variant>].kmap"
 
 config WASMOS_KEYMAP_AL
 	bool "Albanian"
@@ -2300,7 +2300,7 @@ choice
 	prompt "Default keyboard layout"
 	default WASMOS_KEYMAP_DEFAULT_US
 	help
-	  The layout the vt loads at boot when /boot/system/keyboard names
+	  The layout the vt loads at boot when /wasmos/etc/keyboard names
 	  none, names one that is not installed, or cannot be read. Only
 	  the layouts switched on above are offered.
 

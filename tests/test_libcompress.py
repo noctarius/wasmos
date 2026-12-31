@@ -2,7 +2,7 @@
 
 examples/c/libcompress_probe is a position-independent main module that needs
 libcompress.wlp, and through it libz.wlp and the codec libraries the build
-carries, from /boot/system/lib: a round trip of every method (or its
+carries, from /wasmos/system/lib: a round trip of every method (or its
 UNSUPPORTED_METHOD refusal when the build lacks it), AUTO detection, the
 refusal of unknown, truncated and oversized input, streams moved in small
 steps, a hostile zstd window refused under the default memory limit, and zip
@@ -108,7 +108,7 @@ class LibcompressProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -170,7 +170,7 @@ class LibcompressLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

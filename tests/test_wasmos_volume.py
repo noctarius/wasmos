@@ -1,6 +1,7 @@
-"""The system volume: wasmos.img mounts at /wasmos and serves the staged tree.
+"""The system volume: wasmos.img mounts at /wasmos, serves the staged tree, and
+the system runs from it.
 
-docs/architecture/42-system-volumes-and-search-paths.md, step 1 of the
+docs/architecture/42-system-volumes-and-search-paths.md, steps 1 and 2 of the
 Migration Plan. The build stages wasmos/ beside esp/ with the system packages
 and configuration under the ESP's relative paths, formats it into wasmos.img
 with a fixed uuid and writes that uuid into kernel.cmdline as
@@ -9,9 +10,11 @@ and the initfs rule mounts it at /wasmos with fs-wfs from the initfs. The
 harness attaches the image over virtio-blk at SYSTEM_VIRTIO_BLK_ADDR on every
 architecture.
 
-Nothing reads /wasmos yet: sysinit still runs from /boot. What this proves is
-the mount and its content -- the system packages are on the volume, readable
-through fs-wfs, under the paths the ESP uses.
+Kernel init waits for /wasmos and spawns sysinit from it; the ESP keeps its
+copy of the tree until step 3 trims it. What this proves is the mount, its
+content -- the system packages are on the volume, readable through fs-wfs,
+under the paths the ESP uses -- and that a boot whose /wasmos never mounts
+panics as init_no_system_mount, naming the uuid it looked for.
 """
 
 import os
@@ -31,6 +34,7 @@ from qemu_test_framework import (
     command_output_lines,
     default_config,
     skip_unless_built,
+    system_volume_uuid,
 )
 
 # The virtio-blk unit of the system disk: (slot << 3) | function.
@@ -103,8 +107,9 @@ class WasmosVolumeTest(unittest.TestCase):
         return command_output_lines(self._run(cmd))
 
     def test_configuration_reads_back_from_the_volume(self):
-        """A configuration file holds on /wasmos what it holds on /boot: the
-        net interfaces file the build generates, read through both mounts."""
+        """A configuration file holds on /wasmos what it holds on /boot, whose
+        copy stays until step 3: the net interfaces file the build generates,
+        read through both mounts."""
         boot = self._output("cat /boot/system/net/interfaces")
         system = self._output("cat /wasmos/system/net/interfaces")
         self.assertTrue(
@@ -113,6 +118,55 @@ class WasmosVolumeTest(unittest.TestCase):
         )
         self.assertEqual(
             boot, system, "/wasmos/system/net/interfaces differs from the /boot copy"
+        )
+
+
+class SystemVolumeMissingTest(unittest.TestCase):
+    """A boot without the system disk panics init_no_system_mount once init's
+    bounded wait for /wasmos ends (INIT_SYSTEM_MOUNT_TIMEOUT_MS, 60 s), and the
+    log names the uuid `system.volume=` gave, so a volume that never appeared
+    reads differently from a mount fs-manager refused. There is no rescue shell
+    (doc 42, Decision 9)."""
+
+    session: QemuSession | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cfg = default_config()
+        cls.uuid = system_volume_uuid(cfg.esp_dir)
+        # A path that does not exist: the harness attaches no system disk.
+        cfg.system_image = os.path.join(cfg.esp_dir, "no-such-wasmos.img")
+        cls.session = QemuSession(cfg, timeout_s=240, echo=False, panic_is_fatal=False)
+        cls.session.start()
+        cls.session.expect(b"init_no_system_mount", timeout_s=200)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls.session:
+            cls.session.force_stop()
+            cls.session.close()
+            cls.session = None
+
+    def test_the_boot_panics_naming_the_missing_volume(self) -> None:
+        assert self.session is not None
+        buf = bytes(self.session.buf)
+        self.assertIn(
+            b"KERNEL PANIC", buf, f"no panic\n--- tail ---\n{self.session.tail()}\n"
+        )
+        self.assertIn(
+            b"init_no_system_mount",
+            buf,
+            f"the panic does not name the missing system mount\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        self.assertIn(
+            b"[init] looked for the volume system.volume=" + self.uuid.encode(),
+            buf,
+            f"the log does not name the uuid it looked for\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        self.assertNotIn(
+            b"spawning sysinit", buf, "sysinit was spawned without /wasmos"
         )
 
 

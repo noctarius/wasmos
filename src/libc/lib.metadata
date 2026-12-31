@@ -1,7 +1,7 @@
 version = 1
 
 # libc.wlp, the C library as a shared library
-# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib.
+# (docs/architecture/41-dynamic-libraries.md): staged in /wasmos/system/lib.
 [package]
 name = "libc"
 kind = "library"

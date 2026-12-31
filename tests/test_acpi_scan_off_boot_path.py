@@ -1,7 +1,7 @@
 """Storage bring-up does not wait for the ACPI scan.
 
 acpi-bus evaluates the firmware's AML with uACPI, which takes as long as the
-firmware's methods and the machine make it. Nothing on the path to /boot needs
+firmware's methods and the machine make it. Nothing on the path to /wasmos needs
 the ACPI inventory -- the storage drivers are PCI devices -- so device-manager
 must go on to storage while the scan runs, and spawn the ACPI-matched drivers
 whenever the inventory arrives.
@@ -12,7 +12,9 @@ ready, standing in for slow firmware.
 Regression: #476 -- device-manager blocked its bring-up until
 DEVMGR_ACPI_SCAN_DONE, so a slow ACPI scan delayed the /boot mount; under Bochs
 with the wasm3 runtime the mount came after init's 60 s deadline and the boot
-panicked with init_no_boot_mount.
+panicked with init_no_boot_mount. Kernel init waits for /wasmos
+(docs/architecture/42-system-volumes-and-search-paths.md), so the mount
+observed is the system volume's.
 """
 
 import os
@@ -28,10 +30,10 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, guest_arch
 
-# Long enough that /boot comes up inside it on a slow runner: the assertion is
+# Long enough that /wasmos comes up inside it on a slow runner: the assertion is
 # about order, and the delay is what makes "storage did not wait" observable.
 DELAY_MS = 30000
-BOOT_MOUNTED = b"[init] /boot is mounted"
+BOOT_MOUNTED = b"[init] /wasmos is mounted"
 SCAN_DELAYED = b"[acpi-bus] debug: scan delayed"
 SCAN_COMPLETE = b"[device-manager] acpi-bus scan complete"
 # The console UART each architecture's ACPI rules match: the 16550 at COM1 on
@@ -43,7 +45,7 @@ SERIAL_READY = {
 
 
 class AcpiScanOffBootPathTest(unittest.TestCase):
-    """/boot is mounted while a slow ACPI scan is still running, and the scan's
+    """/wasmos is mounted while a slow ACPI scan is still running, and the scan's
     devices are driven once it completes."""
 
     session: QemuSession | None = None
@@ -71,7 +73,7 @@ class AcpiScanOffBootPathTest(unittest.TestCase):
         )
         self.assertTrue(
             s.expect(BOOT_MOUNTED, timeout_s=120),
-            "/boot was never mounted while the ACPI scan was delayed",
+            "/wasmos was never mounted while the ACPI scan was delayed",
         )
         self.assertTrue(
             s.expect(SCAN_COMPLETE, timeout_s=120),
@@ -83,7 +85,7 @@ class AcpiScanOffBootPathTest(unittest.TestCase):
         self.assertLess(
             mounted_at,
             complete_at,
-            "/boot was mounted only after the ACPI scan completed: storage bring-up "
+            "/wasmos was mounted only after the ACPI scan completed: storage bring-up "
             "waited for the scan",
         )
         # The inventory that arrived after bring-up still drives its devices:

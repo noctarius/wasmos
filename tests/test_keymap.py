@@ -1,9 +1,11 @@
 """The keyboard layout is switched at run time and kept across a reboot
 (docs/architecture/19-virtual-terminal.md, "Keyboard layouts"; #1232).
 
-The boot uses a copy of the ESP with de-nodeadkeys, us and de-T3 installed
-beside the build's layouts and the shipped /boot/system/keyboard, which names
-no layout, so the vt loads the build's default. The layout switched to is
+The boot uses a private system image (prepare_system_image) with
+de-nodeadkeys, us and de-T3 installed beside the build's layouts and the
+shipped /wasmos/etc/keyboard, which names no layout, so the vt loads the
+build's default. The image is attached without a snapshot, so what the guest
+saves on /wasmos reaches the next boot. The layout switched to is
 de-nodeadkeys, or us on a build whose default is de-nodeadkeys.
 
 - `keymap` prints the active layout, which /sys/tty/keymap names too.
@@ -18,11 +20,13 @@ de-nodeadkeys, or us on a build whose default is de-nodeadkeys.
   typed on the keyboard decode with that layout -- QEMU's `sendkey` names US
   positions, and `semicolon` `apostrophe` `y` type ö ä z in de-nodeadkeys,
   `y` `z` type y z in us.
-- `keymap set de-t3` loads de-T3.kmap (FAT looks names up ignoring case) and
-  the vt names it as the file does, `de-T3`, in /sys/tty/keymap and the
-  utility's message.
-- `keymap set <target> --save` writes /boot/system/keyboard; after a halt the
-  ESP's file names the layout, and the next boot from that ESP loads it.
+- `keymap set de-T3` loads de-T3.kmap and the vt names it as the file does,
+  `de-T3`, in /sys/tty/keymap and the utility's message; the system volume
+  (WFS) looks names up by their exact bytes, so `keymap set de-t3` finds no
+  layout and is refused.
+- `keymap set <target> --save` writes /wasmos/etc/keyboard, on the system
+  volume (doc 42, #1239), which reads back with the layout; after a halt the
+  next boot from that image loads it, and its file still names it.
 """
 
 import os
@@ -31,7 +35,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from dataclasses import replace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -40,7 +43,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_package
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    prepare_system_image,
+    requires_package,
+)
 
 KEYMAPS = os.path.join(ROOT, "scripts", "system", "keymaps")
 GERMAN = "de-nodeadkeys"
@@ -52,9 +60,9 @@ TYPED = {
     GERMAN: (("semicolon", "apostrophe", "y"), "öäz"),
     US: (("y", "z"), "yz"),
 }
-# A layout whose file name is mixed-case; FAT finds it in any case.
+# A layout whose file name is mixed-case; WFS finds it in that case only.
 MIXED = "de-T3"
-LOADED = re.compile(rb"\[vt\] keymap loaded: /boot/system/keymaps/([\w-]+)\.kmap")
+LOADED = re.compile(rb"\[vt\] keymap loaded: /wasmos/system/keymaps/([\w-]+)\.kmap")
 
 
 @requires_package("system/utils/keymap.wap")
@@ -64,19 +72,25 @@ class KeymapTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmpdir = tempfile.mkdtemp(prefix="wasmos-keymap-")
-        base = default_config()
-        cls.esp = os.path.join(cls.tmpdir, "esp")
-        shutil.copytree(base.esp_dir, cls.esp)
-        for layout in (GERMAN, US, MIXED):
+
+        def install_layouts(tree):
+            for layout in (GERMAN, US, MIXED):
+                shutil.copyfile(
+                    os.path.join(KEYMAPS, layout + ".kmap"),
+                    os.path.join(tree, "system", "keymaps", layout + ".kmap"),
+                )
             shutil.copyfile(
-                os.path.join(KEYMAPS, layout + ".kmap"),
-                os.path.join(cls.esp, "system", "keymaps", layout + ".kmap"),
+                os.path.join(SCRIPTS, "system", "keyboard"),
+                os.path.join(tree, "etc", "keyboard"),
             )
-        shutil.copyfile(
-            os.path.join(SCRIPTS, "system", "keyboard"),
-            os.path.join(cls.esp, "system", "keyboard"),
+
+        cls.cfg = default_config()
+        # Both boots attach this image without a snapshot: the second one reads
+        # what the first saved.
+        cls.cfg.system_image = prepare_system_image(
+            cls.cfg, cls.tmpdir, install_layouts
         )
-        cls.cfg = replace(base, esp_dir=cls.esp, isolate_esp=False)
+        cls.cfg.system_snapshot = False
         cls.cfg.enable_monitor = True
         cls.session = cls._boot()
         found = cls.session.expect_from(0, LOADED, timeout_s=60)
@@ -156,8 +170,11 @@ class KeymapTest(unittest.TestCase):
         self.assertEqual(self._status(), 1)
         self.assertEqual(self._active(), self.default, "the layout in use is kept")
 
-    def test_2b_a_name_in_another_case_is_spelled_as_its_file(self):
+    def test_2b_a_mixed_case_name_is_spelled_as_its_file(self):
         out = self._run("keymap set " + MIXED.lower())
+        self.assertIn(b"KEYMAP_NOT_INSTALLED", out, "WFS names are case-sensitive")
+        self.assertEqual(self._status(), 1)
+        out = self._run("keymap set " + MIXED)
         self.assertRegex(out, rb"keymap: de-T3 \(\d+ keys\)")
         self.assertEqual(self._status(), 0)
         self.assertEqual(self._active(), MIXED.encode())
@@ -190,26 +207,23 @@ class KeymapTest(unittest.TestCase):
     def test_4_a_saved_layout_is_loaded_at_the_next_boot(self):
         target = self.target.encode()
         out = self._run("keymap set " + self.target + " --save")
-        self.assertIn(b"saved to /boot/system/keyboard", out)
+        self.assertIn(b"saved to /wasmos/etc/keyboard", out)
         self.assertEqual(self._status(), 0)
-        out = self._run("cat /boot/system/keyboard")
-        self.assertIn(b"layout " + target, out)
+        out = self._run("cat /wasmos/etc/keyboard")
+        self.assertRegex(out, rb"(?m)^layout " + re.escape(target) + rb"\r?$")
 
         session = self.session
         type(self).session = None
         why = session.halt()
         session.close()
         self.assertIsNone(why, why)
-        with open(os.path.join(self.esp, "system", "keyboard"), "rb") as f:
-            saved = f.read()
-        self.assertRegex(saved, rb"(?m)^layout " + re.escape(target) + rb"$")
 
         type(self).session = self._boot()
         self.assertTrue(
             self.session.expect_from(
                 0,
                 re.compile(
-                    rb"\[vt\] keymap loaded: /boot/system/keymaps/"
+                    rb"\[vt\] keymap loaded: /wasmos/system/keymaps/"
                     + re.escape(target)
                     + rb"\.kmap \(\d+ rows\)"
                 ),
@@ -218,6 +232,12 @@ class KeymapTest(unittest.TestCase):
             f"the saved layout was not loaded\n--- tail ---\n{self.session.tail()}\n",
         )
         self.assertEqual(self._active(), target)
+        out = self._run("cat /wasmos/etc/keyboard")
+        self.assertRegex(
+            out,
+            rb"(?m)^layout " + re.escape(target) + rb"\r?$",
+            "the saved file did not reach the system volume",
+        )
 
 
 if __name__ == "__main__":

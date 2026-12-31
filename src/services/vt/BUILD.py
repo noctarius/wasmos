@@ -18,7 +18,7 @@ SHARED = [
 ]
 
 # The layout files scripts/gen_keymaps.py generates from XKB, each installed
-# at /boot/system/keymaps/<name>.kmap when its Kconfig switch is on
+# at /wasmos/system/keymaps/<name>.kmap when its Kconfig switch is on
 # (scripts/system/keymaps/Kconfig, symbols from scripts/buildgen/keymap_layouts.py),
 # and the licence of their data beside them.
 KEYMAP_SRC = "scripts/system/keymaps"
@@ -40,8 +40,8 @@ def build(b):
     # The boot configuration (wasmos/keymap.h, VT_KEYMAP_CONFIG_PATH): shipped
     # naming no layout, so the default below applies until `keymap set --save`
     # replaces it, and so the file and its format are where a user edits them.
-    # Restaging the ESP installs this copy again.
-    install(b, "system/keyboard", b.root / "scripts/system/keyboard")
+    # Restaging the system tree installs this copy again.
+    install(b, "etc/keyboard", b.root / "scripts/system/keyboard")
     # The "Default keyboard layout" choice; a configuration with no layout
     # switched on has none, and the vt then decodes with its built-in US.
     default = next(

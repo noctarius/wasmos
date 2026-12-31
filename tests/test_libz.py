@@ -1,7 +1,7 @@
 """libz.wlp (wasmos/libz.h and zlib's API; docs/architecture/41-dynamic-libraries.md).
 
 examples/c/libz_probe is a position-independent main module that needs
-libz.wlp from /boot/system/lib: the published CRC-32 and Adler-32 check
+libz.wlp from /wasmos/system/lib: the published CRC-32 and Adler-32 check
 values, streams CPython's reference zlib wrote, a round trip in each format,
 streams moved in small steps, the refusal of a truncated, corrupt,
 dictionary-bound, over-long and over-large input and of an invalid format,
@@ -83,7 +83,7 @@ class LibzProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -142,7 +142,7 @@ class LibzLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /boot/examples", timeout_s=30)
+        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

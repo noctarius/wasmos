@@ -2,7 +2,7 @@ version = 1
 
 # libz.wlp, zlib-ng in zlib-compat mode behind the API of wasmos/libz.h and
 # zlib's own (zlib.h) as a shared library
-# (docs/architecture/41-dynamic-libraries.md): staged in /boot/system/lib,
+# (docs/architecture/41-dynamic-libraries.md): staged in /wasmos/system/lib,
 # NEEDS libc.wlp.
 [package]
 name = "libz"

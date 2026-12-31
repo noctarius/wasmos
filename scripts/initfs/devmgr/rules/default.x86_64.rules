@@ -4,8 +4,8 @@
 SUBSYSTEM=="boot", RUN+="system/services/net_stack.wap"
 SUBSYSTEM=="boot", RUN+="system/drivers/chardev_server.wap"
 # The partition and volume managers run HERE, in the bootstrap set, because /boot
-# is mounted from a volume: the boot rules that used to spawn them load from
-# /boot itself, so nothing they published could ever select it. Neither names a
+# is mounted from a volume: rules on a mounted volume could never have spawned
+# them, since nothing they published before could select that volume. Neither names a
 # disk -- both subscribe to the `block` class and act on what arrives -- so
 # spawning them before any disk has registered is correct and not a race.
 SUBSYSTEM=="boot", RUN+="system/drivers/partition_manager.wap"
@@ -17,7 +17,7 @@ SUBSYSTEM=="pci", ATTR{class}=="0x01", ATTR{subclass}=="0x01", ENV{RESTART}="on-
 # virtio-blk carries the system volume /wasmos and is supervised, like ata: its
 # restart reads the module from the initfs, and its clients (fs-wfs, fs-fat,
 # partition-manager) follow the restarted instance. Its rule is in this bootstrap set
-# ONLY: loading the boot rules replaces the bootstrap PCI rules, and a copy
+# ONLY: loading the system rules replaces the bootstrap PCI rules, and a copy
 # there would bind the disks again. Placed after ata, which declares
 # storage_bootstrap and so names the boot controller first. Transitional 0x1001
 # and modern 0x1042.
@@ -42,6 +42,7 @@ SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", RUN+="system/drivers/f
 # into kernel.cmdline and device-manager marks the volume carrying it, so this
 # rule names no uuid and the initfs fits any built image -- the argument the
 # /boot rule makes for ATTR{boot}. fs-manager places it from the initfs copy of
-# fs_wfs. A copy of this rule is in the boot rules, which replace this set's
-# volume rules when they load.
+# fs_wfs. The system rules on /wasmos, which replace this set's volume rules,
+# load once this rule has run; they carry a copy of the /boot rule, which may
+# not have run by then.
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos", ENV{FSTYPE}="wfs"

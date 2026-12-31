@@ -131,7 +131,9 @@ class DoomTest(unittest.TestCase):
         cls.session = QemuSession(_games_config(games_image), timeout_s=900, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
-        start = cls.session.send_command("spawn /boot/apps/doom -keylog", timeout_s=60)
+        start = cls.session.send_command(
+            "spawn /wasmos/apps/doom -keylog", timeout_s=60
+        )
         cls.started = start
 
     @classmethod
@@ -262,7 +264,7 @@ class DoomTest(unittest.TestCase):
         the returned mark on."""
         mark = self.session.mark()
         self.session.send_command(
-            f"spawn /boot/apps/doom -keylog {args}".strip(), timeout_s=60
+            f"spawn /wasmos/apps/doom -keylog {args}".strip(), timeout_s=60
         )
         self._expect_from(
             mark, b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
@@ -519,7 +521,7 @@ class _DoomSound:
                 )
         self._prepare_music()
         start = self.session.send_command(
-            f"spawn /boot/apps/doom {self.DOOM_ARGS}".strip(), timeout_s=60
+            f"spawn /wasmos/apps/doom {self.DOOM_ARGS}".strip(), timeout_s=60
         )
         self.assertTrue(
             self.session.expect_from(start, DOOM_SOUND_RUNNING, timeout_s=600),
@@ -610,7 +612,7 @@ class DoomSoundTest(_DoomSound, unittest.TestCase):
     def _prepare_music(self):
         if not self._has_soundfont():
             return
-        loaded = self.session.send_command(f"{PLAY} /boot/system/sounds/empty.mid")
+        loaded = self.session.send_command(f"{PLAY} /wasmos/system/sounds/empty.mid")
         done = re.compile(rb"play: (done|.*\(-?\d+\))")
         self.assertTrue(
             self.session.expect_from(loaded, done, timeout_s=600)

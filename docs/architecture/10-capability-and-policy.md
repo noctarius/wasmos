@@ -143,7 +143,7 @@ it `vt.KEYMAP_NOT_AUTHORIZED` ([Virtual Terminal](19-virtual-terminal.md),
 "Switching the layout"). The `keymap` utility declares it; showing and listing
 layouts need nothing. It gates only the live switch: the boot configuration
 `keymap set --save` writes (`VT_KEYMAP_CONFIG_PATH`) is protected by nothing
-but the write permissions of the volume it is on, `/boot` today (#1239).
+but the write permissions of the volume it is on, `/wasmos` (doc 42).
 
 `CAP_ACPI_OPREGION` gates the port I/O of AML SystemIO operation regions:
 firmware AML reads and writes whatever ports its `OperationRegion`s declare,
@@ -364,7 +364,7 @@ any child exists, and again when the child starts and is granted them):
 
    Only the system key is compiled into the kernel. Every other trusted key
    reaches it through the **keyring** service (`src/services/keyring`): at boot
-   it lists `/boot/system/keys/`, reads each PEM "PUBLIC KEY" file and
+   it lists `/wasmos/system/keys/`, reads each PEM "PUBLIC KEY" file and
    registers every Ed25519 and RSA key with the `keyring_register_key` host
    call, which needs the `keyring.register` capability (a critical kind only
    the keyring's manifest declares). The kernel derives each key's id itself
@@ -393,7 +393,7 @@ any child exists, and again when the child starts and is granted them):
    key but allowed: <package>`), and is otherwise no more trusted than an
    unsigned package -- bytecode only, `ipc.basic` only. The digest names exactly
    those bytes, so any later change to the package refuses it again. The
-   keyring reads the allowlist from `/boot/system/keys/allow.lst` at boot, one
+   keyring reads the allowlist from `/wasmos/system/keys/allow.lst` at boot, one
    digest per line in hex, optionally followed by the package path.
 
    Both kinds of trust are listed and changed at run time through the keyring
@@ -415,7 +415,7 @@ any child exists, and again when the child starts and is granted them):
    compiled-in system key cannot be withdrawn (`WASMOS_ERR_KERNEL_SYSTEM_KEY`).
    A withdrawal refuses the next spawn; a process already running keeps what
    it was granted. A change is either in force and recorded in
-   `/boot/system/keys/`, or neither: an addition is made in the kernel when the
+   `/wasmos/system/keys/`, or neither: an addition is made in the kernel when the
    request arrives and undone there if it cannot be written; a removal is
    written first (the key's file deleted, `allow.lst` rewritten) and made in
    the kernel only then. The answer comes after both, so an answered change

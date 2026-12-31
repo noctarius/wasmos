@@ -3241,7 +3241,7 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
  * (PROC_IPC_MODULE_META_FILE): read through fs-manager as a path spawn reads
  * it, parsed by the same package parser, and reported as the
  * wasmos_module_meta_desc_t PROC_IPC_MODULE_META_DESC gives for a boot module.
- * device-manager needs it to resolve the windows a driver on /boot declares,
+ * device-manager needs it to resolve the windows a driver on /wasmos declares,
  * which it cannot do from the boot image. The descriptor and its path live in
  * the caller's buffer, which the caller owns and has lent READ|WRITE. */
 int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg) {
@@ -3647,7 +3647,7 @@ static void pm_path_job_complete(uint32_t pm_context_id, pm_path_job_t* job) {
 /* The library search directories before the requester's own (doc 41, "Naming
  * and Search"): the system's first, so an installed library cannot replace a
  * system library of the same soname. */
-static const char* const k_pm_lib_dirs[] = {"/boot/system/lib", "/user/lib"};
+static const char* const k_pm_lib_dirs[] = {"/wasmos/system/lib", "/user/lib"};
 #define PM_LIB_SEARCH_STEPS 3u
 
 /* The directory part of `path` (path_len bytes) into *dir: the bytes before its

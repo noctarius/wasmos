@@ -3,7 +3,7 @@
 examples/rust/rust_wlp builds librustwlp.wlp from a Cargo crate
 (cargo_wasm_module, scripts/buildgen/wasmos_rules.py: -Zbuild-std rebuilds
 core and alloc position-independent, wasm-ld links it -shared), staged in
-/boot/system/lib and NEEDING libc.wlp, and two C main
+/wasmos/system/lib and NEEDING libc.wlp, and two C main
 modules from one source that name it: rust_wlp_probe, a fixed-layout main
 module whose manifest names the library, and rust_wlp_pie, a position-
 independent main module linked against it. Their lines read as expected only
@@ -76,9 +76,9 @@ class RustLibraryTest(unittest.TestCase):
         # The session's kernel log is shared by the tests of the class: each
         # member must log one more AOT line than before this run.
         before = self.session.syslog_tail(1 << 20)
-        start = self.session.send_command("cd /boot/examples", timeout_s=30)
+        start = self.session.send_command("cd /wasmos/examples", timeout_s=30)
         self.assertTrue(
-            self.session.expect_from(start, b"/boot/examples wamos>", timeout_s=30)
+            self.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=30)
         )
         start = self.session.send_command(command, timeout_s=30)
         for tail in LINES:

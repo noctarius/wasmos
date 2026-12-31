@@ -10,7 +10,7 @@ menuconfig WASMOS_EXAMPLE_APPS
     bool "Applications"
     default y
     help
-      Games and desktop apps installed under /boot/apps.
+      Games and desktop apps installed under /wasmos/apps.
 
 if WASMOS_EXAMPLE_APPS
 

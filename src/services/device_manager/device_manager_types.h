@@ -13,12 +13,19 @@
 #define MATCH_ANY_U8 0xFFu    /* wildcard for class/subclass byte fields */
 #define MATCH_ANY_U16 0xFFFFu /* wildcard for vendor/device ID fields */
 /* The two rule roots, read in this order: the initfs copy is available before
- * any storage driver exists and carries the bootstrap rules; the boot-FAT copy
- * is read once storage is online and replaces the matching tables (each
- * dm_rules_load_* call clears its table first, so loading is a replace, not a
- * merge). */
+ * any storage driver exists and carries the bootstrap rules, which mount /boot
+ * and /wasmos; the system volume's copy is read once /wasmos is mounted and
+ * replaces the matching tables (each dm_rules_load_* call clears its table
+ * first, so loading is a replace, not a merge). The system rules carry a copy
+ * of the /boot rule, so the replace drops no bootstrap rule that has yet to
+ * run, and the copy stands down when /boot is mounted already
+ * (docs/architecture/42-system-volumes-and-search-paths.md, "The Bootstrap
+ * Set"). */
 #define DEVMGR_RULES_INIT_ROOT "/init/devmgr/rules"
-#define DEVMGR_RULES_BOOT_ROOT "/boot/system/devmgr/rules"
+#define DEVMGR_RULES_SYSTEM_ROOT "/wasmos/system/devmgr/rules"
+/* Where a relative RUN+= path resolves once it is not an initfs package: the
+ * system volume. */
+#define DEVMGR_SYSTEM_PREFIX "/wasmos/"
 #define DEVMGR_RULE_FILE "default.rules"
 /* Fixed read/parse buffer for the rules file. Sized for the partition matchers:
  * a rule naming a type GUID and a label runs to roughly twice the length of one
@@ -181,11 +188,19 @@ typedef struct {
  * `fstype` names a filesystem TYPE, not an implementation: which module serves
  * it is fs-manager's table (g_fstypes), so a rule states policy and the mount
  * has one owner. That owner is also the spawned backend's PARENT, which is what
- * lets the mount be torn down again -- see docs/architecture/18-filesystem-stack.md. */
+ * lets the mount be torn down again -- see docs/architecture/18-filesystem-stack.md.
+ *
+ * `given_up` marks a rule whose package was started and then given up on: it
+ * missed its READY deadline and still runs, or it ended cleanly before READY
+ * (declined). Such a rule is never queued again from this table; a respawn
+ * would run a second instance beside the first, or restart a package that
+ * declines every time. A rule whose spawn never got a child (its retries
+ * spent) is not marked, and a later mount going live queues it again. */
 typedef struct {
     uint8_t active;
     uint8_t queued;
     uint8_t spawned;
+    uint8_t given_up;
     char spawn_path[96];
     char mount[64];
     char fstype[16];
@@ -309,8 +324,8 @@ typedef struct {
     /* The rule's target, exactly one of which is set -- see always_spawn_rule_t.
      * `fstype` means fs-manager mounts this volume and owns the result;
      * `spawn_path` means the device manager starts the module itself, which only
-     * /boot still needs, because the driver images every other filesystem is
-     * loaded from live on it. */
+     * /boot still needs: its rule predates the fstype form and spawns the
+     * initfs copy of fs_fat. */
     char spawn_path[96];
     char fstype[16];
 } block_fs_rule_t;
@@ -424,11 +439,11 @@ typedef struct {
     uint8_t idle_logged;
     uint8_t rules_init_fail_logged;
     uint8_t rules_init_loaded;
-    uint8_t rules_boot_loaded;
-    uint16_t rules_boot_retry_delay;
-    uint8_t rules_boot_failures;
+    uint8_t rules_system_loaded;
+    uint16_t rules_system_retry_delay;
+    uint8_t rules_system_failures;
     uint16_t rules_init_active;
-    uint16_t rules_boot_active;
+    uint16_t rules_system_active;
     uint8_t rule_spawn_pending;
     uint8_t rule_spawn_retries;
     char rule_spawn_path[96];
@@ -480,8 +495,9 @@ typedef struct {
     uint32_t pci_match_rule_count;
     acpi_match_rule_t acpi_match_rules[ACPI_MATCH_RULE_CAP];
     uint32_t acpi_match_rule_count;
-    uint8_t boot_mount_ready; /* non-zero once the boot FS mount is live */
-    uint8_t user_mount_ready; /* non-zero once the user FS mount is live */
+    uint8_t boot_mount_ready;   /* non-zero once the /boot mount is live */
+    uint8_t system_mount_ready; /* non-zero once the /wasmos mount is live */
+    uint8_t user_mount_ready;   /* non-zero once the user FS mount is live */
 } device_manager_state_t;
 
 #endif

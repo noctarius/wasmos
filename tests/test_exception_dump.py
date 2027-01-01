@@ -111,6 +111,10 @@ class ExceptionDumpTest(unittest.TestCase):
                 f"kpanic's rsp is not the interrupted stack.\n{tail}",
             )
             ret = expect.group(4)
+            if guest_arch() == "aarch64":
+                self.assertIsNotNone(
+                    ret, f"the aarch64 trigger logged no return address.\n{tail}"
+                )
             if ret is not None:
                 frame = re.search(
                     rb"--- CPU "

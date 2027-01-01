@@ -254,9 +254,9 @@ The functions below are x86_64's. On aarch64 `src/kernel/arch/aarch64/cpu_aarch6
 logs a fatal exception with its kind, `esr` and `far`, records the exception
 frame's `elr`, `sp`, `x29`, `x30` and `spsr` as the panicking CPU's context
 (`kpanic_capture_origin`), so its dump entry and backtrace start at the faulting
-instruction, and panics with `esr` and `elr` (`aarch64_unhandled_exception`).
-Every SYNCHRONOUS exception taken from
-EL0 is contained instead: an instruction or data abort `mm_handle_page_fault`
+instruction (for an SError, which is asynchronous, where it was taken), and
+panics with `esr` and `elr` (`aarch64_unhandled_exception`). Every SYNCHRONOUS
+exception taken from EL0 is contained instead: an instruction or data abort `mm_handle_page_fault`
 cannot resolve logs `[cpu] user page fault terminate pid=... ec=..`, and every
 other synchronous class -- an undefined instruction, `BRK`, a PC alignment
 fault -- logs `[cpu] user exception terminate pid=... ec=..`; both carry `esr`,

@@ -449,9 +449,12 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
                 (unsigned long long)esr,
                 (unsigned long long)far);
     arch_irq_frame_log(frame);
-    /* The faulting context becomes this CPU's panic-dump entry: its pc, stack
-     * and frame pointer, and LR for the caller of a function that links no
-     * frame record (backtrace.h). a=ESR; b=ELR, the faulting pc. */
+    /* The interrupted context becomes this CPU's panic-dump entry: its pc,
+     * stack and frame pointer, and LR for the caller of a function that links
+     * no frame record (backtrace.h). For a synchronous exception ELR is the
+     * faulting instruction; for an SError, which is asynchronous, it is where
+     * the error was taken, and from EL0 a user pc with an empty backtrace.
+     * a=ESR; b=ELR. */
     kpanic_capture_origin(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
     kpanic("aarch64_unhandled_exception", esr, frame->elr);
 }
@@ -464,8 +467,8 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
  * leaf's *_fault label is the instruction ELR_EL1 must name: for an exception
  * an instruction generates, such as UDF or BRK, the preferred return address
  * is that instruction (Arm ARM, "Preferred exception return address"). The
- * stack is the only one the panic path
- * then runs on, so it is sized for that path, not for the trigger. */
+ * stack is the only one the panic path then runs on, so it is sized for that
+ * path, not for the trigger. */
 #define AARCH64_EXCEPTION_TEST_STACK_SIZE 32768u
 static uint8_t g_aarch64_exception_test_stack[AARCH64_EXCEPTION_TEST_STACK_SIZE]
     __attribute__((aligned(16)));

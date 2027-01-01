@@ -202,6 +202,10 @@ void kernel_boot_exception_test(void) {
         return;
     }
     uint32_t vector = 0;
+    if (value[0] == '\0') {
+        klog_write("[exception-test] no vector given; not run\n");
+        return;
+    }
     for (const char* c = value; *c; ++c) {
         if (*c < '0' || *c > '9') {
             klog_printf("[exception-test] vector %s unknown; not run\n", value);

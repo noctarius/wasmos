@@ -83,9 +83,12 @@ int backtrace_stack_ok(uint64_t addr) {
     return panic_ptr_ok(addr) && paging_virt_to_phys(addr) != 0u;
 }
 
-/* A code byte: inside the kernel image, which stays mapped whole. */
+/* A code byte: inside the kernel image and mapped in this CPU's live root, so a
+ * candidate return address whose bytes lie in a guard or unmapped page of the
+ * image is refused rather than read. */
 int backtrace_code_ok(uint64_t addr) {
-    return addr >= addr_cast(uint64_t, __kernel_start) && addr < addr_cast(uint64_t, __kernel_end);
+    return addr >= addr_cast(uint64_t, __kernel_start) &&
+           addr < addr_cast(uint64_t, __kernel_end) && paging_virt_to_phys(addr) != 0u;
 }
 
 /* The interrupted code's return addresses (backtrace_interrupted), up to

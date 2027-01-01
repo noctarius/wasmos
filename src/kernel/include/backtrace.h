@@ -39,9 +39,9 @@ int arch_backtrace_unlinked_return(uint64_t sp, uint64_t fp, uint64_t* ret);
  * in kpanic.c; a host test defines its own. */
 int backtrace_stack_ok(uint64_t addr);
 
-/* Whether `addr` lies in the kernel image, which is mapped whole, so the code
- * bytes before a candidate return address can be read. The kernel defines it
- * in kpanic.c; a host test defines its own. */
+/* Whether the code byte at `addr` lies in the kernel image and is mapped, so
+ * the bytes before a candidate return address can be read. The kernel defines
+ * it in kpanic.c; a host test defines its own. */
 int backtrace_code_ok(uint64_t addr);
 
 #endif

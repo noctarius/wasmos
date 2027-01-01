@@ -1687,7 +1687,6 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     }
     main_thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     main_thread->ticks_remaining = main_thread->time_slice_ticks;
-    main_thread->ticks_total = 0;
 
     __atomic_store_n(&slot->thread_count, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&slot->live_thread_count, 1u, __ATOMIC_RELAXED);
@@ -1896,7 +1895,6 @@ int process_spawn_idle(const char* name, process_entry_t entry, void* arg, uint3
     }
     main_thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     main_thread->ticks_remaining = main_thread->time_slice_ticks;
-    main_thread->ticks_total = 0;
 
     __atomic_store_n(&slot->thread_count, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&slot->live_thread_count, 1u, __ATOMIC_RELAXED);
@@ -1957,7 +1955,6 @@ int process_spawn_idle_ap(uint32_t cpu_id) {
     thread->ctx.root_table = paging_get_root_table();
     thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     thread->ticks_remaining = thread->time_slice_ticks;
-    thread->ticks_total = 0;
     sched_thread_init(thread, SCHED_PRIO_IDLE);
     thread->cpu_affinity = 1u << cpu_id;
     /* Atomic: APs self-install their idle threads concurrently during bringup,
@@ -2044,7 +2041,6 @@ int process_thread_spawn_worker_internal(uint32_t owner_pid, const char* name,
     thread->worker_arg = arg;
     thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     thread->ticks_remaining = thread->time_slice_ticks;
-    thread->ticks_total = 0;
     sched_thread_init(thread, SCHED_PRIO_SYSTEM);
     (void)__atomic_fetch_add(&owner->thread_count, 1u, __ATOMIC_ACQ_REL);
     (void)__atomic_fetch_add(&owner->live_thread_count, 1u, __ATOMIC_ACQ_REL);
@@ -2125,7 +2121,6 @@ int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uin
     thread->ctx.root_table = user_root;
     thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     thread->ticks_remaining = thread->time_slice_ticks;
-    thread->ticks_total = 0;
     sched_thread_init(thread, SCHED_PRIO_WASM);
     (void)__atomic_fetch_add(&owner->thread_count, 1u, __ATOMIC_ACQ_REL);
     (void)__atomic_fetch_add(&owner->live_thread_count, 1u, __ATOMIC_ACQ_REL);

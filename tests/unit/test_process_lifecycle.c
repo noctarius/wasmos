@@ -3077,6 +3077,116 @@ static void s_stats_report_the_ring_the_process_runs_in(void) {
     drop_transition_target(pid);
 }
 
+/* The process whose main thread counter_tick_hook charges. Written before the
+ * dispatchers start and after they are joined, so the dispatchers only read
+ * it. */
+static uint32_t g_counter_pid;
+static uint32_t g_counter_workers_retired;
+
+/* The dispatched main thread runs for one timer tick, as process_tick charges
+ * a thread that the timer interrupts in its own code. */
+static void counter_tick_hook(process_context_t* in) {
+    (void)in;
+    if (cpu_local()->current_pid != g_counter_pid) {
+        return;
+    }
+    process_tick();
+    process_clear_resched();
+}
+
+/* A worker that detaches itself and retires the first time it runs: the
+ * dispatching CPU releases its slot at the end of that dispatch, and the next
+ * spawn reuses it. */
+static process_run_result_t counter_exiting_worker(process_t* process, uint32_t tid, void* arg) {
+    (void)arg;
+    if (process_thread_detach(process, tid) == 0) {
+        __atomic_fetch_add(&g_counter_workers_retired, 1u, __ATOMIC_RELAXED);
+    }
+    return PROCESS_RUN_THREAD_EXITED;
+}
+
+/* Spawn-and-snapshot rounds of the counter race. */
+#define COUNTER_ROUNDS 4000u
+
+/* Regression: #1345 -- the scheduler's diagnostic counters were plain fields
+ * shared across CPUs. A dispatcher bumped the CPU's and the thread's
+ * dispatch_count with ++ after every switch and process_tick bumped the
+ * running thread's ticks_total, while `ps`, /sys/proc and the panic dump read
+ * them from another CPU (process_sum_thread_counts); the slot teardown and
+ * every spawn path zeroed them with plain stores while that reader, which
+ * drops the thread-table lock before it reads and includes BLOCKED threads,
+ * could still hold the slot. Each of those is a C data race: the compiler may
+ * split, cache or reorder the accesses. Built with -fsanitize=thread, this case
+ * reports the dispatch_count and ticks_total races against
+ * process_sum_thread_counts on the unfixed tree. The contract pinned here:
+ * dispatchers dispatch and tick a process's threads, workers retire and their
+ * slots are reused, and a concurrent stats snapshot sees the counters move and
+ * the main thread's tick count only grow.
+ * TODO(#1356): the process/thread layer has other cross-CPU races that TSan
+ * reports on every run of this suite, so no ThreadSanitizer arm gates this
+ * case and a counter race that returns goes unreported. */
+static void s_counters_are_read_while_dispatchers_write_them(void) {
+    uint32_t pid = 0;
+    uint32_t spawned = 0;
+    uint32_t snapshots = 0;
+    uint64_t last_ticks = 0;
+    uint64_t max_dispatches = 0;
+    int ticks_went_back = 0;
+    process_stats_t stats;
+
+    be_cpu(0);
+    if (process_spawn("counter-target", idle_main, 0, &pid) != 0) {
+        CHECK(0, "spawned a target");
+        return;
+    }
+    __atomic_store_n(&g_counter_workers_retired, 0u, __ATOMIC_RELAXED);
+    g_counter_pid = pid;
+    g_stub_switch_hook = counter_tick_hook;
+    start_dispatchers(NCPU);
+
+    for (uint32_t round = 0; round < COUNTER_ROUNDS; ++round) {
+        uint32_t tid = 0;
+        if (process_thread_spawn_worker_internal(
+                pid, "counter-exiter", counter_exiting_worker, 0, &tid) == 0) {
+            spawned++;
+        }
+        if (stats_for_pid(pid, &stats) == 0) {
+            snapshots++;
+            /* Only the main thread is charged ticks (a kernel worker runs with
+             * in_scheduler set), and it lives for the whole case, so the sum
+             * never loses a thread's ticks. */
+            if (stats.cpu_ticks < last_ticks) {
+                ticks_went_back = 1;
+            }
+            last_ticks = stats.cpu_ticks;
+            if (stats.dispatches > max_dispatches) {
+                max_dispatches = stats.dispatches;
+            }
+        }
+        (void)process_schedule_once();
+    }
+
+    stop_dispatchers();
+    g_stub_switch_hook = 0;
+    g_counter_pid = 0;
+
+    printf("  ... cpus=%u spawned=%u retired=%u snapshots=%u ticks=%llu max_dispatches=%llu\n",
+           (unsigned)NCPU,
+           spawned,
+           __atomic_load_n(&g_counter_workers_retired, __ATOMIC_RELAXED),
+           snapshots,
+           (unsigned long long)last_ticks,
+           (unsigned long long)max_dispatches);
+    CHECK(snapshots == COUNTER_ROUNDS, "every round took a stats snapshot of the target");
+    CHECK(__atomic_load_n(&g_counter_workers_retired, __ATOMIC_RELAXED) >= 100u,
+          "workers retired and gave their slots back in quantity");
+    CHECK(last_ticks > 0u, "the snapshot saw the ticks charged to the running thread");
+    CHECK(max_dispatches > 0u, "the snapshot saw the target's dispatches");
+    CHECK(!ticks_went_back, "the main thread's tick count only grew between snapshots");
+
+    drop_transition_target(pid);
+}
+
 int main(void) {
     harness_init();
 
@@ -3125,6 +3235,7 @@ int main(void) {
     s_stats_report_the_ring_the_process_runs_in();
 
     s_healthy_owner_still_runs_and_requeues();
+    s_counters_are_read_while_dispatchers_write_them();
     s_kill_races_the_lifecycle_transitions();
 
     printf("test_process_lifecycle: %d checks, %d failures\n", g_checks, g_failures);

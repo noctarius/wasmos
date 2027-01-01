@@ -182,6 +182,7 @@ CORE = [
     "pm_fs_send_gate.c",
     "process_manager_caps.c",
     "process_manager_errors.c",
+    "process_manager_lib_search.c",
     "process_manager_shutdown.c",
     "shutdown_order.c",
     "wasmos_app.c",

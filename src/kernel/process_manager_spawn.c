@@ -3644,12 +3644,6 @@ static void pm_path_job_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     pm_path_job_free(job);
 }
 
-/* The library search directories before the requester's own (doc 41, "Naming
- * and Search"): the system's first, so an installed library cannot replace a
- * system library of the same soname. */
-static const char* const k_pm_lib_dirs[] = {"/wasmos/system/lib", "/user/lib"};
-#define PM_LIB_SEARCH_STEPS 3u
-
 /* The directory part of `path` (path_len bytes) into *dir: the bytes before its
  * last '/', so a package at the root has the empty directory. Returns 1, or 0
  * when the path names no directory or the directory does not fit. */
@@ -3723,17 +3717,15 @@ static int pm_link_read_next(uint32_t pm_context_id, pm_path_job_t* job) {
         if (!lib) {
             return 0;
         }
-        if (job->search_step >= PM_LIB_SEARCH_STEPS) {
+        const char* dir = NULL;
+        uint32_t dir_len = 0;
+        const int at = pm_lib_search_dir(
+            job->search_step, lib->dir_known ? lib->dir : NULL, lib->dir_len, &dir, &dir_len);
+        if (at < 0) {
             klog_printf("[pm] link set: library %s is in no search directory\n", lib->soname);
             return WASMOS_ERR_DL_NOT_FOUND;
         }
-        const char* dir = job->search_step < 2u ? k_pm_lib_dirs[job->search_step] : lib->dir;
-        uint32_t dir_len = job->search_step < 2u ? (uint32_t)strlen(dir) : lib->dir_len;
-        if (job->search_step == 2u && !lib->dir_known) {
-            job->search_step++;
-            continue;
-        }
-        if (dir_len + 1u + lib->soname_len >= sizeof(job->path)) {
+        if (at == 0 || dir_len + 1u + lib->soname_len >= sizeof(job->path)) {
             job->search_step++;
             continue;
         }

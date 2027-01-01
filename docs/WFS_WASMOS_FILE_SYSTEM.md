@@ -927,6 +927,30 @@ Log space is consumed in order and wraps at the end of the journal. A
 transaction that does not fit in the free span is preceded by a checkpoint of
 enough older transactions to make room.
 
+The driver (`src/drivers/fs/wfs/wfs_journal.c`) holds these rules over the
+model:
+
+- **The operation owns the transaction.** The outermost operation opens it
+  (`wfs_txn_open`) and closes it (`wfs_txn_close`); a helper it composes
+  (allocation, a directory insert, an extent-tree update) only stages blocks,
+  and `wfs_txn_stage_begin` refuses one with no transaction open. A helper
+  that opened its own would split one operation across two transactions: a
+  create could commit its object and crash before its directory entry.
+- **`WFS_STATE_DIRTY` lands before the log is written.** `wfs_txn_open` marks
+  the superblock dirty, unjournaled, before it begins the transaction, and
+  `wfs_txn_stage_begin` refuses a volume not yet marked. A mount of a CLEAN
+  volume never reads the log (§15), so a transaction written under a CLEAN
+  superblock is one whose unfinished checkpoint no mount completes.
+- **The sequence advances only when a transaction retires** (step 7). An
+  abandoned transaction leaves `first_sequence` naming it, and the retry
+  writes the same sequence over it in place.
+- **A failure after the commit latches the volume read-only.** Once step 3 has
+  landed the transaction is durable and the next mount replays it, so a failed
+  checkpoint, barrier or tail write is not an abort: the volume latches
+  `read_only`, and every later transaction is refused
+  `WASMOS_ERR_FS_READ_ONLY`, so no write lands over blocks the next mount
+  still owes a replay.
+
 ---
 
 # 15. Mount Procedure
@@ -1242,6 +1266,13 @@ clear state to WFS_STATE_CLEAN
 The bitmaps are authoritative and the counters are derived, so a counter
 mismatch is repaired from the bitmap rather than the reverse.
 
+The two bitmaps differ in what can rebuild them. The block bitmap is derived
+from the extents of live objects, so a walk rebuilds it. The object bitmap is
+the only record of which objects are live: a deleted object's record stays in
+the object table until its slot is reused, so a record that looks valid says
+nothing about liveness. fsck therefore reads the object bitmap as given, and
+derives `free_objects` from it, rather than rebuilding it from the table.
+
 ---
 
 # 25. Reserved Object IDs
@@ -1252,6 +1283,12 @@ mismatch is repaired from the bitmap rather than the reverse.
 2..15  = reserved
 16     = first allocatable object id
 ```
+
+Ids 0 to 15 are marked allocated in group 0's object bitmap (`WFS_OBJECT_FIRST`
+in `wfs_format.h`), so no allocator hands one out, and of them only the root
+carries an object record. A walk of the object table, an orphan check and a
+link-count check skip ids below 16 other than the root: read as records, they
+are typeless objects no directory names.
 
 No id names a journal or a free list. The journal is a fixed region addressed by
 `journal_start` / `journal_blocks`, not an object, and allocation is bitmap-based,

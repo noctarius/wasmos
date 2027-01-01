@@ -628,6 +628,10 @@ For each partition the manager serves the full block contract:
   The proxy costs one IPC round trip, not a copy.
 - `BLOCK_IPC_FLUSH_REQ` — forwarded to the disk with no address, naming the disk
   as its target.
+- **Any other request is dropped without a reply** (`onMessage`). A
+  filesystem on a partition sends every block request through the manager, so
+  a block opcode added to the protocol must also be added to this dispatch, or
+  a backend that sends it on a partition waits for an answer that never comes.
 - **Bounds clamp** — a request that starts at or past `lba_count`, or moves no
   sectors, is refused with `WASMOS_ERR_BLOCK_DEV_BAD_REQUEST`. One that starts
   inside the partition and runs past its end is shortened to the end, and the

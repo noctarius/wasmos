@@ -608,7 +608,12 @@ transfer-buffer, block-buffer, DMA or `phys_map` window placed or detached,
 frame, in each member slot and its ring-3 window, before the replaced frame is
 freed (`warp_linmem_members_follow`, serialised with member growth and release
 by `g_member_alias_lock`). An alias left on a frame the main slot gave up
-reaches that frame after the allocator hands it out again (#694). An alias
+reaches that frame after the allocator hands it out again (#694). Each alias
+page holds a reference on its frame: `linmem_slot_alias_set` takes one on the
+new frame and returns the old frame with its reference still held, and the
+caller drops the old frame's ring-3 mapping before releasing that reference
+with `linmem_slot_alias_put` (`linmem_slots.h`), so a frame stays allocated
+while any view still maps it. An alias
 grants the access of the main-slot page it aliases, in the member's kernel
 alias and in its ring-3 window: a page under a read-only window is read-only to
 every instance, whether the instance's view reached it before or after the

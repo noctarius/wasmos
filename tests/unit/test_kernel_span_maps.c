@@ -228,6 +228,40 @@ static void test_firmware_table_short_or_absent_is_refused(void) {
     assert(firmware_table_map(FW_BASE) == 0);
 }
 
+/* Regression: #1343 -- firmware_table_map mapped whatever length an SDT header
+ * claimed, bounded only by the physmap's span. A corrupt length of 0xFFFFFFFF
+ * walked a million pages under the firmware-map lock, installed a permanent
+ * read-only Normal mapping for each absent one, MMIO holes included, and
+ * handed the caller a 4 GiB table to checksum or parse. */
+static void test_firmware_table_at_the_maximum_length_is_mapped(void) {
+    reset();
+    sdt_at(FW_BASE, FIRMWARE_TABLE_MAX_BYTES);
+    assert(firmware_table_map(FW_BASE) == physmem_test_phys_ptr(FW_BASE));
+    assert(g_leaf_count == FIRMWARE_TABLE_MAX_BYTES / PAGE);
+    assert(leaf_at(KERNEL_PHYSMAP_BASE + FW_BASE + FIRMWARE_TABLE_MAX_BYTES - PAGE));
+}
+
+/* Regression: #1343 -- see above. One byte past the maximum is refused with
+ * only the header's page mapped. */
+static void test_firmware_table_past_the_maximum_length_is_refused(void) {
+    reset();
+    sdt_at(FW_BASE, FIRMWARE_TABLE_MAX_BYTES + 1u);
+    assert(firmware_table_map(FW_BASE) == 0);
+    assert(g_map_calls == 1u && g_leaf_count == 1u);
+}
+
+/* Regression: #1343 -- see above. The corrupt length is refused before the
+ * body is mapped: the header's page is the only map call. The table fails the
+ * map call past the sixteenth, so a walk that ignores the length stops there
+ * and reports it instead of walking a million pages. */
+static void test_firmware_table_corrupt_length_maps_no_body(void) {
+    reset();
+    sdt_at(FW_BASE, 0xFFFFFFFFu);
+    g_fail_at_call = 16u;
+    assert(firmware_table_map(FW_BASE) == 0);
+    assert(g_map_calls == 1u && g_leaf_count == 1u);
+}
+
 /* --- kernel_virt_to_phys_in ------------------------------------------- */
 
 /* A kernel image as linker.ld places it: loaded at 0x40080000, 3 pages. */
@@ -275,6 +309,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_firmware_bad_ranges_are_refused),
         WASMOS_TEST_CASE(test_firmware_table_is_mapped_to_its_length),
         WASMOS_TEST_CASE(test_firmware_table_short_or_absent_is_refused),
+        WASMOS_TEST_CASE(test_firmware_table_at_the_maximum_length_is_mapped),
+        WASMOS_TEST_CASE(test_firmware_table_past_the_maximum_length_is_refused),
+        WASMOS_TEST_CASE(test_firmware_table_corrupt_length_maps_no_body),
         WASMOS_TEST_CASE(test_virt_to_phys_converts_the_physmap_and_the_image),
         WASMOS_TEST_CASE(test_virt_to_phys_refuses_every_other_kernel_span),
     };

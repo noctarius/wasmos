@@ -230,7 +230,9 @@ through `firmware_map` (`firmware_table.h`). `firmware_map` returns the
 physmap address of firmware memory and maps any page the physmap lacks there
 on first use -- the firmware may type an ACPI table as reserved, which the
 physmap does not map -- read-only and never executable; `firmware_table_map`
-sizes the mapping from an ACPI table's header. `tests/test_kernel_wx.py`
+sizes the mapping from an ACPI table's header and refuses a length over
+`FIRMWARE_TABLE_MAX_BYTES` (16 MiB) with only the header mapped, so a corrupt
+header cannot pull gigabytes of physical space into the physmap. `tests/test_kernel_wx.py`
 checks the image's permissions at run time: a store to `.text` and a fetch
 from an allocated frame's physmap or `KERNEL_HIGHER_HALF_BASE + phys` alias
 all fault (boot option `debug.protection_test`).

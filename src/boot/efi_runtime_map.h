@@ -4,8 +4,9 @@
  * Every EFI_MEMORY_RUNTIME region is named in the kernel's EFI runtime span,
  * at KERNEL_EFI_RUNTIME_VA + PhysicalStart (the aarch64 vm_layout.h). The
  * kernel maps each region there itself, by its type (efi_rtc_init): runtime
- * code read-only and executable, runtime data read/write, device registers
- * Device-nGnRE. Header-only and free of firmware calls, so the decision is
+ * code read/write/execute until the EFI Memory Attributes Table is read
+ * (TODO(#1326) in efi_rtc.c), runtime data read/write and never executable,
+ * device registers Device-nGnRE. Header-only and free of firmware calls, so the decision is
  * reachable from a host test (tests/unit/test_efi_runtime_map.c). */
 #ifndef WASMOS_BOOT_EFI_RUNTIME_MAP_H
 #define WASMOS_BOOT_EFI_RUNTIME_MAP_H

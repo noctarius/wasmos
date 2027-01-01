@@ -45,10 +45,14 @@ class FsWriteSmokeTest(unittest.TestCase):
             )
 
     def test_exec_fs_write_smoke(self):
-        self._cmd_expect("cd /boot", [b"/boot wamos>"])
-        self._cmd_expect("ls", [b"write_smoke.txt"])
+        """fs_write_smoke rewrites /user/smoke.txt (userfs/smoke.txt) and
+        creates, grows, truncates and removes files beside it: /user is the
+        writable FAT volume of user.img, attached under a snapshot=on overlay,
+        and /boot is read-only
+        (docs/architecture/42-system-volumes-and-search-paths.md)."""
+        self._cmd_expect("cat /user/smoke.txt", [b"WASMOS-WRITE-SMOKE"], timeout_s=30)
         self._cmd_expect("cd /", [b"/ wamos>"])
-        self._cmd_expect("fs_write_smoke", [b"fs-write-smoke: ok"])
+        self._cmd_expect("fs_write_smoke", [b"fs-write-smoke: ok"], timeout_s=60)
 
 
 if __name__ == "__main__":

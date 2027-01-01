@@ -37,6 +37,7 @@ from qemu_test_framework import (
     build_config_enabled,
     default_config,
     requires_package,
+    system_tree_dir,
 )
 from wasm_inspect import parse_wasm, parse_wasmos_app
 
@@ -106,7 +107,7 @@ class RustLibraryTest(unittest.TestCase):
         # are neither exported nor imported through GOT entries, and the
         # library imports only the link set's memory, table and base globals,
         # libc.wlp's allocator and the main module's callback.
-        path = os.path.join(default_config().esp_dir, "system", "lib", "librustwlp.wlp")
+        path = os.path.join(system_tree_dir(), "system", "lib", "librustwlp.wlp")
         with open(path, "rb") as f:
             data = f.read()
         app = parse_wasmos_app(data)

@@ -195,12 +195,17 @@ typedef struct {
  * (declined). Such a rule is never queued again from this table; a respawn
  * would run a second instance beside the first, or restart a package that
  * declines every time. A rule whose spawn never got a child (its retries
- * spent) is not marked, and a later mount going live queues it again. */
+ * spent) is not marked, and a later mount going live queues it again.
+ *
+ * `read_only` is ENV{RO}="1" on a rule naming `fstype`: the mount request
+ * carries `ro=1` (docs/architecture/18-filesystem-stack.md, "Read-Only
+ * Mounts"). A rule naming `spawn_path` cannot carry it. */
 typedef struct {
     uint8_t active;
     uint8_t queued;
     uint8_t spawned;
     uint8_t given_up;
+    uint8_t read_only;
     char spawn_path[96];
     char mount[64];
     char fstype[16];
@@ -321,6 +326,14 @@ typedef struct {
      * somewhere else by editing a rule rather than rewriting a partition
      * table. */
     char mount[16];
+    /* ENV{RO}="1": the volume mounts read-only. Set only on a rule naming
+     * `fstype` (a rule naming `spawn_path` with it is refused at load).
+     * Delivered as `ro=1` in the mount descriptor; fs-manager refuses it for a
+     * type without a read-only mode and otherwise hands it to the driver it
+     * starts, which refuses every write with WASMOS_ERR_FS_READ_ONLY before it
+     * reaches the device (docs/architecture/18-filesystem-stack.md, "Read-Only
+     * Mounts"). */
+    uint8_t read_only;
     /* The rule's target, exactly one of which is set -- see always_spawn_rule_t.
      * `fstype` means fs-manager mounts this volume and owns the result;
      * `spawn_path` means the device manager starts the module itself, which only

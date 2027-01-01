@@ -62,7 +62,7 @@ PORT = "wasmos.test.echo"
 FULL_PORT = "wasmos.test.full"
 FLOOD_PORTS = ("wasmos.test.flood1", "wasmos.test.flood2")
 PORTS = (PORT, FULL_PORT) + FLOOD_PORTS
-ECHO = "/boot/examples/vserial_echo.wap"
+ECHO = "/wasmos/examples/vserial_echo.wap"
 UNIT = "vserial-echo"
 DRIVER_LINE = "[virtio-serial] kernel log on virtio console"
 # More than the host socket, QEMU and the port's transmit buffers hold together,

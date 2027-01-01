@@ -696,7 +696,7 @@ jobs:
       #   wasmos/ (the staged system volume tree) and mkfs_wfs, from which
       #     prepare_system_image formats a test's own /wasmos image
       #     (QemuConfig.volume_prepare; it looks for both beside wasmos.img);
-      #   .config, esp-plan.json, buildgen-tools.json, which
+      #   .config, wasmos-plan.json, buildgen-tools.json, which
       #     scripts/qemu_test_framework.py consults;
       #   wasmos-sdk/ and the packages at the top of the tree, which
       #     language-runtimes compiles with and inspects (test_sdk_*,
@@ -709,7 +709,7 @@ jobs:
             .cache/fonts/*.ttf \
             out/build/run-env.json out/build/esp out/build/kernel.elf out/build/*.img \
             out/build/wasmos out/build/mkfs_wfs \
-            out/build/.config out/build/esp-plan.json out/build/buildgen-tools.json \
+            out/build/.config out/build/wasmos-plan.json out/build/buildgen-tools.json \
             out/build/wasmos-sdk out/build/*.wap
           ls -l "$RUNNER_TEMP/tree.tar"
 

@@ -71,8 +71,8 @@ class MemTraceTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=150, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        start = cls.session.send_command("cd /boot/examples")
-        cls.session.expect_from(start, b"/boot/examples wamos>", timeout_s=10)
+        start = cls.session.send_command("cd /wasmos/examples")
+        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=10)
 
     @classmethod
     def tearDownClass(cls):

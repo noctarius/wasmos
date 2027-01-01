@@ -57,6 +57,7 @@ class VfsSession:
         cls.session = QemuSession(cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
+        cls.session.require_boot_mount()
         if not cls._await_mount_table():
             tail = cls.session.tail()
             refusal = getattr(cls, "spawn_failure", None)
@@ -255,7 +256,7 @@ class VfsRootMountTest(VfsSession, unittest.TestCase):
         self._run("cd /boot")
         listing = self._run("ls")
         self.assertIn(
-            b"system",
+            b"kernel.elf",
             listing,
             f"/boot did not list the FAT volume's contents\n{listing!r}",
         )
@@ -401,7 +402,7 @@ class VfsChdirAcrossBackendsTest(VfsSession, unittest.TestCase):
         Each path is a regular file that exists, so a refusal can only come from
         the type -- NOT_FOUND would mean the case stopped testing what it says.
         """
-        for path in ("/wfs/hello.txt", "/boot/system/services/cli.wap"):
+        for path in ("/wfs/hello.txt", "/boot/kernel.cmdline"):
             out = self._run(f"cd {path}")
             # The shell prints the error's DESCRIPTION, so the fragments below
             # are what NOT_DIR and NOT_FOUND read as at the prompt.

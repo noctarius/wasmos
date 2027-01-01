@@ -636,7 +636,7 @@ qemu-system-x86_64
   -drive if=pflash,format=raw,readonly=on,file=<OVMF_CODE>
   -nographic
   [-drive if=pflash,format=raw,file=<OVMF_VARS>]
-  -drive format=raw,file=fat:rw:<esp_dir>
+  -drive format=raw,snapshot=on,file=fat:<esp_dir>      (read-only: no rw:)
   [-drive format=raw,snapshot=on,file=<user.img>]
   [-drive if=ide,index=2,media=disk,format=raw,snapshot=on,file=<wfs.img>]
   -netdev user,id=net0  -device virtio-net-pci,netdev=net0,id=nic0
@@ -657,8 +657,10 @@ directory resolved: `WASMOS_OVMF_CODE`/`WASMOS_OVMF_VARS` (from
 target falls back to `out/default` (its ESP, and the OVMF paths in its
 `buildgen-tools.json`) and fails when no firmware is found.
 
-`WASMOS_QEMU_ISOLATE_ESP=1` copies the ESP to a temp directory before launch
-so test-written FAT files do not persist across runs.
+Every session boots the shared ESP, which holds only the bootstrap set and
+mounts read-only at `/boot`; a session with `kernel_options` boots a private
+copy whose `kernel.cmdline` carries them
+([Python Test Framework](27-python-test-framework.md), "The ESP").
 
 ---
 

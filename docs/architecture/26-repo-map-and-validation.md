@@ -226,16 +226,20 @@ defconfig; `--set SYMBOL=VALUE` overrides single symbols.
 ### Build Artifact Layout
 
 After a full build, `out/<dir>/esp/` is the directory QEMU serves as the boot
-FAT disk (staged by `scripts/stage_esp.py` from the plan `scripts/system/BUILD.py`
-writes):
+FAT disk, holding only the bootstrap set, and `out/<dir>/wasmos/` is the system
+tree `mkfs_wfs` formats into `out/<dir>/wasmos.img`, mounted at `/wasmos`
+(both staged by `scripts/stage_esp.py` from the plans `scripts/system/BUILD.py`
+writes; [System Volumes](42-system-volumes-and-search-paths.md)):
 
 ```
-out/<dir>/esp/
+out/<dir>/esp/             (mounted read-only at /boot)
 ├── EFI/BOOT/BOOTX64.EFI   (BOOTAA64.EFI on aarch64)
 ├── kernel.elf
-├── kernel.cmdline
+├── kernel.cmdline         (system.volume=<uuid>)
 ├── startup.nsh
-├── initfs.img             (read by the bootloader)
+└── initfs.img             (read by the bootloader)
+
+out/<dir>/wasmos/
 ├── apps/                  (calculator, doom, hello_<lang>, cli, vt, sysinit, ...)
 ├── examples/              (test probes and fixtures)
 └── system/
@@ -253,7 +257,7 @@ out/<dir>/esp/
     └── devmgr/rules/default.rules
 ```
 
-The tree depends on the configuration; `out/<dir>/esp-plan.json` lists it
+The tree depends on the configuration; `out/<dir>/wasmos-plan.json` lists it
 exactly. `default.rules` is `scripts/system/devmgr/rules/default.<arch>.rules`
 without the rules of switched-off drivers, plus the Kconfig-selected ones.
 
@@ -332,10 +336,11 @@ and requires QEMU to power off. The boot budget is 120 seconds
 ninja -C out/<dir> run-qemu-cli-test
 ```
 
-Brings `out/<dir>/esp` and the disk images up to date, sets `WASMOS_QEMU_ISOLATE_ESP=1`, then
-runs `scripts/run_unittest_suite.py --start-dir tests`. This discovers and
-runs all `test_*.py` files in `tests/` as Python `unittest` cases, most
-driving a `QemuSession` against a fresh ESP copy. `WASMOS_TEST_BATTERY=<name>`
+Brings `out/<dir>/esp` and the disk images up to date, then runs
+`scripts/run_unittest_suite.py --start-dir tests`. This discovers and runs all
+`test_*.py` files in `tests/` as Python `unittest` cases, most driving a
+`QemuSession` against the shared, read-only ESP and overlays of the disk
+images. `WASMOS_TEST_BATTERY=<name>`
 limits the run to one battery of `tests/batteries.json`.
 
 `scripts/ci_battery_handoff.py` runs the same target on a host without the
@@ -343,7 +348,7 @@ build toolchain: `save` stores the target's command and environment in
 `<dir>/run-env.json` with repository paths relative, `run` replays it in
 another checkout, where a non-empty variable of the running host (its
 firmware, its emulator) wins, and refuses a tree that lacks a stored path,
-`.config` or `esp-plan.json`. CI builds each architecture's tree once and runs every
+`.config` or `wasmos-plan.json`. CI builds each architecture's tree once and runs every
 QEMU battery from it this way; the cells `self_hosted` lists in
 `tests/batteries.json` run on a self-hosted arm64 runner (Raspberry Pi 4) under
 KVM on a GICv2 guest, except for a pull request from a fork.

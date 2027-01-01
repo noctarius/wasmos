@@ -2692,12 +2692,34 @@ linked feature documents for rationale and rollout plans.
   be pending) and resolves a relative `RUN+=` under `/init/`, then
   `/wasmos/`. Every system path in the sources, `sysinit.rc`, the CLI's
   `PATH` and the library search is `/wasmos/...`; the keyboard configuration
-  is `/wasmos/etc/keyboard` (#1239). The ESP keeps its copy of every package
-  until step 3. A test that changes the system's files formats a private
+  is `/wasmos/etc/keyboard` (#1239). A test that changes the system's files formats a private
   image from a copy of the staged tree (`QemuConfig.volume_prepare`,
   `prepare_system_image`), about half a second per session on aarch64.
   device-manager discards a `VOLUME_DESCRIPTOR_FLAG_BOOT` or `_SYSTEM` a
   volume publisher sets; both are its own verdicts (#1268, #1269).
+- `/boot` is read-only and holds only the bootstrap set
+  (`architecture/42-system-volumes-and-search-paths.md`, step 3, #1256): the
+  EFI loader, `kernel.elf`, `kernel.cmdline`, `initfs.img` and `startup.nsh`,
+  about 10 MiB (81 MiB before). Both staged trees are pruned; the harness reads
+  `wasmos-plan.json` for switched-off packages. A mount is read-only through one
+  key, `ENV{RO}="1"` on a device-manager rule naming `ENV{FSTYPE}` (beside
+  `RUN+=` it refuses the line), `ro=1` in a mount descriptor
+  (`mount -t fat -o ro`) and among the driver's startup arguments
+  (`architecture/18-filesystem-stack.md`, "Read-Only Mounts"); fs-manager
+  refuses it for a type without a read-only mode (`fs.MOUNT_FSTYPE`), and
+  fs-fat refuses every request that would change the volume with
+  `fs.READ_ONLY` when it arrives, its block layer sending no write or flush.
+  The initfs rule and the system rules' copy mount `/boot` that way. The
+  harness and the run targets attach the ESP as
+  `format=raw,snapshot=on,file=fat:<esp>`, so vvfat never carries a guest write
+  (#676); no run attaches `fat:rw:`. `isolate_esp` and `esp_prepare` are gone:
+  sessions share the ESP, a session with `kernel_options` (every aarch64
+  session, for the diagnosis doorbell) boots a private copy. The FAT write
+  tests and their fixtures (`userfs/smoke.txt`, `userfs/large.txt`) are on
+  `/user`; `tests/test_boot_read_only.py` checks the bootstrap set and the
+  refusals. #858 is narrowed, not closed: the kernel, its command line and the
+  initfs refuse writes, while the keys, device rules and `sysinit.rc` are on
+  `/wasmos`, which is writable and has no per-path write authorization.
 - Two unbounded waits are bounded, both exposed by `/boot` mounting later from a
   volume than from a disk rule. The kernel's broker self-test blocks on a
   readiness broadcast instead of polling the process table on every dispatch, and

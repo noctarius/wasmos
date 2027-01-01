@@ -60,6 +60,7 @@ class AppAssetsTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        cls.session.require_boot_mount(timeout_s=120)
         await_desktop_apps(cls.session)
 
     @classmethod

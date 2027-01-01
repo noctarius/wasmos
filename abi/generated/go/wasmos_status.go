@@ -222,14 +222,14 @@ const (
 	WASMOS_ERR_FS_GEOMETRY int32 = -0x00040021 // on-disk geometry is invalid or unsupported (block size not permitted, group size not derivable from it)
 	WASMOS_ERR_FS_VOLUME_TOO_LARGE int32 = -0x00040022 // volume exceeds the address range the driver carries (e.g. a 64-bit on-disk block count above the driver's 32-bit block number)
 	WASMOS_ERR_FS_VERSION int32 = -0x00040023 // on-disk format version is not one this driver implements; distinct from an unknown feature flag, which names a capability rather than a structure generation
-	WASMOS_ERR_FS_READ_ONLY int32 = -0x00040024 // the volume is mounted read-only, so the write cannot be attempted at all; distinct from ACCESS, which is an fd-mode violation, and from NO_SPACE, which is a writable volume with nothing free. A volume is read-only when a feature flag demands it, when a journal replay is owed, or when its primary superblock was recovered from a backup
+	WASMOS_ERR_FS_READ_ONLY int32 = -0x00040024 // the volume is mounted read-only, so the write cannot be attempted at all; distinct from ACCESS, which is an fd-mode violation, and from NO_SPACE, which is a writable volume with nothing free. A volume is read-only when a feature flag demands it, when a journal replay is owed, when its primary superblock was recovered from a backup, or when it was mounted read-only (`ro=1`, rule `ENV{RO}`)
 	WASMOS_ERR_FS_JOURNAL int32 = -0x00040025 // the metadata journal is unusable: its superblock does not identify a log, does not verify, or names a geometry too small for one transaction. Distinct from CORRUPT, which names a filesystem structure, because a damaged log costs writability rather than readability
 	WASMOS_ERR_FS_TXN_FULL int32 = -0x00040026 // a metadata transaction names more blocks than one journal descriptor carries, or more revokes than one revoke record does; the operation is refused whole rather than split across two transactions that a crash could separate
 	WASMOS_ERR_FS_REPLAY int32 = -0x00040027 // journal replay stopped: a committed block image did not match the checksum its descriptor recorded, so applying the transaction would write a partial one. The volume mounts read-only for fsck
 	WASMOS_ERR_FS_MOUNT_BUSY int32 = -0x00040028 // a mount cannot be removed while something still stands in it: a deeper mount inside it, or an open file on it. Distinct from OPEN, which names one file, and from BUSY, which is a retryable shortage of op-context slots -- this one is a statement about the namespace and is resolved by whoever is standing there leaving, not by retrying. The root is normally busy for exactly this reason, since every other mount is inside it
 	WASMOS_ERR_FS_NEED_BLOCK int32 = -0x00040029 // the operation needs a free block the caller did not supply, and nothing has been modified: an extent-tree insert that must SPLIT a full leaf needs a block for the new leaf, and the first such split needs one more for the interior root above it. The caller allocates and retries rather than the operation nesting an allocator inside itself
 	WASMOS_ERR_FS_MOUNT_EXISTS int32 = -0x0004002A // a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already
-	WASMOS_ERR_FS_MOUNT_FSTYPE int32 = -0x0004002B // the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem
+	WASMOS_ERR_FS_MOUNT_FSTYPE int32 = -0x0004002B // the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore; or the mount asks to be read-only (ro=1) and the type's backend has no read-only mode. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem
 	WASMOS_ERR_FS_SPAN_TOO_SMALL int32 = -0x0004002C // the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path
 	WASMOS_ERR_FS_NOT_LENT int32 = -0x0004002D // the buffer the request names was not lent to this service by the requester, or not with the rights the request needs
 	WASMOS_ERR_FS_SYMLINK_LOOP int32 = -0x0004002E // resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant
@@ -622,6 +622,7 @@ const (
 	WASMOS_ERR_LIBSYS_RING_CORRUPT int32 = -0x002A000D // the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover
 	WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE int32 = -0x002A000E // the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit
 	WASMOS_ERR_LIBSYS_RING_FULL int32 = -0x002A000F // the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains
+	WASMOS_ERR_LIBSYS_NO_SELECT_SET int32 = -0x002A0010 // the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking
 	WASMOS_ERR_APP_ENTRY_NOT_STARTED int32 = -0x002B0001 // the instance is not running: it was never started, or it was stopped; no guest code ran
 	WASMOS_ERR_APP_ENTRY_NO_EXPORT int32 = -0x002B0002 // the module exports no function of that name
 	WASMOS_ERR_APP_ENTRY_START_FUNCTION int32 = -0x002B0003 // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -1185,7 +1186,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_VERSION:
 		return "on-disk format version is not one this driver implements; distinct from an unknown feature flag, which names a capability rather than a structure generation"
 	case WASMOS_ERR_FS_READ_ONLY:
-		return "the volume is mounted read-only, so the write cannot be attempted at all; distinct from ACCESS, which is an fd-mode violation, and from NO_SPACE, which is a writable volume with nothing free. A volume is read-only when a feature flag demands it, when a journal replay is owed, or when its primary superblock was recovered from a backup"
+		return "the volume is mounted read-only, so the write cannot be attempted at all; distinct from ACCESS, which is an fd-mode violation, and from NO_SPACE, which is a writable volume with nothing free. A volume is read-only when a feature flag demands it, when a journal replay is owed, when its primary superblock was recovered from a backup, or when it was mounted read-only (`ro=1`, rule `ENV{RO}`)"
 	case WASMOS_ERR_FS_JOURNAL:
 		return "the metadata journal is unusable: its superblock does not identify a log, does not verify, or names a geometry too small for one transaction. Distinct from CORRUPT, which names a filesystem structure, because a damaged log costs writability rather than readability"
 	case WASMOS_ERR_FS_TXN_FULL:
@@ -1199,7 +1200,7 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_FS_MOUNT_EXISTS:
 		return "a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already"
 	case WASMOS_ERR_FS_MOUNT_FSTYPE:
-		return "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem"
+		return "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore; or the mount asks to be read-only (ro=1) and the type's backend has no read-only mode. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem"
 	case WASMOS_ERR_FS_SPAN_TOO_SMALL:
 		return "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path"
 	case WASMOS_ERR_FS_NOT_LENT:
@@ -1984,6 +1985,8 @@ func WasmosStrerror(c int32) string {
 		return "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit"
 	case WASMOS_ERR_LIBSYS_RING_FULL:
 		return "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains"
+	case WASMOS_ERR_LIBSYS_NO_SELECT_SET:
+		return "the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking"
 	case WASMOS_ERR_APP_ENTRY_NOT_STARTED:
 		return "the instance is not running: it was never started, or it was stopped; no guest code ran"
 	case WASMOS_ERR_APP_ENTRY_NO_EXPORT:

@@ -69,6 +69,7 @@ class ExplorerTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=200)
+        cls.session.require_boot_mount(timeout_s=120)
 
     @classmethod
     def tearDownClass(cls):

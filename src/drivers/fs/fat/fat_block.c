@@ -701,6 +701,10 @@ fat_r_t fat_block_write(fat_block_t* blk, uint32_t lba) {
         blk->write_pending = 0; /* resumed: the write completed */
         return FAT_R_DONE;
     }
+    if (blk->read_only) {
+        fat_block_set_err(blk, WASMOS_ERR_FS_READ_ONLY);
+        return FAT_R_ERR;
+    }
     int32_t rc = fat_block_start(blk, lba, 1);
     if (rc != 0) {
         fat_block_set_err(blk, rc);
@@ -715,6 +719,9 @@ fat_r_t fat_block_flush(fat_block_t* blk) {
 
     if (blk->flush_pending) {
         blk->flush_pending = 0; /* resumed: the flush completed */
+        return FAT_R_DONE;
+    }
+    if (blk->read_only) {
         return FAT_R_DONE;
     }
     if (blk->reply_endpoint < 0) {

@@ -602,6 +602,7 @@ code libsys.RING_EMPTY = 12
 code libsys.RING_CORRUPT = 13
 code libsys.RING_RECORD_TOO_LARGE = 14
 code libsys.RING_FULL = 15
+code libsys.NO_SELECT_SET = 16
 code app_entry.NOT_STARTED = 1
 code app_entry.NO_EXPORT = 2
 code app_entry.START_FUNCTION = 3

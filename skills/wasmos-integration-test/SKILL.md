@@ -225,7 +225,7 @@ test by themselves when the command runs a switched-off package (its first word
 through the CLI's PATH, or a `/wasmos/...` path). A test that waits for a service
 or reads a package's output without running it declares it:
 `@requires_package("system/services/audio.wap", ...)` on the class or method.
-Both read the tree's `esp-plan.json`, so a package missing for any other reason
+Both read the tree's `wasmos-plan.json`, so a package missing for any other reason
 still fails.
 
 ## Step 2: Assign it to a battery
@@ -269,8 +269,9 @@ firmware, every disk image and the SMP count for that tree.
 
 `run-qemu-cli-test` brings `out/<dir>/esp` and the disk images up to date,
 exports the `WASMOS_ESP` / `WASMOS_KERNEL` / image / OVMF / SMP environment the
-framework reads (`scripts/system/BUILD.py`), and sets
-`WASMOS_QEMU_ISOLATE_ESP=1`. Run outside it, a test falls back to the
+framework reads (`scripts/system/BUILD.py`). Every session boots the shared,
+read-only ESP (the bootstrap set only; system files are on `/wasmos`, and a
+test that changes them sets `volume_prepare`). Run outside it, a test falls back to the
 `build/...` defaults in `scripts/qemu_test_framework.py`, so a direct
 `python3 -m unittest` or `python3 scripts/run_unittest_suite.py --battery <name>`
 needs those variables pointed at `out/<dir>`. The target honours

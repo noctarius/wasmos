@@ -172,6 +172,11 @@
  *   fsc_probe copy <src> <dst>
  *     No channel: copies <src> to <dst> with libc, "[fsc] copy bytes=N ok".
  *
+ *   fsc_probe create <path>
+ *     No channel: libc open() of <path> O_WRONLY|O_CREAT|O_TRUNC, closed at
+ *     once: "[fsc] create status=<s>", <s> "ok" or the packed code's name
+ *     (fs.READ_ONLY from a read-only mount, tests/test_boot_read_only.py).
+ *
  * The channel modes never wait for one answer: each request's callback
  * advances the mode, and the loop parks on the doorbell and its endpoint. */
 #include <stdint.h>
@@ -1312,6 +1317,15 @@ static void advance(void) {
 
 /* --- modes without a channel ------------------------------------------------ */
 
+static int create_file(const char* path) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        close(fd);
+    }
+    printf("[fsc] create status=%s\n", err_name(fd >= 0 ? 0 : fd));
+    return fd >= 0 ? 0 : 1;
+}
+
 static int copy_file(const char* src, const char* dst) {
     static uint8_t chunk[4096];
     uint32_t total = 0;
@@ -2023,7 +2037,8 @@ static int usage(void) {
     printf("usage: fsc_probe proto <dir> | stream | flood <file> <tag> <stopdir>\n"
            "       | ipcflood <path> <count> <tag> <stopdir> | ipcrefused <path> [forge]\n"
            "       | exit <file>\n"
-           "       | closeread <file> | copy <src> <dst> | mount2 <self> <dirA> <dirB>\n"
+           "       | closeread <file> | copy <src> <dst> | create <path>\n"
+           "       | mount2 <self> <dirA> <dirB>\n"
            "       | mountpeer <dir> <endpoint>\n"
            "       | resolveflood <path> <count> <rounds>\n"
            "       | replystall <tag> <stopdir> | statlatency <path> <count>\n"
@@ -2044,6 +2059,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "copy") == 0) {
         return argc < 4 ? usage() : copy_file(argv[2], argv[3]);
+    }
+    if (strcmp(argv[1], "create") == 0) {
+        return argc < 3 ? usage() : create_file(argv[2]);
     }
     if (strcmp(argv[1], "statlatency") == 0) {
         return argc < 4 ? usage() : stat_latency(argv[2], (uint32_t)atoi(argv[3]));

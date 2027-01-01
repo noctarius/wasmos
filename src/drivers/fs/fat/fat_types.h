@@ -27,7 +27,9 @@
 #define FAT_MAX_OPEN_FILES 16u
 #define FAT_MAX_PATH 128u
 
-/* open() flag bits (mirror of the libc O_* subset the FS ABI forwards). */
+/* open() flag bits (mirror of the libc O_* subset the FS ABI forwards).
+ * FAT_OPEN_WRITE_ACCESS is O_WRONLY | O_RDWR, either access mode that writes. */
+#define FAT_OPEN_WRITE_ACCESS 0x0003
 #define FAT_OPEN_APPEND 0x0008
 #define FAT_OPEN_CREAT 0x0040
 #define FAT_OPEN_TRUNC 0x0200

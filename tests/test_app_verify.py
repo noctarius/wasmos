@@ -31,7 +31,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_package
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_package,
+    system_tree_dir,
+)
 
 VERIFIED = re.compile(
     rb"\[test\] open_probe verify (\S+) status=(\S+) trust=(\S+) size=(\d+) key=([0-9a-f]{32})"
@@ -98,27 +103,27 @@ class AppVerifyTest(unittest.TestCase):
         tail = bytes(self.session.buf[start:]).decode(errors="replace")
         self.fail(f"the answer about {path} did not parse:\n{tail}")
 
-    def esp_size(self, name, folder="examples"):
-        return os.path.getsize(os.path.join(default_config().esp_dir, folder, name))
+    def staged_size(self, name, folder="examples"):
+        return os.path.getsize(os.path.join(system_tree_dir(), folder, name))
 
     def test_a_system_signed_package_is_system(self):
         self.assertIn("system.pem", self.keys, "trust list shows no system key")
         status, trust, size, key = self.verify("/wasmos/examples/priv_probe.wap")
         self.assertEqual((status, trust), ("none", "system"))
-        self.assertEqual(size, self.esp_size("priv_probe.wap"))
+        self.assertEqual(size, self.staged_size("priv_probe.wap"))
         self.assertEqual(key, self.keys["system.pem"])
 
     def test_an_app_key_package_is_a_publishers(self):
         self.assertIn("apps.pem", self.keys, "trust list shows no app key")
         status, trust, size, key = self.verify("/wasmos/apps/hello_c.wap")
         self.assertEqual((status, trust), ("none", "publisher"))
-        self.assertEqual(size, self.esp_size("hello_c.wap", "apps"))
+        self.assertEqual(size, self.staged_size("hello_c.wap", "apps"))
         self.assertEqual(key, self.keys["apps.pem"])
 
     def test_an_unsigned_package_names_no_key(self):
         status, trust, size, key = self.verify("/wasmos/examples/priv_unsigned.wap")
         self.assertEqual((status, trust, key), ("none", "unsigned", NO_KEY))
-        self.assertEqual(size, self.esp_size("priv_unsigned.wap"))
+        self.assertEqual(size, self.staged_size("priv_unsigned.wap"))
 
     def test_an_altered_package_is_invalid_and_nothing_is_logged(self):
         status, trust, _size, key = self.verify("/wasmos/examples/priv_tampered.wap")

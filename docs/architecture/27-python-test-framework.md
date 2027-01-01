@@ -55,9 +55,7 @@ class QemuConfig:
     vserial_bus_props: tuple = ()  # Klog bus properties: ("max_ports=1",) = no MULTIPORT
     arch:            str  = ""     # Guest architecture ("" = WASMOS_ARCH)
     qemu_binary:     str  = ""     # "" = WASMOS_QEMU, else qemu-system-<arch>
-    isolate_esp:     bool = False  # Copy ESP to a temp dir before launch
-    kernel_options:  tuple = ()    # Appended to \kernel.cmdline; implies isolation
-    esp_prepare:     Callable = None  # Called on the ESP copy; implies isolation
+    kernel_options:  tuple = ()    # Appended to \kernel.cmdline of a private ESP copy
     enable_monitor:  bool = False  # Auto-create a QMP socket
     monitor_socket:  str  = ""     # Explicit QMP socket path
     smp_count:       int  = 1      # -smp
@@ -93,7 +91,6 @@ that tree's artifacts:
 | `WASMOS_ARCH`, `WASMOS_QEMU` | `arch`, `qemu_binary` | The tree's architecture and QEMU    |
 | `WASMOS_QEMU_MEMORY`       | `memory`         | `WASMOS_QEMU_MEMORY_MB`; `512M` when unset |
 | `WASMOS_QEMU_SMP_COUNT`    | `smp_count`      | `WASMOS_QEMU_SMP_CPUS` for an SMP kernel, else `1` |
-| `WASMOS_QEMU_ISOLATE_ESP`  | `isolate_esp`    | Set to `1` to enable per-test ESP copies  |
 | `WASMOS_QEMU_MONITOR`      | `enable_monitor` | On by default; `0` disables the QMP socket |
 | `WASMOS_QEMU_MONITOR_SOCK` | `monitor_socket` | Explicit socket path (implies monitor on) |
 | `WASMOS_QEMU_KLOG_PORT`    | `klog_port`      | `virtio` or `com2`                        |
@@ -110,15 +107,17 @@ Read by the harness itself rather than into the configuration:
 | `WASMOS_TEST_TIMEOUT_SCALE` | Multiplies every wait's budget |
 | `WASMOS_TEST_PREBUILT` | `1` when the tree was built on another host (`scripts/ci_battery_handoff.py`); a test that needs the build toolchain skips, and a missing build output fails instead of skipping |
 
-#### ESP isolation
+#### The ESP
 
-When `isolate_esp=True`, `QemuSession.start()` copies the ESP directory into a
-fresh temporary directory before launch; `kernel_options` and `esp_prepare`
-imply the copy, since they modify it.  This prevents one test's filesystem
-writes from affecting the next.  The copy is removed by `close()`, or via
-`atexit`.  The
-`run-qemu-cli-test` Ninja target sets `WASMOS_QEMU_ISOLATE_ESP=1` so every
-unittest in `tests/` gets an isolated view.
+The ESP holds only the bootstrap set and is mounted read-only at `/boot`
+([System Volumes](42-system-volumes-and-search-paths.md), step 3), so every
+session boots the shared `<build-dir>/esp`, attached as
+`format=raw,snapshot=on,file=fat:<esp>`: QEMU's vvfat never sees a guest write
+(#676), and a firmware write lands in the overlay. A session with
+`kernel_options` boots a private copy instead, since the options are appended
+to its `kernel.cmdline`; the copy (about 10 MiB) is removed by `close()`, or via
+`atexit`. A test that inspects a staged package on the host reads it from the
+system tree, `system_tree_dir()` (`<build-dir>/wasmos`).
 
 #### A private system volume
 
@@ -210,11 +209,9 @@ PL011 (`qemu_maps_diag_doorbell`: the binary's `info mtree` with two serial
 ports, cached per binary; QEMU 8.2 has none). Without the doorbell an aarch64
 session has no diagnosis trigger: `request_guest_diagnosis()` raises
 `GuestDiagnosisUnavailable`, the stall dump logs why
-(`diag_doorbell_absent`) and goes on, and `test_diag_dump` skips. The option travels in the ESP copy's
-`kernel.cmdline`, so only a session whose ESP is copied anyway gets it
-(`isolate_esp`, `kernel_options` or `esp_prepare`, as under the run targets); a
-session that keeps its ESP across boots has no doorbell. `has_diag_doorbell()`
-says whether the session has one.
+(`diag_doorbell_absent`) and goes on, and `test_diag_dump` skips. The option is
+one of the session's `kernel_options`, so it travels in a private ESP copy's
+`kernel.cmdline`. `has_diag_doorbell()` says whether the session has one.
 
 Output reading raises `GuestPanicked` once a complete panic dump has arrived
 (unless `panic_is_fatal=False`) and `GuestRestarted` when the firmware banner

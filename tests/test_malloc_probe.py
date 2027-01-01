@@ -6,7 +6,7 @@ each (shrink in place, grow in place, move). Every block must be aligned to
 alignof(max_align_t), 16 on wasm32 (C11 7.22.3), and take an 8-byte atomic
 read-modify-write, which WARP traps when misaligned. The probe prints
 "malloc_probe: ok <blocks>" or the first failure. It is staged twice in
-/boot/examples (examples/c/BUILD.py): malloc_probe uses libc.a's allocator,
+/wasmos/examples (examples/c/BUILD.py): malloc_probe uses libc.a's allocator,
 malloc_probe_pie libc.wlp's (docs/architecture/41-dynamic-libraries.md).
 
 Regression: #1249 -- the allocator aligned blocks only to sizeof(void*), so a
@@ -41,8 +41,8 @@ class MallocProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=150, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        start = cls.session.send_command("cd /boot/examples")
-        cls.session.expect_from(start, b"/boot/examples wamos>", timeout_s=10)
+        start = cls.session.send_command("cd /wasmos/examples")
+        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=10)
 
     @classmethod
     def tearDownClass(cls):

@@ -2108,6 +2108,82 @@ static void the_boot_copy_mounts_boot_from_the_system_volume(void) {
     g_test_env_boot_partition[0] = '\0';
 }
 
+/* ENV{RO} takes "1" or "0" and nothing else: a value the parser guessed at
+ * would mount /boot writable because a line misspelled the key's value. */
+static void the_read_only_key_takes_one_or_zero(void) {
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}=\"1\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 1u,
+          "ENV{RO}=\"1\" marks the rule read-only");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}=\"0\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 0u,
+          "ENV{RO}=\"0\" leaves it writable");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 0u,
+          "and so does a rule without the key");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}=\"yes\"\n") == 0,
+          "any other value refuses the line");
+    harness_reset();
+    check(
+        load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                  "ENV{FSTYPE}=\"fat\", ENV{RO}=\"1111111111111111111111111111111111111111111111111"
+                  "11111111111111111111\"\n") == 0,
+        "and so does a value longer than any the parser copies");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}==\"1\"\n") == 0,
+          "and a match operator in place of the assignment");
+}
+
+/* ENV{RO}="1" beside RUN+= refuses the line on every block rule kind: only
+ * fs-manager knows which filesystem types honour `ro=1` (its per-type
+ * read-only column), so a read-only mount goes through ENV{FSTYPE}, and a
+ * module spawned by path -- fs_wfs, say, which has no read-only mode -- would
+ * mount writable (docs/architecture/18-filesystem-stack.md, "Read-Only
+ * Mounts"). ENV{RO}="0" asks for nothing and stays accepted. */
+static void a_read_only_key_beside_run_refuses_the_line(void) {
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"block\", DRIVER==\"ata\", ATTR{unit}==\"2\", "
+                    "ENV{MOUNT}=\"/wfs\", ENV{RO}=\"1\", RUN+=\"system/drivers/fs_wfs.wap\"\n") ==
+              0,
+          "a block rule spawning its module read-only is refused");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"partition\", ATTR{partlabel}==\"user\", ENV{MOUNT}=\"/user\", "
+                    "ENV{RO}=\"1\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 0,
+          "and so is a partition rule");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "
+                    "ENV{RO}=\"1\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 0,
+          "and a volume rule, whatever module it names");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "
+                    "ENV{RO}=\"0\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 0u,
+          "ENV{RO}=\"0\" beside RUN+= is accepted");
+}
+
+/* A read-only rule naming a type asks fs-manager for the mount with `ro=1` in
+ * the descriptor; a descriptor that cannot hold it is refused rather than sent
+ * without it. */
+static void a_read_only_type_rule_asks_for_a_read_only_mount(void) {
+    char desc[96];
+    check(dm_mount_desc_build("fat", "/user", "block:ata:1", 1u, desc, sizeof(desc)) > 0 &&
+              strcmp(desc, "type=fat mount=/user source=block:ata:1 ro=1") == 0,
+          "the descriptor carries ro=1");
+    check(dm_mount_desc_build("fat", "/user", "block:ata:1", 0u, desc, sizeof(desc)) > 0 &&
+              strcmp(desc, "type=fat mount=/user source=block:ata:1") == 0,
+          "and a writable one does not");
+    check(dm_mount_desc_build("fat", "/user", "block:ata:1", 1u, desc, 40u) < 0,
+          "a descriptor cut short of ro=1 is refused");
+}
+
 /* Occupy all but `free_slots` of a loop's intent slots. */
 static void occupy_intents(wasmos_sys_event_loop_t* loop, int32_t free_slots) {
     for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
@@ -2163,6 +2239,9 @@ int main(void) {
     a_filesystem_driver_given_up_at_its_deadline_is_stopped();
     the_boot_copy_stands_down_when_boot_is_mounted();
     the_boot_copy_mounts_boot_from_the_system_volume();
+    the_read_only_key_takes_one_or_zero();
+    a_read_only_key_beside_run_refuses_the_line();
+    a_read_only_type_rule_asks_for_a_read_only_mount();
     queued_stops_leave_a_slot_and_follow_their_child();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();

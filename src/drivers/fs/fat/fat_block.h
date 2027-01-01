@@ -151,6 +151,12 @@ typedef struct {
     uint32_t free_count;
     uint8_t free_count_valid;
 
+    /* The volume is mounted read-only (the `ro=1` startup argument): no write
+     * and no flush is sent to the server. fat_block_write fails with
+     * WASMOS_ERR_FS_READ_ONLY, and fat_block_flush completes at once, since a
+     * volume this layer never wrote has nothing to commit. */
+    uint8_t read_only;
+
     uint8_t sector[FAT_MAX_SECTOR_BYTES];
 
     fat_op_ctx_t* owner; /* active op to resume on completion */
@@ -226,7 +232,8 @@ void fat_block_set_err(fat_block_t* blk, int32_t err);
  *    FAT_R_ERR on a hard send failure (owner->err set to WASMOS_ERR_FS_IO, or
  *    WASMOS_ERR_BLOCK_DEV_GONE when no live instance serves the disk).
  *  fat_block_write: push fat_block_sector() to `lba`; FAT_R_WAIT on submit,
- *    FAT_R_ERR on a hard send failure (owner->err set as above), and
+ *    FAT_R_ERR on a hard send failure (owner->err set as above) or on a
+ *    read-only layer (owner->err WASMOS_ERR_FS_READ_ONLY, nothing sent), and
  *    FAT_R_DONE on the resume call the coroutine macro makes after completion. */
 fat_r_t fat_need_sector(fat_block_t* blk, uint32_t lba);
 fat_r_t fat_block_write(fat_block_t* blk, uint32_t lba);
@@ -254,7 +261,8 @@ fat_r_t fat_block_identify(fat_block_t* blk, wasmos_block_descriptor_t* out);
  * issued, because the layer keeps one request in flight, so the flush covers
  * all of them. It moves no data: the staged sector and its cache tag are left
  * as they were. Same yield-once contract and failure codes as fat_block_write;
- * a hold across a server restart resends it like any transfer. */
+ * a hold across a server restart resends it like any transfer. On a read-only
+ * layer it is FAT_R_DONE at once and nothing is sent. */
 fat_r_t fat_block_flush(fat_block_t* blk);
 
 /* Submit a zero-copy read of `count` whole sectors from `lba` straight into the

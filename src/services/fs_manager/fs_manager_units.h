@@ -92,6 +92,20 @@ typedef struct {
  * `out` is empty on a refusal. */
 int32_t fsmgr_unit_name(const char* module_path, const char* mount, char* out, uint32_t cap);
 
+/* Write the startup arguments of the backend serving `mount` into `out`, as
+ * argument text (wasmos/args.h): `ro=1` when `read_only`, then
+ * `id=<source_id>` when `source_id` is not NULL, then `mount=<mount>`, each
+ * quoted where it needs to be. `ro=1` comes first because the driver's libc
+ * keeps only the first WASMOS_STARTUP_ARGS_MAX bytes of a list and drops an
+ * argument it cuts (wasmos/startup.h), which the driver cannot detect: a cut
+ * list then loses `mount=`, which the driver refuses to start without, never
+ * the key that keeps the volume read-only (docs/architecture/18-filesystem-stack.md,
+ * "Read-Only Mounts"). Returns the text's length, or, with `out` empty,
+ * WASMOS_ERR_FS_PATH_TOO_LONG when it does not fit `cap` and WASMOS_NOMEM when
+ * an argument cannot be assembled. */
+int32_t fsmgr_backend_args(const char* source_id, const char* mount, int32_t read_only, char* out,
+                           uint32_t cap);
+
 /* Write the SUPERVISOR_IPC_SUBMIT_REQ spec line for unit `name`, running
  * `module_path` restart=on-failure with startup `args`:
  * "<name> <module_path> restart=on-failure -- <args>". Returns its length, or

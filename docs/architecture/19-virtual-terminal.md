@@ -845,9 +845,8 @@ arg0 = the rows applied, or ERROR `vt.KEYMAP_NOT_INSTALLED`,
 code. A failed switch keeps the layout in use. The `keymap` utility
 (`src/utils/keymap/`) is its client: `keymap`, `keymap list`, and `keymap set
 <name> [--save]`, whose `--save` truncates and writes the boot configuration
-in place: a rename over it would be atomic, but QEMU's `fat:rw:` backend
-aborts on fs-fat's replacing rename, so the rename waits for the
-configuration's move to the system volume (#1239). A write that fails
+in place: a rename over it would be atomic, but fs-wfs's RENAME refuses an
+existing destination (#1270). A write that fails
 part-way leaves a file the vt reads as naming no layout.
 
 A switch replaces the layout, not the keyboard state: the modifiers held stay

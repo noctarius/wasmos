@@ -10,11 +10,12 @@ and the initfs rule mounts it at /wasmos with fs-wfs from the initfs. The
 harness attaches the image over virtio-blk at SYSTEM_VIRTIO_BLK_ADDR on every
 architecture.
 
-Kernel init waits for /wasmos and spawns sysinit from it; the ESP keeps its
-copy of the tree until step 3 trims it. What this proves is the mount, its
-content -- the system packages are on the volume, readable through fs-wfs,
-under the paths the ESP uses -- and that a boot whose /wasmos never mounts
-panics as init_no_system_mount, naming the uuid it looked for.
+Kernel init waits for /wasmos and spawns sysinit from it; the ESP holds only
+the bootstrap set (step 3, tests/test_boot_read_only.py). What this proves is
+the mount, its content -- the system packages are on the volume, readable
+through fs-wfs, under the paths the build staged -- and that a boot whose
+/wasmos never mounts panics as init_no_system_mount, naming the uuid it
+looked for.
 """
 
 import os
@@ -34,6 +35,7 @@ from qemu_test_framework import (
     command_output_lines,
     default_config,
     skip_unless_built,
+    system_tree_dir,
     system_volume_uuid,
 )
 
@@ -107,17 +109,23 @@ class WasmosVolumeTest(unittest.TestCase):
         return command_output_lines(self._run(cmd))
 
     def test_configuration_reads_back_from_the_volume(self):
-        """A configuration file holds on /wasmos what it holds on /boot, whose
-        copy stays until step 3: the net interfaces file the build generates,
-        read through both mounts."""
-        boot = self._output("cat /boot/system/net/interfaces")
+        """A configuration file holds on /wasmos what the build staged: the net
+        interfaces file generated from Kconfig, read through fs-wfs and
+        compared with the staged tree's copy line by line, whitespace at the
+        ends of a line aside (the console renders it)."""
         system = self._output("cat /wasmos/system/net/interfaces")
+        with open(
+            os.path.join(system_tree_dir(), "system", "net", "interfaces"), "rb"
+        ) as f:
+            staged = [line.strip() for line in f.read().splitlines() if line.strip()]
         self.assertTrue(
-            any(b"Generated from Kconfig" in line for line in boot),
-            f"/boot copy unreadable\n{boot!r}",
+            any(b"Generated from Kconfig" in line for line in system),
+            f"/wasmos copy unreadable\n{system!r}",
         )
         self.assertEqual(
-            boot, system, "/wasmos/system/net/interfaces differs from the /boot copy"
+            [line.strip() for line in system if line.strip()],
+            staged,
+            "/wasmos/system/net/interfaces differs from the staged file",
         )
 
 

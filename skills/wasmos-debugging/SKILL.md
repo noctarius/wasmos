@@ -30,11 +30,12 @@ Default flow for non-ring3/kernel bring-up debugging.
   `./configure out/default --set WASMOS_KERNEL_OPT_O0=y` (or a separate
   build directory, one per configuration). A bug that only reproduces at
   `-O2` is debugged at `-O2`: `disassemble /s` and `info locals` still work.
-- Prepare ESP + kernel artifacts: `ninja -C out/default esp`
-- Launch QEMU paused with gdbstub (default boot tree):
-  `qemu-system-x86_64 -m 512M -serial mon:stdio -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/share/qemu/edk2-x86_64-code.fd -nographic -drive format=raw,file=fat:rw:/Volumes/git/wasmos/out/default/esp -S -gdb tcp::1234`
-  (or `ninja -C out/default run-qemu-debug`, which also attaches the disk
-  fixtures)
+- Prepare the ESP, the system volume and the kernel: `ninja -C out/default`
+- Launch QEMU paused with gdbstub: `ninja -C out/default run-qemu-debug`,
+  which attaches every disk the boot needs. By hand (default boot tree), the
+  read-only ESP and the system volume `/wasmos`, without which init panics
+  `init_no_system_mount`:
+  `qemu-system-x86_64 -m 512M -serial mon:stdio -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/share/qemu/edk2-x86_64-code.fd -nographic -drive format=raw,snapshot=on,file=fat:/Volumes/git/wasmos/out/default/esp -drive if=none,id=wasmos0,format=raw,snapshot=on,file=/Volumes/git/wasmos/out/default/wasmos.img -device virtio-blk-pci,drive=wasmos0,addr=0x19 -S -gdb tcp::1234`
 - Attach GDB to symbols: `gdb -q out/default/kernel.elf`, then
   `target remote :1234`.
 - Early breakpoints (non-ring3):
@@ -95,12 +96,13 @@ Default flow for non-ring3/kernel bring-up debugging.
 
 ## Artifact/path sanity checks
 
-- Before deep debugging, verify the ESP holds the expected files:
-  `out/default/esp/system/drivers`, `out/default/esp/system/services`,
-  `out/default/esp/apps`.
+- Before deep debugging, verify the staged trees hold the expected files: the
+  ESP (`out/default/esp`) only the bootstrap set (EFI loader, `kernel.elf`,
+  `kernel.cmdline`, `initfs.img`, `startup.nsh`), and the system tree
+  (`out/default/wasmos`, formatted into `wasmos.img` and mounted at `/wasmos`)
+  `system/drivers`, `system/services` and `apps`.
 - For path-based spawn failures, verify both the path string the caller uses
-  and the actual ESP file path and filename form (including 8.3 compatibility
-  constraints where relevant).
+  and the staged file path under `out/default/wasmos`.
 
 ## After the fix
 

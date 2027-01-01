@@ -967,7 +967,7 @@ static int hw_spawn_driver_index_caps(int32_t index, const spawn_caps_t* caps) {
 
 /* What a block-filesystem driver is told about the device it was spawned for.
  *
- * TWO tokens, and only these two. `id=` is the address: the canonical id the
+ * TWO tokens about the device, and only these two. `id=` is the address: the canonical id the
  * backend published, which the driver fingerprints to get the `block` class
  * instance that backend registered under, and off whose descriptor it reads the
  * backend and unit it wants for itself. `driver=` and `unit=` used to travel
@@ -983,8 +983,13 @@ static int hw_spawn_driver_index_caps(int32_t index, const spawn_caps_t* caps) {
  * DEVMGR_QUERY_BLOCK_MOUNT_REQ was, keyed on the unit -- cannot tell two volumes
  * on one disk apart.
  *
- * Only /boot is spawned this way now; every other block filesystem is mounted
- * through fs-manager, which builds the same two tokens itself.
+ * No read-only key travels here: a rule with ENV{RO}="1" must name
+ * ENV{FSTYPE} (parse_block_fs_rule_line), so a read-only mount always goes
+ * through fs-manager, which knows which types honour `ro=1`.
+ *
+ * The default rules spawn no filesystem this way: every block filesystem they
+ * place is mounted through fs-manager, which builds the same two tokens itself
+ * from the mount descriptor (dm_mount_desc_build).
  *
  * Refuses rather than truncates: a truncated id fingerprints to a different
  * value than the backend registered, so the filesystem would search forever for
@@ -3403,6 +3408,31 @@ static void rule_spawn_complete(int32_t ok) {
     }
 }
 
+/* The mount descriptor a rule's mount request carries: `type=`, `mount=`,
+ * `source=` for a rule that matched a device, and `ro=1` for a read-only one
+ * (docs/architecture/18-filesystem-stack.md, "Establishing a Mount"). Returns
+ * its length, or -1 when it does not fit `cap`: a shortened descriptor names
+ * another mount, or drops `ro=1` and mounts the volume writable. */
+static int32_t dm_mount_desc_build(const char* fstype, const char* mount, const char* source_id,
+                                   uint8_t read_only, char* desc, uint32_t cap) {
+    int n;
+    if (!fstype || fstype[0] == '\0' || !mount || mount[0] == '\0' || !desc || cap == 0u) {
+        return -1;
+    }
+    n = snprintf(desc,
+                 cap,
+                 "type=%s mount=%s%s%s%s",
+                 fstype,
+                 mount,
+                 source_id && source_id[0] != '\0' ? " source=" : "",
+                 source_id && source_id[0] != '\0' ? source_id : "",
+                 read_only ? " ro=1" : "");
+    if (n <= 0 || (uint32_t)n >= cap) {
+        return -1;
+    }
+    return n;
+}
+
 /* Ask fs-manager to mount `fstype` at `mount`, WITHOUT waiting for the answer.
  *
  * The device manager does not spawn a filesystem: it decides, from the rules and
@@ -3423,29 +3453,18 @@ static void rule_spawn_complete(int32_t ok) {
  * can observe when that finishes.
  *
  * Returns 0 when the request was sent. */
-static int dm_mount_request_send(const char* fstype, const char* mount, const char* source_id) {
+static int dm_mount_request_send(const char* fstype, const char* mount, const char* source_id,
+                                 uint8_t read_only) {
     char desc[DM_RULE_SPAWN_ARGS_MAX];
     int32_t len;
     int32_t bid;
     int32_t grant;
 
-    if (!fstype || fstype[0] == '\0' || !mount || mount[0] == '\0') {
+    len = dm_mount_desc_build(fstype, mount, source_id, read_only, desc, sizeof(desc));
+    if (len <= 0 || len >= wasmos_xfer_buffer_size()) {
         return -1;
     }
     if (ensure_fs_endpoint() != 0) {
-        return -1;
-    }
-    desc[0] = '\0';
-    str_copy(desc, sizeof(desc), "type=");
-    wasmos_sys_str_append(desc, sizeof(desc), fstype);
-    wasmos_sys_str_append(desc, sizeof(desc), " mount=");
-    wasmos_sys_str_append(desc, sizeof(desc), mount);
-    if (source_id && source_id[0] != '\0') {
-        wasmos_sys_str_append(desc, sizeof(desc), " source=");
-        wasmos_sys_str_append(desc, sizeof(desc), source_id);
-    }
-    len = wasmos_sys_strlen(desc);
-    if (len <= 0 || len >= wasmos_xfer_buffer_size()) {
         return -1;
     }
     bid = wasmos_xfer_buffer_acquire(len);
@@ -4439,10 +4458,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 if (g_dm.active_rule_fstype[0] != '\0') {
                     const char* mount = 0;
                     const char* source_id = 0;
+                    uint8_t read_only = 0;
                     if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_ALWAYS &&
                         g_dm.active_rule_spawn_index >= 0 &&
                         g_dm.active_rule_spawn_index < (int32_t)g_dm.always_spawn_rule_count) {
                         mount = g_dm.always_spawn_rules[g_dm.active_rule_spawn_index].mount;
+                        read_only = g_dm.always_spawn_rules[g_dm.active_rule_spawn_index].read_only;
                     } else if (g_dm.active_rule_spawn_kind == RULE_SPAWN_KIND_BLOCK_FS &&
                                g_dm.active_rule_spawn_index >= 0 &&
                                g_dm.active_rule_spawn_index < (int32_t)g_dm.block_fs_rule_count) {
@@ -4450,9 +4471,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                             &g_dm.block_fs_rules[g_dm.active_rule_spawn_index];
                         mount = rule->mount;
                         source_id = rule->matched_id;
+                        read_only = rule->read_only;
                     }
-                    if (mount &&
-                        dm_mount_request_send(g_dm.active_rule_fstype, mount, source_id) == 0) {
+                    if (mount && dm_mount_request_send(
+                                     g_dm.active_rule_fstype, mount, source_id, read_only) == 0) {
                         g_dm.pending = HW_SPAWN_NONE;
                         g_dm.phase = HW_PHASE_SPAWN;
                         continue;

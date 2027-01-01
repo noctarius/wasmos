@@ -307,13 +307,13 @@ class KconfigRegenInputsTest(unittest.TestCase):
 
 
 class SwitchedOffSkipTest(unittest.TestCase):
-    """A tree whose esp-plan.json lists system/utils/curl.wap and
+    """A tree whose wasmos-plan.json lists system/utils/curl.wap and
     system/services/audio.wap as removed."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         build = Path(self._tmp.name)
-        (build / "esp-plan.json").write_text(
+        (build / "wasmos-plan.json").write_text(
             '{"remove": ["system/utils/curl.wap", "system/services/audio.wap",'
             ' "system/fonts/roboto"]}'
         )
@@ -351,7 +351,7 @@ class SwitchedOffSkipTest(unittest.TestCase):
         self.assertFalse(getattr(on, "__unittest_skip__", False))
 
     def test_a_tree_without_a_plan_skips_nothing(self):
-        (Path(self._tmp.name) / "esp-plan.json").unlink()
+        (Path(self._tmp.name) / "wasmos-plan.json").unlink()
         qtf.skip_if_switched_off("curl -s http://10.0.2.2/")
 
 

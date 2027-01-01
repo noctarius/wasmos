@@ -143,8 +143,8 @@ Per-service `BUILD.py` manifest, using the helpers in
   into a module with `translate_c(...)`, and take `libsys` from
   `native_libsys_modules(...)`.
 
-`install(b, "system/services/<name>.wap", wap)` stages the package on the ESP
-(Step 5). Add the directory name to `b.subdir(...)` in `src/services/BUILD.py`;
+`install(b, "system/services/<name>.wap", wap)` stages the package on the
+system volume `/wasmos` (Step 5). Add the directory name to `b.subdir(...)` in `src/services/BUILD.py`;
 `build.ninja` regenerates on the next `ninja` run.
 
 ## Step 5: Place the `.wap` on the FS
@@ -156,8 +156,8 @@ Services load by absolute VFS path (no directory scan). Place via:
   build directory, so an initfs-only service has no `install(...)` call.
 - **System volume** (`/wasmos`, WFS): `install(b, "system/services/<name>.wap", wap)`
   stages it; the `esp` target (part of the default build) copies it to
-  `out/<dir>/wasmos/system/services/<name>.wap`, which `wasmos.img` carries
-  (and, until doc 42 step 3, to the ESP as well).
+  `out/<dir>/wasmos/system/services/<name>.wap`, which `wasmos.img` carries.
+  The ESP holds only the bootstrap set (doc 42).
 
 ## Step 6: Startup wiring
 

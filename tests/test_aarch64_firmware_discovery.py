@@ -166,6 +166,7 @@ class Gicv2Test(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=False)
         cls.session.start()
         cls.session.require_prompt(timeout_s=240)
+        cls.session.require_boot_mount(timeout_s=120)
 
     @classmethod
     def tearDownClass(cls):
@@ -216,9 +217,9 @@ class Gicv2Test(unittest.TestCase):
             re.search(rb"\[virtio-net\] msix enabled vectors rx=\d+ tx=\d+", log),
             "virtio-net did not bind MSI-X vectors on the GICv2m frame",
         )
-        start = self.session.send_command("cat /boot/write_smoke.txt", timeout_s=60)
+        start = self.session.send_command("cat /boot/kernel.cmdline", timeout_s=60)
         self.assertTrue(
-            self.session.expect_from(start, b"WASMOS-WRITE-SMOKE", timeout_s=60),
+            self.session.expect_from(start, b"system.volume=", timeout_s=60),
             "a file on the virtio-blk boot disk could not be read\n"
             f"--- tail ---\n{self.session.tail(2048)}\n",
         )
@@ -254,6 +255,7 @@ class Gicv3Gicv2mTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=False)
         cls.session.start()
         cls.session.require_prompt(timeout_s=240)
+        cls.session.require_boot_mount(timeout_s=120)
 
     @classmethod
     def tearDownClass(cls):
@@ -296,9 +298,9 @@ class Gicv3Gicv2mTest(unittest.TestCase):
             re.search(rb"\[virtio-net\] msix enabled vectors rx=\d+ tx=\d+", log),
             "virtio-net did not bind MSI-X vectors on the GICv2m frame",
         )
-        start = self.session.send_command("cat /boot/write_smoke.txt", timeout_s=60)
+        start = self.session.send_command("cat /boot/kernel.cmdline", timeout_s=60)
         self.assertTrue(
-            self.session.expect_from(start, b"WASMOS-WRITE-SMOKE", timeout_s=60),
+            self.session.expect_from(start, b"system.volume=", timeout_s=60),
             "a file on the virtio-blk boot disk could not be read\n"
             f"--- tail ---\n{self.session.tail(2048)}\n",
         )

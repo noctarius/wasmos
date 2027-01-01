@@ -1,13 +1,13 @@
 ## System Volumes and Search Paths
 
-> **Documentation status: Mixed reference and proposal.** Steps 1 and 2 of
-> the Migration Plan are implemented: the build stages and formats
-> `wasmos.img`, it mounts at `/wasmos`, and the system runs from it; the ESP
-> still carries its copy of every package until step 3. Paragraphs marked
-> "today" or "implemented" describe the shipped system; the rest is proposal.
-> The decisions under "Decisions" and the migration order are settled; names
-> below the top-level directories and the mechanisms of steps 3-10 are
-> proposals; Open Questions lists what the code does not settle.
+> **Documentation status: Mixed reference and proposal.** Steps 1-3 of the
+> Migration Plan are implemented: the build stages and formats `wasmos.img`,
+> it mounts at `/wasmos`, the system runs from it, and the ESP holds only the
+> bootstrap set, mounted read-only at `/boot`. Paragraphs marked "today" or
+> "implemented" describe the shipped system; the rest is proposal. The
+> decisions under "Decisions" and the migration order are settled; names below
+> the top-level directories and the mechanisms of steps 4-10 are proposals;
+> Open Questions lists what the code does not settle.
 
 **Related**: [Boot and Handoff](04-boot-and-handoff.md),
 [Filesystem Stack](18-filesystem-stack.md), [Volume Manager](37-volume-manager.md),
@@ -27,8 +27,8 @@
   `vvfat.c:1901` in a full boot) whether the long name straddles the clusters,
   the entry sits wholly in the new one, or the data is written first. The same
   result written to an image passes `fsck_msdos` and mounts on macOS. vvfat
-  write support is experimental upstream, and every guest write to `/boot`
-  goes through it. Taking writes off the ESP takes vvfat off the write path.
+  write support is experimental upstream, so the ESP takes no guest write:
+  `/boot` is read-only and vvfat is attached without `rw:` (step 3).
 - **The system runs from FAT.** Every package and configuration file is read
   through fs-fat and vvfat; WFS carries only fixtures (`/wfs`, `/vwfs`) and
   game data (`/games`). On `/wasmos` our own filesystem carries every boot.
@@ -46,7 +46,8 @@
 
 1. **`/boot`** is the ESP (FAT), for UEFI only: the bootloader, the kernel and
    the minimal set needed to mount `/wasmos`. Nothing writes it after boot, so
-   the harness attaches it as `fat:` instead of `fat:rw:`.
+   it mounts read-only and the harness attaches it as `fat:` instead of
+   `fat:rw:`.
 2. **`/wasmos`** is a WFS volume holding the OS: services, drivers, libraries,
    utilities, bundled apps and configuration, including `sysinit.rc` and the
    default environment.
@@ -123,7 +124,7 @@ mount needs three more things, which the initfs carries (implemented, step 1):
 
 - **fs-wfs.** fs-manager's type table names `/init/system/drivers/fs_wfs.wap`
   (`g_fstypes`, `src/services/fs_manager/fs_manager.c`), an initfs payload
-  on both architectures (330 KiB); the ESP keeps its copy until step 3. It
+  on both architectures (330 KiB), and the only copy since step 3. It
   cannot live on `/wasmos`: a backend is a supervised unit (doc 18, "Who
   Mounts What"), and a restarted `fs_wfs@/wasmos` would read its image from
   the volume it serves. The `/wfs`, `/vwfs` and `/games` mounts use the same
@@ -133,12 +134,12 @@ mount needs three more things, which the initfs carries (implemented, step 1):
   `device_manager_types.h`) REPLACES each rule kind the initfs set holds
   (`dm_rules_load_block_fs`, `device_manager_rules.c`). Device-manager loads
   them once `/wasmos`, which holds them, is mounted (`dm_system_rules_due`,
-  `device_manager.c`), whether `/boot` is or not: nothing at run time reads
-  `/boot`, so the system configuration does not wait for it. The system
+  `device_manager.c`), whether `/boot` is or not: the system reads nothing
+  from `/boot` after boot, so the system configuration does not wait for it. The system
   rules carry a copy of the `/boot` rule, as step 1's ESP rules carried one of
   the `/wasmos` rule. The copy stands down when `/boot` is mounted already
-  (`dm_rule_mount_stands_down`) and otherwise mounts it with the system
-  volume's `fs_fat`. A rule left mid-flight by the replace is disarmed by
+  (`dm_rule_mount_stands_down`) and otherwise asks fs-manager for the same
+  read-only mount. A rule left mid-flight by the replace is disarmed by
   the reload if it is queued, or armed with its request not yet sent; a
   request in flight keeps the spawn pending until it is answered
   (`rule_spawn_complete`), and the copy then stands down.
@@ -164,10 +165,18 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos
 
 The other device rules are configuration on `/wasmos`
 (`/wasmos/system/devmgr/rules/default.rules`, implemented, step 2);
-device-manager loads them once `/wasmos` and `/boot` are mounted and resolves
+device-manager loads them once `/wasmos` is mounted, whether `/boot` is or
+not (`dm_system_rules_due`), and resolves
 a relative `RUN+=` path under `/init/`, then `/wasmos/` (`DEVMGR_SYSTEM_PREFIX`,
-`device_manager.c`). After step 3 the ESP holds the five files above, and
-nothing reads it at run time; it stays mounted at `/boot`, read-only.
+`device_manager.c`). The ESP holds the five files above, and the system reads
+nothing from it after boot; it stays mounted at `/boot`, read-only
+(implemented, step 3), where a user or a test may still read it: the initfs
+rule names `ENV{FSTYPE}="fat"` and `ENV{RO}="1"`, fs-manager starts fs-fat with
+`ro=1`, and fs-fat refuses every request that would change the volume with
+`WASMOS_ERR_FS_READ_ONLY` before it reaches the device (doc 18, "Read-Only
+Mounts"). The system rules'
+copy of the `/boot` rule, which mounts it when the initfs rule did not, carries
+the key too.
 
 ### Mounting `/wasmos`, and Failing To
 
@@ -188,13 +197,15 @@ would make the initfs a second system.
 
 ### Images and Attachment
 
-**Implemented (step 1), `wasmos.img`.** `esp()` in `scripts/system/BUILD.py`
-stages one file list into two trees through `scripts/stage_esp.py`: `esp/`
-whole, and `wasmos/` without the boot loader and `BOOTSTRAP_FILES`
-(`kernel.elf`, `kernel.cmdline`, `initfs.img`, `startup.nsh`). Every
-`install()` destination is therefore on both, under the same relative paths;
-`install()` takes no volume argument while the system volume is its only
-destination besides the ESP. `wasmos_image` formats the tree with
+**Implemented (steps 1 and 3), `wasmos.img`.** `esp()` in
+`scripts/system/BUILD.py` splits one file list into two trees through
+`scripts/stage_esp.py`: `esp/` the boot loader and `BOOTSTRAP_FILES`
+(`kernel.elf`, `kernel.cmdline`, `initfs.img`, `startup.nsh`), and `wasmos/`
+every other `install()` destination, under the same relative paths. Both trees
+are pruned, so a file that leaves the list leaves the tree. `install()` takes no
+volume argument while the system volume is its only destination besides the
+ESP. The harness reads the system tree's staging plan (`wasmos-plan.json`) for
+the packages a configuration leaves out (`switched_off_packages`). `wasmos_image` formats the tree with
 `mkfs_wfs --uuid WASMOS_UUID --populate wasmos wasmos.img <size>`
 (`src/tools/mkfs_wfs/main.c`). The tree holds build outputs whose sizes are
 unknown when the manifest runs, so the size is computed when the image is
@@ -215,7 +226,16 @@ it.
 `esp/` the same way (then `install()` gains a volume argument) and formats it
 with `EXAMPLES_UUID`. `/examples` mounts by a uuid rule in `/wasmos`'s device
 rules, like `/games`; it is not boot-critical, and attaches over virtio-blk at
-a pinned slot like `wasmos.img`. The ESP becomes `file=fat:<esp>` (step 3).
+a pinned slot like `wasmos.img`.
+
+**Implemented (step 3), the ESP.** The harness and the run targets attach the
+ESP as `format=raw,snapshot=on,file=fat:<esp>` (`build_qemu_cmd`,
+`scripts/qemu_test_framework.py`; `esp_drive`, `scripts/system/BUILD.py`). The
+directory is attached without `rw:`, so QEMU's vvfat never carries a guest
+write back (#676); the `snapshot=on` overlay is there because an IDE disk
+refuses a read-only node, and it takes a firmware write, discarded when QEMU
+exits. `run-qemu-3d` attaches its packed image (`esp-image`,
+`scripts/qemu_gl.py`) under the same overlay.
 
 ---
 
@@ -328,9 +348,12 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
 
 ### Test Harness
 
-- **`/boot` is shared and read-only** (step 3), so no session copies it to
-  isolate writes. `kernel_options` still needs a private ESP, since the options are
-  written into `kernel.cmdline`; that copy is about 7 MiB rather than 58.
+- **`/boot` is shared and read-only** (implemented, step 3), so no session
+  copies it to isolate writes. `kernel_options` still needs a private ESP,
+  since the options are written into `kernel.cmdline`; that copy is the
+  bootstrap set, about 10 MiB. On aarch64 every session has options (the
+  diagnosis doorbell, `QemuConfig.diag_doorbell`), so every aarch64 session
+  makes the copy.
 - **`/wasmos` and `/examples` boot as `snapshot=on` overlays** of the shared
   images, as `wfs.img` does: every boot starts from the pristine image
   (implemented for `/wasmos`, `QemuConfig.system_image`).
@@ -364,13 +387,14 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
   the HTTPS and DHCP net-stack tests, `test_unicode_keyboard`,
   `test_keymap`). A test that asserts persistence across boots formats its
   image once with `prepare_system_image` and attaches it with
-  `system_snapshot=False` (`test_trust`, `test_keymap`). Step 3 retires
-  `esp_prepare` and `isolate_esp`, which remain for the ESP's own files
-  (`kernel.cmdline` options, the tree's kernel).
-- **Guest writes to `/boot` move.** `test_fs_open_smoke`/`test_fs_write_smoke`
-  write `/boot/write_smoke.txt`, and the language hellos create a file in
-  their working directory, `/boot/apps`; FAT write coverage moves to `/user`,
-  the hellos' files to `/examples` (WFS) or `/tmp`.
+  `system_snapshot=False` (`test_trust`, `test_keymap`). Step 3 retired
+  `esp_prepare` and `isolate_esp`; a test reads a staged package on the host
+  from the system tree (`system_tree_dir`).
+- **Guest writes to `/boot` moved** (step 3). `test_fs_open_smoke` and
+  `test_fs_write_smoke` read and rewrite fixtures on `/user`
+  (`userfs/smoke.txt`, `userfs/large.txt`, in `user.img`); the language hellos
+  write `/wasmos/apps`. `tests/test_boot_read_only.py` checks that `/boot`
+  holds only the bootstrap set and refuses writes with `fs.READ_ONLY`.
 - **Paths in tests.** Step 2 rewrote the tests' system paths to absolute
   `/wasmos/...`; steps 4 and 8 turn most of them into `/examples/...` and
   bare names.
@@ -404,7 +428,7 @@ are absolute constants.
    the system volume instead. *Check:* the full suite on both architectures,
    the ESP still populated, `tests/test_keymap.py` finding the saved file on
    the system volume.
-3. **`/boot` is read-only.** (#1256) The ESP staging drops everything but the
+3. **`/boot` is read-only.** (#1256, implemented) The ESP staging drops everything but the
    bootstrap files; FAT write tests move to `/user`; the harness attaches
    `fat:<esp>`; `esp_prepare` and `isolate_esp` are retired; a `ro`
    mount key makes fs-fat refuse writes with `WASMOS_ERR_FS_READ_ONLY` before

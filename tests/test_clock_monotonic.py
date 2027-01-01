@@ -1,6 +1,6 @@
 """The clock_monotonic_ns host call: a monotonic nanosecond clock for guests.
 
-examples/c/clock_probe (staged in /boot/examples, examples/c/BUILD.py) reads
+examples/c/clock_probe (staged in /wasmos/examples, examples/c/BUILD.py) reads
 the clock and prints one verdict line: 20,000 consecutive reads never step
 backwards, a 20 ms sched_sleep_ms spans at least 20 ms of it (less the
 calibration slack x86_64's separately calibrated TSC and LAPIC tick need) and
@@ -44,8 +44,8 @@ class ClockMonotonicTest(unittest.TestCase):
             cls.session.close()
 
     def test_clock_is_monotonic_and_runs_at_the_tick_rate(self):
-        start = self.session.send_command("cd /boot/examples")
-        self.session.expect_from(start, b"/boot/examples wamos>", timeout_s=10)
+        start = self.session.send_command("cd /wasmos/examples")
+        self.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=10)
         start = self.session.send_command("clock_probe")
         self.session.expect_from(start, VERDICT, timeout_s=60)
         out = bytes(self.session.buf[start:])

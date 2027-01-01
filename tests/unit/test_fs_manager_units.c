@@ -80,6 +80,35 @@ static void test_spec_past_the_supervisor_ceiling_is_refused(void) {
     assert(spec[0] == '\0');
 }
 
+/* A backend's startup arguments put `ro=1` FIRST. The process manager keeps
+ * only the first WASMOS_STARTUP_ARGS_MAX bytes of an argument list and drops an
+ * argument it cuts, and the driver cannot see that it did; with `ro=1` first,
+ * a cut list loses `mount=`, which the driver refuses to start without, never
+ * the key that keeps the volume read-only. */
+static void test_backend_args_put_read_only_first(void) {
+    char args[96];
+    assert(fsmgr_backend_args("block:ata:1", "/boot", 1, args, sizeof(args)) > 0);
+    assert(strcmp(args, "ro=1 id=block:ata:1 mount=/boot") == 0);
+    assert(fsmgr_backend_args("block:ata:1", "/boot", 0, args, sizeof(args)) > 0);
+    assert(strcmp(args, "id=block:ata:1 mount=/boot") == 0);
+    assert(fsmgr_backend_args(0, "/home/user", 0, args, sizeof(args)) > 0);
+    assert(strcmp(args, "mount=/home/user") == 0);
+    assert(fsmgr_backend_args(0, "/my files", 1, args, sizeof(args)) > 0);
+    assert(strcmp(args, "ro=1 \"mount=/my files\"") == 0);
+}
+
+/* Arguments that do not fit are refused whole: a list without its `mount=`
+ * places nothing, and one without its `id=` would search for the wrong disk. */
+static void test_backend_args_past_the_buffer_are_refused(void) {
+    char args[24];
+    assert(fsmgr_backend_args("block:ata:1", "/boot", 1, args, sizeof(args)) ==
+           WASMOS_ERR_FS_PATH_TOO_LONG);
+    assert(args[0] == '\0');
+    assert(fsmgr_backend_args("block:virtio-blk:32p1", "/boot", 0, args, sizeof(args)) ==
+           WASMOS_ERR_FS_PATH_TOO_LONG);
+    assert(args[0] == '\0');
+}
+
 static void test_claim_records_a_submitting_unit(void) {
     fsmgr_unit_t table[4];
     memset(table, 0, sizeof(table));
@@ -246,6 +275,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_name_past_the_buffer_is_refused),
         WASMOS_TEST_CASE(test_spec_carries_policy_and_args),
         WASMOS_TEST_CASE(test_spec_past_the_supervisor_ceiling_is_refused),
+        WASMOS_TEST_CASE(test_backend_args_put_read_only_first),
+        WASMOS_TEST_CASE(test_backend_args_past_the_buffer_are_refused),
         WASMOS_TEST_CASE(test_claim_records_a_submitting_unit),
         WASMOS_TEST_CASE(test_a_name_already_held_is_not_claimed_twice),
         WASMOS_TEST_CASE(test_a_full_table_refuses_and_a_release_frees_a_slot),

@@ -90,10 +90,12 @@ target from `next_spawn_target()`, in this order:
    only one.
 
 The manager has no FAT-specific target. A FAT volume comes up through a rule:
-the `/boot` volume through an initfs `volume` rule naming
-`RUN+="system/drivers/fs_fat.wap"`, which spawns fs-fat as a block-fs rule
-driver, and any other FAT volume through an `ENV{FSTYPE}="fat"` rule, whose
-mount request fs-manager performs by starting its own fs-fat backend.
+every FAT volume through an `ENV{FSTYPE}="fat"` rule, whose mount request
+fs-manager performs by starting its own fs-fat backend. The `/boot` volume's
+initfs rule adds `ENV{RO}="1"`, so the request carries `ro=1` and the backend
+starts read-only. `ENV{RO}="1"` needs `ENV{FSTYPE}`: fs-manager alone knows
+which types have a read-only mode, so a line with `RUN+=` and the key is
+refused.
 
 The manager has no target for fs-manager or fs-init either: the supervisor
 spawns both from their boot modules ahead of the device manager

@@ -62,6 +62,10 @@ static uint8_t g_chan_deferred = 0;
 static fat_block_t g_blk;
 static fat_mount_t g_mnt;
 static fat_open_pool_t g_pool;
+/* The volume is mounted read-only (`ro=1`): every write-shaped request is
+ * refused WASMOS_ERR_FS_READ_ONLY when it arrives (fat_read_only_refuses), and
+ * the block layer sends no write or flush (fat_block_t.read_only). */
+static uint8_t g_read_only = 0;
 
 /* Mount identity reported to fs-manager on each backend-info pull. */
 /* This driver's mount name, reported on an fs-manager pull. Held as plain bytes:
@@ -171,11 +175,14 @@ static _Noreturn void fat_stall(void) {
 
 /* --- startup arguments --- */
 
-/* Startup-argument blob this driver reads. Large enough for
- * `driver=<name> unit=<n> id=<canonical id> mount=<path>`, whose id alone may be
- * BLOCK_DESCRIPTOR_ID_MAX bytes; the process manager truncates at
- * WASMOS_STARTUP_ARGS_MAX, so nothing longer can arrive anyway. */
-#define FAT_STARTUP_ARGS_MAX 192
+/* Startup-argument text this driver reads: `[ro=1] id=<canonical id>
+ * mount=<path>`, in the order fs-manager builds it (fsmgr_backend_args). The
+ * buffer is the size libc keeps of an argument list (WASMOS_STARTUP_ARGS_MAX),
+ * so wasmos_startup_args never cuts the text here. libc itself drops an
+ * argument its own cut divides, without a report; `ro=1` comes first, so such
+ * a cut loses `mount=`, and bring-up refuses a list without one
+ * (fat_parse_requested_mount) rather than mounting writable. */
+#define FAT_STARTUP_ARGS_MAX WASMOS_STARTUP_ARGS_MAX
 
 /* The VFS path this volume mounts at, from `mount=`.
  *
@@ -213,6 +220,29 @@ static int fat_parse_requested_mount(char* out, uint32_t out_cap) {
         return -1;
     }
     return 0;
+}
+
+/* Whether this volume mounts read-only, from `ro=`: 1 for `ro=1`, 0 for
+ * `ro=0` or no `ro=` at all, -1 for any other value, which bring-up refuses --
+ * a mount asked to be read-only must not come up writable on a misspelling.
+ * fs-manager passes `ro=1` for a mount descriptor carrying it, whether the
+ * descriptor came from a device-manager rule with ENV{RO}="1" or from
+ * `mount -o ro` (docs/architecture/18-filesystem-stack.md, "Read-Only
+ * Mounts"). */
+static int fat_parse_read_only(void) {
+    char args[FAT_STARTUP_ARGS_MAX];
+    const char* token = 0;
+    if (wasmos_startup_args(args, sizeof(args)) == 0u) {
+        return 0;
+    }
+    token = fat_find_token_value(args, "ro=");
+    if (!token) {
+        return 0;
+    }
+    if ((token[0] == '0' || token[0] == '1') && (token[1] == '\0' || token[1] == ' ')) {
+        return token[0] == '1';
+    }
+    return -1;
 }
 
 /* The `block` class instance of the disk this driver was spawned for: the
@@ -637,6 +667,9 @@ static void fat_on_registered(const wasmos_ipc_message_t* m) {
      * "fs.backend registered" and no /boot mount, and which of the two had
      * registered was unknowable from the log. */
     (void)printf("[fat] fs.backend registered mount=%s\n", g_mount_name);
+    if (g_read_only) {
+        (void)printf("[fat] mount=%s is read-only\n", g_mount_name);
+    }
 }
 
 /* The `volume` class enumeration's answer: find the provider that published
@@ -1073,6 +1106,28 @@ static int32_t fat_chan_accept(fat_op_ctx_t* op, const wasmos_sys_chan_req_t* re
     }
 }
 
+/* Whether a read-only mount refuses the accepted request `op`: every request
+ * that would change the volume -- WRITE, UNLINK, RENAME, MKDIR, RMDIR, and an
+ * OPEN for writing, creating, truncating or appending (its flags are in arg1,
+ * fat_chan_accept_paths). READ, SEEK, CLOSE, STAT, READDIR and a read-only OPEN
+ * pass. SYMLINK, which FAT does not implement, is refused before an op is
+ * taken (fat_on_request). */
+static int fat_read_only_refuses(const fat_op_ctx_t* op) {
+    switch (op->op) {
+    case FAT_OP_WRITE:
+    case FAT_OP_UNLINK:
+    case FAT_OP_RENAME:
+    case FAT_OP_MKDIR:
+    case FAT_OP_RMDIR:
+        return 1;
+    case FAT_OP_OPEN:
+        return (op->arg1 &
+                (FAT_OPEN_WRITE_ACCESS | FAT_OPEN_CREAT | FAT_OPEN_TRUNC | FAT_OPEN_APPEND)) != 0;
+    default:
+        return 0;
+    }
+}
+
 /* SHUTDOWN on a channel: {uint32_t reason}, and only the UNMOUNT travels on a
  * channel (halt and reboot come from the process manager as plain IPC). It
  * queues the unmount quiesce when the channel's context is the mount owner,
@@ -1110,7 +1165,9 @@ static void fat_chan_shutdown(const wasmos_sys_chan_req_t* req) {
  * context (fsbt_may_serve): it waits in its SQ while the name is unbound and
  * completes FS_NOT_AUTHORIZED from any other context. A file request takes
  * an op context and queues behind the active op, or is deferred (left in its
- * SQ) while every context is in use. */
+ * SQ) while every context is in use. On a read-only mount a write-shaped
+ * request completes WASMOS_ERR_FS_READ_ONLY once accepted, before it queues,
+ * so it reaches neither the volume's structures nor the device. */
 static int32_t fat_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_chan_req_t* req,
                               void* user) {
     fat_op_ctx_t* op;
@@ -1151,6 +1208,10 @@ static int32_t fat_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
         (void)wasmos_sys_chan_complete(svc, req->ref, 0, 0, 0, 0);
         return 0;
     }
+    if (g_read_only && req->opcode == (uint32_t)FS_IPC_SYMLINK_REQ) {
+        (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_FS_READ_ONLY, 0, 0, 0);
+        return 0;
+    }
     if (fat_op_for_type((int32_t)req->opcode) == FAT_OP_NONE) {
         (void)wasmos_sys_chan_complete(svc, req->ref, WASMOS_ERR_FS_UNSUPPORTED, 0, 0, 0);
         return 0;
@@ -1161,6 +1222,9 @@ static int32_t fat_on_request(wasmos_sys_chan_service_t* svc, const wasmos_sys_c
         return WASMOS_SYS_CHAN_DEFER;
     }
     rc = fat_chan_accept(op, req);
+    if (rc == 0 && g_read_only && fat_read_only_refuses(op)) {
+        rc = WASMOS_ERR_FS_READ_ONLY;
+    }
     if (rc != 0) {
         (void)wasmos_sys_chan_complete(svc, req->ref, rc, 0, 0, 0);
         fat_op_free(op);
@@ -1283,6 +1347,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     int32_t sel;
     char mount_alias[32];
     int32_t mount_alias_len;
+    int read_only;
     fat_op_ctx_t* bringup;
     wasmos_sys_chan_limits_t limits;
 
@@ -1331,11 +1396,18 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     str_copy(g_mount_name, sizeof(g_mount_name), mount_alias);
     g_mount_len = mount_alias_len;
+    read_only = fat_parse_read_only();
+    if (read_only < 0) {
+        fat_log("startup args carry an ro= value other than 0 or 1\n");
+        fat_stall();
+    }
+    g_read_only = (uint8_t)read_only;
 
     /* The layer starts with no server. Its subscription and enumeration are
      * answered on follow_endpoint, in the reactor; a layer that could send
      * neither can never learn of a server. */
     fat_block_configure(&g_blk, -1, reply_endpoint, g_requested_instance);
+    g_blk.read_only = g_read_only;
     if (fat_block_setup(&g_blk) != 0) {
         fat_log("block buffer missing\n");
         fat_stall();

@@ -1,7 +1,9 @@
 #include "fs_manager_units.h"
 
+#include <stdlib.h>
 #include <string.h>
 
+#include "wasmos/args.h"
 #include "wasmos_driver_abi.h"
 
 int32_t fsmgr_unit_name(const char* module_path, const char* mount, char* out, uint32_t cap) {
@@ -32,6 +34,55 @@ int32_t fsmgr_unit_name(const char* module_path, const char* mount, char* out, u
     memcpy(out + stem_len + 1u, mount, mount_len);
     out[len] = '\0';
     return (int32_t)len;
+}
+
+/* Append `key` and `value` to the argument text in out[0..len) as the one
+ * argument "<key><value>" (wasmos_args_quote_append). Returns the new length
+ * or a negative code. */
+static int32_t backend_arg_append(char* out, uint32_t cap, int32_t len, const char* key,
+                                  const char* value) {
+    size_t key_len = strlen(key);
+    size_t value_len = strlen(value);
+    char* arg;
+    int32_t n;
+
+    if (len < 0) {
+        return len;
+    }
+    arg = malloc(key_len + value_len + 1u);
+    if (!arg) {
+        return WASMOS_NOMEM;
+    }
+    memcpy(arg, key, key_len);
+    memcpy(arg + key_len, value, value_len + 1u);
+    n = wasmos_args_quote_append(out, cap, (uint32_t)len, arg);
+    free(arg);
+    return n;
+}
+
+int32_t fsmgr_backend_args(const char* source_id, const char* mount, int32_t read_only, char* out,
+                           uint32_t cap) {
+    int32_t len = 0;
+
+    if (!out || cap == 0u) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    out[0] = '\0';
+    if (!mount) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    if (read_only) {
+        len = wasmos_args_quote_append(out, cap, 0u, "ro=1");
+    }
+    if (source_id) {
+        len = backend_arg_append(out, cap, len, "id=", source_id);
+    }
+    len = backend_arg_append(out, cap, len, "mount=", mount);
+    if (len < 0) {
+        out[0] = '\0';
+        return len == WASMOS_NOMEM ? WASMOS_NOMEM : WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    return len;
 }
 
 int32_t fsmgr_unit_spec(const char* name, const char* module_path, const char* args, char* out,

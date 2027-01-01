@@ -3,7 +3,7 @@
 filesystem image built elsewhere.
 
 Written because a GPT disk is the thing the partition manager exists to read,
-and QEMU cannot present one: `-drive file=fat:rw:<dir>` synthesises a classic
+and QEMU cannot present one: `-drive file=fat:<dir>` synthesises a classic
 MBR with a hardcoded disk signature, whatever the guest is. Testing GPT against
 a disk that never carries a GPT is not testing it.
 

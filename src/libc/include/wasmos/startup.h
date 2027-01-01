@@ -20,6 +20,13 @@ int32_t wasmos_startup_tty(void);
 uint32_t wasmos_startup_module_count(void);
 uint32_t wasmos_startup_module_index(void);
 
+/* How many bytes of the argument list a process keeps: the list is captured
+ * once at first access and cut here, dropping an argument the cut divides, and
+ * no accessor reports that it did. The joined text (wasmos_startup_args) is
+ * never longer than WASMOS_STARTUP_ARGS_MAX - 1 bytes, so a buffer of this
+ * size receives all of it. */
+#define WASMOS_STARTUP_ARGS_MAX 256u
+
 /* The arguments as text: each argument followed by one space, the last by
  * the text's NUL -- what a key=value scanner reads ("pci=00:04.0 irq=0b").
  * An argument that holds a space is NOT recoverable from it; take argv
@@ -27,8 +34,8 @@ uint32_t wasmos_startup_module_index(void);
  * TODO(#545): utilities and drivers that re-split this text still break an
  * argument holding a space. dst
  * receives at most cap bytes, its NUL included; returns the length written.
- * The list is captured once at first access and cut at 256 bytes there
- * (WASMOS_STARTUP_ARGS_MAX in spawn_info.c), dropping an argument it cuts. */
+ * The list is cut at WASMOS_STARTUP_ARGS_MAX bytes, dropping an argument it
+ * cuts. */
 uint32_t wasmos_startup_args(char* dst, uint32_t cap);
 
 /* The argument list as an argv array; returns argc (>= 1), or 0 when the

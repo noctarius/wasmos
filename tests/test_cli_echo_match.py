@@ -228,7 +228,7 @@ class EchoEndTest(unittest.TestCase):
         self.assertTrue(after.startswith(b"[curl] connect failed"), after)
 
 
-# What `cat /boot/system/net/interfaces` printed (tests/test_wasmos_volume.py).
+# What `cat /wasmos/system/net/interfaces` printed (tests/test_wasmos_volume.py).
 INTERFACES = [
     b"# Generated from Kconfig (Networking).",
     b"iface eth0 inet static",

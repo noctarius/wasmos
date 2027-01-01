@@ -31,29 +31,27 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import (
     QemuSession,
-    default_build_dir,
     default_config,
     requires_build_output,
     requires_package,
+    system_tree_dir,
 )
 
 # A language whose toolchain is missing builds no SDK smoke app
-# (wasmos_rules.lang_available), and then the app never reaches the ESP. Skip rather than fail: the
-# absence is a toolchain gap on the host, not a regression in the guest.
-BUILD_DIR = os.environ.get(
-    "WASMOS_BUILD_DIR", default_build_dir(os.path.join(ROOT, "out", "default"))
-)
-SDK_HELLO_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkhello.wap")
-SDK_ZIG_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkzig.wap")
-SDK_AS_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkas.wap")
-SDK_RUST_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkrust.wap")
-SDK_GO_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkgo.wap")
+# (wasmos_rules.lang_available), and then the app never reaches the system tree. Skip rather than
+# fail: the absence is a toolchain gap on the host, not a regression in the guest.
+SYSTEM_TREE = system_tree_dir()
+SDK_HELLO_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkhello.wap")
+SDK_ZIG_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkzig.wap")
+SDK_AS_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkas.wap")
+SDK_RUST_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkrust.wap")
+SDK_GO_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkgo.wap")
 
 
 @requires_package("apps/sdkhello.wap")
 @requires_build_output(
     SDK_HELLO_WAP,
-    reason="SDK smoke app not staged on the ESP (needs llvm-ar and the wasmos-sdk target)",
+    reason="SDK smoke app not staged on the system volume (needs llvm-ar and the wasmos-sdk target)",
 )
 class SdkHelloTest(unittest.TestCase):
     """One boot, one case per driver. The non-C cases skip on their own when their

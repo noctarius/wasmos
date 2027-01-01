@@ -78,7 +78,8 @@ static void expect(int cond, const char* what) {
 #define SYNC_WAIT_MAX 16
 
 static const char k_device_id[] = "block:test:0";
-static const char k_startup_args[] = "id=block:test:0 mount=/mnt ";
+/* The driver's startup arguments; a case may name others before it runs. */
+static const char* g_startup_args = "id=block:test:0 mount=/mnt ";
 
 /* Exits of a run, through g_exit. */
 enum { EXIT_RETURNED = 1, EXIT_IDLE, EXIT_STALLED, EXIT_OVERFLOW };
@@ -748,6 +749,50 @@ static void fsmgr_stat(int i, const char* path) {
     client_stat(&g_fsmgr, i, path);
 }
 
+/* fs-manager submits path request `opcode` of `path` with `flags` and, for
+ * RENAME/SYMLINK, `second` after a NUL; record `i` gets the completion. */
+static void fsmgr_path(int i, uint32_t opcode, const char* path, uint32_t flags,
+                       const char* second) {
+    uint8_t payload[96];
+    wasmos_fs_path_req_t h;
+    const uint32_t len = (uint32_t)strlen(path);
+    uint32_t n = (uint32_t)sizeof(h) + len;
+    memset(&h, 0, sizeof(h));
+    h.path_len = len;
+    h.flags = flags;
+    h.second_len = second ? (uint32_t)strlen(second) : 0u;
+    memcpy(payload, &h, sizeof(h));
+    memcpy(payload + sizeof(h), path, len);
+    if (second) {
+        payload[n++] = 0;
+        memcpy(payload + n, second, h.second_len);
+        n += h.second_len;
+    }
+    expect(wasmos_sys_chan_submit_cb(
+               &g_fsmgr.ch, 0, opcode, payload, n, 64, 0, 0, rec_done, &g_recs[i]) == 0,
+           "a path request is submitted");
+}
+
+/* fs-manager submits a WRITE of `bytes` to `fd`, carried in the record. */
+static void fsmgr_write(int i, int32_t fd, const char* bytes) {
+    uint8_t payload[64];
+    const uint32_t len = (uint32_t)strlen(bytes);
+    const wasmos_fs_write_req_t w = {(uint32_t)fd, len, 0u, 0u};
+    memcpy(payload, &w, sizeof(w));
+    memcpy(payload + sizeof(w), bytes, len);
+    expect(wasmos_sys_chan_submit_cb(&g_fsmgr.ch,
+                                     0,
+                                     FS_IPC_WRITE_REQ,
+                                     payload,
+                                     (uint32_t)sizeof(w) + len,
+                                     0,
+                                     0,
+                                     0,
+                                     rec_done,
+                                     &g_recs[i]) == 0,
+           "a WRITE is submitted");
+}
+
 /* Completions that ran, and those that ran with `status`, among the first n. */
 static int recs_done(int n) {
     int done = 0;
@@ -791,11 +836,11 @@ int32_t wasmos_startup_proc_endpoint(void) {
 }
 
 uint32_t wasmos_startup_args(char* dst, uint32_t cap) {
-    const uint32_t n = (uint32_t)sizeof(k_startup_args);
+    const uint32_t n = (uint32_t)strlen(g_startup_args) + 1u;
     if (!dst || cap < n) {
         return 0u;
     }
-    memcpy(dst, k_startup_args, n);
+    memcpy(dst, g_startup_args, n);
     return n - 1u;
 }
 
@@ -1935,6 +1980,94 @@ static void test_a_channel_read_follows_a_chain_that_skips_a_cluster(void) {
     g_spc = 1u;
 }
 
+/* The requests of the read-only case, in submission order: the ones that
+ * would change the volume, then the ones that only read it. */
+enum {
+    RO_MKDIR,
+    RO_OPEN_WRITE,
+    RO_OPEN_RDWR,
+    RO_OPEN_CREATE,
+    RO_OPEN_TRUNC,
+    RO_OPEN_APPEND,
+    RO_WRITE,
+    RO_UNLINK,
+    RO_RENAME,
+    RO_RMDIR,
+    RO_SYMLINK,
+    RO_REFUSED, /* the requests above this one are refused */
+    RO_STAT = RO_REFUSED,
+    RO_OPEN_READ,
+    RO_COUNT,
+};
+
+static int script_read_only(int step) {
+    switch (step) {
+    case 0:
+        if (!g_registered) {
+            return 0;
+        }
+        fsmgr_pulls_info();
+        return 1;
+    case 1:
+        fsmgr_opens();
+        return 1;
+    case 2:
+        fsmgr_path(RO_MKDIR, FS_IPC_MKDIR_REQ, "/D", 0u, 0);
+        fsmgr_path(RO_OPEN_WRITE, FS_IPC_OPEN_REQ, "/BIG.BIN", 0x1u, 0);
+        fsmgr_path(RO_OPEN_RDWR, FS_IPC_OPEN_REQ, "/BIG.BIN", 0x2u, 0);
+        fsmgr_path(RO_OPEN_CREATE, FS_IPC_OPEN_REQ, "/NEW.TXT", FAT_OPEN_CREAT, 0);
+        fsmgr_path(RO_OPEN_TRUNC, FS_IPC_OPEN_REQ, "/BIG.BIN", FAT_OPEN_TRUNC, 0);
+        fsmgr_path(RO_OPEN_APPEND, FS_IPC_OPEN_REQ, "/BIG.BIN", FAT_OPEN_APPEND, 0);
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    case 3:
+        fsmgr_write(RO_WRITE, 3, "bytes");
+        fsmgr_path(RO_UNLINK, FS_IPC_UNLINK_REQ, "/BIG.BIN", 0u, 0);
+        fsmgr_path(RO_RENAME, FS_IPC_RENAME_REQ, "/BIG.BIN", 0u, "/OTHER.BIN");
+        fsmgr_path(RO_RMDIR, FS_IPC_RMDIR_REQ, "/D", 0u, 0);
+        fsmgr_path(RO_SYMLINK, FS_IPC_SYMLINK_REQ, "/L", 0u, "BIG.BIN");
+        fsmgr_stat(RO_STAT, "/BIG.BIN");
+        fsmgr_path(RO_OPEN_READ, FS_IPC_OPEN_REQ, "/BIG.BIN", 0u, 0);
+        wasmos_sys_chan_flush(&g_fsmgr.ch);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* A mount spawned with `ro=1` refuses every request that would change the
+ * volume with WASMOS_ERR_FS_READ_ONLY and sends the disk no write; a STAT and
+ * a read-only OPEN are served (docs/architecture/18-filesystem-stack.md,
+ * "Read-Only Mounts"). */
+static void test_a_read_only_mount_refuses_every_write(void) {
+    g_startup_args = "id=block:test:0 mount=/mnt ro=1 ";
+    fixture();
+    build_file_on_disk();
+    expect(run_driver(script_read_only) == EXIT_IDLE, "the driver ends up waiting in its loop");
+    expect_brought_up();
+    expect(recs_done(RO_COUNT) == RO_COUNT, "every request completes");
+    expect(recs_with(RO_REFUSED, WASMOS_ERR_FS_READ_ONLY) == RO_REFUSED,
+           "every request that would change the volume completes FS_READ_ONLY");
+    for (int i = 0; i < RO_REFUSED; ++i) {
+        if (g_recs[i].status != WASMOS_ERR_FS_READ_ONLY) {
+            fprintf(stderr, "    request %d completed %d\n", i, (int)g_recs[i].status);
+        }
+    }
+    expect(g_recs[RO_STAT].status == 0, "a STAT is served");
+    expect(g_recs[RO_OPEN_READ].status == 0, "and so is an OPEN for reading");
+    expect(sent_count_of(BLOCK_IPC_WRITE_REQ) == 0, "the disk is sent no write");
+}
+
+/* An `ro=` value other than 0 or 1 parks the driver before it reads the disk:
+ * a mount asked to be read-only does not come up writable on a misspelling. */
+static void test_an_unknown_read_only_value_parks_the_driver(void) {
+    g_startup_args = "id=block:test:0 mount=/mnt ro=yes ";
+    fixture();
+    expect(run_driver(script_pull) == EXIT_STALLED, "the driver parks");
+    expect(g_block_read_count == 0, "having read nothing");
+    expect(!g_registered, "and advertised nothing");
+}
+
 #define RUN_CASE(fn) failed += run_case(#fn, fn), cases++
 
 int main(void) {
@@ -1961,6 +2094,8 @@ int main(void) {
     RUN_CASE(test_an_ipc_fs_request_is_refused_with_one_send);
     RUN_CASE(test_a_channel_read_of_whole_sectors_lands_in_the_target_by_dma);
     RUN_CASE(test_a_channel_read_follows_a_chain_that_skips_a_cluster);
+    RUN_CASE(test_a_read_only_mount_refuses_every_write);
+    RUN_CASE(test_an_unknown_read_only_value_parks_the_driver);
     printf("test_fat_bringup: %d cases, %d failed\n", cases, failed);
     return failed == 0 ? 0 : 1;
 }

@@ -14,8 +14,6 @@
 
 #include <stdint.h>
 
-#define WASMOS_STARTUP_ARGS_MAX 256u
-
 static wasmos_spawn_info_t g_spawn_info;
 /* The first WASMOS_STARTUP_ARGS_MAX bytes of the argument list; g_spawn_len
  * of them are held. A list longer than that is cut, and its last held

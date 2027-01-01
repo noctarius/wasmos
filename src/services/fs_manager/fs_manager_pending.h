@@ -198,6 +198,8 @@ typedef struct fsmgr_pending {
     /* MOUNT_RESOLVE: the filesystem type placed, an index into fs-manager's
      * type table. */
     int32_t fstype;
+    /* MOUNT_RESOLVE: the descriptor asked for a read-only mount (`ro=1`). */
+    uint8_t read_only;
 } fsmgr_pending_t;
 
 /* Who a request is, for the records it takes: whether it is the process

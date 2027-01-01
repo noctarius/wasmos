@@ -37,9 +37,9 @@ WASMOS_VIRTIO_ADDR = "0x19.0"
 # WASMOS_IMAGE_MIN_MIB.
 WASMOS_IMAGE_MIN_MIB = 32
 WASMOS_IMAGE_HEADROOM_MIB = 16
-# What the ESP holds beyond what the system volume holds, besides the boot
-# loader under EFI/: the kernel, its command line, the initfs and the firmware
-# shell's script (doc 42, "Volume Layout"). Every other staged file is on both.
+# What the ESP holds besides the boot loader under EFI/: the kernel, its
+# command line, the initfs and the firmware shell's script (doc 42, "The
+# Bootstrap Set"). Every other staged file is on the system volume only.
 BOOTSTRAP_FILES = (
     "kernel.elf",
     "kernel.cmdline",
@@ -157,6 +157,15 @@ def system_disk(out):
         "-device",
         f"virtio-blk-pci,drive=wasmos0,id=wasmos,addr={WASMOS_VIRTIO_ADDR}",
     ]
+
+
+def esp_drive(esp):
+    """The run targets' -drive value for the ESP tree `esp`: QEMU's vvfat
+    without `rw:`, so it never commits a guest write (#676), under a
+    snapshot=on overlay, since an IDE disk refuses a read-only node
+    ("Block node is read-only"). The harness attaches it the same way
+    (scripts/qemu_test_framework.py build_qemu_cmd)."""
+    return f"format=raw,snapshot=on,file=fat:{esp}"
 
 
 def interactive_disks(machine, out, images):
@@ -755,11 +764,13 @@ def esp(b, initfs_img):
     ]
     stage = root / "scripts/stage_esp.py"
 
-    def stage_tree(name, files, prune=False):
-        """Stage `files` (and every tree, optional file, directory and removal
-        above) into <name>/ through <name>-plan.json; returns <name>.stamp.
-        With `prune`, entries the plan does not stage are deleted
-        (stage_esp.py --prune)."""
+    def stage_tree(name, files, trees=(), optional=(), dirs=(), remove=(), inputs=()):
+        """Stage `files`, `trees`, `optional` files and `dirs` into <name>/
+        through <name>-plan.json, deleting every entry the plan does not stage
+        (stage_esp.py --prune); returns <name>.stamp. `remove` names the
+        packages and trees the configuration switched off, which the harness
+        reads back from the plan (switched_off_packages,
+        scripts/qemu_test_framework.py)."""
         plan = b.write_file(
             f"{name}-plan.json",
             json.dumps(
@@ -770,8 +781,8 @@ def esp(b, initfs_img):
                     # Presence of each optional source: removing one changes
                     # the plan, which re-stages the placeholder.
                     "optional_present": [Path(s).is_file() for _, s in optional],
-                    "dirs": dirs,
-                    "remove": remove,
+                    "dirs": list(dirs),
+                    "remove": list(remove),
                 },
                 indent=1,
             )
@@ -788,25 +799,40 @@ def esp(b, initfs_img):
                 name,
                 "--stamp",
                 f"{name}.stamp",
-                *(["--prune"] if prune else []),
+                "--prune",
             ],
             inputs=[plan],
-            implicit=[stage, *(s for _, s in files), *tree_inputs],
+            implicit=[stage, *(s for _, s in files), *inputs],
             description=f"STAGE {name}/",
         )
         return f"{name}.stamp"
 
-    # The system volume's tree (doc 42, "Images and Attachment"): what the ESP
-    # holds under the same relative paths, without the boot loader and the
-    # BOOTSTRAP_FILES. The system runs from /wasmos; the ESP keeps its copy until
-    # doc 42 step 3 trims it.
-    # Pruned: wasmos.img is all of the tree, and only the plan writes it.
+    # The ESP holds the bootstrap set alone (doc 42, "The Bootstrap Set"): the
+    # boot loader and BOOTSTRAP_FILES. The system volume's tree holds every
+    # other file under the same relative path (doc 42, "Images and
+    # Attachment"). Both are pruned: the harness and the run targets attach the
+    # ESP read-only (`fat:`) and nothing writes it, and wasmos.img is all of its
+    # tree, so a file dropped from a plan leaves its tree.
+    boot_files = [
+        (d, s) for d, s in files if d in BOOTSTRAP_FILES or d.startswith("EFI/")
+    ]
     system_files = [
         (d, s)
         for d, s in files
         if d not in BOOTSTRAP_FILES and not d.startswith("EFI/")
     ]
-    return stage_tree("esp", files), stage_tree("wasmos", system_files, prune=True)
+    return (
+        stage_tree("esp", boot_files),
+        stage_tree(
+            "wasmos",
+            system_files,
+            trees=trees,
+            optional=optional,
+            dirs=dirs,
+            remove=remove,
+            inputs=tree_inputs,
+        ),
+    )
 
 
 def wasmos_image(b, wasmos_stamp):
@@ -852,8 +878,8 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
     the target prints what to install, and fetch-qemu-gl fetches the pinned macOS
     build into <repo>/.cache/qemu-gl and re-runs configure to pick it up. On
     macOS that build has no vvfat, so the ESP is packed into run/esp-3d.img
-    (hdiutil) instead of attached as fat:rw:; the image is rebuilt from the ESP
-    tree, so a guest's writes to it last only until the next build."""
+    (hdiutil) and attached instead of the `fat:` directory, rebuilt from the
+    ESP tree by every build."""
     tools, out, root = b.tools, b.out, b.root
     py = tools["python"]
     helper = root / "scripts/qemu_gl.py"
@@ -926,11 +952,12 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
             implicit=[esp_stamp, helper],
             description="ESP image for run-qemu-3d",
         )
-        esp_drive = f"format=raw,file=fat:rw:{out / 'esp'}"
-        cmd = [f"format=raw,file={image}" if a == esp_drive else a for a in cmd]
-        # TODO(qemu-gl-esp-writes): the guest writes into the image, which the
-        # next build replaces; a 3D session does not keep ESP changes the way
-        # run-qemu's fat:rw: directory does.
+        # The packed image replaces the vvfat drive, under the same overlay:
+        # the image stays as the build made it.
+        cmd = [
+            f"format=raw,snapshot=on,file={image}" if a == esp_drive(out / "esp") else a
+            for a in cmd
+        ]
         deps.append(image)
     b.run_target("run-qemu-3d", cmd, deps=deps, description="QEMU (3D)")
 
@@ -1062,7 +1089,7 @@ def run_targets(b, esp_stamp, images):
         "run-qemu-cli-test",
         [py, root / "scripts/run_unittest_suite.py", "--start-dir", "tests"],
         deps=deps,
-        env={**env, "WASMOS_QEMU_ISOLATE_ESP": 1},
+        env=env,
         description="QEMU CLI integration tests",
     )
     b.run_target(
@@ -1112,8 +1139,13 @@ def run_targets(b, esp_stamp, images):
         "-drive",
         f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
         *(["-drive", f"if=pflash,format=raw,file={ovmf_vars}"] if ovmf_vars else []),
+        # The ESP, read-only (docs/architecture/42-system-volumes-and-search-
+        # paths.md, Decision 1): vvfat without `rw:`, under a snapshot=on
+        # overlay because QEMU's IDE disk refuses a read-only node. vvfat
+        # never sees a guest write (#676); /boot mounts read-only, and a
+        # firmware write lands in the overlay, discarded when QEMU exits.
         "-drive",
-        f"format=raw,file=fat:rw:{out / 'esp'}",
+        esp_drive(out / "esp"),
         "-drive",
         f"format=raw,file={out / 'run/user.img'}",
         *system_disk(out),

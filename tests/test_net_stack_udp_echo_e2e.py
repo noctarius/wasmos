@@ -1,6 +1,4 @@
-import os
 import re
-import shutil
 import socket
 import threading
 import unittest
@@ -8,7 +6,6 @@ import unittest
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    default_kernel_path,
     requires_package,
 )
 
@@ -43,10 +40,6 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
         # queued on the socket with nobody to read it (#771).
         cls.echo_socket.bind(("0.0.0.0", 5555))
         cfg = default_config()
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            shutil.copyfile(kernel_src, kernel_dst)
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)

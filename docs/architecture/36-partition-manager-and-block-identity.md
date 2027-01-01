@@ -38,7 +38,7 @@ MBR itself and mounted *the first FAT partition*. A second filesystem would have
 needed its own copy of that logic, and "the first FAT partition" is not
 necessarily the partition the rule meant.
 
-QEMU's vvfat (`-drive format=raw,file=fat:rw:${BUILD_DIR}/esp`) presents a
+QEMU's vvfat (`-drive format=raw,snapshot=on,file=fat:${BUILD_DIR}/esp`) presents a
 classic MBR, not a raw FAT volume and not a GPT:
 
 ```
@@ -962,8 +962,8 @@ way the virtio-blk build already is.
 - 4Kn sector sizes are not supported; `sector_bytes` exists so consumers do not
   need changing when they are.
 - Whether the ESP itself should stop being vvfat. It would remove MBR support
-  entirely, at the cost of the instant-rebuild ergonomics that `fat:rw:` gives
-  across every QEMU target.
+  entirely, at the cost of the instant-rebuild ergonomics that a `fat:`
+  directory drive gives across every QEMU target.
 - A retirement whose reply never arrives strands its `Retire` slot and the
   rescan waiting on it, because the slot is released only by a reply and this
   driver has no timer to expire one on. The partition can then never be retired,

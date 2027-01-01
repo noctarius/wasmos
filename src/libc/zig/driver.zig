@@ -69,7 +69,8 @@ const IPC_ERR_FULL: i32 = -3;
 /// queue: it bounds a livelock, not a latency.
 const IPC_SEND_RETRY_LIMIT: u32 = 4096;
 /// Cache policy for `regionAlloc`. Write-back is coherent and is what a
-/// virtqueue ring on x86 wants; write-combining is for scanout memory.
+/// virtqueue ring wants; write-combining is reserved and refused with
+/// DMA_INVALID.
 pub const REGION_CACHE_WB: i32 = 0;
 pub const REGION_CACHE_WC: i32 = 1;
 

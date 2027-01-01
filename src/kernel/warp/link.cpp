@@ -2504,8 +2504,9 @@ static uint32_t warp_region_alloc(uint32_t pages, uint32_t cache_policy, uint32_
     if (pages == 0 || pages > DMA_REGION_MAX_PAGES) {
         return (uint32_t)WASMOS_ERR_DMA_INVALID;
     }
-    /* TODO(region-alloc): write-combining PAT attributes for framebuffer/scanout
-     * regions; only write-back (coherent DMA rings) is implemented today. */
+    /* Only write-back is accepted: DMA is cache-coherent on every supported
+     * platform, and no driver scans out from a region. WASMOS_REGION_CACHE_WC
+     * is reserved in the ABI and refused. */
     if (cache_policy != WASMOS_REGION_CACHE_WB) {
         return (uint32_t)WASMOS_ERR_DMA_INVALID;
     }

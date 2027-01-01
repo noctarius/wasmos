@@ -1141,5 +1141,5 @@ Host functions follow WARP's V1 import convention — `ReturnType fn(Args..., vo
 
 - `wasmos.console_read` polls the serial source and returns without waiting.
 - Refinement TODOs remain in `src/kernel/warp/link.cpp` (window contents on place,
-  write-combining framebuffer mappings, a separate `irq.configure` capability).
+  a separate `irq.configure` capability).
 - A guest cannot create threads.

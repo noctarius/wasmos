@@ -2555,30 +2555,31 @@ fn discoverDisks() void {
         driver.log("[partition-manager] block class subscribe failed; disks arriving later go unprobed");
     }
 
-    // The lookup answers with the class's total as well as the entries that fit.
-    // The buffer starts at a guess covering a typical machine's disks and
-    // partitions; a total beyond it regrows the buffer to the total and puts the
-    // lookup again. Providers registering between the two come back as
-    // arrivals on the subscription above.
-    var providers: []driver.ClassEntry = std.heap.wasm_allocator.alloc(driver.ClassEntry, 16) catch &.{};
+    // One lookup, into a buffer sized for the providers a machine registers
+    // before this process starts: whole disks only, since the partitions are
+    // this process's own registrations. The answer carries the class's total
+    // as well as the entries that fit.
+    // TODO(#139): the lookup is a synchronous call to the process manager, so
+    // it is put once rather than again with a buffer of the total's size; a
+    // total beyond the buffer leaves the providers past it unprobed until each
+    // re-registers. An asynchronous lookup can ask again without blocking.
+    const ask: usize = 16;
+    const providers: []driver.ClassEntry = std.heap.wasm_allocator.alloc(driver.ClassEntry, ask) catch {
+        driver.log("[partition-manager] block provider list could not be allocated; no disks probed");
+        return;
+    };
     defer std.heap.wasm_allocator.free(providers);
-    var seen: usize = 0;
-    while (true) {
-        const total = driver.lookupClass(g_proc_endpoint, "block", providers, nextRequestId()) orelse {
-            driver.log("[partition-manager] block class lookup failed; no disks probed");
-            return;
-        };
-        const found: usize = @intCast(total);
-        if (found <= providers.len) {
-            seen = found;
-            break;
-        }
-        std.heap.wasm_allocator.free(providers);
-        providers = std.heap.wasm_allocator.alloc(driver.ClassEntry, found) catch {
-            providers = &.{};
-            driver.log("[partition-manager] block provider list could not grow; no disks probed");
-            return;
-        };
+    const total = driver.lookupClass(g_proc_endpoint, "block", providers, nextRequestId()) orelse {
+        driver.log("[partition-manager] block class lookup failed; no disks probed");
+        return;
+    };
+    const found: usize = @intCast(total);
+    const seen: usize = if (found < providers.len) found else providers.len;
+    if (found > providers.len) {
+        var line = driver.Line{};
+        _ = line.str("[partition-manager] ").dec(found);
+        _ = line.str(" block providers present, probing the first ").dec(providers.len);
+        line.end();
     }
 
     var i: usize = 0;

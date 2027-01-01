@@ -29,10 +29,8 @@ pub const Note = enum {
     full,
 };
 
-/// One entry per live backend process, growing as backends arrive. Heap
-/// exhaustion is the only refusal (#1278): a client serving more disks than a
-/// fixed table held left every driver past it unlent, and each of its
-/// transfers failed (#1321).
+/// One entry per live backend process; grows per backend, and heap exhaustion
+/// is the only refusal (#1278).
 pub const Table = struct {
     gpa: std.mem.Allocator,
     endpoints: std.ArrayList(i32) = .empty,

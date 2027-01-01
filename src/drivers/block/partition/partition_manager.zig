@@ -2359,6 +2359,12 @@ fn probeProvider(instance: u32, provider_endpoint: i32) bool {
         return false;
     };
     probeDisk(index);
+    // Logged for every disk taken on, by the arrival drain and the discovery
+    // sweep alike.
+    var line = driver.Line{};
+    _ = line.str("[partition-manager] disk probed id=").str(idSlice(&g_disks.items[index].canonical_id));
+    _ = line.str(" disks=").dec(g_disks.items.len).str(" partitions=").dec(g_part_count);
+    line.end();
     return true;
 }
 
@@ -2489,11 +2495,7 @@ fn drainArrivals() void {
             continue;
         }
         if (diskKnown(instance)) continue;
-        if (!probeProvider(instance, provider_endpoint)) continue;
-        var line = driver.Line{};
-        _ = line.str("[partition-manager] disk probed id=").str(diskId(instance));
-        _ = line.str(" disks=").dec(g_disks.items.len).str(" partitions=").dec(g_part_count);
-        line.end();
+        _ = probeProvider(instance, provider_endpoint);
     }
 }
 
@@ -2559,10 +2561,12 @@ fn discoverDisks() void {
     // before this process starts: whole disks only, since the partitions are
     // this process's own registrations. The answer carries the class's total
     // as well as the entries that fit.
-    // TODO(#139): the lookup is a synchronous call to the process manager, so
-    // it is put once rather than again with a buffer of the total's size; a
-    // total beyond the buffer leaves the providers past it unprobed until each
-    // re-registers. An asynchronous lookup can ask again without blocking.
+    // The class subscription does not replay the providers already registered
+    // (service_class_registry_subscribe), so this lookup is what finds them.
+    // TODO(#1033): the lookup is a synchronous call to the process manager
+    // (#139), so it is put once rather than again with a buffer of the total's
+    // size. TODO(#1278): the buffer is a fixed first ask; a total beyond it
+    // leaves the providers past it unprobed until each re-registers.
     const ask: usize = 16;
     const providers: []driver.ClassEntry = std.heap.wasm_allocator.alloc(driver.ClassEntry, ask) catch {
         driver.log("[partition-manager] block provider list could not be allocated; no disks probed");

@@ -1413,6 +1413,13 @@ linked feature documents for rationale and rollout plans.
   the kernel boots without a doorbell when none answers, the harness probes the
   binary and leaves it out, and `test_diag_dump` skips there -- in every hosted
   aarch64 CI job (#1026).
+- The diagnosis dump and the panic dump share `backtrace_interrupted`. On x86_64
+  a CPU interrupted before its function links a frame record (entry, between
+  `push %rbp` and `mov %rsp,%rbp`, a shrink-wrapped early exit, a tail call)
+  still names its caller: the walker takes `[sp+8]` when `[sp]` is the saved
+  frame pointer, else `[sp]` when a call instruction ends there (#1308,
+  `test_backtrace`). aarch64 does not recover that frame: its return address is
+  in LR, which the interrupted state does not carry (#1310).
 - A diagnosis request that reaches the panicking CPU is ignored and counted in
   the dump (`diagnosis requests ignored during the panic`); on x86_64 such an
   NMI returns the panicker to its dump (#1037,

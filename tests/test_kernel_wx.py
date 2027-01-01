@@ -53,6 +53,9 @@ EC_IABT_SAME = 0x21
 EC_DABT_SAME = 0x25
 ESR_WNR = 1 << 6
 FSC_PERMISSION = range(0x0C, 0x10)
+# IFSC/DFSC 0b0001xx: translation fault at level 0-3 (Arm ARM D17.2.40,
+# ESR_ELx.IFSC encoding): no valid descriptor maps the address.
+FSC_TRANSLATION = range(0x04, 0x08)
 
 
 class KernelWxTest(unittest.TestCase):
@@ -152,15 +155,20 @@ class KernelWxTest(unittest.TestCase):
             err, cr2 = self._x86_fault(log, tail)
             self.assertEqual(cr2, addr, f"the fault is not the fetch's.\n{tail}")
             self.assertEqual(
-                err & (PF_USER | PF_FETCH),
+                err & (PF_PRESENT | PF_USER | PF_FETCH),
                 PF_FETCH,
-                f"not a kernel instruction fetch.\n{tail}",
+                f"not a kernel fetch from a not-present page (the alias is mapped).\n{tail}",
             )
         else:
             esr, far = self._aarch64_fault(log, tail)
             self.assertEqual(far, addr, f"the fault is not the fetch's.\n{tail}")
             self.assertEqual(
                 esr >> 26 & 0x3F, EC_IABT_SAME, f"not an instruction abort.\n{tail}"
+            )
+            self.assertIn(
+                esr & 0x3F,
+                FSC_TRANSLATION,
+                f"not a translation fault (the alias is mapped).\n{tail}",
             )
 
 

@@ -416,12 +416,10 @@ static int ensure_table(volatile uint64_t* entry, uint64_t entry_va, uint64_t en
 static int map_boot_page(uint64_t hi_l1, uint64_t va, uint64_t phys, uint64_t flags) {
     uint64_t l2 = 0;
     uint64_t l3 = 0;
-    if (ensure_table(&table_ptr(hi_l1)[l1_index(va)],
-                     va & ~(LEVEL1_BLOCK - 1u),
-                     LEVEL1_BLOCK,
-                     &l2) != 0 ||
-        ensure_table(
-            &table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) != 0) {
+    if (ensure_table(
+            &table_ptr(hi_l1)[l1_index(va)], va & ~(LEVEL1_BLOCK - 1u), LEVEL1_BLOCK, &l2) != 0 ||
+        ensure_table(&table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) !=
+            0) {
         return -1;
     }
     table_ptr(l3)[l3_index(va)] = phys | leaf_attrs(flags) | DESC_PAGE;

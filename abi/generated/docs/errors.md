@@ -767,6 +767,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_LIBSYS_RING_CORRUPT` | -0x002A000D | the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover |
 | `WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE` | -0x002A000E | the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit |
 | `WASMOS_ERR_LIBSYS_RING_FULL` | -0x002A000F | the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains |
+| `WASMOS_ERR_LIBSYS_NO_SELECT_SET` | -0x002A0010 | the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking |
 
 ### `app_entry` (domain 43) — calling a started package's entry or another of its exports (wasmos_app_call_entry, wasm_driver_call, wasm_driver_call_unlocked; docs/architecture/13-runtime-and-packaging.md); the process manager makes the code the exit status of a process whose entry did not return, PROC_EXIT_REASON_TRAPPED for TRAPPED and PROC_EXIT_REASON_START_FAILED for the others
 

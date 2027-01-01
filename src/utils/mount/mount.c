@@ -73,7 +73,6 @@
  * beyond that one. */
 #define MOUNT_QUERY_TIMEOUT_MS 5000
 #define MOUNT_PLACE_TIMEOUT_MS 20000
-#define MOUNT_POLL_MS 250
 
 enum {
     MOUNT_PC_START = 0,
@@ -90,7 +89,7 @@ typedef struct {
     int32_t arg2;
     int32_t arg3;
     int32_t timeout_ms;
-    int32_t waited_ms;
+    wasmos_sys_timer_t deadline;
     wasmos_sys_wasm_ipc_future_t ipc;
     wasmos_ipc_message_t reply;
 } mount_req_t;
@@ -145,7 +144,6 @@ static int32_t mount_task(void* user, uintptr_t* out_value) {
     if (r->pc == MOUNT_PC_START) {
         wasmos_future_t* f;
         uintptr_t v = 0;
-        r->waited_ms = 0;
         wasmos_sys_wasm_ipc_future_init(&r->ipc, 0, 0);
         f = wasmos_sys_wasm_ipc_future_send(&g_loop,
                                             &r->ipc,
@@ -176,35 +174,39 @@ static int32_t mount_task(void* user, uintptr_t* out_value) {
     return 0;
 }
 
-/* A poll window passed with nothing delivered: past the request's bound, its
- * future is rejected WASMOS_TIMEOUT. */
-static void mount_on_timeout(void* user) {
+/* The request's deadline passed (its loop timer, armed once when the request
+ * starts): a future still waiting is rejected WASMOS_TIMEOUT. Messages that
+ * arrive meanwhile do not move the deadline. */
+static void mount_on_deadline(void* user) {
     mount_req_t* r = (mount_req_t*)user;
-    if (!r->ipc.active) {
-        return;
-    }
-    r->waited_ms += MOUNT_POLL_MS;
-    if (r->waited_ms >= r->timeout_ms) {
-        wasmos_sys_wasm_ipc_future_cancel(&r->ipc, WASMOS_TIMEOUT);
-    }
+    wasmos_sys_wasm_ipc_future_cancel(&r->ipc, WASMOS_TIMEOUT);
 }
 
-/* Send one request to fs-manager and wait for its answer in r->reply. Returns
- * 0 on an answer, or the packed code of the failure: fs-manager's end
- * (WASMOS_PEER_GONE), no answer in time (WASMOS_TIMEOUT), or a send that
- * could not go out. */
+/* Send one request to fs-manager and wait for its answer in r->reply, at most
+ * r->timeout_ms from the start. Each poll parks on the loop's select set until
+ * a message arrives or the deadline timer is due (the loop has one; main
+ * refuses to run without it). Returns 0 on an answer, or the packed code of
+ * the failure: fs-manager's end (WASMOS_PEER_GONE), no answer by the deadline
+ * (WASMOS_TIMEOUT), or a send that could not go out. */
 static int32_t mount_request(mount_req_t* r) {
     wasmos_wasm_coroutine_t task;
+    int32_t rc;
     memset(&task, 0, sizeof(task));
     r->pc = MOUNT_PC_START;
-    g_loop.timeout_user = r;
+    rc =
+        wasmos_sys_event_loop_add_timer(&g_loop, &r->deadline, r->timeout_ms, mount_on_deadline, r);
+    if (rc != 0) {
+        return rc;
+    }
     if (!wasmos_async_start(&g_runtime, &task, mount_task, r)) {
+        wasmos_sys_event_loop_cancel_timer(&g_loop, &r->deadline);
         return WASMOS_ERR_FS_BACKEND_IPC;
     }
     for (;;) {
         int32_t status = 0;
         (void)wasmos_wasm_coroutine_run_budget(&g_runtime, 32u);
         if (task.state == WASMOS_WASM_COROUTINE_DEAD) {
+            wasmos_sys_event_loop_cancel_timer(&g_loop, &r->deadline);
             return wasmos_wasm_coroutine_join(&task, &status);
         }
         (void)wasmos_sys_event_loop_poll(&g_loop, 8);
@@ -351,8 +353,12 @@ int main(void) {
     }
     wasmos_wasm_runtime_init(&g_runtime);
     wasmos_sys_event_loop_init(&g_loop, g_reply_endpoint, 0x4d00);
-    g_loop.poll_timeout_ms = MOUNT_POLL_MS;
-    g_loop.on_timeout = mount_on_timeout;
+    /* Without a select set a poll cannot park, and the wait would spin
+     * (docs/architecture/14-libsys-and-service-runtime.md, "Polling"). */
+    if (g_loop.select_id < 0) {
+        fail("event loop", WASMOS_ERR_LIBSYS_NO_SELECT_SET);
+        return MOUNT_EXIT_FAILED;
+    }
 
     if (type[0] != '\0') {
         return do_mount(fs_endpoint, desc);

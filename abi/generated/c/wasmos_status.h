@@ -632,6 +632,7 @@ enum {
     WASMOS_ERR_LIBSYS_RING_CORRUPT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 13), /* the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover */
     WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 14), /* the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit */
     WASMOS_ERR_LIBSYS_RING_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 15), /* the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains */
+    WASMOS_ERR_LIBSYS_NO_SELECT_SET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LIBSYS, 16), /* the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking */
     WASMOS_ERR_APP_ENTRY_NOT_STARTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_ENTRY, 1), /* the instance is not running: it was never started, or it was stopped; no guest code ran */
     WASMOS_ERR_APP_ENTRY_NO_EXPORT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_ENTRY, 2), /* the module exports no function of that name */
     WASMOS_ERR_APP_ENTRY_START_FUNCTION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APP_ENTRY, 3), /* the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module */
@@ -1399,6 +1400,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_LIBSYS_RING_CORRUPT: return "libsys.RING_CORRUPT";
     case WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE: return "libsys.RING_RECORD_TOO_LARGE";
     case WASMOS_ERR_LIBSYS_RING_FULL: return "libsys.RING_FULL";
+    case WASMOS_ERR_LIBSYS_NO_SELECT_SET: return "libsys.NO_SELECT_SET";
     case WASMOS_ERR_APP_ENTRY_NOT_STARTED: return "app_entry.NOT_STARTED";
     case WASMOS_ERR_APP_ENTRY_NO_EXPORT: return "app_entry.NO_EXPORT";
     case WASMOS_ERR_APP_ENTRY_START_FUNCTION: return "app_entry.START_FUNCTION";
@@ -2068,6 +2070,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_LIBSYS_RING_CORRUPT: return "the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover";
     case WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE: return "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit";
     case WASMOS_ERR_LIBSYS_RING_FULL: return "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains";
+    case WASMOS_ERR_LIBSYS_NO_SELECT_SET: return "the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking";
     case WASMOS_ERR_APP_ENTRY_NOT_STARTED: return "the instance is not running: it was never started, or it was stopped; no guest code ran";
     case WASMOS_ERR_APP_ENTRY_NO_EXPORT: return "the module exports no function of that name";
     case WASMOS_ERR_APP_ENTRY_START_FUNCTION: return "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module";

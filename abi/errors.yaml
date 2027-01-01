@@ -827,6 +827,7 @@ domains:
       - { name: RING_CORRUPT,         description: "the peer's index or a record's length prefix is impossible for a correct peer (wasmos/ringbuf.h): the span it implies exceeds the ring's capacity, a peer index moved backwards past ours, or a published record is truncated; nothing was moved, and the ring does not recover" }
       - { name: RING_RECORD_TOO_LARGE, description: "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit" }
       - { name: RING_FULL,            description: "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains" }
+      - { name: NO_SELECT_SET,        description: "the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking" }
 
   app_entry:
     id: 43

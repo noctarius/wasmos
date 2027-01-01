@@ -1697,8 +1697,9 @@ linked feature documents for rationale and rollout plans.
   WARP SMP, 4 vCPUs, host timing from the command to its output line. A
   16 MiB HTTP body fetched by `curl -o /dev/null` from the SLIRP gateway, a
   verified HTTPS fetch and `net_tcp_echo`. Raspberry Pi 4 under KVM (GICv2,
-  four boots each, five runs per boot): 34.5 s for 16 MiB either way (0.49
-  MB/s, within 1%), HTTPS ~0.20 s and echo ~0.17 s either way. aarch64 under
+  four boots each, five runs per boot): medians 34.6 s (ring 0) and 34.9 s
+  (ring 3) for 16 MiB (0.48 MB/s), HTTPS ~0.20 s and echo ~0.17 s either
+  way. aarch64 under
   HVF on an Apple Silicon host loaded by other sessions: medians 12.9 / 18.2 s
   (ring 0) vs 16.8 / 15.1 s (ring 3) in two rounds, HTTPS and echo ~0.12 s
   either way. aarch64 under TCG (2 MiB, three pairs): medians 7.1 s vs 8.7 s,

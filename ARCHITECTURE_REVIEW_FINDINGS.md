@@ -123,9 +123,6 @@ Resolved 2026-12-24:
   when it returns. By one reading, the dispatcher calls it again.
 - Unused code: `src/kernel/wasm_chardev.c`, `WASMOS_INITFS_ENTRY_FLAG_BOOTSTRAP`,
   and `need_fat` in the device manager, which is only ever cleared.
-- `docs/STATUS.md`: older entries are contradicted by others in the same file.
-  Line 2499 predates the WFS journal that line 2986 describes. Lines 1551 and
-  3166 mention the `virtio.net` lookup that line 38 says is gone. Not edited.
 - `README.md` describes document 12 as a rollout plan with validation gates.
   Not edited.
 

@@ -15,8 +15,9 @@ primitives, debugging, GitHub issues.
 ## Always Do
 - Read `README.md` and `docs/ARCHITECTURE.md` at the start of a new task.
 - Docs: `docs/ARCHITECTURE.md` is a stable index (structure, links,
-  guardrails); implementation snapshots go in `docs/STATUS.md`; `README.md` is
+  guardrails); `docs/architecture/*` describe current behavior; `README.md` is
   user-facing and changes only for significant features, never per-iteration.
+  There is no status log: history is `git log`, open work is GitHub issues.
 - Keep `libc` and its language wrappers in sync in the same change set. The
   wasm `libsys` runtime (`src/libsys/wasm`) is part of libc (`libc.a`,
   `libc.wlp`); keep it and native `libsys` (`src/libsys/native`) in sync too.
@@ -79,6 +80,15 @@ primitives, debugging, GitHub issues.
   next statement. Rewrite stale comments; a stale comment is a defect.
 - Deferred work is a `TODO:`/`FIXME:` phrased as the missing behavior and its
   consequence.
+
+## Working Efficiently
+Every turn re-reads the whole context, so cost is turns × context size.
+- NEVER wait in a `sleep`/`until`/`while` polling loop. Run long work (builds,
+  test batteries, `gh run watch`, bench runs over ssh) with `run_in_background`,
+  or wait for a condition with `Monitor`; the harness reports when it ends.
+- Batch: send independent reads, searches and `git`/`gh` queries as parallel
+  tool calls in ONE turn. Read a whole function or section in one call, not
+  consecutive `sed -n` windows.
 
 ## Build and Test
 - `./configure out/default configs/<name>_defconfig`, then

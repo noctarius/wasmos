@@ -47,6 +47,10 @@ TONES = (
 )
 # What a half-scale tone reads as in a virtio-snd recording.
 LEVEL = 16384
+# Silence the test leaves between two plays once the first has drained:
+# several times segments()' 50 ms split, so host scheduling jitter cannot
+# close the gap.
+SEPARATION_S = 0.25
 # abi/errors.yaml: audio_codec is domain 31 and UNKNOWN_FORMAT its code 1; a
 # packed code is -((domain << 16) | code).
 AUDIO_CODEC_UNKNOWN_FORMAT = -((31 << 16) | 1)
@@ -132,6 +136,20 @@ class DecoderPlaybackTest(unittest.TestCase):
                 m = re.search(rb"play: wrote (\d+) frames", out)
                 self.assertIsNotNone(m, f"no position report.\n{self.session.tail()}")
                 self.assertEqual(int(m.group(1)), round(rate * seconds))
+                self._let_the_card_drain(out, rate)
+
+    def _let_the_card_drain(self, out, rate):
+        """Wait out the frames play left in flight, plus SEPARATION_S.
+
+        play exits with its last frames still queued on the card (its "in
+        flight" count; about 40 ms, docs/architecture/39-audio.md "Position
+        and Latency"), and segments() splits two tones only on 50 ms of
+        silence. The next play started at once can begin within that, and the
+        two tones read as one stretch (#1306). The card renders in real time,
+        so a host-side wait is what separates them in the recording."""
+        m = re.search(rb"in flight (\d+)", out)
+        in_flight_s = int(m.group(1)) / rate if m else 0.0
+        time.sleep(in_flight_s + SEPARATION_S)
 
     def test_b_a_file_of_no_known_format_is_refused(self):
         """A file that is neither WAV, MIDI nor a compressed format play

@@ -185,10 +185,10 @@ static void* find_acpi_rsdp(EFI_SYSTEM_TABLE* system, UINT32* out_len) {
     if (out_len) {
         acpi_rsdp_t* desc = (acpi_rsdp_t*)rsdp;
         UINT32 len = 20;
-        /* ACPI 6.5, 5.2.5.3: the revision-2 RSDP is 36 bytes; a length over a
-         * page is corrupt and keeps the 20-byte ACPI 1.0 prefix. */
-        if (desc->revision >= 2 && desc->length >= 20 && desc->length <= 4096) {
-            len = desc->length;
+        /* ACPI 6.5, 5.2.5.3: the revision-2 RSDP is 36 bytes. A length below
+         * that or over a page is corrupt and yields the fixed 36 bytes. */
+        if (desc->revision >= 2) {
+            len = desc->length >= 36 && desc->length <= 4096 ? desc->length : 36;
         }
         *out_len = len;
     }

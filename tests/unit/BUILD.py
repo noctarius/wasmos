@@ -582,6 +582,8 @@ TESTS = [
     (RUN, 'test_msi_aarch64', []),
     (CC, 'test_xfer_buffer_object', [*C11, '-DWASMOS_XFER_BUFFER_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_xfer_buffer/xfer_buffer.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_xfer_buffer_object', []),
+    (CC, 'test_xfer_buffer_alloc_failure', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_xfer_buffer_alloc_failure.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
+    (RUN, 'test_xfer_buffer_alloc_failure', []),
     (CC, 'test_xfer_buffer_offer', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_IPC_TEST_SEAMS=1', '-DWASMOS_IDTABLE_TEST_SEAMS=1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_xfer_buffer_offer.c'), R('src/kernel/xfer_buffer/xfer_buffer_offer.c'), R('src/kernel/xfer_buffer/xfer_buffer.c'), R('tests/unit/stubs_xfer_buffer_platform.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_xfer_buffer_offer', []),
     (CC, 'test_sched_runqueue_bias_on', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SCHED_CALLER_CPU_BIAS=1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_sched_runqueue.c'), R('src/kernel/sched_thread.c'), R('tests/unit/stubs_spinlock.c')]),
@@ -728,6 +730,8 @@ TESTS = [
     (RUN, 'test_diag_cpus', []),
     (CC, 'test_backtrace', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), R('tests/unit/test_backtrace.c'), R('src/kernel/backtrace.c'), R('src/kernel/arch/x86_64/backtrace_x86_64.c')]),
     (RUN, 'test_backtrace', []),
+    (CC, 'test_backtrace_aarch64', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), R('tests/unit/test_backtrace_aarch64.c'), R('src/kernel/backtrace.c'), R('src/kernel/arch/aarch64/backtrace_aarch64.c')]),
+    (RUN, 'test_backtrace_aarch64', []),
     (SAN, 'test_diag_cpus_tsan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_diag_cpus.c'), R('src/kernel/diag_cpus.c'), R('src/kernel/diag_doorbell.c')]),
     (RUN, 'test_diag_cpus_tsan', []),
     (CC, 'test_pci_config', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('tests/unit/shadow_io'), '-iquote', R('tests/unit/include'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_pci_config.c'), R('src/kernel/pci_config.c'), R('src/kernel/arch/x86_64/pci_cfg_x86_64.c'), R('tests/unit/stubs_spinlock.c')]),
@@ -987,6 +991,8 @@ TESTS = [
     (CC, 'test_heap_native_alloc.o', ['-std=c11', '-Wno-error=c23-extensions', '-Dmalloc=hn_malloc', '-Dfree=hn_free', '-Dcalloc=hn_calloc', '-Drealloc=hn_realloc', "-I" + R('src/drivers/include'), '-c', R('src/libsys/native/heap_native.c')]),
     (CC, 'test_heap_native', [*C11, "-I" + R('src/drivers/include'), R('tests/unit/test_heap_native.c'), 'test_heap_native_alloc.o']),
     (RUN, 'test_heap_native', []),
+    (CC, 'test_heap_native_exit', [*C11, "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_heap_native_exit.c'), 'test_heap_native_alloc.o']),
+    (RUN, 'test_heap_native_exit', []),
     (CC, 'test_net_socket', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('src/services/net_stack'), R('tests/unit/test_net_socket.c'), R('src/services/net_stack/socket.c')]),
     (RUN, 'test_net_socket', []),
     (CC, 'test_net_ifcfg', [*C11, "-I" + R('src/services/net_stack'), R('tests/unit/test_net_ifcfg.c'), R('src/services/net_stack/net_stack_ifcfg.c')]),
@@ -1014,6 +1020,12 @@ TESTS = [
     (RUN, 'test_native_ipc_future', []),
     (CC, 'test_native_svc_watch', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_svc_watch.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/shared/libsys/svc_watch.c'), R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
     (RUN, 'test_native_svc_watch', []),
+    # The kernel's aarch64 memset/memcpy/memmove are aarch64 assembly: they run
+    # only on an arm64 host.
+    *([
+        (CC, 'test_arch_string_aarch64', [*C11, '-iquote', R('src/kernel/include'), R('tests/unit/test_arch_string_aarch64.c')]),
+        (RUN, 'test_arch_string_aarch64', []),
+    ] if _ARCH in ("arm64", "aarch64") else []),
 ]
 # fmt: on
 

@@ -274,8 +274,8 @@ typedef struct wasmos_driver_api {
                            uint32_t timeout_ms);
     void (*ipc_select_destroy)(uint32_t select_id, uint32_t owner_context_id);
     /* Anonymous page mapping for a native service's heap. `vm_map` returns a
-     * page-aligned, writable region of at least `size` bytes (rounded up to
-     * whole pages) or NULL; `vm_unmap` returns a region from `vm_map` given the
+     * page-aligned, writable, zero-filled region of at least `size` bytes
+     * (rounded up to whole pages) or NULL; `vm_unmap` returns a region from `vm_map` given the
      * same size. The pointers are the calling process's own (kernel
      * higher-half for a ring-0 image, user addresses for a ring-3 one); never
      * hand them across the IPC boundary. The native stdlib shim (a slab allocator) layers

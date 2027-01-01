@@ -56,6 +56,13 @@ static uint64_t put_call(uint32_t offset) {
     return put_insn(offset, call, sizeof(call));
 }
 
+/* The walk from stack pointer `sp` and frame pointer `fp`; x86_64 carries no
+ * link register and its rule reads no pc. */
+static uint32_t walk(uint64_t sp, uint64_t fp, uint64_t* ret, uint32_t max) {
+    backtrace_regs_t regs = {.pc = 0, .sp = sp, .fp = fp, .lr = 0};
+    return backtrace_interrupted(&regs, ret, max);
+}
+
 static uint64_t g_ret_outer;  /* into the outermost function (idle_entry) */
 static uint64_t g_ret_caller; /* into the interrupted function's caller */
 
@@ -82,7 +89,7 @@ static int test_before_the_prologue_the_caller_comes_from_the_stack(void) {
     uint64_t fp = reset_caller_chain();
     g_stack[8] = g_ret_caller; /* the call's return address, nothing pushed */
     uint64_t ret[8];
-    uint32_t n = backtrace_interrupted(stack_at(8), fp, ret, 8);
+    uint32_t n = walk(stack_at(8), fp, ret, 8);
     if (n != 2u) {
         fprintf(stderr, "  frames=%u, expected the caller then the outer function\n", n);
         return __LINE__;
@@ -101,7 +108,7 @@ static int test_between_push_and_mov_the_caller_is_above_the_saved_rbp(void) {
     g_stack[7] = fp;
     g_stack[8] = g_ret_caller;
     uint64_t ret[8];
-    uint32_t n = backtrace_interrupted(stack_at(7), fp, ret, 8);
+    uint32_t n = walk(stack_at(7), fp, ret, 8);
     if (n != 2u || ret[0] != g_ret_caller || ret[1] != g_ret_outer) {
         fprintf(stderr, "  frames=%u ret[0]=%llx\n", n, (unsigned long long)ret[0]);
         return __LINE__;
@@ -118,7 +125,7 @@ static int test_a_linked_record_adds_nothing(void) {
     g_stack[6] = 0x1234u; /* saved rbx */
     g_stack[7] = 0xffffffff80001000ull;
     uint64_t ret[8];
-    uint32_t n = backtrace_interrupted(stack_at(6), stack_at(8), ret, 8);
+    uint32_t n = walk(stack_at(6), stack_at(8), ret, 8);
     if (n != 2u || ret[0] != g_ret_caller || ret[1] != g_ret_outer) {
         return __LINE__;
     }
@@ -133,7 +140,7 @@ static int test_a_record_at_sp_is_not_reported_twice(void) {
     g_stack[8] = stack_at(12);
     g_stack[9] = g_ret_caller;
     uint64_t ret[8];
-    uint32_t n = backtrace_interrupted(stack_at(8), stack_at(8), ret, 8);
+    uint32_t n = walk(stack_at(8), stack_at(8), ret, 8);
     if (n != 2u || ret[0] != g_ret_caller || ret[1] != g_ret_outer) {
         return __LINE__;
     }
@@ -150,7 +157,7 @@ static int test_a_code_address_no_call_precedes_is_not_a_return(void) {
     g_stack[9] = g_ret_caller;
     g_stack[7] = text_at(64); /* the function's entry */
     uint64_t ret[8];
-    uint32_t n = backtrace_interrupted(stack_at(7), stack_at(8), ret, 8);
+    uint32_t n = walk(stack_at(7), stack_at(8), ret, 8);
     if (n != 2u || ret[0] != g_ret_caller) {
         return __LINE__;
     }
@@ -178,7 +185,7 @@ static int test_every_call_encoding_is_recognized(void) {
         uint64_t ra = put_insn(96, &forms[i][1], forms[i][0]);
         g_stack[8] = ra;
         uint64_t ret[8];
-        uint32_t n = backtrace_interrupted(stack_at(8), fp, ret, 8);
+        uint32_t n = walk(stack_at(8), fp, ret, 8);
         if (n != 2u || ret[0] != ra) {
             fprintf(stderr, "  form %u (%u bytes): frames=%u\n", i, forms[i][0], n);
             return __LINE__;
@@ -192,11 +199,11 @@ static int test_every_call_encoding_is_recognized(void) {
 static int test_an_unreadable_stack_pointer_is_not_read(void) {
     uint64_t fp = reset_caller_chain();
     uint64_t ret[8];
-    uint32_t n = backtrace_interrupted(stack_at(8) + 4u, fp, ret, 8);
+    uint32_t n = walk(stack_at(8) + 4u, fp, ret, 8);
     if (n != 1u || ret[0] != g_ret_outer) {
         return __LINE__;
     }
-    n = backtrace_interrupted(0x1000u, fp, ret, 8);
+    n = walk(0x1000u, fp, ret, 8);
     if (n != 1u || ret[0] != g_ret_outer) {
         return __LINE__;
     }
@@ -208,10 +215,10 @@ static int test_the_bound_counts_the_unlinked_return(void) {
     uint64_t fp = reset_caller_chain();
     g_stack[8] = g_ret_caller;
     uint64_t ret[1];
-    if (backtrace_interrupted(stack_at(8), fp, ret, 1) != 1u || ret[0] != g_ret_caller) {
+    if (walk(stack_at(8), fp, ret, 1) != 1u || ret[0] != g_ret_caller) {
         return __LINE__;
     }
-    if (backtrace_interrupted(stack_at(8), fp, ret, 0) != 0u) {
+    if (walk(stack_at(8), fp, ret, 0) != 0u) {
         return __LINE__;
     }
     return 0;

@@ -845,6 +845,18 @@ uint64_t pfa_alloc_pages(uint64_t pages) {
     }
 }
 
+/* physmem.h. The run is claimed, and its poison check done, before the zeroing,
+ * so the zeros are this allocation's own write and never read as a write after
+ * free. Each frame is cleared through pfa_frame_words, the pointer poisoning
+ * uses: the physmap maps RAM as Normal memory, which memset's wide stores need. */
+uint64_t pfa_alloc_pages_zeroed(uint64_t pages) {
+    uint64_t addr = pfa_alloc_pages(pages);
+    for (uint64_t i = 0; addr != 0 && i < pages; ++i) {
+        memset(pfa_frame_words(addr + i * PAGE_SIZE), 0, PAGE_SIZE);
+    }
+    return addr;
+}
+
 /* pfa_alloc_pages restricted to a physical ceiling: the whole run lies below
  * max_addr, which is rounded down to a page boundary.  Callers use it for memory
  * that must be reachable through a limited window — page tables made before the

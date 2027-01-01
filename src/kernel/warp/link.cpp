@@ -890,9 +890,6 @@ static uint32_t warp_buffer_unborrow(uint32_t borrow_id, void* ctx_) {
 // ---------------------------------------------------------------------------
 
 #define WARP_BLOCK_BUF_PAGES 2u /* 8 KB block buffer per process */
-/* Exclusive physical limit for a block buffer: its address must pass
- * block_buffer_check_phys (bit 31 clear, so it fits the i32 the host call returns). */
-#define WARP_BLOCK_BUF_PHYS_LIMIT BLOCK_BUFFER_PHYS_LIMIT
 
 struct WarpBlockSlot {
     uint32_t pid;
@@ -946,9 +943,9 @@ static void warp_block_unpin(uint64_t phys) {
 }
 
 /* hostcalls.yaml `block_buffer_phys`: physical base of this process's private 8 KiB
- * block buffer, allocated on first call and freed by warp_release_pid.  This backend
- * allocates below WARP_BLOCK_BUF_PHYS_LIMIT (BLOCK_BUFFER_PHYS_LIMIT, 2 GiB: inside
- * ATA's 32-bit DMA range, with bit 31 clear).
+ * block buffer, allocated zero-filled on first call (block_buffer_alloc) and freed by
+ * warp_release_pid.  block_buffer_alloc allocates below BLOCK_BUFFER_PHYS_LIMIT (2 GiB:
+ * inside ATA's 32-bit DMA range, with bit 31 clear).
  * Returns the address as a u32 — it shares one signed i32 with the error codes, which
  * is why block_buffer_check_phys asserts bit 31 stays clear instead of trusting the
  * allocator's pool.  Errors are WASMOS_ERR_BLOCK_NO_SLOT / NO_BACKING / ABOVE_4G. */
@@ -959,7 +956,7 @@ static uint32_t warp_block_buffer_phys(void* ctx_) {
     if (!slot)
         return (uint32_t)WASMOS_ERR_BLOCK_NO_SLOT;
     if (!slot->phys) {
-        slot->phys = pfa_alloc_pages_below(WARP_BLOCK_BUF_PAGES, WARP_BLOCK_BUF_PHYS_LIMIT);
+        slot->phys = block_buffer_alloc(WARP_BLOCK_BUF_PAGES);
         if (!slot->phys)
             return (uint32_t)WASMOS_ERR_BLOCK_NO_BACKING;
     }
@@ -2507,8 +2504,9 @@ static uint32_t warp_region_alloc(uint32_t pages, uint32_t cache_policy, uint32_
     if (pages == 0 || pages > DMA_REGION_MAX_PAGES) {
         return (uint32_t)WASMOS_ERR_DMA_INVALID;
     }
-    /* TODO(region-alloc): write-combining PAT attributes for framebuffer/scanout
-     * regions; only write-back (coherent DMA rings) is implemented today. */
+    /* Only write-back is accepted: DMA is cache-coherent on every supported
+     * platform, and no driver scans out from a region. WASMOS_REGION_CACHE_WC
+     * is reserved in the ABI and refused. */
     if (cache_policy != WASMOS_REGION_CACHE_WB) {
         return (uint32_t)WASMOS_ERR_DMA_INVALID;
     }
@@ -2561,7 +2559,7 @@ static uint32_t warp_block_buffer_map(void* ctx_) {
     if (!slot)
         return (uint32_t)WASMOS_ERR_BLOCK_NO_SLOT;
     if (!slot->phys) {
-        slot->phys = pfa_alloc_pages_below(WARP_BLOCK_BUF_PAGES, WARP_BLOCK_BUF_PHYS_LIMIT);
+        slot->phys = block_buffer_alloc(WARP_BLOCK_BUF_PAGES);
         if (!slot->phys)
             return (uint32_t)WASMOS_ERR_BLOCK_NO_BACKING;
     }

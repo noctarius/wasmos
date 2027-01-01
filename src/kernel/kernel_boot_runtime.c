@@ -195,13 +195,27 @@ void kernel_boot_diag_spin_test(void) {
 #endif
 }
 
+/* The longest debug.exception_test value accepted, in digits. */
+#define EXCEPTION_TEST_VALUE_DIGITS 3u
+
 void kernel_boot_exception_test(void) {
-    char value[4];
+    /* One byte more than the longest value accepted, plus the NUL: kenv_get
+     * truncates a value to fit and still succeeds, so a value that fills the
+     * buffer is one too long, and is refused rather than read cut short. */
+    char value[EXCEPTION_TEST_VALUE_DIGITS + 2u];
     uint32_t written = 0;
     if (kenv_get("debug.exception_test", value, sizeof(value), &written) != WASMOS_OK) {
         return;
     }
     uint32_t vector = 0;
+    if (value[0] == '\0') {
+        klog_write("[exception-test] no vector given; not run\n");
+        return;
+    }
+    if (written > EXCEPTION_TEST_VALUE_DIGITS) {
+        klog_printf("[exception-test] vector %s... too long; not run\n", value);
+        return;
+    }
     for (const char* c = value; *c; ++c) {
         if (*c < '0' || *c > '9') {
             klog_printf("[exception-test] vector %s unknown; not run\n", value);
@@ -210,8 +224,7 @@ void kernel_boot_exception_test(void) {
         vector = vector * 10u + (uint32_t)(*c - '0');
     }
 #if defined(WASMOS_ARCH_AARCH64)
-    (void)vector;
-    klog_write("[exception-test] needs x86_64; not run\n");
+    aarch64_exception_test_raise(vector);
 #else
     x86_exception_test_raise(vector);
 #endif

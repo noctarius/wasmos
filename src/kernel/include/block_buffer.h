@@ -50,4 +50,14 @@ wasmos_error_code_t block_buffer_check_phys(uint64_t phys);
 /* The ceiling block_buffer_phys allocates under, for the reason above. */
 #define BLOCK_BUFFER_PHYS_LIMIT 0x80000000ULL
 
+/*
+ * Backing for a process's block buffer: a contiguous run of `pages` frames
+ * below BLOCK_BUFFER_PHYS_LIMIT, zero-filled, so the process reads zeros from
+ * it until a device or the process itself writes it (#1318). The caller holds
+ * the run's one reference and frees it with pfa_free_pages.
+ *
+ * Returns the run's physical base, or 0 when no run fits.
+ */
+uint64_t block_buffer_alloc(uint64_t pages);
+
 #endif /* WASMOS_KERNEL_BLOCK_BUFFER_H */

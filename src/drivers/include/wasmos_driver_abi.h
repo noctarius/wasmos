@@ -577,7 +577,7 @@ enum { WASMOS_DMA_SYNC_TO_DEVICE = 1, WASMOS_DMA_SYNC_FROM_DEVICE = 2, WASMOS_DM
 /* Cache policy for wasmos_region_alloc (driver-owned pinned DMA regions). */
 enum {
     WASMOS_REGION_CACHE_WB = 0, /* write-back: coherent, virtqueue rings on x86 */
-    WASMOS_REGION_CACHE_WC = 1  /* write-combining: framebuffer/scanout (TODO) */
+    WASMOS_REGION_CACHE_WC = 1  /* write-combining: reserved, refused with DMA_INVALID */
 };
 
 /* Trigger/polarity flags for wasmos_irq_configure. Default (no flags) is

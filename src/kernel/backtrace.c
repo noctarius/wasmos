@@ -1,10 +1,11 @@
 /* backtrace.c - the return addresses of interrupted kernel code (backtrace.h). */
 #include "backtrace.h"
 
-uint32_t backtrace_interrupted(uint64_t sp, uint64_t fp, uint64_t* ret, uint32_t max) {
+uint32_t backtrace_interrupted(const backtrace_regs_t* regs, uint64_t* ret, uint32_t max) {
     uint32_t n = 0;
+    uint64_t fp = regs->fp;
     uint64_t unlinked = 0;
-    if (n < max && arch_backtrace_unlinked_return(sp, fp, &unlinked)) {
+    if (n < max && arch_backtrace_unlinked_return(regs, &unlinked)) {
         ret[n++] = unlinked;
     }
     while (n < max) {

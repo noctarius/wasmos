@@ -31,25 +31,28 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
 
 /* Record the register context a fault came from, so a later kpanic reports the faulting
  * instruction instead of the panic call site.  Called by exception entry paths with the
- * faulting program counter, stack pointer, frame pointer, flags word and mode word
- * (x86_64: rip, rsp, rbp, rflags, cs from the IRET frame); the calling CPU's slot is
- * filled in, and once captured it is not overwritten by kpanic's own self-capture.  A
- * CPU id past WASMOS_MAX_CPUS is silently ignored. */
-void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
+ * faulting program counter, stack pointer, frame pointer, link register, flags word and
+ * mode word (x86_64: rip, rsp, rbp, 0, rflags, cs from the IRET frame; aarch64: ELR_EL1,
+ * sp, x29, x30, SPSR_EL1, 0 from the exception frame); lr lets the backtrace name the
+ * caller of a function that has not linked its frame record (backtrace.h). The calling
+ * CPU's slot is filled in, and once captured it is not overwritten by kpanic's own
+ * self-capture.  A CPU id past WASMOS_MAX_CPUS is silently ignored. */
+void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags,
+                           uint64_t mode);
 
 /* 1 once some CPU has entered kpanic, 0 before. A loop that waits on another CPU
  * checks it: a stopped CPU never answers. */
 int kpanic_in_progress(void);
 
-/* NMI handler body, called by the arch NMI entry with the interrupted state (same five
- * values as kpanic_capture_origin).  During a panic it captures this CPU and halts
+/* NMI handler body, called by the arch NMI entry with the interrupted state (the values
+ * of kpanic_capture_origin).  During a panic it captures this CPU and halts
  * forever, except on the panicking CPU, which returns to its dump (the NMI counted as
  * an ignored diagnosis request); otherwise it is a diagnosis request
  * (kpanic_diag_request with the source "unexpected NMI") and returns. */
-void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
+void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags, uint64_t mode);
 
 /* Answer a diagnosis request from outside, on the CPU it reached, from that CPU's FIQ
- * or NMI handler with its interrupted state (the five values of kpanic_capture_origin):
+ * or NMI handler with its interrupted state (the values of kpanic_capture_origin):
  * the aarch64 doorbell UART, the x86_64 monitor NMI.  Logs `[nmi] <source> cpu=N rip=`,
  * asks every other online CPU for its own state (diag_cpus.h), records this CPU's,
  * waits a bounded time for the answers and prints them as one `[diag] cpu backtraces`
@@ -60,15 +63,16 @@ void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t 
  * once, and the panic dump reports the request as ignored; the caller drains and ends
  * the request's interrupt either way.  Takes no lock and writes through the unlocked
  * serial printers; returns to the interrupted code. */
-void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags,
-                         uint64_t mode);
+void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr,
+                         uint64_t flags, uint64_t mode);
 
 /* Answer the diagnosis round that asks the calling CPU, if one does, with the
- * interrupted state (the five values of kpanic_capture_origin) and a frame-pointer
- * backtrace from `fp`, then return.  Called from the diagnosis signal's handler (the
+ * interrupted state (the values of kpanic_capture_origin) and its backtrace
+ * (backtrace_interrupted), then return.  Called from the diagnosis signal's handler (the
  * aarch64 diagnosis SGI, the x86_64 NMI).  Returns 1 when it answered, 0 when nothing
  * was owed.  Takes no lock. */
-int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
+int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags,
+                       uint64_t mode);
 
 /* One line per live thread -- state, block reason, run-queue membership and the
  * wake handshake flags -- written with the UNLOCKED serial writer and taking no

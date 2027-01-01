@@ -302,7 +302,7 @@ static void aarch64_irq_dispatch(irq_frame_t* frame, uint32_t intid) {
          * interrupted state and halt. Ended first, since a panicking capture
          * does not return. */
         gic_eoi(intid);
-        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     /* The diagnosis SGI and doorbell, taken here where they are Group 1 (the
@@ -317,14 +317,15 @@ static void aarch64_irq_dispatch(irq_frame_t* frame, uint32_t intid) {
          * CPU answers once per round, from one handler at a time). */
         uint64_t daif;
         __asm__ volatile("mrs %0, daif\n\tmsr daifset, #1" : "=r"(daif)::"memory");
-        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         __asm__ volatile("msr daif, %0" ::"r"(daif) : "memory");
         return;
     }
     if (aarch64_diag_doorbell_is(intid)) {
         aarch64_diag_doorbell_drain();
         gic_eoi(intid);
-        kpanic_diag_request("diag doorbell", frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        kpanic_diag_request(
+            "diag doorbell", frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (aarch64_msi_dispatch_spi(intid)) {

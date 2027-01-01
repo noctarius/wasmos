@@ -794,8 +794,8 @@ static void test_dma_region_alloc(void) {
     CHECK(r.r0 == (int64_t)MM_USER_NATIVE_DMA_BASE && r.r1 != 0,
           "the user address beside the physical base");
     CHECK(g_sn.region_window == MM_USER_NATIVE_DMA_BASE && g_sn.region_pages == 2 &&
-              g_sn.region_owned == 1 && g_sn.placed_frames_were_zero,
-          "two zeroed owned pages in the DMA window");
+              g_sn.region_owned == 1,
+          "two owned pages in the DMA window (dma_region_reserve zero-fills them)");
     g_sn.region_rc = WASMOS_NOMEM;
     r = wasmos_sys_dma_region_alloc(1);
     CHECK(r.r0 == WASMOS_NOMEM && r.r1 == 0 && g_sn.dma_unreserves == 1,

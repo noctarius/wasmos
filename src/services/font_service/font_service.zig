@@ -1145,8 +1145,8 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
             // request and a loader completion both end it, and the channel's
             // open deadline bounds it. The bound is the loader's scan interval
             // and otherwise a liveness backstop (1 wake/sec, negligible). Runs
-            // on the kernel-thread stack (directly in initialize), so blocking
-            // here is safe (unlike inside a coroutine).
+            // on the process's main stack (directly in initialize), outside
+            // every coroutine, so blocking here holds up no coroutine.
             if (sys.eventLoopPark(&g_ipc_loop, FONT_IDLE_WAIT_MS) < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
             loader_check_timeout();
             continue;

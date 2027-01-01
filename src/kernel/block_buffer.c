@@ -1,5 +1,10 @@
 #include "block_buffer.h"
 
+#include "physmap.h"
+#include "physmem.h"
+
+#include <string.h>
+
 /* An empty range is accepted anywhere up to and including the end of the buffer:
  * offset == buf_bytes with len == 0 passes, since the check is on the exclusive
  * end. */
@@ -24,4 +29,12 @@ wasmos_error_code_t block_buffer_check_phys(uint64_t phys) {
         return WASMOS_ERR_BLOCK_ABOVE_4G;
     }
     return WASMOS_OK;
+}
+
+uint64_t block_buffer_alloc(uint64_t pages) {
+    uint64_t phys = pfa_alloc_pages_below(pages, BLOCK_BUFFER_PHYS_LIMIT);
+    if (phys != 0) {
+        memset(phys_to_virt(phys), 0, (size_t)(pages * 0x1000ULL));
+    }
+    return phys;
 }

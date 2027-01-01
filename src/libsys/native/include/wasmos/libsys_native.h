@@ -224,13 +224,17 @@ typedef int32_t (*wasmos_sys_native_service_main_fn)(wasmos_driver_api_t* api,
                                                      void* user);
 
 /* Optional idle hook. wasmos_sys_native_service_run() calls it once per pump
- * iteration, on the kernel-thread stack, in place of a bare sched_yield, for as
- * long as the root coroutine is alive. A service that listens on endpoints can
- * block here (e.g. via ipc_wait/ipc_select_wait) instead of yield-spinning; it
- * must fall back to sched_yield when other coroutines are runnable
- * (wasmos_native_coroutine_runtime_has_ready()) or blocking is otherwise unsafe,
- * so cooperative scheduling continues. Blocking here is safe, unlike inside a
- * coroutine, whose stack the scheduler rejects as an invalid suspended rsp. */
+ * iteration, on the thread's own stack (outside every coroutine), in place of a
+ * bare sched_yield, for as long as the root coroutine is alive. A service that
+ * listens on endpoints can block here (e.g. via ipc_wait/ipc_select_wait)
+ * instead of yield-spinning; it must fall back to sched_yield when other
+ * coroutines are runnable (wasmos_native_coroutine_runtime_has_ready()) or
+ * blocking is otherwise unsafe, so cooperative scheduling continues. A
+ * coroutine must not block: while it waits, no other coroutine of the service
+ * runs. In a ring-0 image the scheduler also refuses to suspend a thread whose
+ * stack pointer lies outside the kernel's shared address range
+ * (process_validate_thread_context, src/kernel/process.c), where a coroutine
+ * stack in the image's own data lies. */
 typedef void (*wasmos_sys_native_service_idle_fn)(void* user);
 
 /* Caller-owned native service bootstrap. The loader-facing initialize() keeps
@@ -827,7 +831,7 @@ void wasmos_sys_native_service_init(wasmos_sys_native_service_t* service, void* 
                                     size_t root_stack_size);
 /* Start `main` as the root coroutine and pump it until it exits: each pass runs
  * one ready coroutine and then, while the root is alive, calls the service's
- * idle hook (or sched_yield when there is none) on the kernel-thread stack.
+ * idle hook (or sched_yield when there is none) on the thread's own stack.
  * Returns main's return value, or WASMOS_ERR_DRIVER_EVENT_LOOP for a NULL
  * argument, a root stack below 1024 bytes, a root coroutine that will not
  * start, or a runtime error. Blocks

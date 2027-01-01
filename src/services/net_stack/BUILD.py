@@ -3,7 +3,7 @@
 import coroutines_sources
 import libsys_sources
 from toolchains import arch
-from wasmos_rules import native
+from wasmos_rules import NATIVE_RING3_CFLAGS, native
 
 # lwIP core in link order.
 LWIP = [
@@ -50,12 +50,14 @@ LIBSYS = [
     "service_async_entry_native.c",
 ]
 
+# The image runs in ring 3 (native(ring3=True)), so every object is
+# position-independent: NATIVE_RING3_CFLAGS in BASE, and for the coroutine
+# assembly.
 BASE = [
     "-ffreestanding",
     "-nostdlibinc",
     "-fno-stack-protector",
-    "-fno-pic",
-    "-fno-pie",
+    *NATIVE_RING3_CFLAGS,
     "-fno-builtin",
     "-nostdlib",
     "-O2",
@@ -122,7 +124,9 @@ def build(b):
         coroutines_sources.native(root),
         BASE + includes + [coroutines_sources.NATIVE_DEFINE],
     )
-    objs += cc([root / coroutines_sources.DIR / arch(b.cfg).coroutine_asm], [])
+    objs += cc(
+        [root / coroutines_sources.DIR / arch(b.cfg).coroutine_asm], NATIVE_RING3_CFLAGS
+    )
     objs += cc(
         [libsys / "zig/libsys_native.c"],
         BASE
@@ -152,4 +156,4 @@ def build(b):
         ],
         BASE + [f"-I{libc_inc}"],
     )
-    native(b, "net_stack", objs, entry="async_initialize")
+    native(b, "net_stack", objs, entry="async_initialize", ring3=True)

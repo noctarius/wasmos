@@ -768,14 +768,18 @@ initialize() -> i32
 Native ELF drivers use the ELF `e_entry` address pointing at:
 
 ```c
-int initialize(wasmos_driver_api_t *api, int arg1, int arg2, int arg3);
+int initialize(wasmos_driver_api_t *api);
 ```
 
-For an image the ring-0 loader runs, the `wasmos_driver_api_t` pointer is the
-kernel's native driver function table; for a ring-3 image it is the table the
-start file builds in the image's own data, every entry a system call. Either
-way it is the only way native code reaches the kernel. The trailing int
-arguments are always zero; native drivers read their startup values via
+(`native_driver_entry_fn_t`, `src/drivers/include/wasmos_native_driver.h`; a
+native async service links libsys's `async_initialize`, same signature.) For an
+image the ring-0 loader runs (`native_driver_start`,
+`src/kernel/native_driver.c`), the `wasmos_driver_api_t` pointer is the kernel's
+native driver function table; for a ring-3 image it is the table the start file
+(`src/libsys/native/native_start.c`) builds in the image's own data, every entry
+a system call. Either way it is the only way native code reaches the kernel.
+`api` is the only argument: a native image reads every startup value — process
+manager endpoint, tty, module count and index, argv — from
 `api->spawn_info()`.
 
 ---
@@ -1137,5 +1141,5 @@ Host functions follow WARP's V1 import convention — `ReturnType fn(Args..., vo
 
 - `wasmos.console_read` polls the serial source and returns without waiting.
 - Refinement TODOs remain in `src/kernel/warp/link.cpp` (window contents on place,
-  write-combining framebuffer mappings, a separate `irq.configure` capability).
+  a separate `irq.configure` capability).
 - A guest cannot create threads.

@@ -1234,8 +1234,8 @@ static int nd_io_region_write(uint32_t region, uint32_t offset, uint32_t width, 
 }
 
 /* Driver-owned DMA region (wasmos_native_driver.h). The frames come from
- * dma_region_reserve, the gate every runtime's region allocator shares, and are
- * handed out as higher-half pointers like vm_map's.
+ * dma_region_reserve, the gate every runtime's region allocator shares, which
+ * zero-fills them, and are handed out as higher-half pointers like vm_map's.
  * TODO(nd-vm): reclaim the region when the driver exits; native drivers are
  * long-lived today, and vm_map has the same gap. */
 static int nd_dma_region_alloc(uint32_t pages, void** out_ptr, uint64_t* out_phys) {
@@ -1251,9 +1251,7 @@ static int nd_dma_region_alloc(uint32_t pages, void** out_ptr, uint64_t* out_phy
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
-    void* ptr = ptr_cast(void, phys_to_virt(phys));
-    memset(ptr, 0, (size_t)pages * PAGE_SIZE);
-    *out_ptr = ptr;
+    *out_ptr = ptr_cast(void, phys_to_virt(phys));
     *out_phys = phys;
     return 0;
 }
@@ -1369,9 +1367,10 @@ static void nd_early_log_copy(uint8_t* dst, uint32_t offset, uint32_t len) {
     serial_early_log_copy(dst, offset, len);
 }
 /* Anonymous page mapping for a native service's heap. Native services run
- * supervisor and share the kernel higher-half, so raw physical pages returned as
+ * supervisor and share the kernel higher-half, so physical pages returned as
  * higher-half pointers are directly usable — no per-service VA window needed
- * (identity-mapped kernel pointer). The native stdlib slab allocator layers
+ * (identity-mapped kernel pointer). The pages are zero-filled, as ring-3
+ * vm_map's are on first touch. The native stdlib slab allocator layers
  * malloc/free/calloc/realloc on top. TODO(nd-vm): track per-pid so a reaped
  * service's heap pages are reclaimed (native services are long-lived today). */
 static void* nd_vm_map(uint32_t size) {
@@ -1381,7 +1380,7 @@ static void* nd_vm_map(uint32_t size) {
         return 0;
     }
     pages = ((uint64_t)size + (PAGE_SIZE - 1u)) / PAGE_SIZE;
-    phys = pfa_alloc_pages(pages);
+    phys = nd_alloc_zeroed(pages);
     if (!phys) {
         return 0;
     }
@@ -1912,7 +1911,7 @@ static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args
  *
  * init_argv and init_argc are accepted and DELIBERATELY IGNORED; a native driver
  * reads its startup values through api->spawn_info() instead, and entry receives
- * three zero integers.
+ * the api table as its only argument.
  *
  * Returns WASMOS_ERR_APP_START_NATIVE_LOAD for a failed ELF validation, a
  * missing memory context, a failed segment load, an entry point outside an

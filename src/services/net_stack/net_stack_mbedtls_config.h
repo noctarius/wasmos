@@ -9,10 +9,10 @@
  * MBEDTLS_HAVE_TIME_DATE stay off because no RTC is wired to mbedTLS, so
  * notBefore/notAfter are skipped and an expired certificate is accepted.
  *
- * This runs inside the native (ring-0, NO_SYS) net-stack reactor which has:
+ * This runs inside the native (ring-3, NO_SYS) net-stack reactor which has:
  *   - no filesystem, no sockets, no host time, no threads,
  *   - mbedtls_calloc/free routed to the native slab allocator (heap_native.c),
- *     so the TLS heap grows on demand from kernel pages,
+ *     so the TLS heap grows on demand from vm_map anonymous memory,
  *   - a pre-seeded hardware entropy pool drained by mbedtls_hardware_poll()
  *     (net_stack.c), fed by the `hrng` virtual service at startup.
  *
@@ -26,7 +26,7 @@
  * PLATFORM_C + PLATFORM_MEMORY make mbedtls_calloc/free resolve to the
  * MBEDTLS_PLATFORM_CALLOC_MACRO/FREE_MACRO wrappers below, which forward to the
  * native slab allocator (heap_native.c) — so the TLS heap grows on demand from
- * kernel pages (no fixed static pool). Route mbedtls_exit to a trap so nothing
+ * vm_map anonymous memory (no fixed static pool). Route mbedtls_exit to a trap so nothing
  * pulls in a libc exit(); it is only reachable from disabled self-test/verify
  * paths. */
 #define MBEDTLS_PLATFORM_C
@@ -52,8 +52,8 @@
  *     division (__udivti3) that 64-bit limbs would emit.
  *   - mbedtls_calloc/free bind at COMPILE TIME (the *_MACRO forms, not the
  *     STD_* runtime pointers) to net-stack wrappers over the native slab
- *     allocator (heap_native.c), so the TLS heap grows on demand from kernel
- *     pages. Using the macro forms is load-bearing: lwIP's altcp_tls layer
+ *     allocator (heap_native.c), so the TLS heap grows on demand from vm_map
+ *     anonymous memory. Using the macro forms is load-bearing: lwIP's altcp_tls layer
  *     (altcp_tls_mbedtls_mem.c) otherwise calls mbedtls_platform_set_calloc_free
  *     at every config-create to redirect ALL mbedTLS allocation into lwIP's
  *     fixed MEM_SIZE (64 KiB) heap — far too small for a full CA bundle (the

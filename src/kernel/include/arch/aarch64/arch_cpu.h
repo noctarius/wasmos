@@ -83,3 +83,11 @@ static inline __attribute__((noreturn)) void arch_halt_forever(void) {
  * on the boot CPU, by smp_ap_c_entry on each secondary before it publishes
  * `started`. */
 int aarch64_cpu_isa_features_join(void);
+
+/* The aarch64 half of the debug.exception_test boot option
+ * (kernel_boot_exception_test): raise the EL1 synchronous exception whose
+ * ESR_EL1.EC is `ec` -- 0x00 (UDF) or 0x3C (BRK) -- on a dedicated stack, with
+ * x29 zero, from a leaf called with `bl`, after logging the pc, sp and return
+ * address the exception dump must report. Returns only for another `ec`,
+ * having logged that; otherwise the kernel panics. */
+void aarch64_exception_test_raise(uint32_t ec);

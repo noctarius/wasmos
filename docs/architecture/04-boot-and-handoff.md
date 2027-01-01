@@ -155,7 +155,7 @@ the SPCR interface type `console_uart_type` are recorded and
 `BOOT_INFO_FLAG_CONSOLE_UART_PRESENT` is set (`BOOT_INFO_VERSION` 8). The
 kernel reads them before `serial_init` (`arch_platform_early_init`), so its
 first byte goes to the UART the firmware names -- it cannot reach the ACPI
-tables itself until the memory manager has built the direct map. aarch64 drives
+tables itself until the memory manager has built the physmap. aarch64 drives
 a PL011 or an SBSA generic UART from it; x86_64's 16550s are at the legacy COM
 ports and ignore it.
 
@@ -196,14 +196,19 @@ A loader built for the firmware clock (`-DWASMOS_EFI_RUNTIME`, aarch64 only)
 calls `SetVirtualAddressMap` after `ExitBootServices`, on the firmware's
 identity map, before entering the kernel (`efi_runtime_handover`,
 `src/boot/boot.c`). Every `EFI_MEMORY_RUNTIME` region of `boot_info`'s own map
-copy gets `VirtualStart = PhysicalStart | KERNEL_HIGHER_HALF_BASE`: the
-kernel's direct map already maps it there, the first GiB as device memory and
-RAM as kernel-executable, so the firmware's runtime code needs no mapping of its
-own. A region past the direct-map window (4 GiB), or a non-MMIO region inside the
-first GiB (`KERNEL_DIRECT_MAP_DEVICE_BYTES`), leaves the services unhanded:
-no map call, `BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT` clear. On success
-`efi_runtime_services` holds the table's kernel virtual address, and the kernel
-calls GetTime/SetTime through it (`src/kernel/efi_rtc.c`). The call cannot be
+copy gets `VirtualStart = KERNEL_EFI_RUNTIME_VA + PhysicalStart`, in the
+kernel's EFI runtime span (`0xFFFFFF9000000000`, 64 GiB, the aarch64
+`vm_layout.h`; `src/boot/efi_runtime_map.h`). A region ending past
+`KERNEL_EFI_RUNTIME_BYTES` leaves the services unhanded: no map call,
+`BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT` clear. On success `efi_runtime_services`
+holds the table's kernel virtual address. Before the first call the kernel maps
+every runtime region at its `VirtualStart` by type (`efi_rtc_init`,
+`src/kernel/efi_rtc.c`): `EfiRuntimeServicesCode` read-only and executable,
+`EfiMemoryMappedIO`/`EfiMemoryMappedIOPortSpace` Device-nGnRE, every other
+runtime type read/write and never executable; a region named outside the span,
+or one that cannot be mapped, leaves the clock unavailable. The EFI Memory
+Attributes Table is not read, so firmware keeping writable data inside a
+runtime-code region faults on its first write there (#1326). The call cannot be
 undone, which is why only this configuration makes it.
 
 ---
@@ -445,10 +450,12 @@ point is `_start` in `.start.low`.
 4. Call `kmain(boot_info_t *)`.
 
 `paging_init`, called from `mm_init`, replaces these tables with the permanent
-kernel root: the image window, widened to 512 MiB
-(`KERNEL_HIGHER_HALF_WINDOW_BYTES`) at the same base, and the physmap at
-`0xFFFFFF0000000000`. The kernel root keeps an identity map of the first 1 GiB;
-new user roots start with an empty low slot.
+kernel root: the kernel image alone at the same base, mapped by section
+(`.text` read-only and executable, `.rodata` read-only, `.data`/`.bss`
+read/write and never executable), and the physmap at `0xFFFFFF0000000000`
+([06-memory-management.md](06-memory-management.md), Address Space Layout).
+The kernel root keeps an identity map of the first 1 GiB; new user roots start
+with an empty low slot.
 
 **Bootstrap page table layout:**
 
@@ -484,7 +491,8 @@ are callable at their direct-map addresses.
 4. Builds one level-1 table mapping physical [0, 4 GiB) as 1 GiB blocks -- the
    first Device-nGnRE (QEMU virt's devices), the rest Normal write-back -- and
    hangs it below two level-0 tables: TTBR0 slot 0 (the identity map) and
-   TTBR1 slot 511 (the direct map at `0xFFFFFF8000000000`).
+   TTBR1 slot 511 (the bootstrap window at `0xFFFFFF8000000000`, which
+   `paging_init` replaces with a mapping of the kernel image alone).
 5. Turns the MMU and caches on and jumps to `_start_high` at its linked
    higher-half address.
 
@@ -558,9 +566,10 @@ bootstrap coordinator and does not make device or mount policy decisions.
    failure rather than passing a potentially corrupt blob to the kernel.
 5. **Bootstrap page tables cover both identity and higher-half windows.**
    The identity map (0–4 GiB) keeps `_start` execution coherent during the
-   transition; the higher-half window (64 MiB at `0xFFFFFFFF80000000`) is the
-   start of the permanent kernel image window, which `paging_init` widens to
-   512 MiB at the same base.
+   transition; the higher-half bootstrap window (64 MiB at
+   `0xFFFFFFFF80000000` on x86_64, 4 GiB at `0xFFFFFF8000000000` on aarch64)
+   covers the kernel image and the frame allocator's boot tables until
+   `paging_init` maps the image alone at the same base.
 6. **No UEFI calls between the final `GetMemoryMap` and `ExitBootServices`.**
    The bootloader builds the `boot_info_t` blob (no allocation) in this window
    to keep `map_key` stable.

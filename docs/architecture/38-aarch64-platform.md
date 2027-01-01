@@ -53,12 +53,12 @@ The loader is the same `src/boot/boot.c` as on x86_64
 ([04-boot-and-handoff.md](04-boot-and-handoff.md)). Two aarch64 differences
 matter after it: the firmware's GOP on a virtio GPU is blit-only, so the loader
 allocates the scanout itself, and a loader built with `WASMOS_RTC_EFI` calls
-`SetVirtualAddressMap` with every UEFI runtime region at its kernel direct-map
-address, which is what lets the kernel call the firmware's clock later
-(`efi_runtime_services` in `boot_info`).
+`SetVirtualAddressMap` with every UEFI runtime region in the kernel's EFI
+runtime span, which is what lets the kernel call the firmware's clock later
+(`efi_runtime_services` in `boot_info`; doc 04, Runtime Services Handover).
 
-`entry.S` drops from EL2 to EL1 when entered at EL2, builds the direct map,
-enables the MMU and calls `kmain`. The kernel runs at EL1 and user space at
+`entry.S` drops from EL2 to EL1 when entered at EL2, builds its bootstrap
+tables, enables the MMU and calls `kmain`. The kernel runs at EL1 and user space at
 EL0: an `SVC` from EL0 enters `syscall_dispatch` (number in `x8`, result in
 `x0`), and EL0 exceptions land on the per-CPU kernel entry stack
 (`cpu_set_kernel_stack`, the counterpart of x86_64's `TSS.rsp0`). The vectors
@@ -84,20 +84,31 @@ geometry is shared (`src/kernel/include/arch/aarch64/vm_layout.h`):
 
 - TTBR0 holds a process's address space: slot 0 the low identity slot, slot 1
   the user slot. A user root is a TTBR0 table only.
-- TTBR1 is shared by every address space and holds the kernel: the direct map
-  of physical [0, 4 GiB) at `phys | 0xFFFFFF8000000000` (the image window:
-  kernel image, statics, devices, EFI runtime), then the framebuffer alias,
-  driver register windows, the per-bus ECAM window and the per-app
-  linear-memory windows. L0[510] holds the physmap: every RAM frame at
-  `0xFFFFFF0000000000 + phys`, 4 KiB pages, never executable, through which
-  the kernel reaches allocated frames whatever their address
+- TTBR1 is shared by every address space and holds the kernel. L0[511]
+  holds, by level-1 entry: the kernel image alone at
+  `0xFFFFFF8000000000 + its load address`, 4 KiB pages by section (`.text`
+  read-only and executable at EL1, `.rodata` read-only, `.data`/`.bss`
+  read/write, all global); the EFI runtime span (`KERNEL_EFI_RUNTIME_VA`,
+  `0xFFFFFF9000000000 + phys`, 64 GiB), which `efi_rtc_init` fills by region
+  type; the platform-device span (`KERNEL_DEVICE_MAP_VA`,
+  `0xFFFFFFA000000000 + phys`, 128 GiB); then the framebuffer alias, driver
+  register windows, the per-bus ECAM window and the MMIO scratch page. The
+  per-app linear-memory windows lie below. L0[510] holds the physmap: every
+  RAM frame at `0xFFFFFF0000000000 + phys`, 4 KiB pages, never executable,
+  through which the kernel reaches allocated frames whatever their address
   ([06-memory-management.md](06-memory-management.md), Address Space
   Layout).
-- The direct map starts at physical 0 because QEMU virt's RAM does not:
-  devices occupy the first GiB and RAM starts at 0x40000000. That first GiB is
-  mapped Device-nGnRE, never executable; the other three are Normal
-  write-back. RAM is mapped in 4 KiB pages, so a guard-page unmap never splits
-  a live block.
+- The kernel's own devices -- the GIC distributor, redistributors and GICv2
+  CPU interface, the ITS, the GICv2m frame, the console UART and the
+  diagnosis doorbell -- are reached through `kernel_device_map(phys, bytes)`
+  (`arch/aarch64/device_map.h`): Device-nGnRE, read/write, never executable,
+  at `KERNEL_DEVICE_MAP_VA + phys`, mapped page by page on first use and never
+  unmapped. It refuses RAM, physical 0 and anything ending past the span's
+  128 GiB, so a device anywhere the platform places it below 128 GiB is
+  reachable. Until `paging_init`, the console UART is reached through
+  `entry.S`'s bootstrap window, whose first GiB
+  (`KERNEL_BOOTSTRAP_DEVICE_BYTES`) is Device-nGnRE; right after the TTBR1
+  switch it moves to `kernel_device_map` (`aarch64_platform_map_devices`).
 
 Page-table updates follow break-before-make, and TLB maintenance is broadcast
 (`TLBI ...IS`). Every root carries an 8-bit ASID (`TCR_EL1.AS = 0`, `A1 = 0`)
@@ -315,8 +326,8 @@ QEMU's `virt` machine has no NMI for its monitor to raise, so a diagnosis is
 requested through a second PL011 the kernel owns: the harness adds it as the
 second `-serial` (a socket chardev) at 0x09040000, INTID 40, and names it with
 `debug.diag_doorbell=0x9040000,40` (doc 25). `aarch64_diag_doorbell_init`
-(`diag_doorbell_aarch64.c`, from `irq_late_init`) checks the window lies in the
-device direct map and the line is a valid SPI that is not an MSI frame's, checks
+(`diag_doorbell_aarch64.c`, from `irq_late_init`) maps the page through
+`kernel_device_map`, checks the line is a valid SPI that is not an MSI frame's, checks
 a PL011 answers there (its identification registers, read through a load whose
 synchronous external abort `aarch64_exception` steps over, via
 `aarch64_mmio_probe_fault` -- QEMU 8.2's `virt` maps nothing at 0x09040000),
@@ -395,6 +406,4 @@ session on a GICv2 instead of the GICv3 the machine entry in `ARCHES` names.
   counterpart; #399).
 - PCI INTx routing from the host bridge's ACPI `_PRT`, which needs an AML
   interpreter; QEMU virt's fixed swizzle is used (`pci_cfg_aarch64.c`).
-- Devices above the direct map's device GiB: a GIC there is refused, an ITS or
-  a console UART there is left unused rather than mapped.
 - CI coverage of the UEFI clock choice.

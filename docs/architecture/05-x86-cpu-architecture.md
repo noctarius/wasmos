@@ -103,8 +103,8 @@ ignored.
 
 #### Higher-Half Relocation
 
-`cpu_relocate_tables_high()` is called after the kernel remaps to the
-higher-half window. It adjusts all physical pointers in the GDT (TSS base),
+`cpu_relocate_tables_high()` is called after the kernel switches to its own
+root, which maps the kernel image at the higher half. It adjusts all physical pointers in the GDT (TSS base),
 TSS (rsp0, ist1), the per-CPU self pointer, and `IA32_GS_BASE`, and reloads
 GDTR/IDTR/TR with the high-alias addresses.
 

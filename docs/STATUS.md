@@ -1639,11 +1639,27 @@ linked feature documents for rationale and rollout plans.
 - Every RAM frame is mapped in the physmap at `0xFFFFFF0000000000 + phys`
   (top-level index 510, NX, both architectures; `physmap.h`, #711), so kernel
   stacks, page tables, slab, kmem and runtime allocations take any frame.
-  Guests with more RAM than the image window (512 MiB x86_64, 4 GiB aarch64)
-  boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170). The physmap
-  alias of WARP JIT allocations is read/write and not executable, like every
-  other (#841). The aarch64 physmap's 4 KiB tables all come from below 4 GiB
-  (#712).
+  Guests with more RAM than `entry.S`'s bootstrap window (64 MiB x86_64,
+  4 GiB aarch64) boot: `tests/test_large_ram_boot.py` runs one at 4 GiB (#170).
+  The physmap alias of WARP JIT allocations is read/write and not executable,
+  like every other (#841). The aarch64 physmap's 4 KiB tables all come from
+  below 4 GiB (#712).
+- `KERNEL_HIGHER_HALF_BASE` maps the kernel image alone, by section (#714):
+  `.text` read-only and executable, `.rodata` read-only, `.data`/`.bss`
+  read/write and never executable, on both architectures;
+  `KERNEL_HIGHER_HALF_BASE + phys` is no alias of a frame.
+  `tests/test_kernel_wx.py` checks that a store to `.text`, and a fetch from an
+  allocated frame's physmap or image-base alias, all fault
+  (`debug.protection_test`). Firmware tables are read through `firmware_map`
+  (`firmware_table.h`: the physmap address, a missing page mapped read-only on
+  first use). The frame allocator's tables move to the physmap at the root
+  switch (`pfa_tables_to_physmap`). x86_64's LAPIC, IOAPIC and MMIO scratch
+  pages sit in the last 2 MiB of the kernel MMIO slot. aarch64's kernel
+  devices (GIC, ITS, GICv2m, console UART, diagnosis doorbell) are mapped on
+  demand through `kernel_device_map` at `0xFFFFFFA000000000 + phys`, anywhere
+  below 128 GiB (#381), and the EFI runtime regions at
+  `0xFFFFFF9000000000 + phys`, runtime code read-only and executable; the
+  EFI Memory Attributes Table is not read (#1326).
 - Kernel access to user memory goes through the physmap (#175 phase P1a-0):
   `mm_user_access` checks a `(context, range, access)` against the context's
   regions, demand-maps and pins each page's frame under the page-table lock

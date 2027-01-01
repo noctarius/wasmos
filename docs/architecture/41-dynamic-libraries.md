@@ -144,14 +144,18 @@ looks for.
 
 The loader searches, in order:
 
-1. `/wasmos/system/lib`, the boot volume's `system/lib` (staged from
-   `esp/system/lib`);
+1. `/wasmos/system/lib`, the system volume's `system/lib`;
 2. `/user/lib`, the user volume's library directory;
-3. the directory of the package that requested the library (for the main
+3. `/examples/lib`, the examples volume's library directory, only in a
+   configuration that builds that volume (`WASMOS_EXAMPLES_VOLUME`);
+4. the directory of the package that requested the library (for the main
    module, the directory it was spawned from).
 
-There is no search-path environment variable; [System Volumes and Search
-Paths](42-system-volumes-and-search-paths.md) proposes `LIB_PATH`. A NEEDED
+The fixed directories are `k_pm_lib_dirs`
+(`src/kernel/process_manager_lib_search.c`). There is no search-path
+environment variable; [System Volumes and Search
+Paths](42-system-volumes-and-search-paths.md) proposes `LIB_PATH`, which
+replaces the interim `/examples/lib` entry (#1262). A NEEDED
 name containing `/` is refused. The system directory comes first, so an installed library cannot
 replace a system library of the same soname. Only a library's absence from a
 directory moves the search on; an entry that is there but cannot be read as a
@@ -532,8 +536,10 @@ Libraries loaded together are initialised dependencies first, since each
 linked.
 
 `dlopen` takes a name containing `/` as a path; a bare soname is searched for
-in `/wasmos/system/lib`, then `/user/lib`, and a library a dlopened library needs
-also in the directory that library was read from. As at spawn, only a
+in `/wasmos/system/lib`, then `/user/lib`, then, in a configuration that builds
+the examples volume, `/examples/lib` (`k_dl_dirs`, `src/libc/src/dlfcn.c`, the
+loader's fixed directories), and a library a dlopened library needs also in
+the directory that library was read from. As at spawn, only a
 library's absence moves the search on. `dlopen(NULL)` returns `RTLD_DEFAULT`.
 
 `dl_sym` looks up an export. With the handle of a library it searches that

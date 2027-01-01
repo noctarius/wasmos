@@ -1,13 +1,14 @@
 ## System Volumes and Search Paths
 
-> **Documentation status: Mixed reference and proposal.** Steps 1-3 of the
+> **Documentation status: Mixed reference and proposal.** Steps 1-4 of the
 > Migration Plan are implemented: the build stages and formats `wasmos.img`,
-> it mounts at `/wasmos`, the system runs from it, and the ESP holds only the
-> bootstrap set, mounted read-only at `/boot`. Paragraphs marked "today" or
-> "implemented" describe the shipped system; the rest is proposal. The
-> decisions under "Decisions" and the migration order are settled; names below
-> the top-level directories and the mechanisms of steps 4-10 are proposals;
-> Open Questions lists what the code does not settle.
+> it mounts at `/wasmos`, the system runs from it, the ESP holds only the
+> bootstrap set, mounted read-only at `/boot`, and the examples and probes are
+> on their own volume, `examples.img` at `/examples`. Paragraphs marked
+> "today" or "implemented" describe the shipped system; the rest is proposal.
+> The decisions under "Decisions" and the migration order are settled; names
+> below the top-level directories of `/wasmos` and the mechanisms of steps
+> 5-10 are proposals; Open Questions lists what the code does not settle.
 
 **Related**: [Boot and Handoff](04-boot-and-handoff.md),
 [Filesystem Stack](18-filesystem-stack.md), [Volume Manager](37-volume-manager.md),
@@ -68,13 +69,27 @@
    `apps/` (not `bin/`), configuration under `etc/` beside `system/`.
 9. **No rescue shell.** A boot whose `/wasmos` does not mount panics
    (`init_no_system_mount`); the initfs carries no `cli` or `vt`.
+10. **`/examples` is laid out by role**: `hello/` (the language hellos and the
+    SDK's hellos), `apps/` (example programs, and the fixtures the app
+    registry lists), `probes/` (the test probes and their fixtures) and
+    `lib/` (example and probe libraries). Bundled applications stay in
+    `/wasmos/apps`.
+11. **The `/examples` segments are in the default search paths only in a
+    configuration that builds the examples volume** (`WASMOS_EXAMPLES_VOLUME`):
+    the CLI's `PATH`, `APP_PATH` and the app registry's and workbench's
+    fallback for it. An image without examples names no directory it lacks.
+12. **`/examples/lib` is an interim fixed library directory** until
+    `LIB_PATH` (step 9): searched after `/wasmos/system/lib` and `/user/lib`,
+    only in a configuration that builds the examples volume, at spawn and by
+    `dlopen` (doc 41, "Naming and Search"). Step 9 moves it into the default
+    `LIB_PATH`.
 
 ---
 
 ### Volume Layout
 
-`apps/`, `system/` and `etc/` are settled (Decision 8); names below them and
-below `/examples` are proposals. The move keeps the
+`apps/`, `system/` and `etc/` are settled (Decision 8) and names below them
+are proposals; `/examples` is implemented (step 4, Decision 10). The move keeps the
 relative paths (`/boot/system/services/vt.wap` became
 `/wasmos/system/services/vt.wap` in step 2); the `etc/` regrouping is a later
 step, except `etc/keyboard`, which step 2 places there.
@@ -101,12 +116,32 @@ step, except `etc/keyboard`, which step 2 places there.
     ├── net/interfaces  net/certificates/ca-certs.pem
     └── keys/                 trusted package-signing keys
 
-/examples                     WFS, examples and probes
-├── hello/                    hello_c, hello_rust, hello_go, hello_zig, hello_as
-├── apps/                     example programs (doom, sdk samples)
-├── probes/                   test probes (priv_*, aot*, xfer_*, reg_*, ...)
-└── lib/                      example libraries and -pie probes (doc 41)
+/examples                     WFS, examples and probes (step 4)
+├── hello/                    hello_{c,rust,go,zig,as}, the SDK's sdkhello,
+│                             sdkzig, sdkas, sdkrust, sdkgo
+├── apps/                     doom, and the app-registry fixtures launch_probe
+│                             and reg_*
+├── probes/                   test probes and fixtures (priv_*, aot*, xfer_*,
+│                             *_pie, cli_*.rc, rsa-untrusted.pem, ...)
+└── lib/                      example and probe libraries (libdla, libdlb,
+                              libdlc, libdlprobe, libnbprobe*, libstartfn_*,
+                              librustwlp, the bad-library probes; doc 41)
 ```
+
+**Implemented (step 4), what goes where.** `install()` destinations under
+`/examples/` (`scripts/buildgen/wasmos_rules.py`) name the volume and the role
+directory. The SDK's smoke apps are its hellos, so they sit with the language
+hellos. The app registry and the workbench list `/examples/apps`, not
+`/examples/probes` (`APP_PATH`), so the packages a registry test needs listed
+(`launch_probe`, `reg_*`) are in `apps/`. `gfx_smoke` stays in `/wasmos/apps`:
+sysinit spawns it at boot, before `/examples` may be mounted. So does the
+chardev tutorial's client, which sysinit starts from the initfs copy
+(`/init/apps/chardev_client.wap`); the shell's copy is `probes/chardevc.wap`.
+`libdlb` sits beside `libdla`, because a dlopened library's NEEDED is found in
+the directory it was read from. `rsa-test.pem`, the build's test signing key,
+stays in `/wasmos/system/keys`: the keyring registers its keys at boot, before
+`/examples` mounts, and a trust anchor belongs with the system that trusts it;
+`rsa-untrusted.pem`, a key no keyring trusts, is a probe fixture.
 
 `/user` (`user.img`, FAT) is unchanged: `pkg install` writes `/user/apps` and
 `/user/lib`, and FAT write tests use it once `/boot` is read-only.
@@ -202,9 +237,7 @@ would make the initfs a second system.
 `scripts/stage_esp.py`: `esp/` the boot loader and `BOOTSTRAP_FILES`
 (`kernel.elf`, `kernel.cmdline`, `initfs.img`, `startup.nsh`), and `wasmos/`
 every other `install()` destination, under the same relative paths. Both trees
-are pruned, so a file that leaves the list leaves the tree. `install()` takes no
-volume argument while the system volume is its only destination besides the
-ESP. The harness reads the system tree's staging plan (`wasmos-plan.json`) for
+are pruned, so a file that leaves the list leaves the tree. The harness reads the system tree's staging plan (`wasmos-plan.json`) for
 the packages a configuration leaves out (`switched_off_packages`). `wasmos_image` formats the tree with
 `mkfs_wfs --uuid WASMOS_UUID --populate wasmos wasmos.img <size>`
 (`src/tools/mkfs_wfs/main.c`). The tree holds build outputs whose sizes are
@@ -222,11 +255,28 @@ harness attaches it as a `snapshot=on` overlay (`QemuConfig.system_image`,
 whatever "Extra disks" says (`system_disk`), since the system will boot from
 it.
 
-**Proposed, `examples.img` (step 4).** The build stages `examples/` beside
-`esp/` the same way (then `install()` gains a volume argument) and formats it
-with `EXAMPLES_UUID`. `/examples` mounts by a uuid rule in `/wasmos`'s device
-rules, like `/games`; it is not boot-critical, and attaches over virtio-blk at
-a pinned slot like `wasmos.img`.
+**Implemented (step 4), `examples.img`.** An `install()` destination that is
+an absolute path under `/examples/` is on the examples volume; a relative one
+is on `/wasmos` (or the ESP for the bootstrap files), and any other absolute
+path fails configure. `esp()` stages a third tree, `examples/`, beside `esp/`
+and `wasmos/`, with the `hello/`, `apps/`, `probes/` and `lib/` directories,
+pruned like the others, and writes its plan (`examples-plan.json`) in every
+configuration. `volume_image` formats it as it formats `wasmos.img`, under
+`EXAMPLES_UUID` (`WASMOS-examples1`), by the same size formula.
+`WASMOS_EXAMPLES_VOLUME` (default on) builds the volume; without it an
+`/examples/` destination stages nothing and is reported switched off, and the
+components installing only there (`WASMOS_EXAMPLE_BASIC`,
+`WASMOS_TEST_PROBES`, `WASMOS_APP_DOOM`) depend on it. `/examples` mounts by a
+uuid rule the build appends to `/wasmos`'s device rules (`CONFIG_RULES`), like
+`/games`, writable. It is not boot-critical: nothing waits for it, a boot
+without it reaches the prompt, and its mount can land after the prompt. The
+image attaches over virtio-blk at slot `0x18` on both architectures
+(`EXAMPLES_VIRTIO_BLK_ADDR`; `EXAMPLES_VIRTIO_ADDR`), so its disk is
+`block:virtio-blk:192`. The harness attaches it as a `snapshot=on` overlay
+(`QemuConfig.examples_image`, `WASMOS_EXAMPLES_IMAGE`; set empty, or a path
+that does not exist, attaches none); the run targets attach their copy
+`run/examples.img` (`examples_disk`). Bochs has no virtio and boots without
+it.
 
 **Implemented (step 3), the ESP.** The harness and the run targets attach the
 ESP as `format=raw,snapshot=on,file=fat:<esp>` (`build_qemu_cmd`,
@@ -289,9 +339,12 @@ Proposed `/wasmos/etc/environment`:
 
 ```
 PATH=/wasmos/apps:/wasmos/system/utils:/wasmos/system/services:/wasmos/system/drivers:/examples/hello:/examples/apps:/examples/probes
-LIB_PATH=/user/lib
-APP_PATH=/wasmos/apps:/wasmos/system/utils
+LIB_PATH=/user/lib:/examples/lib
+APP_PATH=/wasmos/apps:/examples/apps:/wasmos/system/utils
 ```
+
+The `/examples` segments are there only in a configuration that builds the
+examples volume (Decision 11).
 
 ### PATH Resolution
 
@@ -327,14 +380,20 @@ a program in the working directory runs as `./name`.
 
 ### LIB_PATH and Doc 41
 
-Doc 41's loader searches `/wasmos/system/lib`, `/user/lib`, then the requester's
-directory (`k_pm_lib_dirs`, `src/kernel/process_manager_spawn.c`), and
-states that no search-path variable exists. With `LIB_PATH`:
+**Today** doc 41's loader searches `/wasmos/system/lib`, `/user/lib`, then,
+in a configuration that builds the examples volume, `/examples/lib`, then the
+requester's directory (`k_pm_lib_dirs`,
+`src/kernel/process_manager_lib_search.c`); libc's `dlopen` searches the same
+fixed directories for a bare soname (`k_dl_dirs`, `src/libc/src/dlfcn.c`). No
+search-path variable exists; `/examples/lib` is the interim entry of Decision
+12, marked `TODO(#1262)` at both lists. **Proposed**, with `LIB_PATH`:
 
 1. `/wasmos/system/lib`, always first and not part of `LIB_PATH`, so an
    installed library still cannot replace a system library of the same
    soname (doc 41's guarantee);
-2. each directory of `LIB_PATH`, left to right (default `/user/lib`);
+2. each directory of `LIB_PATH`, left to right (default `/user/lib`, and
+   `/examples/lib` where the examples volume is built, which leaves the fixed
+   list);
 3. the directory of the requesting package.
 
 The process manager takes `LIB_PATH` from the environment in the spawn
@@ -356,19 +415,22 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
   makes the copy.
 - **`/wasmos` and `/examples` boot as `snapshot=on` overlays** of the shared
   images, as `wfs.img` does: every boot starts from the pristine image
-  (implemented for `/wasmos`, `QemuConfig.system_image`).
+  (implemented, `QemuConfig.system_image` and `QemuConfig.examples_image`).
+- **`/examples` is waited for** (implemented, step 4). Nothing in the boot
+  waits for it, so a session with the examples disk attached waits for its
+  mount after the prompt (`require_prompt` calls `require_examples_mount`,
+  which waits for fs-wfs's `fs.backend registered mount=/examples`).
 - **snapshot=on hides durability bugs**: a write that never reaches the media
   is invisible under an overlay that is discarded anyway. Tests that assert
   persistence own a private, non-snapshot copy, as `test_wfs_clean_unmount.py`
-  and `test_pkg_install.py` do (`wfs_snapshot`, `userfs_snapshot`). Three
+  and `test_pkg_install.py` do (`wfs_snapshot`, `userfs_snapshot`). Two
   things write to `/wasmos` at run time:
   - `keymap set --save` writes `/wasmos/etc/keyboard`;
   - the keyring writes a `trust` change to `/wasmos/system/keys`;
-  - the language hellos write their long-name check file into the working
-    directory, which their tests set to `/wasmos/apps`.
-  Installs go to `/user` and logs to the tmpfs root. Under the overlay a
-  write to `/wasmos` lasts for the one boot and is discarded when QEMU
-  exits. The tests that assert a write survives a restart (`test_keymap.py`,
+  Installs go to `/user` and logs to the tmpfs root. The language hellos
+  write their long-name check file into the working directory, which their
+  tests set to `/examples/hello`. Under the overlay a write to `/wasmos` or
+  `/examples` lasts for the one boot and is discarded when QEMU exits. The tests that assert a write survives a restart (`test_keymap.py`,
   `test_trust.py`) boot a private image without the overlay
   (`system_snapshot=False`).
 - **`volume_prepare` gives a test its own system volume** (implemented,
@@ -389,15 +451,20 @@ package fails the spawn, and nothing found is `dl.NOT_FOUND`, as now. Doc 41's
   image once with `prepare_system_image` and attaches it with
   `system_snapshot=False` (`test_trust`, `test_keymap`). Step 3 retired
   `esp_prepare` and `isolate_esp`; a test reads a staged package on the host
-  from the system tree (`system_tree_dir`).
+  from the system tree (`system_tree_dir`), or an example, probe or example
+  library from the examples tree (`examples_tree_dir`, step 4).
+  `QemuConfig.examples_prepare` does for `/examples` what `volume_prepare`
+  does for `/wasmos` (`prepare_examples_image`; `test_app_catalog` alters a
+  registry fixture with it).
 - **Guest writes to `/boot` moved** (step 3). `test_fs_open_smoke` and
   `test_fs_write_smoke` read and rewrite fixtures on `/user`
   (`userfs/smoke.txt`, `userfs/large.txt`, in `user.img`); the language hellos
-  write `/wasmos/apps`. `tests/test_boot_read_only.py` checks that `/boot`
+  write `/examples/hello`. `tests/test_boot_read_only.py` checks that `/boot`
   holds only the bootstrap set and refuses writes with `fs.READ_ONLY`.
 - **Paths in tests.** Step 2 rewrote the tests' system paths to absolute
-  `/wasmos/...`; steps 4 and 8 turn most of them into `/examples/...` and
-  bare names.
+  `/wasmos/...`; step 4 moved the examples' and probes' to `/examples/...`
+  (and `requires_package` names them so, `switched_off_packages` reading
+  `examples-plan.json`); step 8 turns most of them into bare names.
 
 ### Migration Plan
 
@@ -434,10 +501,12 @@ are absolute constants.
    mount key makes fs-fat refuse writes with `WASMOS_ERR_FS_READ_ONLY` before
    reaching the device. *Check:* a write under `/boot` fails with that code;
    no run uses `fat:rw:`.
-4. **`/examples`.** (#1257) `examples.img`, its rule, the `install()` destinations of
+4. **`/examples`.** (#1257, implemented) `examples.img`, its rule, the `install()` destinations of
    `examples/*` and the probes, the `/examples` segments of the CLI's `PATH`
-   constant. *Check:* the language-runtime battery runs the hellos by bare
-   name; neither the ESP nor `wasmos.img` holds a probe.
+   constant, `APP_PATH` and its fallbacks, `/examples/lib` as an interim
+   library directory (Decisions 10-12). *Check:* the language-runtime battery
+   runs the hellos by bare name; neither the ESP nor `wasmos.img` holds a probe
+   (`tests/test_examples_volume.py`, which also boots without the image).
 5. **Spawn carries an environment.** (#1258) Spawn-info v2, the descriptor fields,
    the descriptor form of `SPAWN_PATH`/`_SYNC` (#151), libc `environ`/
    `setenv`/`unsetenv` and the inheriting spawn wrappers, native libsys in
@@ -471,8 +540,6 @@ are absolute constants.
 
 ### Open Questions
 
-- **`/examples` layout:** grouped by role (`hello/`, `probes/`) or by
-  language (today's `examples/<lang>`).
 - **Per-test images:** overlays by default and private images only for
   durability and `volume_prepare` tests, or private images throughout. A
   prepared session's copy and `mkfs_wfs --sparse --populate` cost 0.4-0.6 s
@@ -493,8 +560,6 @@ are absolute constants.
   partition type, which needs a partition table the bare image lacks.
 - **`LIB_PATH` before the system directory** for debugging a system library,
   which the guarantee in "LIB_PATH and Doc 41" rules out.
-- **`/examples` in the default `PATH`** of an image that ships without
-  examples.
 - **Trust anchors:** `etc/keys` sits on the volume whose packages it
   verifies, as `system/keys` shares the ESP with them today; whether keys
   belong in the initfs or on `/boot` instead.

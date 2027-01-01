@@ -1650,7 +1650,7 @@ linked feature documents for rationale and rollout plans.
   `MM_USER_IMAGE_BASE`, W^X, a stack with a guard page) and
   `process_enter_user`; the libsys_native start file builds the driver API
   table from the system-call wrappers. Built with `native(..., ring3=True)`.
-  The test probe (`examples/r3probe.wap`, `tests/test_native_ring3.py`),
+  The test probe (`/examples/probes/r3probe.wap`, `tests/test_native_ring3.py`),
   font-service (#175 phase P2, `tests/test_font_service_ring3.py`) and
   gfx-compositor (#175 phase P3, `tests/test_gfx_compositor_ring3.py`) and the
   GPU drivers framebuffer, bochs and ramfb (#175 phase P5,
@@ -1677,7 +1677,7 @@ linked feature documents for rationale and rollout plans.
   framebuffer object of the caller's own. The ring-0 table's refusals stay
   NULL / -1 where its ABI says so (TODO(#583)). gfx-compositor and the
   framebuffer and bochs drivers declare `mmio.map`
-  (`tests/test_framebuffer_gate.py`, with `examples/r0probe.wap`, the probe
+  (`tests/test_framebuffer_gate.py`, with `/examples/probes/r0probe.wap`, the probe
   built for the ring-0 loader with only its `fb-gate` and `hold` modes).
 - Full-screen composite, ring 0 vs ring 3 (#175 P3, 2026-12-24): a temporary
   build of gfx_compositor composes the 1280x800 scene 200 times when it first
@@ -2727,6 +2727,29 @@ linked feature documents for rationale and rollout plans.
   refusals. #858 is narrowed, not closed: the kernel, its command line and the
   initfs refuse writes, while the keys, device rules and `sysinit.rc` are on
   `/wasmos`, which is writable and has no per-path write authorization.
+- The examples and probes are on their own volume, `examples.img` at
+  `/examples` (`architecture/42-system-volumes-and-search-paths.md`, step 4,
+  #1257), laid out by role: `hello/` (the language and SDK hellos), `apps/`
+  (doom and the app-registry fixtures), `probes/`, `lib/` (example and probe
+  libraries); bundled apps, `gfx_smoke` and `rsa-test.pem` stay on `/wasmos`.
+  An `install()` destination under `/examples/` stages into `examples/`, which
+  `mkfs_wfs` formats under `EXAMPLES_UUID`; a rule the build appends to the
+  system rules mounts it, writable and not boot-critical (a boot without it
+  reaches the prompt; `require_prompt` waits for the mount when the image is
+  attached). virtio-blk slot `0x18` (`block:virtio-blk:192`) in the harness
+  (`examples_image`, `WASMOS_EXAMPLES_IMAGE`, `examples_prepare`) and the run
+  targets; Bochs boots without it. `WASMOS_EXAMPLES_VOLUME` (default on) gates
+  the volume, the probes, the basic examples and doom, and the `/examples`
+  segments of the CLI's `PATH` (`/examples/hello:/examples/apps:/examples/probes`,
+  after the system directories), `APP_PATH` and its appreg and workbench
+  fallbacks (`/examples/apps`). appreg's first pass waits for `/examples` as it
+  does for `/user`. `/examples/lib` is an interim fixed library directory
+  after `/wasmos/system/lib` and `/user/lib`, at spawn
+  (`src/kernel/process_manager_lib_search.c`, unit-tested in both
+  configurations) and in `dlopen`'s bare-soname search, until `LIB_PATH`
+  (#1262). sysinit starts the chardev tutorial client from its initfs copy.
+  fs-wfs names its mount in `fs.backend registered mount=<path>`, which tests
+  use to pick a WFS instance (`tests/test_examples_volume.py`).
 - Two unbounded waits are bounded, both exposed by `/boot` mounting later from a
   volume than from a disk rule. The kernel's broker self-test blocks on a
   readiness broadcast instead of polling the process table on every dispatch, and

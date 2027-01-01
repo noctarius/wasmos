@@ -80,10 +80,14 @@ returns the local value first.
 `cli_env_init_defaults()` runs at CLI startup:
 
 ```c
-cli_env_set("PATH", "/wasmos/apps:/wasmos/examples:/wasmos/system/services:"
-                    "/wasmos/system/drivers:/wasmos/system/utils", 1);
+cli_env_set("PATH", CLI_DEFAULT_PATH, 1);
 cli_env_set("?", "0", 0);
 ```
+
+`CLI_DEFAULT_PATH` is `/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils`,
+followed by `/examples/hello:/examples/apps:/examples/probes` in a
+configuration that builds the examples volume (`WASMOS_EXAMPLES_VOLUME`,
+doc 42, Decision 11).
 
 `PATH` is exported; `?` (last exit code) is local. The CLI also exports `PWD`
 whenever the working directory changes, and removes it when the path does not fit
@@ -432,7 +436,7 @@ endif
 service gfxcomp /wasmos/system/services/gfxcomp.wap class=required
 wait-svc gfx
 
-export APP_PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/utils
+export APP_PATH=/wasmos/apps:/examples/apps:/wasmos/system/utils
 
 if -f /wasmos/system/services/workbench.wap then
     service workbench /wasmos/system/services/workbench.wap restart=always

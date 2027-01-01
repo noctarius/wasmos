@@ -50,7 +50,9 @@
 #include "string.h"
 #include "mbedtls/x509_crt.h"
 
+#include "net_stack_class.h"
 #include "net_stack_fs.h"
+#include "net_stack_idle.h"
 #include "net_stack_ifcfg.h"
 #include "socket.h"
 #include "wasmos/libsys_native.h"
@@ -187,12 +189,9 @@ static net_interface_slot_t g_interfaces[NET_STACK_MAX_INTERFACES];
 static net_interface_slot_t* g_active_ifc = NULL;
 #define g_netif (g_active_ifc->netif)
 static net_ifc_state_t g_ifc_state = NET_IFC_DISCOVERED;
-static uint32_t g_netifc_lookup_buffer_id = 0u;
-static uint8_t* g_netifc_lookup_buffer = NULL;
-static uint32_t g_netifc_subscribe_buffer_id = 0u;
-static uint8_t* g_netifc_subscribe_buffer = NULL;
-static uint8_t g_netifc_lookup_pending = 0u;
-static uint8_t g_netifc_subscribe_pending = 0u;
+/* The net.ifc class requests to PM: the subscription, then the one lookup. */
+static net_stack_class_req_t g_netifc_lookup;
+static net_stack_class_req_t g_netifc_subscribe;
 static uint8_t g_netifc_subscribed = 0u;
 /* One-shot guards: once the class subscription is live, the device-manager
  * pushes SVC_IPC_CLASS_EVENT(ADD) whenever a net.ifc provider registers, and
@@ -267,12 +266,16 @@ static wasmos_sys_native_event_loop_t g_netdrv_loop;
 #define NET_STACK_LINGER_POLL_PERIODS 1u
 #define NET_STACK_HRNG_LOOKUP_REQUEST_ID 0x4E530004u
 #define NET_STACK_HRNG_REQUEST_ID 0x4E530005u
-/* Scheduler ticks before a step that failed for a transient reason is tried
- * again (~20 ms at 250 Hz): a send the peer's endpoint refused, a transfer
- * buffer that could not be acquired or lent. A step waiting for a reply or an
- * event is not retried; the reply or the event wakes the idle wait. */
-#define NET_STACK_RETRY_TICKS 5u
+/* Scheduler ticks before an RX poll the driver refused, or answered with an
+ * error, is sent again (~20 ms at 250 Hz). A poll waiting for its reply is not
+ * retried; the reply wakes the idle wait. */
+#define NET_STACK_RX_POLL_RETRY_TICKS 5u
 #define NET_STACK_DHCP_TIMEOUT_TICKS 3750u /* ~15 s at 250 Hz */
+/* The retry schedule of the bring-up steps (registration, net.ifc discovery,
+ * binding an interface) while one keeps failing, and the idle hook's memory of
+ * due deadlines. */
+static net_stack_backoff_t g_bringup_backoff;
+static net_stack_idle_t g_idle;
 
 /* net-stack's file reads (the interfaces file, the CA bundle) on its fs
  * channel (net_stack_fs.h). Its client's doorbell is in the idle select set,
@@ -1114,7 +1117,7 @@ static void net_stack_deliver_rx(net_interface_slot_t* interface, uint32_t len) 
  * sends after every batch it drains from the device (doc 22, "RX Processing
  * Loop"); from then on a poll follows a notification, or a reply that says
  * frames remain, and nothing polls on a timer. A poll the driver's endpoint
- * refuses is owed and sent again after NET_STACK_RETRY_TICKS. */
+ * refuses is owed and sent again after NET_STACK_RX_POLL_RETRY_TICKS. */
 static void net_stack_start_rx_poll(net_interface_slot_t* interface) {
     nd_ipc_message_t request;
     if (interface == NULL || interface->rx_pending || interface->endpoint == 0u ||
@@ -1136,7 +1139,7 @@ static void net_stack_start_rx_poll(net_interface_slot_t* interface) {
     }
     interface->rx_poll_owed = 1u;
     interface->rx_poll_retry_tick =
-        (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + NET_STACK_RETRY_TICKS;
+        (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + NET_STACK_RX_POLL_RETRY_TICKS;
 }
 
 static void net_stack_finish_bind(net_interface_slot_t* interface, uint8_t link_up) {
@@ -1383,10 +1386,9 @@ static void net_stack_link_get_coroutine(void* arg) {
 static void net_stack_class_lookup_reply(void* user, const nd_ipc_message_t* reply) {
     svc_class_entry_t entry;
     (void)user;
-    g_netifc_lookup_pending = 0u;
     if (reply != NULL && reply->type == SVC_IPC_LOOKUP_CLASS_RESP && reply->arg0 != 0u &&
-        g_netifc_lookup_buffer != NULL) {
-        __builtin_memcpy(&entry, g_netifc_lookup_buffer, sizeof(entry));
+        g_netifc_lookup.buffer != NULL) {
+        __builtin_memcpy(&entry, g_netifc_lookup.buffer, sizeof(entry));
         if (entry.endpoint != 0u) {
             net_interface_slot_t* slot =
                 net_stack_interface_slot(entry.endpoint, entry.instance, 1u);
@@ -1396,67 +1398,54 @@ static void net_stack_class_lookup_reply(void* user, const nd_ipc_message_t* rep
                 g_netdrv_endpoint = entry.endpoint;
         }
     }
-    if (g_netifc_lookup_buffer_id != 0u)
-        (void)g_api->xfer_buffer_release(g_netifc_lookup_buffer_id);
-    g_netifc_lookup_buffer_id = 0u;
-    g_netifc_lookup_buffer = NULL;
+    net_stack_class_done(&g_netifc_lookup, g_api);
 }
 
 static void net_stack_subscribe_reply(void* user, const nd_ipc_message_t* reply) {
     (void)user;
-    g_netifc_subscribe_pending = 0u;
     if (reply != NULL && reply->type == SVC_IPC_SUBSCRIBE_CLASS_RESP)
         g_netifc_subscribed = 1u;
-    if (g_netifc_subscribe_buffer_id != 0u)
-        (void)g_api->xfer_buffer_release(g_netifc_subscribe_buffer_id);
-    g_netifc_subscribe_buffer_id = 0u;
-    g_netifc_subscribe_buffer = NULL;
-    (void)reply;
+    net_stack_class_done(&g_netifc_subscribe, g_api);
+}
+
+/* Whether net_stack_try_discover_interfaces would send the net.ifc
+ * subscription, and whether it would send the lookup. A request that is
+ * pending, or that was answered, is not sent; a refused send holds nothing
+ * (net_stack_class_send), so it is sent again. */
+static int net_stack_discover_subscribe_owed(void) {
+    return !g_netifc_subscribed && !g_netifc_subscribe.pending;
+}
+
+static int net_stack_discover_lookup_owed(void) {
+    return g_netifc_subscribed && !g_netifc_lookup_kicked && g_netdrv_endpoint == 0u &&
+           !g_netifc_lookup.pending;
 }
 
 static void net_stack_try_discover_interfaces(void) {
-    if (!g_netifc_subscribed && !g_netifc_subscribe_pending && g_netifc_subscribe_buffer_id == 0u) {
-        g_netifc_subscribe_buffer = (uint8_t*)g_api->xfer_buffer_acquire(
-            ND_BUFFER_KIND_XFER, WASMOS_SVC_CLASS_MAX, &g_netifc_subscribe_buffer_id);
-        if (g_netifc_subscribe_buffer != NULL) {
-            __builtin_memcpy(g_netifc_subscribe_buffer, "net.ifc", 8u);
-            if (wasmos_sys_native_intent_send(&g_control_loop,
-                                              g_proc_endpoint,
-                                              g_control_endpoint,
-                                              SVC_IPC_SUBSCRIBE_CLASS_REQ,
-                                              g_endpoint,
-                                              g_netifc_subscribe_buffer_id,
-                                              0u,
-                                              0u,
-                                              net_stack_subscribe_reply,
-                                              NULL,
-                                              NULL) == 0)
-                g_netifc_subscribe_pending = 1u;
-        }
+    if (net_stack_discover_subscribe_owed()) {
+        (void)net_stack_class_send(&g_netifc_subscribe,
+                                   g_api,
+                                   &g_control_loop,
+                                   g_proc_endpoint,
+                                   g_control_endpoint,
+                                   SVC_IPC_SUBSCRIBE_CLASS_REQ,
+                                   g_endpoint,
+                                   "net.ifc",
+                                   net_stack_subscribe_reply);
     }
     /* One-shot: only look up pre-existing providers once the subscription is
      * live.  After that, arrivals come via SVC_IPC_CLASS_EVENT(ADD); a removed
      * interface is re-added by the same event, so re-polling is never needed. */
-    if (!g_netifc_subscribed || g_netifc_lookup_kicked || g_netdrv_endpoint != 0u ||
-        g_netifc_lookup_pending || g_netifc_lookup_buffer_id != 0u)
-        return;
-    g_netifc_lookup_buffer = (uint8_t*)g_api->xfer_buffer_acquire(
-        ND_BUFFER_KIND_XFER, sizeof(svc_class_entry_t), &g_netifc_lookup_buffer_id);
-    if (g_netifc_lookup_buffer == NULL)
-        return;
-    __builtin_memcpy(g_netifc_lookup_buffer, "net.ifc", 8u);
-    if (wasmos_sys_native_intent_send(&g_control_loop,
-                                      g_proc_endpoint,
-                                      g_control_endpoint,
-                                      SVC_IPC_LOOKUP_CLASS_REQ,
-                                      g_netifc_lookup_buffer_id,
-                                      1u,
-                                      0u,
-                                      0u,
-                                      net_stack_class_lookup_reply,
-                                      NULL,
-                                      NULL) == 0) {
-        g_netifc_lookup_pending = 1u;
+    if (net_stack_discover_lookup_owed() &&
+        net_stack_class_send(&g_netifc_lookup,
+                             g_api,
+                             &g_control_loop,
+                             g_proc_endpoint,
+                             g_control_endpoint,
+                             SVC_IPC_LOOKUP_CLASS_REQ,
+                             0u,
+                             "net.ifc",
+                             net_stack_class_lookup_reply) == 0) {
         g_netifc_lookup_kicked = 1u;
     }
 }
@@ -2636,7 +2625,7 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
                 interface->rx_poll_owed = 1u;
                 interface->rx_poll_retry_tick =
                     (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) +
-                    NET_STACK_RETRY_TICKS;
+                    NET_STACK_RX_POLL_RETRY_TICKS;
             } else {
                 net_stack_deliver_rx(interface, request->arg0);
                 /* Drain frames that the driver already queued without waiting
@@ -2891,70 +2880,66 @@ static void net_stack_netdrv_event(void* user, const nd_ipc_message_t* request) 
     net_stack_dispatch(request);
 }
 
-/* Fold the deadline `tick` into *earliest (a scheduler tick; *have says
- * whether *earliest holds one yet). */
-static void net_stack_deadline(uint32_t tick, uint32_t now, uint8_t* have, uint32_t* earliest) {
-    if (!*have || (int32_t)(tick - now) < (int32_t)(*earliest - now)) {
-        *earliest = tick;
-        *have = 1u;
-    }
+/* Whether net_stack_try_bind_interface would act on `slot`: an interface
+ * with a provider, not yet up, no LINK_GET in flight, and the coroutine of the
+ * last one retired. */
+static int net_stack_bind_owed(const net_interface_slot_t* slot) {
+    return slot->in_use && !slot->link_get_retire && !slot->netif_ready && slot->endpoint != 0u &&
+           !slot->link_get_pending &&
+           (slot->link_get_coroutine.state == WASMOS_NATIVE_COROUTINE_NEW ||
+            slot->link_get_coroutine.state == WASMOS_NATIVE_COROUTINE_DEAD);
 }
 
-/* Whether a bring-up step left work that only a retry resumes: it is neither
- * done nor waiting for a reply or an event, because its last attempt failed
- * (a refused send, a transfer buffer that could not be acquired or lent).
- * Mirrors the early returns of net_stack_begin_registration,
- * net_stack_try_discover_interfaces and net_stack_try_bind_interface. */
+/* Whether a bring-up step would act on the main loop's next turn: it is
+ * neither done nor waiting for a reply or an event. After the turn that ran
+ * the steps, that means its attempt failed (a refused send, a transfer buffer
+ * that could not be acquired or lent, an interface lwIP would not add) and
+ * only a retry resumes it. The conditions are those under which
+ * net_stack_begin_registration, net_stack_try_discover_interfaces and
+ * net_stack_try_bind_interface act. */
 static int net_stack_bringup_retry_owed(void) {
-    if (!g_registered && !g_register_pending) {
+    if (!g_registered && !g_register_pending && g_api->ipc_send != NULL &&
+        g_api->sched_current_pid != NULL) {
         return 1;
     }
-    if (!g_netifc_subscribed && !g_netifc_subscribe_pending) {
-        return 1;
-    }
-    if (g_netifc_subscribed && !g_netifc_lookup_kicked && g_netdrv_endpoint == 0u &&
-        !g_netifc_lookup_pending) {
+    if (net_stack_discover_subscribe_owed() || net_stack_discover_lookup_owed()) {
         return 1;
     }
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
-        const net_interface_slot_t* slot = &g_interfaces[i];
-        if (slot->in_use && !slot->link_get_retire && !slot->netif_ready && slot->endpoint != 0u &&
-            !slot->link_get_pending) {
+        if (net_stack_bind_owed(&g_interfaces[i])) {
             return 1;
         }
     }
     return 0;
 }
 
-/* How long the idle hook may block: 1 with *out_ms the wait in milliseconds
- * (0: until a watched endpoint is ready, ipc_select_wait's "no deadline"), or
- * 0 when a deadline is already due and the main loop must run again at once.
- * Every timed piece of work the main loop does has its deadline here, and
- * nothing else bounds the wait: lwIP's next timer (sys_timeouts_sleeptime),
- * the fs channel's next deadline, an owed RX poll, the hrng lookup backoff,
- * the DHCP no-lease log and the retry of a failed bring-up step. Frames,
- * replies, client requests and doorbells arrive on the select set and end the
- * wait early. */
+/* The idle hook's plan for this turn (net_stack_idle_plan): run the main loop
+ * at once (0), or block for *out_ms (1; 0 ms: until a watched endpoint is
+ * ready). Every timed piece of work the main loop does has its deadline here,
+ * and nothing else bounds the wait: lwIP's next timer
+ * (sys_timeouts_sleeptime), the fs channel's deadlines and its loaders' next
+ * steps, an owed RX poll, the hrng lookup backoff, the DHCP no-lease log and
+ * the retry of a failed bring-up step. Frames, replies, client requests and
+ * doorbells arrive on the select set and end the wait early. */
 static int net_stack_idle_wait_ms(uint32_t* out_ms) {
-    uint32_t lwip_ms = sys_timeouts_sleeptime();
-    uint32_t now = 0u;
+    const uint32_t lwip_ms = sys_timeouts_sleeptime();
+    net_stack_deadlines_t d;
     uint32_t tick = 0u;
-    uint32_t earliest = 0u;
-    uint8_t have = 0u;
-    uint32_t ms = lwip_ms == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? 0u : lwip_ms;
-    if (lwip_ms == 0u) {
-        return 0;
-    }
+    net_stack_deadlines_init(&d, g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u);
     if (g_api->sched_ticks != NULL) {
-        now = g_api->sched_ticks();
         if (net_stack_fs_next_deadline(&g_fs, &tick)) {
-            net_stack_deadline(tick, now, &have, &earliest);
+            net_stack_deadlines_add(&d, tick);
         }
         if (!g_hrng_seeded && !g_hrng_lookup_pending && g_hrng_request.buffer_id == 0u) {
-            net_stack_deadline(g_hrng_next_tick, now, &have, &earliest);
+            net_stack_deadlines_add(&d, g_hrng_next_tick);
         }
         if (net_stack_bringup_retry_owed()) {
-            net_stack_deadline(now + NET_STACK_RETRY_TICKS, now, &have, &earliest);
+            /* A step owed since the main loop last noted the schedule (a
+             * coroutine's bind failed after it) is due now. */
+            if (!net_stack_backoff_deadline(&g_bringup_backoff, &tick)) {
+                tick = d.now;
+            }
+            net_stack_deadlines_add(&d, tick);
         }
         for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
             const net_interface_slot_t* interface = &g_interfaces[i];
@@ -2962,38 +2947,30 @@ static int net_stack_idle_wait_ms(uint32_t* out_ms) {
                 continue;
             }
             if (interface->netif_ready && interface->rx_poll_owed && !interface->rx_pending) {
-                net_stack_deadline(interface->rx_poll_retry_tick, now, &have, &earliest);
+                net_stack_deadlines_add(&d, interface->rx_poll_retry_tick);
             }
             if (interface->dhcp_active && !interface->addr_ready &&
                 !interface->dhcp_timeout_logged) {
-                net_stack_deadline(interface->dhcp_started_tick + NET_STACK_DHCP_TIMEOUT_TICKS + 1u,
-                                   now,
-                                   &have,
-                                   &earliest);
+                net_stack_deadlines_add(
+                    &d, interface->dhcp_started_tick + NET_STACK_DHCP_TIMEOUT_TICKS + 1u);
             }
         }
     }
-    if (have) {
-        int32_t left = (int32_t)(earliest - now);
-        uint32_t until;
-        if (left <= 0) {
-            return 0;
-        }
-        until = (uint32_t)(((uint64_t)(uint32_t)left * 1000u + WASMOS_SCHED_TICK_HZ - 1u) /
-                           WASMOS_SCHED_TICK_HZ);
-        if (ms == 0u || until < ms) {
-            ms = until;
-        }
-    }
-    *out_ms = ms;
-    return 1;
+    return net_stack_idle_plan(&g_idle,
+                               lwip_ms == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? NET_STACK_IDLE_NO_TIMER
+                                                                          : lwip_ms,
+                               &d,
+                               out_ms);
 }
 
 /* Service idle hook. The pump calls this on the process's main stack after
  * the root coroutine yields, outside every coroutine, so blocking here holds
  * up no coroutine of the service.
- * Block on the watched endpoints only when the root reported the runtime idle;
- * otherwise cooperatively yield so ready child coroutines still get scheduled. */
+ * Block on the watched endpoints only when the root reported the runtime idle
+ * and net_stack_idle_wait_ms allows a wait; otherwise cooperatively yield, so
+ * ready child coroutines get scheduled and a deadline that has come is served
+ * by the main loop's next turn at once. A deadline still due after that turn
+ * makes the plan block instead (1 ms, doubling), so it cannot spin. */
 static void net_stack_idle(void* user) {
     (void)user;
     uint32_t wait_ms = 0u;
@@ -3152,6 +3129,9 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
         net_stack_try_seed_random();
         net_stack_try_discover_interfaces();
         net_stack_try_bind_interfaces();
+        net_stack_backoff_note(&g_bringup_backoff,
+                               net_stack_bringup_retry_owed(),
+                               g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u);
         net_stack_fs_advance(&g_fs);
         sys_check_timeouts();
         for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {

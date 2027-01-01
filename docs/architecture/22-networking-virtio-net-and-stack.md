@@ -1329,13 +1329,23 @@ The pump's idle hook (`net_stack_idle`) blocks on the select set when no
 coroutine is ready, until the earliest deadline of the work the main loop
 does on a timer, and with none pending without a deadline
 (`net_stack_idle_wait_ms`): lwIP's next timer (`sys_timeouts_sleeptime()`),
-the fs channel's next deadline, the hrng lookup backoff, the DHCP no-lease
-log, an owed RX poll, and the retry of a bring-up step whose last attempt
-failed (`NET_STACK_RETRY_TICKS`, 20 ms). lwIP's timers run without a separate
-timer service; idle, they wake net-stack a few times a second (the DHCP fine
-timer every 500 ms, ARP, DNS and reassembly every second;
+the fs channel's deadlines and its loaders' next steps
+(`net_stack_fs_next_deadline`: a retry backoff, or now), the hrng lookup
+backoff, the DHCP no-lease log, an owed RX poll, and the retry of a bring-up
+step whose last attempt failed. That retry backs off: 20 ms after the first
+failure, doubling with each failed retry up to 1 s
+(`net_stack_idle.h`, `NET_STACK_BACKOFF_*`), so a step that cannot succeed
+costs at most one wake a second. lwIP's timers run without a separate timer
+service; idle, they wake net-stack a few times a second (the DHCP fine timer
+every 500 ms, ARP, DNS and reassembly every second;
 `tests/test_net_stack_idle_wakeups.py` bounds the rate through
 `/sys/proc/<pid>/dispatches`).
+
+A deadline that has come runs the main loop at once. Each deadline names work
+the main loop's next turn does, which clears it or moves it later; one still
+due after that turn is a defect, and the idle hook then blocks for 1 ms,
+doubling with each such turn up to 100 ms, so it costs a bounded rate of
+wakes rather than a CPU.
 
 Received frames need no timer. The first `NETDRV_IPC_RX_POLL`, sent when an
 interface comes up or is attached to a restarted driver, subscribes net-stack
@@ -1344,7 +1354,7 @@ notification, or a reply whose `arg1` says frames remain. A notification the
 driver cannot queue is never the last word: the endpoint it found full holds
 earlier notifications, which wake net-stack. A poll the driver's endpoint
 refuses, or answers with an error, is owed and sent again after
-`NET_STACK_RETRY_TICKS`.
+`NET_STACK_RX_POLL_RETRY_TICKS` (20 ms).
 
 The interface-config and CA trust-store loaders, with their fs channel, the
 fs-manager lookup and their retry bounds, are `net_stack_fs.c` (contract in

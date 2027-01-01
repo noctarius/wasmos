@@ -2742,9 +2742,10 @@ linked feature documents for rationale and rollout plans.
   the volume, the probes, the basic examples and doom, and the `/examples`
   segments of the CLI's `PATH` (`/examples/hello:/examples/apps:/examples/probes`,
   after the system directories), `APP_PATH` and its appreg and workbench
-  fallbacks (`/examples/apps`). appreg's first pass waits for `/examples` as it
-  does for `/user`. `/examples/lib` is an interim fixed library directory
-  after `/wasmos/system/lib` and `/user/lib`, at spawn
+  fallbacks (`/examples/apps`). appreg runs one more pass when `/examples`
+  mounts; its first pass waits for `/user` alone. `/examples/lib` is an
+  interim fixed library directory after `/wasmos/system/lib` and `/user/lib`,
+  at spawn
   (`src/kernel/process_manager_lib_search.c`, unit-tested in both
   configurations) and in `dlopen`'s bare-soname search, until `LIB_PATH`
   (#1262). sysinit starts the chardev tutorial client from its initfs copy.

@@ -270,6 +270,8 @@ components installing only there (`WASMOS_EXAMPLE_BASIC`,
 uuid rule the build appends to `/wasmos`'s device rules (`CONFIG_RULES`), like
 `/games`, writable. It is not boot-critical: nothing waits for it, a boot
 without it reaches the prompt, and its mount can land after the prompt. The
+app registry lists `/examples/apps` in one more pass when the mount lands;
+its first pass does not wait for it. The
 image attaches over virtio-blk at slot `0x18` on both architectures
 (`EXAMPLES_VIRTIO_BLK_ADDR`; `EXAMPLES_VIRTIO_ADDR`), so its disk is
 `block:virtio-blk:192`. The harness attaches it as a `snapshot=on` overlay

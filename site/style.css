@@ -186,6 +186,8 @@ h3 { font-size: 18px; margin: 0 0 8px; }
 }
 .layer h4 { margin: 0 0 4px; font: italic 700 15px var(--display); }
 .layer p { margin: 0; font-size: 14px; color: var(--muted); }
+.items span { white-space: nowrap; }
+.items span:not(:last-child)::after { content: "\00a0·"; }
 .ring-tag {
   position: absolute;
   top: 10px; right: 12px;
@@ -209,7 +211,8 @@ h3 { font-size: 18px; margin: 0 0 8px; }
 .boot li {
   counter-increment: step;
   position: relative;
-  padding: 0 0 20px 48px;
+  min-height: 58px;
+  padding: 3px 0 20px 48px;
   color: var(--muted);
   font-size: 15px;
 }

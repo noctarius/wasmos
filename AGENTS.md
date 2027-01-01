@@ -82,7 +82,8 @@ primitives, debugging, GitHub issues.
   consequence.
 
 ## Working Efficiently
-Every turn re-reads the whole context, so cost is turns × context size.
+Every turn re-reads the whole context, so cost is turns × context size. The
+first two items are hard rules; the rest is judgment guided by that cost.
 - NEVER wait in a `sleep`/`until`/`while` polling loop. Run long work (builds,
   test batteries, `gh run watch`, bench runs over ssh) with `run_in_background`,
   or wait for a condition with `Monitor`; the harness reports when it ends.
@@ -96,6 +97,14 @@ Every turn re-reads the whole context, so cost is turns × context size.
   sorting, docs, review-fix of small findings, CI/bench runs and routine code;
   `opus` for non-trivial implementation, concurrency, kernel and debugging
   work. `fable` only when the user asks for it.
+- Delegate phases, not lookups. A subagent pays its own base context on every
+  turn but keeps its file reads and tool output out of the caller's context.
+  It pays off for self-contained work of more than a few steps (build and test
+  loops, reading many files, an implementation phase), and more so the larger
+  the caller's context already is. Quick lookups, decisions, and work that
+  needs what the caller already holds are cheaper inline.
+- A session grows like an agent does: when a task is done and the context is
+  large, say so and suggest a new session instead of starting the next task.
 
 ## Build and Test
 - `./configure out/default configs/<name>_defconfig`, then

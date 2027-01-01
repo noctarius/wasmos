@@ -38,7 +38,7 @@ UNAVAILABLE = b"random-probe: unavailable"
 FAILED = b"random-probe: FAILED"
 
 
-@requires_package("examples/random_probe.wap")
+@requires_package("/examples/probes/random_probe.wap")
 class RandomGetTest(unittest.TestCase):
     session = None
 

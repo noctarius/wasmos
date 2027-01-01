@@ -14,7 +14,7 @@ from pathlib import Path
 import font_sources
 import qemu_gl
 from toolchains import arch
-from wasmos_rules import doom_extra_wads, doom_wad_pack
+from wasmos_rules import EXAMPLES_MOUNT, doom_extra_wads, doom_wad_pack
 
 WFS_UUID = "5746532d74654573742d766f6c756d65"
 WFS_VIRTIO_UUID = "5746532d76697274696f2d766f6c3031"
@@ -32,11 +32,22 @@ WASMOS_UUID = "5741534d4f532d73797374656d2d7631"
 # The system disk's PCI slot, on both architectures: the harness pins it to the
 # same slot (SYSTEM_VIRTIO_BLK_ADDR, scripts/qemu_test_framework.py).
 WASMOS_VIRTIO_ADDR = "0x19.0"
-# wasmos.img is sized from its staged tree: the tree's size plus a tenth, plus
-# WASMOS_IMAGE_HEADROOM_MIB for WFS metadata and the journal, and never below
-# WASMOS_IMAGE_MIN_MIB.
+# "WASMOS-examples1": the examples volume examples.img, mounted at /examples by
+# the system rule that names this uuid (CONFIG_RULES, WASMOS_EXAMPLES_VOLUME).
+# The harness formats a test's private copy under the same uuid
+# (EXAMPLES_VOLUME_UUID, scripts/qemu_test_framework.py).
+EXAMPLES_UUID = "5741534d4f532d6578616d706c657331"
+# The examples disk's PCI slot, on both architectures, beside the system disk's;
+# the harness pins it to the same slot (EXAMPLES_VIRTIO_BLK_ADDR).
+EXAMPLES_VIRTIO_ADDR = "0x18.0"
+# wasmos.img and examples.img are sized from their staged trees: the tree's
+# size plus a tenth, plus WASMOS_IMAGE_HEADROOM_MIB for WFS metadata and the
+# journal, and never below WASMOS_IMAGE_MIN_MIB.
 WASMOS_IMAGE_MIN_MIB = 32
 WASMOS_IMAGE_HEADROOM_MIB = 16
+# The top-level directories of the examples volume (doc 42, "Volume Layout"),
+# which exist even when empty.
+EXAMPLES_DIRS = ("hello", "apps", "probes", "lib")
 # What the ESP holds besides the boot loader under EFI/: the kernel, its
 # command line, the initfs and the firmware shell's script (doc 42, "The
 # Bootstrap Set"). Every other staged file is on the system volume only.
@@ -193,6 +204,22 @@ def esp_drive(esp):
     ("Block node is read-only"). The harness attaches it the same way
     (scripts/qemu_test_framework.py build_qemu_cmd)."""
     return f"format=raw,snapshot=on,file=fat:{esp}"
+
+
+def examples_disk(out, images):
+    """The examples volume /examples over virtio-blk at its pinned slot, when
+    the configuration builds it. The run targets attach their copy
+    (run/examples.img) whatever "Extra disks" says, as they attach the system
+    volume: the CLI's PATH names it. A boot without it still reaches the
+    prompt (doc 42, "Images and Attachment")."""
+    if "examples.img" not in images:
+        return []
+    return [
+        "-drive",
+        f"if=none,format=raw,file={out / 'run/examples.img'},id=examples0",
+        "-device",
+        f"virtio-blk-pci,drive=examples0,id=examples,addr={EXAMPLES_VIRTIO_ADDR}",
+    ]
 
 
 def interactive_disks(machine, out, images):
@@ -384,7 +411,10 @@ def disk_images(b):
         implicit=[gpt, *b.glob("**/*", root=userfs)],
         description="GPT user.img",
     )
-    images = ["wfs.img", "wfs_virtio.img", "user.img", "wasmos.img", *images]
+    volumes = ["wasmos.img"]
+    if b.cfg.get("WASMOS_EXAMPLES_VOLUME", False):
+        volumes.append("examples.img")
+    images = ["wfs.img", "wfs_virtio.img", "user.img", *volumes, *images]
     # Interactive sessions boot copies, never the fixtures the tests expect.
     for image in images:
         b.command(
@@ -469,6 +499,12 @@ def games_image(b, mkfs):
     return "games.img"
 
 
+def rule_uuid(uuid):
+    """A mkfs_wfs --uuid value (32 hex digits) as ATTR{uuid} spells it in a
+    device rule: 8-4-4-4-12, the form the volume manager reports."""
+    return "-".join((uuid[:8], uuid[8:12], uuid[12:16], uuid[16:20], uuid[20:]))
+
+
 # Boot rules selected by a Kconfig symbol, appended to the architecture's rules
 # file when the symbol is set.
 #
@@ -480,11 +516,20 @@ def games_image(b, mkfs):
 # sysfs at /sys (docs/architecture/40-sysfs.md, "Placement and Identity"), on
 # both architectures, whenever its driver is built: fs-manager places it from
 # ENV{FSTYPE}, so a switched-off driver must take the rule with it.
+#
+# /examples (docs/architecture/42-system-volumes-and-search-paths.md), the
+# volume formatted with EXAMPLES_UUID, whenever the configuration builds it:
+# like /games, one specific WFS volume named by its uuid, mounted by fs-manager.
+# It is a system rule, so it loads once /wasmos is mounted, and nothing in the
+# boot waits for it.
 CONFIG_RULES = {
     "WASMOS_RTC_PL031": 'SUBSYSTEM=="acpi", ATTR{hid}=="PL031", '
     'ENV{RESTART}="on-failure", RUN+="system/drivers/pl031.wap"',
     "WASMOS_RTC_EFI": 'SUBSYSTEM=="boot", RUN+="system/drivers/rtc_efi.wap"',
     "WASMOS_DRV_FS_SYSFS": 'SUBSYSTEM=="boot", ENV{MOUNT}="/sys", ENV{FSTYPE}="sysfs"',
+    "WASMOS_EXAMPLES_VOLUME": 'SUBSYSTEM=="volume", ATTR{fstype}=="wfs", '
+    f'ATTR{{uuid}}=="{rule_uuid(EXAMPLES_UUID)}", '
+    'ENV{MOUNT}="/examples", ENV{FSTYPE}="wfs"',
 }
 
 
@@ -675,25 +720,37 @@ def soundfont(b):
     ]
 
 
-# The staged directories of the app registry's default search path
-# (APPREG_DEFAULT_PATH in src/services/appreg/appreg.c), which the app catalog
-# covers. Staged path X is guest path /wasmos/X, on the system volume.
-APP_CATALOG_DIRS = ("apps", "examples", "system/utils")
+def guest_path(dest):
+    """The guest path of install() destination `dest`: an /examples/ path as
+    it is, any other under /wasmos/."""
+    return dest if dest.startswith("/") else f"/wasmos/{dest}"
+
+
+def app_catalog_dirs(cfg):
+    """The directories of the app registry's default search path
+    (APPREG_DEFAULT_PATH in src/services/appreg/appreg.c), which the app catalog
+    covers, as guest paths: /examples/apps only in a configuration that builds
+    the examples volume."""
+    dirs = ["/wasmos/apps"]
+    if cfg.get("WASMOS_EXAMPLES_VOLUME", False):
+        dirs.append("/examples/apps")
+    return [*dirs, "/wasmos/system/utils"]
 
 
 def app_catalog(b, files):
     """The build's signed app catalog (make_wasmos_app --catalog;
     docs/architecture/23-cli-and-user-space.md, "App Registry"): every package
-    `files` (the ESP's (dest, src) pairs) installs directly in
-    APP_CATALOG_DIRS, with the trust the kernel will give it, judged with the
+    `files` (install() (dest, src) pairs) installs directly in one of
+    app_catalog_dirs, with the trust the kernel will give it, judged with the
     system key and the PEM keys installed in system/keys -- the keys the
     keyring registers at boot. Signed with the system seed. Returns the build
     output, which esp() stages at system/apps.catalog."""
     staged = dict(files)  # a later entry for one dest replaces an earlier one
+    dirs = app_catalog_dirs(b.cfg)
     packages = sorted(
-        (dest, src)
+        (guest_path(dest), src)
         for dest, src in staged.items()
-        if dest.endswith(".wap") and dest.rsplit("/", 1)[0] in APP_CATALOG_DIRS
+        if dest.endswith(".wap") and guest_path(dest).rsplit("/", 1)[0] in dirs
     )
     keys = sorted(
         (dest, src)
@@ -703,12 +760,12 @@ def app_catalog(b, files):
     packer, seed = b.exports["packer"], b.exports["signing.seed"]
     out = "apps.catalog"
     cmd = [f"./{packer}", "--catalog", "--sign", seed, "--out", out]
-    for d in APP_CATALOG_DIRS:
-        cmd += ["--dir", f"/wasmos/{d}"]
+    for d in dirs:
+        cmd += ["--dir", d]
     for _, src in keys:
         cmd += ["--key", src]
-    for dest, src in packages:
-        cmd += ["--entry", f"/wasmos/{dest}={src}"]
+    for path, src in packages:
+        cmd += ["--entry", f"{path}={src}"]
     b.command(
         [out],
         cmd,
@@ -719,6 +776,28 @@ def app_catalog(b, files):
     return out
 
 
+def sysinit_rc(b):
+    """/wasmos/system/sysinit.rc: scripts/system/sysinit.rc as it is, or, in a
+    configuration without WASMOS_EXAMPLES_VOLUME, with the /examples/apps
+    segment taken out of its APP_PATH (the search path appreg and the
+    workbench compile in follows the same switch)."""
+    source = b.dir / "sysinit.rc"
+    if b.cfg.get("WASMOS_EXAMPLES_VOLUME", False):
+        return source
+    b.command(
+        ["sysinit.rc"],
+        [
+            "sh",
+            "-c",
+            'sed "/^export APP_PATH=/s#:/examples/apps##" "$0" > sysinit.rc',
+            source,
+        ],
+        inputs=[source],
+        description="SYSINIT sysinit.rc",
+    )
+    return "sysinit.rc"
+
+
 def esp(b, initfs_img):
     root, system = b.root, b.dir
     files = [
@@ -726,7 +805,7 @@ def esp(b, initfs_img):
         ("kernel.elf", b.exports["kernel.elf"]),
         ("kernel.cmdline", kernel_cmdline(b)),
         ("initfs.img", initfs_img),
-        ("system/sysinit.rc", system / "sysinit.rc"),
+        ("system/sysinit.rc", sysinit_rc(b)),
         # The system rules, per architecture like the initfs set plus the
         # configured RTC rule; installed under the one name the device manager
         # reads.
@@ -756,8 +835,13 @@ def esp(b, initfs_img):
         remove.append("system/fonts")
     elif not b.cfg.WASMOS_FONTS_ALL_WEIGHTS:
         remove.append("system/fonts/roboto")
-    # The packages of switched-off components (buildgen load_manifest).
-    remove += b.exports.get("esp.files.off", [])
+    # The packages of switched-off components (buildgen load_manifest), each
+    # in the plan of the tree it would have been staged in.
+    off = b.exports.get("esp.files.off", [])
+    remove += [d for d in off if not d.startswith(EXAMPLES_MOUNT)]
+    examples_remove = [
+        d[len(EXAMPLES_MOUNT) :] for d in off if d.startswith(EXAMPLES_MOUNT)
+    ]
     if not any(b.cfg.get(sym) for sym in SOUNDFONTS):
         remove += ["system/sounds/gm.sf2", "system/sounds/gm.sf2.license"]
     if not b.cfg.WASMOS_SVC_APPREG:
@@ -773,7 +857,6 @@ def esp(b, initfs_img):
         optional.append((ca_dest, system / "net/certificates/ca-certs.pem"))
     dirs = [
         "apps",
-        "examples",
         "system/services",
         "system/drivers",
         "system/devices",
@@ -791,13 +874,16 @@ def esp(b, initfs_img):
     ]
     stage = root / "scripts/stage_esp.py"
 
-    def stage_tree(name, files, trees=(), optional=(), dirs=(), remove=(), inputs=()):
+    def stage_tree(
+        name, files, trees=(), optional=(), dirs=(), remove=(), inputs=(), staged=True
+    ):
         """Stage `files`, `trees`, `optional` files and `dirs` into <name>/
         through <name>-plan.json, deleting every entry the plan does not stage
         (stage_esp.py --prune); returns <name>.stamp. `remove` names the
         packages and trees the configuration switched off, which the harness
         reads back from the plan (switched_off_packages,
-        scripts/qemu_test_framework.py)."""
+        scripts/qemu_test_framework.py). With `staged` false only the plan is
+        written, for the harness, and None is returned."""
         plan = b.write_file(
             f"{name}-plan.json",
             json.dumps(
@@ -815,6 +901,8 @@ def esp(b, initfs_img):
             )
             + "\n",
         )
+        if not staged:
+            return None
         b.command(
             [f"{name}.stamp"],
             [
@@ -835,18 +923,26 @@ def esp(b, initfs_img):
         return f"{name}.stamp"
 
     # The ESP holds the bootstrap set alone (doc 42, "The Bootstrap Set"): the
-    # boot loader and BOOTSTRAP_FILES. The system volume's tree holds every
-    # other file under the same relative path (doc 42, "Images and
-    # Attachment"). Both are pruned: the harness and the run targets attach the
-    # ESP read-only (`fat:`) and nothing writes it, and wasmos.img is all of its
-    # tree, so a file dropped from a plan leaves its tree.
+    # boot loader and BOOTSTRAP_FILES. The examples volume's tree holds every
+    # /examples/ destination under its path below /examples, and the system
+    # volume's tree every other file under the same relative path (doc 42,
+    # "Images and Attachment"). All three are pruned: the harness and the run
+    # targets attach the ESP read-only (`fat:`) and nothing writes it, and each
+    # image is all of its tree, so a file dropped from a plan leaves its tree.
+    # A configuration without WASMOS_EXAMPLES_VOLUME writes the examples plan
+    # alone, whose "remove" list names every /examples/ package.
     boot_files = [
         (d, s) for d, s in files if d in BOOTSTRAP_FILES or d.startswith("EFI/")
+    ]
+    examples_files = [
+        (d[len(EXAMPLES_MOUNT) :], s) for d, s in files if d.startswith(EXAMPLES_MOUNT)
     ]
     system_files = [
         (d, s)
         for d, s in files
-        if d not in BOOTSTRAP_FILES and not d.startswith("EFI/")
+        if d not in BOOTSTRAP_FILES
+        and not d.startswith("EFI/")
+        and not d.startswith(EXAMPLES_MOUNT)
     ]
     return (
         stage_tree("esp", boot_files),
@@ -859,30 +955,39 @@ def esp(b, initfs_img):
             remove=remove,
             inputs=tree_inputs,
         ),
+        stage_tree(
+            "examples",
+            examples_files,
+            dirs=EXAMPLES_DIRS,
+            remove=examples_remove,
+            staged=b.cfg.get("WASMOS_EXAMPLES_VOLUME", False),
+        ),
     )
 
 
-def wasmos_image(b, wasmos_stamp):
-    """wasmos.img: the staged wasmos/ tree as a WFS volume with WASMOS_UUID,
-    sized from the tree at build time the way games_image sizes games.img (its
-    size plus a tenth plus WASMOS_IMAGE_HEADROOM_MIB, at least
-    WASMOS_IMAGE_MIN_MIB), since the tree holds build outputs whose sizes are
-    unknown when the manifest runs."""
+def volume_image(b, tree, uuid, stamp):
+    """<tree>.img: the staged <tree>/ tree as a WFS volume with `uuid` --
+    wasmos.img (WASMOS_UUID) or examples.img (EXAMPLES_UUID) -- sized from the
+    tree at build time the way games_image sizes games.img (its size plus a
+    tenth plus WASMOS_IMAGE_HEADROOM_MIB, at least WASMOS_IMAGE_MIN_MIB), since
+    the tree holds build outputs whose sizes are unknown when the manifest
+    runs."""
     mkfs = b.exports["mkfs_wfs"]
+    image = f"{tree}.img"
     size = (
-        "kib=$(du -sk wasmos | cut -f1); "
+        f"kib=$(du -sk {tree} | cut -f1); "
         f"mib=$(( (kib + kib / 10) / 1024 + {WASMOS_IMAGE_HEADROOM_MIB} )); "
         f'[ "$mib" -ge {WASMOS_IMAGE_MIN_MIB} ] || mib={WASMOS_IMAGE_MIN_MIB}; '
-        f'exec ./{mkfs} --quiet --sparse --uuid {WASMOS_UUID} --populate wasmos wasmos.img "${{mib}}M"'
+        f'exec ./{mkfs} --quiet --sparse --uuid {uuid} --populate {tree} {image} "${{mib}}M"'
     )
     b.command(
-        ["wasmos.img"],
+        [image],
         ["sh", "-c", size],
-        inputs=[wasmos_stamp],
+        inputs=[stamp],
         implicit=[mkfs],
-        description="MKFS wasmos.img",
+        description=f"MKFS {image}",
     )
-    return "wasmos.img"
+    return image
 
 
 def cocoa_options(cfg):
@@ -996,7 +1101,9 @@ def bochs_targets(b, machine, esp_stamp, system_image, smp, memory_mb):
     and CPU count (and again when its configure flags or SDL2's presence
     change), packs the ESP into an MBR-partitioned FAT16 image under
     <builddir>/bochs, and boots it with `system_image` (wasmos.img, the /wasmos
-    system volume beside the ESP) as the primary slave disk. The CPU count and
+    system volume beside the ESP) as the primary slave disk. examples.img is not
+    attached: the boot does not need /examples (docs/architecture/42-system-
+    volumes-and-search-paths.md), and the CLI runs without it. The CPU count and
     memory are the tree's, as for run-qemu. Bochs interprets every instruction
     on one host thread, so a boot to the CLI takes minutes; run-bochs-test is a
     manual portability check and belongs to no battery. x86_64 trees only."""
@@ -1065,6 +1172,11 @@ def run_targets(b, esp_stamp, images):
         "WASMOS_WFS_IMAGE": out / "wfs.img",
         "WASMOS_WFS_VIRTIO_IMAGE": out / "wfs_virtio.img",
         "WASMOS_SYSTEM_IMAGE": out / "wasmos.img",
+        # Empty in a configuration without the examples volume: the harness
+        # then attaches none (QemuConfig.examples_image).
+        "WASMOS_EXAMPLES_IMAGE": (
+            out / "examples.img" if "examples.img" in images else ""
+        ),
         "WASMOS_GAMES_IMAGE": out / "games.img" if "games.img" in images else "",
         "WASMOS_QEMU_SMP_COUNT": smp,
         "WASMOS_QEMU_MEMORY": memory,
@@ -1176,6 +1288,7 @@ def run_targets(b, esp_stamp, images):
         "-drive",
         f"format=raw,file={out / 'run/user.img'}",
         *system_disk(out),
+        *examples_disk(out, images),
         *(
             interactive_disks(machine, out, images)
             if b.cfg.WASMOS_QEMU_RUN_DISKS
@@ -1321,8 +1434,10 @@ def run_targets(b, esp_stamp, images):
 
 
 def build(b):
-    stamp, wasmos_stamp = esp(b, initfs(b))
-    wasmos_image(b, wasmos_stamp)
+    stamp, wasmos_stamp, examples_stamp = esp(b, initfs(b))
+    volume_image(b, "wasmos", WASMOS_UUID, wasmos_stamp)
+    if examples_stamp:
+        volume_image(b, "examples", EXAMPLES_UUID, examples_stamp)
     images = disk_images(b)
     b.alias("esp", stamp, default=True)
     b.alias("images", *images, default=True)

@@ -38,7 +38,7 @@
  *                   resolves in <dir>, so the working directory did not move
  *       readdir     READDIR of the working directory, an INLINE result: the
  *                   listing names fsc.txt and the cursor (reply[3]) is 0
- *       readdirslice CHDIR /wasmos/examples and READDIR into a 300-byte slice:
+ *       readdirslice CHDIR /examples/probes and READDIR into a 300-byte slice:
  *                   the cursor arrives, and a READDIR from it continues
  *       readlink    SYMLINK fsc.lnk -> fsc.txt, READLINK: the target; with
  *                   result_max 3: RESULT_TOO_LARGE
@@ -752,7 +752,7 @@ static void proto_advance(void) {
             report("readdir",
                    g_status == 0 && named && g_reply[1] == g_result_len && g_reply[3] == 0u,
                    detail);
-            (void)submit_path(FS_IPC_CHDIR_REQ, "/wasmos/examples", 0, 0, 255u);
+            (void)submit_path(FS_IPC_CHDIR_REQ, "/examples/probes", 0, 0, 255u);
             return;
         }
         case 24:

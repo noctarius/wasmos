@@ -41,7 +41,7 @@ class ChardevPreemptTest(unittest.TestCase):
             )
 
     def test_exec_chardev_preempt(self):
-        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
+        self._cmd_expect("cd /examples/probes", [b"/examples/probes wamos>"])
         self._cmd_expect(
             "chardev_preempt",
             [
@@ -52,7 +52,7 @@ class ChardevPreemptTest(unittest.TestCase):
     def test_exec_chardev_client(self):
         """The tutorial client prints nothing: its exit status is its whole
         result, 0 when both exchanges were answered as the protocol says."""
-        self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
+        self._cmd_expect("cd /examples/probes", [b"/examples/probes wamos>"])
         self._cmd_expect("chardevc", [])
         self._cmd_expect("echo chardevc status=${?}.", [b"chardevc status=0."])
 

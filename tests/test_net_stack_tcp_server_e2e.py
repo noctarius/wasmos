@@ -121,7 +121,7 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
         # own endpoints are judged: the class's other test runs the same
         # server first.
         earlier = self._server_pids()
-        start = self.session.send_command("spawn /wasmos/examples/net_tcp_server")
+        start = self.session.send_command("spawn /examples/probes/net_tcp_server")
         self.assertTrue(
             self.session.expect_from(start, b"[net-tcp-srv] listening", timeout_s=60),
             "server did not reach the listening state",
@@ -164,7 +164,7 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
         self.assertTrue(
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
-        start = self.session.send_command("spawn /wasmos/examples/net_tcp_server close")
+        start = self.session.send_command("spawn /examples/probes/net_tcp_server close")
         self.assertTrue(
             self.session.expect_from(start, b"[net-tcp-srv] listening", timeout_s=60),
             "server did not reach the listening state",
@@ -214,7 +214,7 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
         start = self.session.send_command(
-            "spawn /wasmos/examples/net_tcp_server linger"
+            "spawn /examples/probes/net_tcp_server linger"
         )
         self.assertTrue(
             self.session.expect_from(start, b"[net-tcp-srv] listening", timeout_s=60),

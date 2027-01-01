@@ -1,5 +1,9 @@
-"""C example guest modules. Applications and the hello example are staged on
-the ESP under apps/, test probes and fixtures under examples/."""
+"""C example guest modules, each staged on the volume of its role
+(docs/architecture/42-system-volumes-and-search-paths.md, "Volume Layout"):
+the bundled applications on the system volume under apps/, and on the examples
+volume the hello example under /examples/hello, Doom and the app-registry
+fixtures under /examples/apps, test probes and fixtures under /examples/probes,
+their libraries under /examples/lib."""
 
 from wasmos_rules import (
     doom_default_iwad,
@@ -92,8 +96,10 @@ LIBS = {
     name: ["-lui"] for name in ("desktop_layer", "gfx_smoke", "window_resize_churn")
 }
 
-# The examples of SIMPLE staged under apps/ with the applications; every other
-# one is a test probe, staged under examples/.
+# The examples of SIMPLE staged on the system volume under apps/ with the
+# bundled applications: gfx_smoke, which sysinit starts at boot, when /examples
+# may not be mounted yet. Every other one is a test probe, staged under
+# /examples/probes.
 APPS = {"gfx_smoke"}
 
 # The Kconfig switch of each other example (examples/Kconfig): an application,
@@ -139,6 +145,10 @@ def _rsa_test_fixtures(b, probe_wasm):
         implicit=[packer],
         description="KEY signing/rsa-test.pem",
     )
+    # The trusted test key stays on the system volume, in the keyring
+    # directory: the keyring registers its keys from there at boot, before
+    # /examples is mounted, and a trust anchor belongs with the system that
+    # trusts it (docs/architecture/42-system-volumes-and-search-paths.md).
     install(b, "system/keys/rsa-test.pem", b.out / "signing/rsa-test.pem")
     for name, key in (
         ("priv_rsa", "rsa-test"),
@@ -152,9 +162,9 @@ def _rsa_test_fixtures(b, probe_wasm):
             aot=False,
             sign=b.out / f"signing/{key}.key.pem",
         )
-        install(b, f"examples/{name}.wap", wap)
+        install(b, f"/examples/probes/{name}.wap", wap)
     # The untrusted key's public half, for `trust add-key` (tests/test_trust.py).
-    # It is installed where packages live, not in the keyring directory.
+    # It is installed with the probes, not in the keyring directory.
     b.command(
         ["signing/rsa-untrusted.pem"],
         [
@@ -167,7 +177,9 @@ def _rsa_test_fixtures(b, probe_wasm):
         implicit=[packer],
         description="KEY signing/rsa-untrusted.pem",
     )
-    install(b, "examples/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem")
+    install(
+        b, "/examples/probes/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem"
+    )
 
 
 # doomgeneric's engine, built unmodified from the subtree: its Makefile's
@@ -302,21 +314,22 @@ def _doom(b):
         # __wrap_I_AtExit).
         libs=["-Wl,--wrap=I_AtExit"],
     )
-    install(b, "apps/doom.wap", wap)
+    install(b, "/examples/apps/doom.wap", wap)
 
 
 def build(b):
     with b.component(switch("doom")) as c:
         _doom(c)
-    # chardev_client ships as examples/chardevc.wap and is also embedded in the
-    # kernel image as a blob of its bytecode.
+    # chardev_client ships as /examples/probes/chardevc.wap, the copy the
+    # shell runs, and is also embedded in the kernel image as a blob of its
+    # bytecode; the boot runs the initfs copy (scripts/system/sysinit.rc).
     wap = guest(
         b,
         "chardev_client",
         [b.src("chardev_client/chardev_client.c")],
         manifest=b.src("chardev_client/linker.metadata"),
     )
-    install(b, "examples/chardevc.wap", wap)
+    install(b, "/examples/probes/chardevc.wap", wap)
     b.exports.setdefault("kernel.blobs", []).append(
         kernel_blob(b, "chardev_client.wasm")
     )
@@ -331,11 +344,19 @@ def build(b):
     with b.component(switch("big_probe")) as c:
         _big_probe(c)
     with b.component(switch("hello")) as c:
-        _simple(c, "hello_c", "hello/hello_c.c", "hello/linker.metadata", folder="apps")
+        _simple(
+            c,
+            "hello_c",
+            "hello/hello_c.c",
+            "hello/linker.metadata",
+            folder="/examples/hello",
+        )
     with b.component(switch("launch_probe")) as c:
         # An app with an [app] launcher, listed and started through the
-        # workbench's catalog (tests/test_workbench_apps.py).
-        _simple(c, "launch_probe")
+        # workbench's catalog (tests/test_workbench_apps.py). It and its
+        # registry fixtures are in /examples/apps, a directory of the app
+        # registry's search path, which /examples/probes is not.
+        _simple(c, "launch_probe", folder="/examples/apps")
         _registry_fixtures(c)
     with b.component(switch("entry_status")) as c:
         # A module whose `initialize` entry returns a failure code instead of
@@ -349,7 +370,7 @@ def build(b):
             [c.src("net_tcp_echo/net_tcp_echo.c")],
             manifest=c.src("net_tcp_echo/linker.metadata"),
         )
-        install(c, "examples/net_tcp_echo.wap", wap)
+        install(c, "/examples/probes/net_tcp_echo.wap", wap)
     with b.component(switch("atomics_smoke")) as c:
         # Built with the WebAssembly atomics feature: the module exists to run
         # the 0xFE atomic loads and stores (8, 16 and 32 bit).
@@ -369,7 +390,7 @@ def build(b):
             c.src("atomic_probe/atomic_probe_lse.metadata"),
             aot_cpu_features={"aarch64": "lse"},
         )
-        install(c, "examples/atomic_probe_lse.wap", wap)
+        install(c, "/examples/probes/atomic_probe_lse.wap", wap)
     with b.component(switch("crypto_smoke")) as c:
         # An app using the SDK's Monocypher library.
         _simple(
@@ -457,7 +478,7 @@ def build(b):
             libs=["-lui", "-lvector"],
             pie=True,
         )
-        install(c, "examples/vello_anim.wap", wap)
+        install(c, "/examples/probes/vello_anim.wap", wap)
     with b.component(switch("libtls_client")) as c:
         # An HTTPS GET through libtls.wlp's TLS client over a net-stack TCP
         # socket (tests/test_libtls_client_e2e.py).
@@ -512,7 +533,7 @@ def build(b):
             _simple(b, name)
         elif name != "priv_probe":
             with b.component(switch(name)) as c:
-                folder = "apps" if name in APPS else "examples"
+                folder = "apps" if name in APPS else "/examples/probes"
                 _simple(c, name, libs=LIBS.get(name, ()), folder=folder)
 
 
@@ -524,10 +545,11 @@ def _simple(
     flags=(),
     libs=(),
     pie=False,
-    folder="examples",
+    folder="/examples/probes",
 ):
     """Example `name` from <name>/<name>.c and <name>/linker.metadata, staged
-    as <folder>/<name>.wap; `pie` builds it position-independent (guest())."""
+    as <folder>/<name>.wap (an install() destination); `pie` builds it
+    position-independent (guest())."""
     wap = guest(
         b,
         name,
@@ -568,7 +590,7 @@ def _native_ring3_probe(b):
         manifest=b.src("native_ring3_probe/linker.metadata"),
         ring3=True,
     )
-    install(b, "examples/r3probe.wap", wap)
+    install(b, "/examples/probes/r3probe.wap", wap)
     # The same source for the ring-0 loader with only its fb-gate and hold
     # modes (PROBE_RING0): the image the ring-0 table's framebuffer gate is
     # tested with (#762).
@@ -599,7 +621,7 @@ def _native_ring3_probe(b):
         entry="initialize",
         manifest=b.src("native_ring3_probe/r0probe.metadata"),
     )
-    install(b, "examples/r0probe.wap", wap)
+    install(b, "/examples/probes/r0probe.wap", wap)
     # The same ring-0 image packed unsigned and signed with the build's app key
     # (a publisher's) for tests/test_signed_packages.py: the kernel runs a
     # ring-0 native image only when the system key signed it (#838), so both are
@@ -613,12 +635,13 @@ def _native_ring3_probe(b):
             aot=False,
             sign=sign,
         )
-        install(b, f"examples/{image}.wap", wap)
+        install(b, f"/examples/probes/{image}.wap", wap)
 
 
 def _dylink_probe(b):
-    # A library staged where the loader looks first (/wasmos/system/lib), and a
-    # fixed-layout main module that names it in its manifest
+    # A library staged in the examples volume's library directory, which the
+    # loader searches after the system's and /user/lib (doc 41, "Naming and
+    # Search"), and a fixed-layout main module that names it in its manifest
     # (docs/architecture/41-dynamic-libraries.md).
     wlp = guest(
         b,
@@ -627,7 +650,7 @@ def _dylink_probe(b):
         manifest=b.src("dylink_probe/lib.metadata"),
         shared=True,
     )
-    install(b, "system/lib/libdlprobe.wlp", wlp)
+    install(b, "/examples/lib/libdlprobe.wlp", wlp)
     _simple(b, "dylink_probe")
     # A fixed-layout main module whose manifest names no library: a link set
     # of one module.
@@ -645,8 +668,10 @@ def _dylink_probe(b):
 def _dlopen_probe(b):
     # A position-independent main module that loads libraries while it runs
     # (docs/architecture/41-dynamic-libraries.md, "dlopen"): libdla.wlp, by
-    # path, which needs libdlb.wlp from the same directory, and libdlc.wlp, by
-    # name from /wasmos/system/lib, whose unresolved import dlopen refuses.
+    # path, which needs libdlb.wlp, and libdlc.wlp, by name through the search
+    # directories, whose unresolved import dlopen refuses. All of them are in
+    # /examples/lib: libdlb.wlp stays beside libdla.wlp, the directory a
+    # NEEDED name of a library dlopened by path is looked for in last.
     libdlb = guest(
         b,
         "libdlb",
@@ -654,7 +679,7 @@ def _dlopen_probe(b):
         manifest=b.src("dlopen_probe/libdlb.metadata"),
         shared=True,
     )
-    install(b, "examples/libdlb.wlp", libdlb)
+    install(b, "/examples/lib/libdlb.wlp", libdlb)
     libdla = guest(
         b,
         "libdla",
@@ -663,7 +688,7 @@ def _dlopen_probe(b):
         shared=True,
         libs=[library_stub("libdlb")],
     )
-    install(b, "examples/libdla.wlp", libdla)
+    install(b, "/examples/lib/libdla.wlp", libdla)
     libdlc = guest(
         b,
         "libdlc",
@@ -671,7 +696,7 @@ def _dlopen_probe(b):
         manifest=b.src("dlopen_probe/libdlc.metadata"),
         shared=True,
     )
-    install(b, "system/lib/libdlc.wlp", libdlc)
+    install(b, "/examples/lib/libdlc.wlp", libdlc)
     # Two libraries whose data segment lies outside the data block dl_load
     # gives them, hand-assembled (make_bad_library.py) and packed unsigned, as
     # anyone may: dl_load must refuse both (tests/test_library_ro_window.py).
@@ -693,7 +718,7 @@ def _dlopen_probe(b):
             sign=False,
             ext="wlp",
         )
-        install(b, f"examples/{name}.wlp", wlp)
+        install(b, f"/examples/lib/{name}.wlp", wlp)
     _simple(b, "dlopen_probe", pie=True)
 
 
@@ -725,7 +750,7 @@ def _native_probe(b):
             aot=aot,
             native=payload,
         )
-        install(b, f"system/lib/{name}.wlp", wlp)
+        install(b, f"/examples/lib/{name}.wlp", wlp)
     wap = guest(
         b,
         "native_probe",
@@ -735,7 +760,7 @@ def _native_probe(b):
         libs=[library_stub("libnbprobe")],
         pie=True,
     )
-    install(b, "examples/native_probe.wap", wap)
+    install(b, "/examples/probes/native_probe.wap", wap)
 
 
 def _aot_probe(b):
@@ -749,14 +774,14 @@ def _aot_probe(b):
         [b.src("aot_probe/aot_probe.c")],
         manifest=b.src("aot_probe/linker.metadata"),
     )
-    install(b, "examples/aotfat.wap", wap)
+    install(b, "/examples/probes/aotfat.wap", wap)
     if wap is None:
         return
     probe = "aot_fat.wasm"
     wap = pack(
         b, "aot_foreign", probe, b.src("aot_probe/foreign.metadata"), aot="foreign"
     )
-    install(b, "examples/aotforgn.wap", wap)
+    install(b, "/examples/probes/aotforgn.wap", wap)
     wap = pack(
         b,
         "aot_unsigned",
@@ -765,7 +790,7 @@ def _aot_probe(b):
         aot=True,
         sign=False,
     )
-    install(b, "examples/aotunsig.wap", wap)
+    install(b, "/examples/probes/aotunsig.wap", wap)
     # Signed by the build's key, but its AOT record names a host-call table
     # this kernel does not have: the kernel must run it from the bytecode.
     wap = pack(
@@ -776,7 +801,7 @@ def _aot_probe(b):
         aot=True,
         hostcall_abi=0x0BADAB10,
     )
-    install(b, "examples/aotstale.wap", wap)
+    install(b, "/examples/probes/aotstale.wap", wap)
     # Signed, but with a key this kernel does not trust: a fixed test seed,
     # not a secret. The kernel must refuse to start it.
     b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
@@ -788,7 +813,7 @@ def _aot_probe(b):
         aot=True,
         sign=b.out / "signing/untrusted-test-seed.hex",
     )
-    install(b, "examples/aotuntru.wap", wap)
+    install(b, "/examples/probes/aotuntru.wap", wap)
 
 
 def _unknown_hostcall(b):
@@ -802,7 +827,7 @@ def _unknown_hostcall(b):
         manifest=b.src("unknown_hostcall/linker.metadata"),
         aot=False,
     )
-    install(b, "examples/badimprt.wap", wap)
+    install(b, "/examples/probes/badimprt.wap", wap)
 
 
 def _startfn_probe(b):
@@ -846,7 +871,7 @@ def _startfn_probe(b):
                 description=f"START {name}.wasm",
             )
             wap = pack(b, name, f"{name}.wasm", manifest, aot=False)
-            install(b, f"examples/{name}.wap", wap)
+            install(b, f"/examples/probes/{name}.wap", wap)
     # A library per start function of libstartfn.c, which startfn_dlopen, a
     # position-independent main module, loads with dlopen (doc 41, "dlopen"):
     # JIT code for each, and the returning one also from AOT code.
@@ -882,7 +907,7 @@ def _startfn_probe(b):
             description=f"START {name}.wasm",
         )
         wlp = pack(b, name, f"{name}.wasm", lib_manifest, aot=aot, ext="wlp")
-        install(b, f"examples/{name}.wlp", wlp)
+        install(b, f"/examples/lib/{name}.wlp", wlp)
     _simple(
         b,
         "startfn_dlopen",
@@ -903,7 +928,7 @@ def _builtin_probe(b):
             manifest=b.src(f"builtin_probe/{variant}.metadata"),
             aot=False,
         )
-        install(b, f"examples/{image}.wap", wap)
+        install(b, f"/examples/probes/{image}.wap", wap)
 
 
 def _big_probe(b):
@@ -927,7 +952,7 @@ def _big_probe(b):
         description="PAD big_probe.wasm",
     )
     wap = pack(b, "big_probe", "big_probe.wasm", b.src("big_probe/linker.metadata"))
-    install(b, "examples/bigprobe.wap", wap)
+    install(b, "/examples/probes/bigprobe.wap", wap)
 
 
 def _priv_fixtures(b):
@@ -944,7 +969,7 @@ def _priv_fixtures(b):
         aot=False,
         sign=False,
     )
-    install(b, "examples/priv_unsigned.wap", unsigned)
+    install(b, "/examples/probes/priv_unsigned.wap", unsigned)
     signed = pack(
         b, "priv_resigned", probe_wasm, b.src("priv_probe/linker.metadata"), aot=False
     )
@@ -956,7 +981,7 @@ def _priv_fixtures(b):
         implicit=[tamper],
         description="TAMPER priv_tampered.wap",
     )
-    install(b, "examples/priv_tampered.wap", "priv_tampered.wap")
+    install(b, "/examples/probes/priv_tampered.wap", "priv_tampered.wap")
     # Signed with the build's app key: trusted, but a publisher's, so its
     # svc.control is refused while it still starts.
     publisher = pack(
@@ -967,7 +992,7 @@ def _priv_fixtures(b):
         aot=False,
         sign=b.exports["signing.app_seed"],
     )
-    install(b, "examples/priv_publisher.wap", publisher)
+    install(b, "/examples/probes/priv_publisher.wap", publisher)
     if b.cfg.get("WASMOS_TEST_SIGNING_KEYS", True):
         _rsa_test_fixtures(b, probe_wasm)
 
@@ -986,7 +1011,7 @@ def _registry_fixtures(b):
         aot=False,
         sign=False,
     )
-    install(b, "examples/reg_unsigned.wap", unsigned)
+    install(b, "/examples/apps/reg_unsigned.wap", unsigned)
     # Unsigned and declaring svc.control: the workbench asks before starting it
     # for another process, and says it is unverified
     # (tests/test_workbench_launch_confirm.py).
@@ -998,7 +1023,7 @@ def _registry_fixtures(b):
         aot=False,
         sign=False,
     )
-    install(b, "examples/reg_privileged.wap", privileged)
+    install(b, "/examples/apps/reg_privileged.wap", privileged)
     signed = pack(
         b,
         "reg_signed",
@@ -1014,7 +1039,7 @@ def _registry_fixtures(b):
         implicit=[tamper],
         description="TAMPER reg_altered.wap",
     )
-    install(b, "examples/reg_altered.wap", "reg_altered.wap")
+    install(b, "/examples/apps/reg_altered.wap", "reg_altered.wap")
 
 
 def _trust_fixtures(b):
@@ -1032,7 +1057,7 @@ def _trust_fixtures(b):
         aot=False,
         sign=b.out / "signing/untrusted-test-seed.hex",
     )
-    install(b, "examples/hello_untrusted.wap", wap)
+    install(b, "/examples/probes/hello_untrusted.wap", wap)
     # The trust utility's module under a manifest without the admin
     # capability; it exists only with the utility (src/utils/trust).
     with b.component("WASMOS_UTIL_TRUST") as c:
@@ -1043,7 +1068,7 @@ def _trust_fixtures(b):
             c.src("trust_fixtures/trust_noadmin.metadata"),
             aot=False,
         )
-        install(c, "examples/trust_noadmin.wap", wap)
+        install(c, "/examples/probes/trust_noadmin.wap", wap)
     # The pkg utility's module under a manifest without apps.install, whose
     # INSTALL and REMOVE requests the app registry refuses
     # (tests/test_pkg_install.py); it exists only with the utility (src/utils/pkg).
@@ -1055,7 +1080,7 @@ def _trust_fixtures(b):
             c.src("pkg_fixtures/pkg_noinstall.metadata"),
             aot=False,
         )
-        install(c, "examples/pkg_noinstall.wap", wap)
+        install(c, "/examples/probes/pkg_noinstall.wap", wap)
     # The keymap utility's module under a manifest without keymap.set, whose
     # VT_IPC_SET_KEYMAP_REQ the vt refuses (tests/test_keymap.py); it exists
     # only with the utility (src/utils/keymap).
@@ -1067,4 +1092,4 @@ def _trust_fixtures(b):
             c.src("keymap_fixtures/keymap_noset.metadata"),
             aot=False,
         )
-        install(c, "examples/keymap_noset.wap", wap)
+        install(c, "/examples/probes/keymap_noset.wap", wap)

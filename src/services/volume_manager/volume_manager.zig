@@ -60,10 +60,6 @@ const log = std.log.scoped(.@"volume-manager");
 /// Volumes published. One per mountable device; the bound is this service's own
 /// state, not a property of the system.
 const MAX_VOLUMES: usize = 16;
-/// Backends lent the probe buffers. One entry per backend PROCESS, not per
-/// device.
-const MAX_BACKENDS: usize = 8;
-
 const SECTOR_BYTES: u32 = 512;
 
 const Volume = struct {
@@ -90,7 +86,7 @@ var g_devmgr: i32 = -1;
 /// endpoint that needs its own grant. A backend still serving another device is
 /// lent to again on its next probe, which the kernel refuses as
 /// ALREADY_BORROWED and leaves its grant as it was.
-var g_backends: be.Table(MAX_BACKENDS) = .{};
+var g_backends: be.Table = .{ .gpa = std.heap.wasm_allocator };
 
 /// Devices seen under `block` but not yet probed. Queued rather than probed in
 /// the handler: a probe is synchronous and a message handler must not block the
@@ -353,7 +349,7 @@ fn grantBackend(ep: i32) void {
         .lend => {},
         .known => return,
         .full => {
-            log.warn("backend table full; a block driver was not lent our buffers", .{});
+            log.warn("backend table could not grow; a block driver was not lent our buffers", .{});
             return;
         },
     }

@@ -56,9 +56,12 @@ def build(b):
     # sources are built for; no other source reads it. WASMOS_TRACE_MEM turns
     # on mem.c's copy-trace calls (Kconfig; docs/architecture/
     # 25-diagnostics-status.md, "Copy Trace"); no other source reads it.
+    # WASMOS_EXAMPLES_VOLUME adds /examples/lib to dlopen's search directories
+    # (dlfcn.c), as to the process manager's; no other source reads it.
     runtime = [
         coroutines_sources.WASM_DEFINE,
         f"-DWASMOS_TRACE_MEM={b.cfg.flag('WASMOS_TRACE_MEM')}",
+        f"-DWASMOS_EXAMPLES_VOLUME={b.cfg.flag('WASMOS_EXAMPLES_VOLUME')}",
     ]
     objs = wasm32.compile(sources, flags=runtime)
     # The math library: openlibm (libs/openlibm, a subtree, never edited), one

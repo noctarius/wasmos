@@ -67,7 +67,7 @@ typedef struct __attribute__((packed)) {
  *       prefix_len prefix bytes)
  *
  * and nothing after the last entry. An entry's path is the absolute path of a
- * package inside one of the covered directories (e.g. /wasmos/apps/doom.wap),
+ * package inside one of the covered directories (e.g. /examples/apps/doom.wap),
  * sorted bytewise; its prefix is the package's bytes from offset 0 through the
  * end of its asset table (asset_offset + asset_size): the header, the
  * capability records and the assets, which is what the registry reads of a

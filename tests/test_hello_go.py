@@ -46,7 +46,7 @@ class HelloGoTest(unittest.TestCase):
         # a local of fileUnlinked, left on the Go stack after it returned; a
         # reused slot cleared it and the rejection never reached the callback,
         # so the program hung after "startup.nsh readable: true".
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "hello_go",
             [
@@ -61,7 +61,7 @@ class HelloGoTest(unittest.TestCase):
     def test_the_go_runtime_is_initialised_before_main(self):
         """Regression: #684. The TinyGo runtime was never initialised: its heap
         started at address 0, inside the module's shadow stack."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect("hello_go", [b"runtime: heap=true"])
 
     def test_startup_contract_reaches_the_guest(self):
@@ -72,7 +72,7 @@ class HelloGoTest(unittest.TestCase):
         reach its process manager at all and the `arg:` lines prove the argv blob
         is parsed. Both are spawn-info fields; neither is reachable through the
         entry registers."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "hello_go alpha 'two words' beta",
             [
@@ -93,7 +93,7 @@ class HelloGoTest(unittest.TestCase):
         self._cmd_expect("mkdir -p /tmp/golist627", [b"wamos>"])
         self._cmd_expect("cd /tmp/golist627", [b"/tmp/golist627 wamos>"])
         self._cmd_expect(
-            "/wasmos/apps/hello_go listdir",
+            "/examples/hello/hello_go listdir",
             [b"listdir: 48 entries, all present: true"],
             timeout_s=60,
         )

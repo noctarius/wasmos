@@ -3,7 +3,7 @@
 examples/rust/rust_wlp builds librustwlp.wlp from a Cargo crate
 (cargo_wasm_module, scripts/buildgen/wasmos_rules.py: -Zbuild-std rebuilds
 core and alloc position-independent, wasm-ld links it -shared), staged in
-/wasmos/system/lib and NEEDING libc.wlp, and two C main
+/examples/lib and NEEDING libc.wlp, and two C main
 modules from one source that name it: rust_wlp_probe, a fixed-layout main
 module whose manifest names the library, and rust_wlp_pie, a position-
 independent main module linked against it. Their lines read as expected only
@@ -36,8 +36,8 @@ from qemu_test_framework import (
     QemuSession,
     build_config_enabled,
     default_config,
+    examples_tree_dir,
     requires_package,
-    system_tree_dir,
 )
 from wasm_inspect import parse_wasm, parse_wasmos_app
 
@@ -56,9 +56,9 @@ AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"
 
 
 @requires_package(
-    "system/lib/librustwlp.wlp",
-    "examples/rust_wlp_probe.wap",
-    "examples/rust_wlp_pie.wap",
+    "/examples/lib/librustwlp.wlp",
+    "/examples/probes/rust_wlp_probe.wap",
+    "/examples/probes/rust_wlp_pie.wap",
 )
 class RustLibraryTest(unittest.TestCase):
     @classmethod
@@ -77,9 +77,9 @@ class RustLibraryTest(unittest.TestCase):
         # The session's kernel log is shared by the tests of the class: each
         # member must log one more AOT line than before this run.
         before = self.session.syslog_tail(1 << 20)
-        start = self.session.send_command("cd /wasmos/examples", timeout_s=30)
+        start = self.session.send_command("cd /examples/probes", timeout_s=30)
         self.assertTrue(
-            self.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=30)
+            self.session.expect_from(start, b"/examples/probes wamos>", timeout_s=30)
         )
         start = self.session.send_command(command, timeout_s=30)
         for tail in LINES:
@@ -107,7 +107,7 @@ class RustLibraryTest(unittest.TestCase):
         # are neither exported nor imported through GOT entries, and the
         # library imports only the link set's memory, table and base globals,
         # libc.wlp's allocator and the main module's callback.
-        path = os.path.join(system_tree_dir(), "system", "lib", "librustwlp.wlp")
+        path = os.path.join(examples_tree_dir(), "lib", "librustwlp.wlp")
         with open(path, "rb") as f:
             data = f.read()
         app = parse_wasmos_app(data)

@@ -370,7 +370,7 @@ class PartitionRescanTest(unittest.TestCase):
         )
         return "refused"
 
-    @requires_package("examples/fsc_probe.wap")
+    @requires_package("/examples/probes/fsc_probe.wap")
     def test_7_a_lost_mount_check_answer_holds_no_change(self) -> None:
         """A mount check fs-manager's answer never reaches ends all the same.
 
@@ -391,7 +391,7 @@ class PartitionRescanTest(unittest.TestCase):
         check.
         """
         assert self.session is not None
-        probe = "/wasmos/examples/fsc_probe.wap"
+        probe = "/examples/probes/fsc_probe.wap"
         log = self.session.syslog_tail(1 << 20)
         before = {t: log.count(f"[fsc] epflood tag={t} running") for t in FLOOD_TAGS}
         before_done = {t: log.count(f"[fsc] epflood tag={t} done") for t in FLOOD_TAGS}

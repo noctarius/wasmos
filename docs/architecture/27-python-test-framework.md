@@ -43,6 +43,8 @@ class QemuConfig:
     system_image:    str  = ""     # System volume wasmos.img at /wasmos (virtio-blk)
     system_snapshot: bool = True   # Throwaway overlay over system_image
     volume_prepare:  Callable = None  # Called on a copy of the staged wasmos/ tree
+    examples_image:  str  = ""     # Examples volume examples.img at /examples (virtio-blk)
+    examples_prepare: Callable = None # Called on a copy of the staged examples/ tree
     wfs_snapshot:    bool = True   # Throwaway overlay over wfs_image
     userfs_snapshot: bool = True   # Throwaway overlay over userfs_image
     nographic:       bool = True   # Headless mode (-nographic)
@@ -87,6 +89,7 @@ that tree's artifacts:
 | `WASMOS_WFS_IMAGE`         | `wfs_image`      | Default: `<build_dir>/wfs.img`            |
 | `WASMOS_WFS_VIRTIO_IMAGE`  | `wfs_virtio_image` | Default: `<build_dir>/wfs_virtio.img`   |
 | `WASMOS_SYSTEM_IMAGE`      | `system_image`   | Default: `<build_dir>/wasmos.img`; virtio-blk slot `0x19` on every architecture |
+| `WASMOS_EXAMPLES_IMAGE`    | `examples_image` | Default: `<build_dir>/examples.img`; virtio-blk slot `0x18`; empty, or a path that does not exist, attaches none |
 | `WASMOS_GAMES_IMAGE`       | (tests)          | `games.img`, empty when not built         |
 | `WASMOS_ARCH`, `WASMOS_QEMU` | `arch`, `qemu_binary` | The tree's architecture and QEMU    |
 | `WASMOS_QEMU_MEMORY`       | `memory`         | `WASMOS_QEMU_MEMORY_MB`; `512M` when unset |
@@ -117,7 +120,16 @@ session boots the shared `<build-dir>/esp`, attached as
 `kernel_options` boots a private copy instead, since the options are appended
 to its `kernel.cmdline`; the copy (about 10 MiB) is removed by `close()`, or via
 `atexit`. A test that inspects a staged package on the host reads it from the
-system tree, `system_tree_dir()` (`<build-dir>/wasmos`).
+system tree, `system_tree_dir()` (`<build-dir>/wasmos`), or an example, probe
+or example library from the examples tree, `examples_tree_dir()`
+(`<build-dir>/examples`).
+
+Nothing in the boot waits for `/examples` (doc 42), so `require_prompt` of a
+session with an examples image attached also waits for its mount
+(`require_examples_mount`: fs-wfs's `fs.backend registered mount=/examples`).
+`examples_prepare` gives a session a private examples volume the way
+`volume_prepare` below does the system volume (`prepare_examples_image`,
+formatted under `EXAMPLES_VOLUME_UUID`).
 
 #### A private system volume
 
@@ -429,7 +441,8 @@ battery of `tests/batteries.json`; `scripts/run_unittest_suite.py
 --verify-batteries` enforces it.
 
 A test whose subject may be absent declares it with a decorator:
-`requires_package("<esp path>", ...)`, `requires_option("WASMOS_...")` or
+`requires_package("<path>", ...)` (relative to `/wasmos`, or an absolute
+`/examples/...` path), `requires_option("WASMOS_...")` or
 `requires_arch(..., reason=...)`.  A test that needs a build output -- a staged
 file, an image, the SDK -- declares it with `requires_build_output(path, ...,
 reason=...)`, or `skip_unless_built(...)` inside the test: it skips when the

@@ -30,7 +30,8 @@ extern "C" {
  * relocations and constructors, dependencies first, and returns its handle;
  * the same handle for a library already loaded under the same name. A `file`
  * containing '/' is a path; any other is a library name (its soname), looked
- * for in /wasmos/system/lib, then /user/lib. A NULL `file` returns
+ * for in /wasmos/system/lib, then /user/lib, then, in a system with the
+ * examples volume, /examples/lib. A NULL `file` returns
  * RTLD_DEFAULT. Returns NULL on failure, with the reason for dlerror. */
 void* dlopen(const char* file, int mode);
 

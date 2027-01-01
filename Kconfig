@@ -375,6 +375,27 @@ config ZIG_ENABLE
     bool "Zig components"
     default y
 
+# The examples volume (docs/architecture/42-system-volumes-and-search-paths.md):
+# the language hellos, the example programs, the test probes and their
+# libraries, on their own WFS image. The groups that install only there depend
+# on it, and so do the default PATH, APP_PATH and library search entries that
+# name /examples (-DWASMOS_EXAMPLES_VOLUME).
+config WASMOS_EXAMPLES_VOLUME
+    bool "Examples volume (examples.img, mounted at /examples)"
+    default y
+    help
+      Builds examples.img, a WFS volume mounted at /examples by a rule in the
+      system rules: hello/ holds the language hellos and the SDK smoke apps,
+      apps/ the example programs (Doom) and the app-registry fixtures,
+      probes/ the test probes and fixtures, lib/ the example and probe
+      libraries. The CLI's PATH, the app registry's and the workbench's
+      search path, and the library search list name /examples only when
+      this is on. The volume is not needed to boot.
+
+      Off, nothing installed under /examples is built into an image: the
+      basic examples, the test probes and Doom are switched off, and the
+      tests that need them skip.
+
 rsource "examples/Kconfig"
 
 menu "Games"

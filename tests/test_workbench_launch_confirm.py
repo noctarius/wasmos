@@ -4,7 +4,7 @@ user says so (#557).
 The workbench holds the console user's capabilities (svc.control,
 keyring.admin, fs.inspect, system.control) so it can start the terminal from
 its menu. A process asking it to start a package (WORKBENCH_IPC_LAUNCH_REQ)
-could otherwise borrow that authority: /wasmos/examples/launch_request
+could otherwise borrow that authority: /examples/probes/launch_request
 (examples/c/launch_request) holds ipc.basic only, and asks for
 
   launch_probe.wap  declares nothing beyond ipc.basic: started at once, no
@@ -56,9 +56,9 @@ WORKBENCH_CANCELLED = -((36 << 16) | 4)
     "system/services/workbench.wap",
     "system/utils/apps.wap",
     "system/utils/terminal.wap",
-    "examples/launch_request.wap",
-    "examples/launch_probe.wap",
-    "examples/reg_privileged.wap",
+    "/examples/probes/launch_request.wap",
+    "/examples/apps/launch_probe.wap",
+    "/examples/apps/reg_privileged.wap",
     "system/services/appreg.wap",
 )
 class WorkbenchLaunchConfirmTest(unittest.TestCase):
@@ -73,6 +73,9 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed(workbench=True)
         await_desktop_apps(cls.session)
         if not cls.session.await_output(b"[workbench] applications:", timeout_s=120):
             raise RuntimeError(f"the workbench never scanned\n{cls.session.tail()}")
@@ -91,7 +94,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
 
     def ask_for_terminal(self):
         start = self.session.send_command(
-            f"spawn /wasmos/examples/launch_request {TERMINAL}"
+            f"spawn /examples/probes/launch_request {TERMINAL}"
         )
         self.expect(
             start,
@@ -111,7 +114,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
 
     def test_1_an_unprivileged_package_starts_at_once(self):
         start = self.session.send_command(
-            "spawn /wasmos/examples/launch_request /wasmos/examples/launch_probe.wap"
+            "spawn /examples/probes/launch_request /examples/apps/launch_probe.wap"
         )
         self.expect(
             start, b"[test] launch_request pid=", "launch_probe was not started"
@@ -166,7 +169,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         process, so the requester could answer the question itself with a
         forged Enter and start the terminal with the console user's authority."""
         start = self.session.send_command(
-            f"spawn /wasmos/examples/launch_request --forge {TERMINAL}"
+            f"spawn /examples/probes/launch_request --forge {TERMINAL}"
         )
         self.expect(
             start,
@@ -215,7 +218,7 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
             b"[workbench] badge Launch Probe:", out, "a verified app was marked"
         )
         start = self.session.send_command(
-            "spawn /wasmos/examples/launch_request /wasmos/examples/reg_privileged.wap"
+            "spawn /examples/probes/launch_request /examples/apps/reg_privileged.wap"
         )
         self.expect(
             start,

@@ -82,14 +82,14 @@ LANGUAGE_TAIL = (
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for libzstd.wlp"
 
 
-@requires_package(LIBZSTD, "examples/libzstd_probe.wap")
+@requires_package(LIBZSTD, "/examples/probes/libzstd_probe.wap")
 class LibzstdProbeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -148,7 +148,7 @@ class LibzstdLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -162,19 +162,19 @@ class LibzstdLanguagesTest(unittest.TestCase):
         if not self.session.expect_from(start, line, timeout_s=60):
             self.fail(f"{command}: no {line!r}\n--- tail ---\n{self.session.tail()}\n")
 
-    @requires_package("examples/libzstd_rust.wap")
+    @requires_package("/examples/probes/libzstd_rust.wap")
     def test_rust(self):
         self._runs("libzstd_rust")
 
-    @requires_package("examples/libzstd_go.wap")
+    @requires_package("/examples/probes/libzstd_go.wap")
     def test_go(self):
         self._runs("libzstd_go")
 
-    @requires_package("examples/libzstd_zig.wap")
+    @requires_package("/examples/probes/libzstd_zig.wap")
     def test_zig(self):
         self._runs("libzstd_zig")
 
-    @requires_package("examples/libzstd_as.wap")
+    @requires_package("/examples/probes/libzstd_as.wap")
     def test_assemblyscript(self):
         self._runs("libzstd_as")
 

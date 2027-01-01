@@ -959,11 +959,26 @@ def asc_tool(b, name, source, wasm, manifest=None):
     return pack(b, name, wasm, manifest or b.src("linker.metadata"))
 
 
+# The guest path of the examples volume (docs/architecture/42-system-volumes-
+# and-search-paths.md, "Volume Layout"). An install() destination under it
+# names that volume; scripts/system/BUILD.py esp() stages it as examples/.
+EXAMPLES_MOUNT = "/examples/"
+
+
 def install(b, dest, path):
-    """Stage a build output or source file at `dest` on the ESP (a path relative
-    to the ESP root, e.g. "system/drivers/ata.wap"). A None path (a module whose
-    language is switched off or has no tool) stages nothing and reports `dest`
-    in the export "esp.files.off", as a switched-off component's would be."""
+    """Stage a build output or source file at `dest`, which names its volume:
+    a relative path is on the system volume /wasmos, or on the ESP for the
+    bootstrap files (e.g. "system/drivers/ata.wap", "kernel.elf"); an absolute
+    path under /examples/ is on the examples volume (e.g.
+    "/examples/probes/aotfat.wap"). A None path (a module whose language is
+    switched off or has no tool) stages nothing and reports `dest` in the export
+    "esp.files.off", as a switched-off component's would be; so does an
+    /examples/ destination in a configuration without WASMOS_EXAMPLES_VOLUME."""
+    if dest.startswith("/"):
+        if not dest.startswith(EXAMPLES_MOUNT) or len(dest) == len(EXAMPLES_MOUNT):
+            raise SystemExit(f"buildgen: install({dest!r}): no volume is mounted there")
+        if not b.cfg.get("WASMOS_EXAMPLES_VOLUME", False):
+            path = None
     if path is None:
         b.exports.setdefault("esp.files.off", []).append(dest)
         return

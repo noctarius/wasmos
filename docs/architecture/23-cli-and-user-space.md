@@ -175,7 +175,7 @@ characters.
 
 | Name   | Value                                                                      | Exported |
 |--------|----------------------------------------------------------------------------|----------|
-| `PATH` | `/wasmos/apps:/wasmos/examples:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils` | yes      |
+| `PATH` | `/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils`, then `/examples/hello:/examples/apps:/examples/probes` where the examples volume is built | yes      |
 | `PWD`  | `/`; follows `g_cwd` after each `cd`, unset when the path exceeds 95 characters | yes      |
 | `?`    | `0`                                                                        | no       |
 
@@ -607,8 +607,10 @@ claims.
 The finished catalog, sorted, replaces the listing; the listing's
 **generation** advances when it differs from the one before, and every watcher
 is told. The first pass waits for `/user` to be mounted
-(`FSMGR_IPC_MOUNT_WAIT_REQ`, doc 18), five seconds at most; when `/user` is
-mounted after a pass has begun without it, one more pass runs. A pass also runs
+(`FSMGR_IPC_MOUNT_WAIT_REQ`, doc 18), five seconds at most. `/examples`, in a
+configuration that builds the examples volume, is waited for too but holds no
+pass back, because a machine without `examples.img` never mounts it. When
+either is mounted after a pass has begun without it, one more pass runs. A pass also runs
 on each `APPREG_IPC_REFRESH_REQ`, which is answered once a pass begun after it
 has ended; requests arriving during a pass share the next one. A pass takes as
 long as there are packages to read and verify, so while it moves on, every

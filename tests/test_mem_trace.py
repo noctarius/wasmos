@@ -61,7 +61,9 @@ WORKLOAD = {
 }
 
 
-@requires_package("examples/memtrace_probe.wap", "examples/memtrace_probe_pie.wap")
+@requires_package(
+    "/examples/probes/memtrace_probe.wap", "/examples/probes/memtrace_probe_pie.wap"
+)
 class MemTraceTest(unittest.TestCase):
     session = None
 
@@ -71,8 +73,8 @@ class MemTraceTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=150, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        start = cls.session.send_command("cd /wasmos/examples")
-        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=10)
+        start = cls.session.send_command("cd /examples/probes")
+        cls.session.expect_from(start, b"/examples/probes wamos>", timeout_s=10)
 
     @classmethod
     def tearDownClass(cls):

@@ -131,16 +131,19 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         cls.session.start()
         cls.session.require_prompt()
         cls.session.require_boot_mount()
-        # Both WFS backends, /wfs on the harness's WFS disk and /vwfs on this
-        # test's, each
-        # registered once: the prompt can precede the virtio disk's driver and
-        # its volume rule.
-        if not cls.session.await_output(b"[fs-wfs] fs.backend registered", count=2):
-            tail = cls.session.tail()
-            cls.session.close()
-            raise RuntimeError(
-                f"both WFS volumes never mounted\n--- tail ---\n{tail}\n"
-            )
+        # Both WFS backends of this test, /wfs on the harness's WFS disk and
+        # /vwfs on this test's, each registered, picked by mount path among the
+        # other fs-wfs instances (/wasmos, /examples): the prompt can precede
+        # the virtio disk's driver and its volume rule.
+        for mount in (b"/wfs", b"/vwfs"):
+            if not cls.session.await_output(
+                b"[fs-wfs] fs.backend registered mount=" + mount
+            ):
+                tail = cls.session.tail()
+                cls.session.close()
+                raise RuntimeError(
+                    f"{mount.decode()} never mounted\n--- tail ---\n{tail}\n"
+                )
 
     @classmethod
     def tearDownClass(cls):

@@ -13,7 +13,7 @@ but ps no longer listed it (#424).
 
 The ring column reports /sys/proc/<pid>/ring (process_t.user_mode): 0 for
 code that only runs in the kernel -- a ring-0 native, of which only the test
-probe examples/r0probe.wap is left -- and 3 for a ring-3 native such as
+probe /examples/probes/r0probe.wap is left -- and 3 for a ring-3 native such as
 font-service or net-stack and for a WARP guest.
 """
 
@@ -52,7 +52,7 @@ TREE_LINE = re.compile(
 # The test probe built for the ring-0 loader; `hold` prints its pid and parks.
 # TODO(#175): removed with the ring-0 loader in phase P6, after which no
 # process reports ring 0.
-R0_PROBE = "/wasmos/examples/r0probe.wap"
+R0_PROBE = "/examples/probes/r0probe.wap"
 R0_HOLD = re.compile(rb"\[r0probe\] hold pid=(\d+)\r?\n")
 # More than the 48 ps used to stop at, and well inside the kernel's
 # 64-slot process table.
@@ -145,7 +145,7 @@ class PsListsEveryProcess(unittest.TestCase):
         self.assertEqual(rows[b"ps"][3], b"3", rows[b"ps"])
         self._assert_rings(((b"net-stack", b"3"), (b"font-service", b"3")))
 
-    @requires_package("examples/r0probe.wap")
+    @requires_package("/examples/probes/r0probe.wap")
     def test_ring_column_ring0(self):
         start = self.session.send_command(f"spawn {R0_PROBE} hold", timeout_s=60)
         self.assertTrue(

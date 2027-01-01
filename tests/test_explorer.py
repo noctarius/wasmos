@@ -44,8 +44,10 @@ ROOT_LISTED = re.compile(rb"\[explorer\] /: \d+ items?")
 BOOT_LISTED = re.compile(rb"\[explorer\] /boot: \d+ items?")
 # A listing of a four-level directory.
 LICENSES_LISTED = re.compile(rb"\[explorer\] /wasmos/system/fonts/licenses: \d+ items?")
-# A listing of /wasmos/examples, the largest directory a default boot has.
-EXAMPLES_LISTED = re.compile(rb"\[explorer\] /wasmos/examples: \d+ items?")
+# A listing of /examples/probes, the largest directory a default boot has.
+EXAMPLES_LISTED = re.compile(rb"\[explorer\] /examples/probes: \d+ items?")
+# A listing of /examples/apps, where launch_probe and the registry fixtures are.
+APPS_LISTED = re.compile(rb"\[explorer\] /examples/apps: \d+ items?")
 # What explorer reported when its first CHDIR was refused.
 FS_UNAVAILABLE = b"FS unavailable"
 # The font service's report that a glyph was left blank because its raster
@@ -124,7 +126,7 @@ class ExplorerTest(unittest.TestCase):
         frames that fill the window's 32-message endpoint; a font answer sent
         while it was full was dropped, libui's text pipeline waited for it
         forever, and the window never drew a single label (about half the
-        time for /wasmos/examples). -v reports the status only once a frame showing
+        time for /examples/probes). -v reports the status only once a frame showing
         it is on screen with all its text, so each report is the evidence.
         Several windows are opened because one survives the race by luck.
 
@@ -135,15 +137,15 @@ class ExplorerTest(unittest.TestCase):
         local single-CPU WARP boot). A listing is now one reply per chunk of a
         buffer the client lends."""
         for attempt in range(3):
-            start = self.session.send_command("spawn explorer -v /wasmos/examples")
+            start = self.session.send_command("spawn explorer -v /examples/probes")
             listed = self.session.expect_from(start, EXAMPLES_LISTED, timeout_s=60)
             self.assertTrue(
                 listed,
                 f"explorer window {attempt + 1} never showed its listing of "
-                f"/wasmos/examples with its text\n--- tail ---\n{self.session.tail()}\n",
+                f"/examples/probes with its text\n--- tail ---\n{self.session.tail()}\n",
             )
 
-    @requires_package("examples/launch_probe.wap")
+    @requires_package("/examples/apps/launch_probe.wap")
     def test_a_package_shows_its_display_name_icon_and_trust(self):
         """A `.wap` row shows the package's own icon and its manifest's
         display_name (#527): launch_probe's manifest names it "Launch Probe"
@@ -151,16 +153,16 @@ class ExplorerTest(unittest.TestCase):
         table and registers with its window. -vv reports each package row it
         relabels, then that every package has been read; the test waits for
         that, so this window prints nothing while later tests type."""
-        start = self.session.send_command("spawn explorer -vv /wasmos/examples")
+        start = self.session.send_command("spawn explorer -vv /examples/apps")
         self.assertTrue(
-            self.session.expect_from(start, EXAMPLES_LISTED, timeout_s=60),
-            f"explorer never listed /wasmos/examples\n--- tail ---\n{self.session.tail()}\n",
+            self.session.expect_from(start, APPS_LISTED, timeout_s=60),
+            f"explorer never listed /examples/apps\n--- tail ---\n{self.session.tail()}\n",
         )
         self.assertTrue(
             self.session.expect_from(
-                start, b"[explorer] /wasmos/examples: packages read", timeout_s=120
+                start, b"[explorer] /examples/apps: packages read", timeout_s=120
             ),
-            f"explorer never finished reading the packages of /wasmos/examples\n"
+            f"explorer never finished reading the packages of /examples/apps\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
         # With an app registry each package row is described too
@@ -172,34 +174,34 @@ class ExplorerTest(unittest.TestCase):
         # arrive late, so each is waited for.
         registry = (
             "system/services/appreg.wap",
-            "examples/reg_unsigned.wap",
-            "examples/reg_altered.wap",
+            "/examples/apps/reg_unsigned.wap",
+            "/examples/apps/reg_altered.wap",
         )
         if not set(registry) & switched_off_packages():
             self.assertTrue(
                 self.session.expect_from(
                     start,
-                    b"[explorer] /wasmos/examples: packages described",
+                    b"[explorer] /examples/apps: packages described",
                     timeout_s=240,
                 ),
-                f"explorer never had the packages of /wasmos/examples described\n"
+                f"explorer never had the packages of /examples/apps described\n"
                 f"--- tail ---\n{self.session.tail()}\n",
             )
             for line in (
-                b"[explorer] trust /wasmos/examples/reg_unsigned.wap: unsigned renamed withheld\r",
-                b"[explorer] trust /wasmos/examples/reg_altered.wap: invalid withheld\r",
+                b"[explorer] trust /examples/apps/reg_unsigned.wap: unsigned renamed withheld\r",
+                b"[explorer] trust /examples/apps/reg_altered.wap: invalid withheld\r",
             ):
                 self.assertTrue(
                     self.session.expect_from(start, line, timeout_s=30),
                     f"{line!r} never came\n--- tail ---\n{self.session.tail()}\n",
                 )
             self.assertNotIn(
-                b"[explorer] trust /wasmos/examples/launch_probe.wap",
+                b"[explorer] trust /examples/apps/launch_probe.wap",
                 bytes(self.session.buf[start:]),
                 "a verified package was marked",
             )
         self.assertIn(
-            b"[explorer] package /wasmos/examples/launch_probe.wap: Launch Probe (icon)",
+            b"[explorer] package /examples/apps/launch_probe.wap: Launch Probe (icon)",
             bytes(self.session.buf[start:]),
             f"launch_probe's row never showed its name and icon\n"
             f"--- tail ---\n{self.session.tail()}\n",

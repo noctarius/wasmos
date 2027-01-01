@@ -448,7 +448,7 @@ class _ClientSession:
         cls.session.require_prompt(timeout_s=120)
         if not cls.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90):
             raise RuntimeError("net-stack interface not ready")
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def shutdown(cls) -> None:

@@ -191,7 +191,7 @@ binary runs from AOT on every core, a Raspberry Pi 4's Cortex-A72 included.
 `WASMOS_WARP_AOT_ARM64_LSE` (default `n`) compiles every aarch64 binary for
 LSE, for a system whose cores all have it; a `pack()` call takes
 `aot_cpu_features={"aarch64": "lse"}` for one package
-(`examples/atomic_probe_lse.wap`, `tests/test_warp_lse_aot.py`). The AOT cache
+(`/examples/probes/atomic_probe_lse.wap`, `tests/test_warp_lse_aot.py`). The AOT cache
 keys on the flag (`scripts/warp_aot_cached.py`), so both forms of a module are
 cached side by side.
 

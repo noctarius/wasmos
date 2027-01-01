@@ -35,9 +35,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.make_gpt_image import build_image
 from scripts.qemu_test_framework import (
+    EXAMPLES_VIRTIO_BLK_ADDR,
+    SYSTEM_VIRTIO_BLK_ADDR,
     QemuSession,
     default_config,
     requires_package,
+    storage_layout,
 )
 
 # The volume label. Deliberately not "user": that label has a rule in
@@ -81,7 +84,8 @@ MOUNT_POINT = "/spare"
 # SYSTEM_VIRTIO_BLK_ADDR) each contribute a disk and no partition: each holds a
 # filesystem written straight to the device with no table for the partition
 # manager to parse, which is the case a `volume` would cover and a `partition`
-# cannot (architecture/37-volume-manager.md).
+# cannot (architecture/37-volume-manager.md). So does the examples disk
+# (examples.img, EXAMPLES_VIRTIO_BLK_ADDR) when it is attached: nine.
 EXPECTED_PROVIDERS = 8
 
 # The test disk's slot is pinned, and with it its identity: a virtio-blk unit is
@@ -94,6 +98,12 @@ PUBLISHED = f"[virtio-blk] published id={DISK_ID} "
 VIRTIO_PARTITION_RE = re.compile(
     rb"\[partition-manager\] partition id=" + re.escape(DISK_ID.encode()) + rb"p\d+"
 )
+
+
+def _unit(addr: str) -> int:
+    """The virtio-blk unit of PCI address `addr`: (slot << 3) | function."""
+    slot, function = addr.split(".")
+    return (int(slot, 16) << 3) | int(function)
 
 
 def _config_with_gpt_disk(disk_path: str):
@@ -207,6 +217,36 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
             "partition manager, which forwards every /boot read",
         )
 
+    def test_every_disk_is_probed_and_user_mounts(self) -> None:
+        """Every whole disk of the boot is probed, however many there are.
+
+        Regression: #1321 -- the partition manager's disk and backend tables
+        held four disks. This boot has six on either architecture (the
+        harness's boot, /user and WFS disks, the system disk, the examples disk
+        and the test disk), so the two that arrived last went unprobed: on
+        aarch64 that was the /user disk, whose GPT partition was never
+        published, so /user never mounted.
+        """
+        assert self.session is not None
+        layout = storage_layout()
+        disks = [layout.boot_disk, layout.user_disk, layout.wfs_disk, DISK_ID]
+        disks.append(f"block:virtio-blk:{_unit(SYSTEM_VIRTIO_BLK_ADDR)}")
+        if self.session.examples_attached:
+            disks.append(f"block:virtio-blk:{_unit(EXAMPLES_VIRTIO_BLK_ADDR)}")
+        for disk in disks:
+            self.assertTrue(
+                self.session.expect(
+                    f"[partition-manager] disk probed id={disk} ".encode(), timeout_s=90
+                ),
+                f"the partition manager never probed {disk} (of {len(disks)} disks)",
+            )
+        self.assertTrue(
+            self.session.expect(
+                b"[fat] fs.backend registered mount=/user", timeout_s=60
+            ),
+            "/user never mounted: its disk's partition was not published",
+        )
+
     def test_every_disk_and_partition_appears_under_the_block_class(self) -> None:
         """The count, from the guest's own view of the registry.
 
@@ -216,12 +256,13 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
         registered would pass the test above and fail this one.
         """
         assert self.session is not None
+        expected = EXPECTED_PROVIDERS + (1 if self.session.examples_attached else 0)
         self.session.send("blkinfo")
         self.assertTrue(
             self.session.expect(
-                f"[blkinfo] providers={EXPECTED_PROVIDERS}".encode(), timeout_s=60
+                f"[blkinfo] providers={expected}\r".encode(), timeout_s=60
             ),
-            f"the block class did not hold {EXPECTED_PROVIDERS} providers (see "
+            f"the block class did not hold {expected} providers (see "
             "EXPECTED_PROVIDERS for each architecture's). One fewer usually "
             "means the test disk's partition is missing; more means something "
             "registered twice",

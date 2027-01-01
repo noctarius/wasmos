@@ -101,14 +101,14 @@ def expected_methods() -> int:
     return mask
 
 
-@requires_package(LIBCOMPRESS, "examples/libcompress_probe.wap")
+@requires_package(LIBCOMPRESS, "/examples/probes/libcompress_probe.wap")
 class LibcompressProbeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -170,7 +170,7 @@ class LibcompressLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -184,19 +184,19 @@ class LibcompressLanguagesTest(unittest.TestCase):
         if not self.session.expect_from(start, line, timeout_s=60):
             self.fail(f"{command}: no {line!r}\n--- tail ---\n{self.session.tail()}\n")
 
-    @requires_package("examples/libcompress_rust.wap")
+    @requires_package("/examples/probes/libcompress_rust.wap")
     def test_rust(self):
         self._runs("libcompress_rust")
 
-    @requires_package("examples/libcompress_go.wap")
+    @requires_package("/examples/probes/libcompress_go.wap")
     def test_go(self):
         self._runs("libcompress_go")
 
-    @requires_package("examples/libcompress_zig.wap")
+    @requires_package("/examples/probes/libcompress_zig.wap")
     def test_zig(self):
         self._runs("libcompress_zig")
 
-    @requires_package("examples/libcompress_as.wap")
+    @requires_package("/examples/probes/libcompress_as.wap")
     def test_assemblyscript(self):
         self._runs("libcompress_as")
 

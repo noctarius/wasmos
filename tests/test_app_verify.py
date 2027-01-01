@@ -5,7 +5,7 @@ path spawn reads it, and judge it with wasmos_app_trust, the signature check
 every start of it makes. It answers with the trust level, the package's size
 and the key id its signature names; nothing is started or logged. The app
 registry asks it once per package to show the package as verified,
-unverified or altered. /wasmos/examples/open_probe (examples/c/open_probe) asks it
+unverified or altered. /examples/probes/open_probe (examples/c/open_probe) asks it
 for a path and prints the answer.
 
 The fixtures are those of the signature policy (tests/test_signed_packages.py,
@@ -34,8 +34,8 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import (
     QemuSession,
     default_config,
+    examples_tree_dir,
     requires_package,
-    system_tree_dir,
 )
 
 VERIFIED = re.compile(
@@ -46,12 +46,12 @@ NO_KEY = "0" * 32
 
 
 @requires_package(
-    "examples/open_probe.wap",
-    "examples/priv_probe.wap",
-    "examples/priv_unsigned.wap",
-    "examples/priv_tampered.wap",
-    "apps/hello_c.wap",
-    "examples/hello_untrusted.wap",
+    "/examples/probes/open_probe.wap",
+    "/examples/probes/priv_probe.wap",
+    "/examples/probes/priv_unsigned.wap",
+    "/examples/probes/priv_tampered.wap",
+    "/examples/hello/hello_c.wap",
+    "/examples/probes/hello_untrusted.wap",
 )
 class AppVerifyTest(unittest.TestCase):
     @classmethod
@@ -85,7 +85,7 @@ class AppVerifyTest(unittest.TestCase):
     def verify(self, path):
         """Ask about `path`: (status, trust, size, key id)."""
         start = self.session.send_command(
-            f"spawn /wasmos/examples/open_probe verify {path}"
+            f"spawn /examples/probes/open_probe verify {path}"
         )
         needle = f"[test] open_probe verify {path} status=".encode()
         if not self.session.expect_from(start, needle, timeout_s=60):
@@ -103,37 +103,37 @@ class AppVerifyTest(unittest.TestCase):
         tail = bytes(self.session.buf[start:]).decode(errors="replace")
         self.fail(f"the answer about {path} did not parse:\n{tail}")
 
-    def staged_size(self, name, folder="examples"):
-        return os.path.getsize(os.path.join(system_tree_dir(), folder, name))
+    def staged_size(self, name, folder="probes"):
+        return os.path.getsize(os.path.join(examples_tree_dir(), folder, name))
 
     def test_a_system_signed_package_is_system(self):
         self.assertIn("system.pem", self.keys, "trust list shows no system key")
-        status, trust, size, key = self.verify("/wasmos/examples/priv_probe.wap")
+        status, trust, size, key = self.verify("/examples/probes/priv_probe.wap")
         self.assertEqual((status, trust), ("none", "system"))
         self.assertEqual(size, self.staged_size("priv_probe.wap"))
         self.assertEqual(key, self.keys["system.pem"])
 
     def test_an_app_key_package_is_a_publishers(self):
         self.assertIn("apps.pem", self.keys, "trust list shows no app key")
-        status, trust, size, key = self.verify("/wasmos/apps/hello_c.wap")
+        status, trust, size, key = self.verify("/examples/hello/hello_c.wap")
         self.assertEqual((status, trust), ("none", "publisher"))
-        self.assertEqual(size, self.staged_size("hello_c.wap", "apps"))
+        self.assertEqual(size, self.staged_size("hello_c.wap", "hello"))
         self.assertEqual(key, self.keys["apps.pem"])
 
     def test_an_unsigned_package_names_no_key(self):
-        status, trust, size, key = self.verify("/wasmos/examples/priv_unsigned.wap")
+        status, trust, size, key = self.verify("/examples/probes/priv_unsigned.wap")
         self.assertEqual((status, trust, key), ("none", "unsigned", NO_KEY))
         self.assertEqual(size, self.staged_size("priv_unsigned.wap"))
 
     def test_an_altered_package_is_invalid_and_nothing_is_logged(self):
-        status, trust, _size, key = self.verify("/wasmos/examples/priv_tampered.wap")
+        status, trust, _size, key = self.verify("/examples/probes/priv_tampered.wap")
         # The signature still names the system key; it no longer verifies.
         self.assertEqual((status, trust), ("none", "invalid"))
         self.assertEqual(key, self.keys["system.pem"])
         # Asking is not starting: the refusal a start logs is not made. The
         # kernel log is read once a later answer has arrived, so a refusal
         # logged by the first request would be there by then.
-        self.verify("/wasmos/examples/priv_unsigned.wap")
+        self.verify("/examples/probes/priv_unsigned.wap")
         self.session._pump(0.5)
         self.assertNotIn(
             "refused, signed but verified by no trusted key: priv-probe",
@@ -141,7 +141,7 @@ class AppVerifyTest(unittest.TestCase):
         )
 
     def test_an_allowed_package_is_allowed(self):
-        path = "/wasmos/examples/hello_untrusted.wap"
+        path = "/examples/probes/hello_untrusted.wap"
         status, trust, _size, key = self.verify(path)
         self.assertEqual((status, trust), ("none", "invalid"))
         self.assertNotIn(key, (NO_KEY, *self.keys.values()))
@@ -172,7 +172,7 @@ class AppVerifyTest(unittest.TestCase):
         }
         for case, status in cases.items():
             start = self.session.send_command(
-                f"spawn /wasmos/examples/open_probe badverify {case}"
+                f"spawn /examples/probes/open_probe badverify {case}"
             )
             needle = f"[test] open_probe badverify {case} status={status}".encode()
             if not self.session.expect_from(start, needle, timeout_s=60):

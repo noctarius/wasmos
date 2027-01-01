@@ -107,8 +107,11 @@ def _boot(image: str, timeout_s: int = 150) -> QemuSession:
     session.require_prompt()
     # /wfs is a device-manager mount, not a boot unit: the prompt and the boot
     # milestone can come before fs-wfs has registered its backend, and a write
-    # sent then fails its first open.
-    if not session.expect_from(0, b"[fs-wfs] ready", timeout_s=60):
+    # sent then fails its first open. Picked by mount path: /wasmos and
+    # /examples are fs-wfs instances too.
+    if not session.expect_from(
+        0, b"[fs-wfs] fs.backend registered mount=/wfs", timeout_s=60
+    ):
         raise AssertionError(
             f"fs-wfs never became ready\n--- tail ---\n{session.tail(4096)}\n"
         )

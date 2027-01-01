@@ -344,7 +344,7 @@ endif
 service gfxcomp /wasmos/system/services/gfxcomp.wap class=required
 wait-svc gfx
 
-export APP_PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/utils
+export APP_PATH=/wasmos/apps:/examples/apps:/wasmos/system/utils
 
 if -f /wasmos/apps/calculator.wap then
     spawn /wasmos/apps/calculator.wap

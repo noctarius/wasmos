@@ -833,8 +833,9 @@ policy; the workbench is an app like any other.
   is not as listed: now <trust>` and `[workbench] asking again: ...`. The bar and the question are two windows on one
   endpoint and loop (`ui_app_t`, "Event model").
 - **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
-  `sysinit.rc` as `/wasmos/apps:/wasmos/examples:/wasmos/system/utils`; the same is the default
-  when it is unset. Only absolute directories are searched.
+  `sysinit.rc` as `/wasmos/apps:/examples/apps:/wasmos/system/utils`; the same is the default
+  when it is unset (`DEFAULT_APP_PATH`). A configuration without the examples
+  volume has no `/examples/apps` segment in either (doc 42, Decision 11). Only absolute directories are searched.
 - **The scan** (`app_scan.c`) runs on the window's loop without blocking:
   per directory `CHDIR` and chunked `READDIR`, per `*.wap` `OPEN`, `READ` of
   the header and then up to the end of the asset table (no `SEEK`; a header

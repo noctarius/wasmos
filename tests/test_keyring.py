@@ -99,7 +99,7 @@ class KeyringTest(unittest.TestCase):
     def test_an_app_signed_with_the_app_key_runs(self):
         # hello_c asks only for ipc.basic, so the build signs it with the app
         # key; without the keyring the kernel would refuse it.
-        start = self.session.send_command("spawn /wasmos/apps/hello_c", timeout_s=30)
+        start = self.session.send_command("spawn /examples/hello/hello_c", timeout_s=30)
         self.assertTrue(
             self.session.expect_from(start, HELLO_OK, timeout_s=30),
             f"hello_c did not run\n--- tail ---\n{self.session.tail()}",

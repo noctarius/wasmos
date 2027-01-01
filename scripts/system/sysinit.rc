@@ -3,7 +3,10 @@
 
 echo "Starting system services..."
 
-spawn /wasmos/examples/chardevc.wap
+# The IPC tutorial's exchange with the chardev driver (examples/c/chardev_client),
+# from the initfs copy: the shell's copy is on /examples, which is not needed to
+# boot and may not be mounted yet.
+spawn /init/apps/chardev_client.wap
 
 # Long-running services are handed to the supervisor, which spawns them, watches
 # them and restarts them by their policy:
@@ -61,8 +64,10 @@ wait-svc gfx
 
 # Where the workbench's Applications menu finds installed apps: the packages
 # with launchers in their app manifest, in these directories, in order
-# (docs/architecture/24-environment-scopes-and-inheritance.md).
-export APP_PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/utils
+# (docs/architecture/24-environment-scopes-and-inheritance.md). A build without
+# the examples volume stages this file without the /examples/apps segment
+# (scripts/system/BUILD.py sysinit_rc).
+export APP_PATH=/wasmos/apps:/examples/apps:/wasmos/system/utils
 
 # appreg, the app registry: the apps of APP_PATH and /user/apps, each with the
 # trust the process manager gives its package. Started after the keyring has

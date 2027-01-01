@@ -29,8 +29,13 @@ def build(b):
             b.src("pkg_probe.c"),
         ],
         # #embed searches --embed-dir, never -I; clang compiling with -MD embeds
-        # a file it cannot find as an empty array instead of failing.
-        flags=[f"--embed-dir={b.out / 'workbench'}"],
+        # a file it cannot find as an empty array instead of failing. The
+        # define selects the default app search path (workbench.c,
+        # DEFAULT_APP_PATH).
+        flags=[
+            f"--embed-dir={b.out / 'workbench'}",
+            f"-DWASMOS_EXAMPLES_VOLUME={b.cfg.flag('WASMOS_EXAMPLES_VOLUME')}",
+        ],
         # Package manifests are CBOR (wasmos/wap_meta.h, in libcbor);
         # app icons are TinyVG or SVG, drawn through wasmos/libui_svg.h over
         # libvg.

@@ -49,7 +49,7 @@ KNOWN_GLYPHS = (b"249", b"13", b"0", b"-10", b"250", b"0x940f0490")
 
 
 @requires_package("system/services/fontsvc.wap")
-@requires_package("examples/font_probe.wap")
+@requires_package("/examples/probes/font_probe.wap")
 class FontServiceRing3Test(unittest.TestCase):
     session = None
 

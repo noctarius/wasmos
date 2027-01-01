@@ -21,10 +21,27 @@
 
 #include "wasmos/api.h"
 
+#ifndef WASMOS_EXAMPLES_VOLUME
+#error "WASMOS_EXAMPLES_VOLUME is a -D of libc's build (src/libc/BUILD.py)"
+#endif
+
 /* The directories a library name is looked for in, in order (doc 41,
- * "Naming and Search"); a library a dlopened library needs is also looked for
- * in the directory that library was read from. */
-static const char* const k_dl_dirs[] = {"/wasmos/system/lib", "/user/lib"};
+ * "Naming and Search"), the process manager's list (pm_lib_search_dir,
+ * src/kernel/process_manager_lib_search.c): the system's first, then
+ * /user/lib and, in a configuration that builds the examples volume,
+ * /examples/lib. A library a dlopened library needs is also looked for in the
+ * directory that library was read from.
+ * TODO(#1262): LIB_PATH, carried in the dl_load request, replaces the entries
+ * after the system directory, with /examples/lib in its default. */
+static const char* const k_dl_dirs[] = {
+    "/wasmos/system/lib",
+    "/user/lib",
+#if WASMOS_EXAMPLES_VOLUME
+    "/examples/lib",
+#endif
+};
+
+#define DL_FIXED_DIRS ((uint32_t)(sizeof(k_dl_dirs) / sizeof(k_dl_dirs[0])))
 
 /* Bytes of the package moved per read into the transfer buffer. */
 #define DL_CHUNK 4096u
@@ -122,9 +139,9 @@ static int32_t dl_find(const char* file, const char* soname, const char* from_di
         return dl_read(path, out_size);
     }
     size_t soname_len = strlen(soname);
-    for (uint32_t step = 0; step < 3u; ++step) {
-        const char* dir = step < 2u ? k_dl_dirs[step] : from_dir;
-        size_t dir_len = step < 2u ? strlen(dir) : from_dir_len;
+    for (uint32_t step = 0; step <= DL_FIXED_DIRS; ++step) {
+        const char* dir = step < DL_FIXED_DIRS ? k_dl_dirs[step] : from_dir;
+        size_t dir_len = step < DL_FIXED_DIRS ? strlen(dir) : from_dir_len;
         if (!dir || dir_len + 1u + soname_len >= path_cap) {
             continue;
         }

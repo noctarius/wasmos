@@ -122,7 +122,8 @@ not boot-started.)
 
 The CLI resolves a bare command name through its `PATH`
 (`/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils`,
-`src/services/cli/cli.c:237`) and path-spawns the `.wap` with the typed argument
+then the `/examples` directories where the examples volume is built;
+`CLI_DEFAULT_PATH`, `src/services/cli/cli.c`) and path-spawns the `.wap` with the typed argument
 string. So:
 ```sh
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig

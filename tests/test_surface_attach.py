@@ -69,7 +69,7 @@ class SurfaceAttachTest(unittest.TestCase):
         # the stream sits, so a bare one could match a marker an earlier test
         # left behind.
         start = self.session.send_command(
-            "spawn /wasmos/examples/surface_attach", timeout_s=60
+            "spawn /examples/probes/surface_attach", timeout_s=60
         )
 
         for needle in (

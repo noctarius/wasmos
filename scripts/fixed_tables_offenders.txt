@@ -18,13 +18,9 @@ src/drivers/block/ata/ata.c field [3] #1278
 src/drivers/block/ata/ata.c prd [ATA_PRD_MAX] #1278
 src/drivers/block/partition/partition_manager.zig desired [pt.MAX_PARTITIONS] #1278
 src/drivers/block/partition/partition_manager.zig g_changes [MAX_PARTITIONS] #1278
-src/drivers/block/partition/partition_manager.zig g_disks [MAX_DISKS] #1278
 src/drivers/block/partition/partition_manager.zig g_parts [MAX_PARTITIONS] #1278
-src/drivers/block/partition/partition_manager.zig g_pending [MAX_DISKS] #1278
-src/drivers/block/partition/partition_manager.zig g_rescans [MAX_DISKS] #1278
 src/drivers/block/partition/partition_manager.zig have [MAX_PARTITIONS] #1278
 src/drivers/block/partition/partition_manager.zig have_part [MAX_PARTITIONS] #1278
-src/drivers/block/partition/partition_manager.zig providers [MAX_DISKS] #1278
 src/drivers/block/partition/partition_table.zig entries [MAX_PARTITIONS] #1278
 src/drivers/block/partition/partition_table.zig partial [MAX_ENTRY_BYTES] #1278
 src/drivers/block/virtio_blk/virtio_blk.zig bufs [vring.MAX_CHAIN] #1278
@@ -449,7 +445,6 @@ src/services/fs_manager/fs_manager.c args [FSMGR_MOUNT_DESC_MAX] #1278
 src/services/fs_manager/fs_manager.c desc [FSMGR_MOUNT_DESC_MAX] #1278
 src/services/fs_manager/fs_manager.c g_backends [FS_BACKEND_CAP] #1278
 src/services/fs_manager/fs_manager.c g_join [FSMGR_PATH_MAX] #1278
-src/services/fs_manager/fs_manager.c g_mount_waits [FSMGR_MOUNT_WAITS_CAP] #1278
 src/services/fs_manager/fs_manager.c g_payload [FSMGR_LINK_MAX_REQUEST] #1278
 src/services/fs_manager/fs_manager.c g_req_path [FSMGR_PATH_MAX] #1278
 src/services/fs_manager/fs_manager.c g_req_path2 [FSMGR_PATH_MAX] #1278

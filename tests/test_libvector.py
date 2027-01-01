@@ -90,15 +90,15 @@ FRAMES = re.compile(rb"libvector_probe: frames (\d+) ticks (\d+) \((\d+) Hz\)")
 AOT_MEMBER = "[warp-driver] link set: using AOT binary for {}"
 
 
-@requires_package(LIBVECTOR, "examples/libvector_probe.wap")
+@requires_package(LIBVECTOR, "/examples/probes/libvector_probe.wap")
 class LibvectorTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.session = QemuSession(default_config(), timeout_s=180, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        start = cls.session.send_command("cd /wasmos/examples", timeout_s=30)
-        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=30)
+        start = cls.session.send_command("cd /examples/probes", timeout_s=30)
+        cls.session.expect_from(start, b"/examples/probes wamos>", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

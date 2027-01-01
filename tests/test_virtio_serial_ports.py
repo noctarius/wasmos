@@ -62,7 +62,7 @@ PORT = "wasmos.test.echo"
 FULL_PORT = "wasmos.test.full"
 FLOOD_PORTS = ("wasmos.test.flood1", "wasmos.test.flood2")
 PORTS = (PORT, FULL_PORT) + FLOOD_PORTS
-ECHO = "/wasmos/examples/vserial_echo.wap"
+ECHO = "/examples/probes/vserial_echo.wap"
 UNIT = "vserial-echo"
 DRIVER_LINE = "[virtio-serial] kernel log on virtio console"
 # More than the host socket, QEMU and the port's transmit buffers hold together,
@@ -353,14 +353,18 @@ class _NamedPortChecks(_Session):
             )
 
 
-@requires_package("system/drivers/virtio_serial.wap", "examples/vserial_echo.wap")
+@requires_package(
+    "system/drivers/virtio_serial.wap", "/examples/probes/vserial_echo.wap"
+)
 class VirtioSerialMsixTests(_NamedPortChecks, unittest.TestCase):
     """The default bus: the receive queues interrupt on an MSI-X vector."""
 
     irq = "msi-x"
 
 
-@requires_package("system/drivers/virtio_serial.wap", "examples/vserial_echo.wap")
+@requires_package(
+    "system/drivers/virtio_serial.wap", "/examples/probes/vserial_echo.wap"
+)
 class VirtioSerialIntxTests(_NamedPortChecks, unittest.TestCase):
     """A bus with no MSI-X table (vectors=0): the driver reports its INTx path
     and every check above holds with the receive queues interrupting there."""
@@ -369,7 +373,9 @@ class VirtioSerialIntxTests(_NamedPortChecks, unittest.TestCase):
     irq = "intx"
 
 
-@requires_package("system/drivers/virtio_serial.wap", "examples/vserial_echo.wap")
+@requires_package(
+    "system/drivers/virtio_serial.wap", "/examples/probes/vserial_echo.wap"
+)
 class VirtioSerialSinglePortTests(_Session, unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

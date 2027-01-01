@@ -5,7 +5,7 @@ for every length up to 320 and every source/destination offset modulo 8,
 memmove in both overlap directions, memset's conversion of its value to
 unsigned char, and that a null pointer with a nonzero length writes nothing,
 also not at linear-memory address 0. It prints "mem_probe: ok <checks>" or the
-first mismatch. It is staged twice in /wasmos/examples (examples/c/BUILD.py):
+first mismatch. It is staged twice in /examples/probes (examples/c/BUILD.py):
 mem_probe takes the C library from libc.a, so every call stays inside its own
 module; mem_probe_pie takes it from libc.wlp, so every call crosses into the
 library's instance (docs/architecture/41-dynamic-libraries.md).
@@ -35,7 +35,9 @@ CHECKS = 321 * 64 + 321 * 19 + 321 * 8 + 1
 VERDICT = re.compile(rb"mem_probe: (ok \d+|FAIL[^\r\n]*)")
 
 
-@requires_package("examples/mem_probe.wap", "examples/mem_probe_pie.wap")
+@requires_package(
+    "/examples/probes/mem_probe.wap", "/examples/probes/mem_probe_pie.wap"
+)
 class MemProbeTest(unittest.TestCase):
     session = None
 
@@ -44,8 +46,8 @@ class MemProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=150, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        start = cls.session.send_command("cd /wasmos/examples")
-        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=10)
+        start = cls.session.send_command("cd /examples/probes")
+        cls.session.expect_from(start, b"/examples/probes wamos>", timeout_s=10)
 
     @classmethod
     def tearDownClass(cls):

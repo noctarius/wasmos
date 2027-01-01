@@ -10,7 +10,8 @@ menuconfig WASMOS_EXAMPLE_APPS
     bool "Applications"
     default y
     help
-      Games and desktop apps installed under /wasmos/apps.
+      Games and desktop apps: the bundled ones installed under
+      /wasmos/apps, Doom under /examples/apps.
 
 if WASMOS_EXAMPLE_APPS
 
@@ -25,8 +26,10 @@ endif
 menuconfig WASMOS_EXAMPLE_BASIC
     bool "Basic examples"
     default y
+    depends on WASMOS_EXAMPLES_VOLUME
     help
-      The hello-world app of each guest language, and the SDK smoke apps.
+      The hello-world app of each guest language, and the SDK smoke apps,
+      installed under /examples/hello.
 
 if WASMOS_EXAMPLE_BASIC
 
@@ -50,9 +53,11 @@ endif
 menuconfig WASMOS_TEST_PROBES
     bool "Test probes and fixtures"
     default y
+    depends on WASMOS_EXAMPLES_VOLUME
     help
-      Packages that exist for the integration tests (tests/). A test whose
-      probe is switched off skips.
+      Packages that exist for the integration tests (tests/), installed
+      under /examples/probes and their libraries under /examples/lib. A test
+      whose probe is switched off skips.
 
 if WASMOS_TEST_PROBES
 

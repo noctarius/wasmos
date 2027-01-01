@@ -1,7 +1,7 @@
 """A library whose functions are native code (docs/architecture/41-dynamic-libraries.md, "Native-Backed Libraries").
 
 examples/c/native_probe is a position-independent main module that needs
-libnbprobe.wlp from /wasmos/system/lib. The library's wasm module is a facade:
+libnbprobe.wlp from /examples/lib. The library's wasm module is a facade:
 each function it exports calls native code the same package carries for the
 running architecture, which the kernel maps into the process and binds to the
 facade's imports. The native code runs on stacks of its own (fibers) and
@@ -54,7 +54,7 @@ class NativeBackedProbeTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

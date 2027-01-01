@@ -114,7 +114,7 @@ class NativeBorrowRevokeTest(unittest.TestCase):
     def test_a_released_surface_leaves_the_compositor(self):
         """After the release, the compositor composites zeros, not the surface."""
         mark = self.session.mark()
-        self.session.send("spawn /wasmos/examples/surface_revoke")
+        self.session.send("spawn /examples/probes/surface_revoke")
         self._expect(mark, b"[surface-revoke] shown", "the window never came up")
         # Regression: #460 -- one dump a fixed 1.5 s after the marker found
         # 960 of the window's pixels under TCG: the compositor had not drawn

@@ -31,12 +31,12 @@ from qemu_test_framework import (
     requires_package,
 )
 
-PROBE = "/wasmos/examples/fp_preempt"
+PROBE = "/examples/probes/fp_preempt"
 TAGS = (11, 22, 33)
 ROUNDS = 300
 
 
-@requires_package("examples/fp_preempt.wap")
+@requires_package("/examples/probes/fp_preempt.wap")
 class FpPreemptTest(unittest.TestCase):
     session = None
 

@@ -67,7 +67,7 @@ class PmReplyTest(unittest.TestCase):
         cls.session.start()
         cls.session.require_prompt()
         mark = cls.session.mark()
-        cls.session.send("spawn /wasmos/examples/pm_reply_probe")
+        cls.session.send("spawn /examples/probes/pm_reply_probe")
         cls.ended = cls.session.expect_from(mark, DONE, timeout_s=120)
         cls.output = bytes(cls.session.buf[mark:])
 

@@ -188,8 +188,8 @@ class LanguageGateTest(unittest.TestCase):
     def test_missing_rust_tool_reports_the_package_switched_off(self):
         b = self.builder({"RUST_ENABLE": True}, {})
         self.assertFalse(wasmos_rules.lang_available(b, "rust"))
-        wasmos_rules.install(b, "apps/hello_rust.wap", None)
-        self.assertEqual(b.exports["esp.files.off"], ["apps/hello_rust.wap"])
+        wasmos_rules.install(b, "/examples/hello/hello_rust.wap", None)
+        self.assertEqual(b.exports["esp.files.off"], ["/examples/hello/hello_rust.wap"])
         self.assertNotIn("esp.files", b.exports)
 
     def test_missing_tool_of_a_core_language_fails_configure(self):
@@ -200,6 +200,38 @@ class LanguageGateTest(unittest.TestCase):
     def test_available_language_builds(self):
         b = self.builder({"ZIG_ENABLE": True}, {"zig": "/usr/bin/zig"})
         self.assertTrue(wasmos_rules.lang_available(b, "zig"))
+
+
+class InstallVolumeTest(unittest.TestCase):
+    """wasmos_rules.install: the destination names the volume a file is staged
+    on (docs/architecture/42-system-volumes-and-search-paths.md)."""
+
+    def builder(self, cfg):
+        b = mock.Mock()
+        b.cfg, b.tools, b.exports, b.dir = FakeConfig(cfg), {}, {}, Path("x")
+        return b
+
+    def test_an_examples_destination_is_staged_with_the_volume(self):
+        b = self.builder({"WASMOS_EXAMPLES_VOLUME": True})
+        wasmos_rules.install(b, "/examples/probes/p.wap", "p.wap")
+        wasmos_rules.install(b, "system/utils/u.wap", "u.wap")
+        self.assertEqual(
+            b.exports["esp.files"],
+            [("/examples/probes/p.wap", "p.wap"), ("system/utils/u.wap", "u.wap")],
+        )
+        self.assertNotIn("esp.files.off", b.exports)
+
+    def test_an_examples_destination_is_off_without_the_volume(self):
+        b = self.builder({"WASMOS_EXAMPLES_VOLUME": False})
+        wasmos_rules.install(b, "/examples/lib/l.wlp", "l.wlp")
+        self.assertEqual(b.exports["esp.files.off"], ["/examples/lib/l.wlp"])
+        self.assertNotIn("esp.files", b.exports)
+
+    def test_an_absolute_destination_off_a_volume_fails_configure(self):
+        b = self.builder({"WASMOS_EXAMPLES_VOLUME": True})
+        for dest in ("/wasmos/apps/a.wap", "/examples/", "/user/apps/a.wap"):
+            with self.assertRaisesRegex(SystemExit, "no volume is mounted there"):
+                wasmos_rules.install(b, dest, "a.wap")
 
 
 class ShadowTreeSwitchTest(unittest.TestCase):

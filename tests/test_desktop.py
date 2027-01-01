@@ -1,7 +1,7 @@
 """The desktop: the compositor's bottom window layer and the workbench's
 desktop window on it.
 
-/wasmos/examples/desktop_layer (examples/c/desktop_layer) opens a BOTTOM window D
+/examples/probes/desktop_layer (examples/c/desktop_layer) opens a BOTTOM window D
 and an ordinary window N overlapping it, checks that BOTTOM is refused
 together with TOPMOST and with SYSTEM_MODAL and that D can be focused, and
 prints where to click. The pointer then clicks the overlap, D alone, and the
@@ -20,7 +20,7 @@ The workbench opens its desktop at start: Computer, User files (the desktop
 directory is on the user volume, which ships one), then the entries of
 /user/desktop. A folder made in /user/desktop appears and opens the same way.
 A document made there opens in the app whose manifest claims its extension:
-/wasmos/examples/launch_probe claims `.lpd` (#527), and is started on it. A
+/examples/apps/launch_probe claims `.lpd` (#527), and is started on it. A
 symbolic link to a folder (on a tmpfs over /user/desktop: FAT holds no links)
 opens in the explorer like a folder (#629).
 
@@ -87,9 +87,9 @@ ANY_NOTE_MENU = re.compile(
 @requires_package(
     "system/services/workbench.wap",
     "system/utils/explorer.wap",
-    "examples/desktop_layer.wap",
-    "examples/open_probe.wap",
-    "examples/launch_probe.wap",
+    "/examples/probes/desktop_layer.wap",
+    "/examples/probes/open_probe.wap",
+    "/examples/apps/launch_probe.wap",
 )
 class DesktopTest(unittest.TestCase):
     session = None
@@ -105,6 +105,9 @@ class DesktopTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed(workbench=True)
         # The demo apps take the focus with their first frame; one landing
         # after the desktop was clicked would take the keys meant for it.
         await_desktop_apps(cls.session)
@@ -159,7 +162,7 @@ class DesktopTest(unittest.TestCase):
     def test_a_bottom_window_stays_below(self):
         self.monitor()
         start = self.session.send_command(
-            "spawn /wasmos/examples/desktop_layer", timeout_s=60
+            "spawn /examples/probes/desktop_layer", timeout_s=60
         )
         self.expect(
             start, b"[test] desktop layer refuses topmost", "BOTTOM with TOPMOST"
@@ -250,7 +253,7 @@ class DesktopTest(unittest.TestCase):
         corner = self.corner()
         mark = self.session.mark()
         self.session.send_command(
-            "spawn /wasmos/examples/open_probe write /user/desktop/note.lpd",
+            "spawn /examples/probes/open_probe write /user/desktop/note.lpd",
             timeout_s=60,
         )
         self.expect(
@@ -371,8 +374,8 @@ class DesktopTest(unittest.TestCase):
 
     @requires_package(
         "system/services/appreg.wap",
-        "examples/reg_unsigned.wap",
-        "examples/reg_altered.wap",
+        "/examples/apps/reg_unsigned.wap",
+        "/examples/apps/reg_altered.wap",
     )
     def test_f_a_package_shows_how_far_it_is_trusted(self):
         """Each package on the desktop is described by the app registry
@@ -385,17 +388,17 @@ class DesktopTest(unittest.TestCase):
         mark = self.session.mark()
         for line, made in (
             (
-                "spawn /wasmos/examples/open_probe copy /wasmos/examples/reg_unsigned.wap "
+                "spawn /examples/probes/open_probe copy /examples/apps/reg_unsigned.wap "
                 "/user/desktop/unsig.wap",
                 b"[test] open_probe copied /user/desktop/unsig.wap",
             ),
             (
-                "spawn /wasmos/examples/open_probe copy /wasmos/examples/reg_altered.wap "
+                "spawn /examples/probes/open_probe copy /examples/apps/reg_altered.wap "
                 "/user/desktop/altered.wap",
                 b"[test] open_probe copied /user/desktop/altered.wap",
             ),
             (
-                "spawn /wasmos/examples/open_probe write /user/desktop/bogus.wap",
+                "spawn /examples/probes/open_probe write /user/desktop/bogus.wap",
                 b"[test] open_probe wrote /user/desktop/bogus.wap",
             ),
         ):
@@ -425,7 +428,7 @@ class DesktopTest(unittest.TestCase):
         # is described afresh: the registry's listing does not change for it.
         mark = self.session.mark()
         line = (
-            "spawn /wasmos/examples/open_probe copy /wasmos/examples/reg_altered.wap "
+            "spawn /examples/probes/open_probe copy /examples/apps/reg_altered.wap "
             "/user/desktop/unsig.wap"
         )
         self.session.send_command(line, timeout_s=60)

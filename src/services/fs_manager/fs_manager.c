@@ -1223,10 +1223,13 @@ static void fsmgr_ensure_mount_points(void) {
 
 /* ------------------------------------------------------------ mount waits */
 
-/* FSMGR_IPC_MOUNT_WAIT_REQ callers whose mount does not exist yet. Kernel init
- * is the one boot caller; the table is small because a wait is a milestone, not
- * a per-request resource. */
-#define FSMGR_MOUNT_WAITS_CAP 4u
+/* FSMGR_IPC_MOUNT_WAIT_REQ callers whose mount does not exist yet: kernel init
+ * (/wasmos) and the app registry (/user, /examples) at boot, and a wait for a
+ * volume the machine does not have stays for the life of its caller. The table
+ * grows when every entry is in use (FSMGR_MOUNT_WAITS_FIRST entries first,
+ * doubling); heap exhaustion is the only refusal (#1278). Entries are never
+ * released, only marked free. */
+#define FSMGR_MOUNT_WAITS_FIRST 4u
 
 _Static_assert(FSMGR_MOUNT_WAIT_PATH_MAX + 1u == FSMGR_MOUNT_PATH_MAX,
                "a mount wait names a path the mount table can hold");
@@ -1238,7 +1241,29 @@ typedef struct {
     char path[FSMGR_MOUNT_PATH_MAX];
 } fsmgr_mount_wait_t;
 
-static fsmgr_mount_wait_t g_mount_waits[FSMGR_MOUNT_WAITS_CAP];
+static fsmgr_mount_wait_t* g_mount_waits;
+static uint32_t g_mount_waits_len;
+
+/* A free entry of g_mount_waits, growing the table when none is; NULL when the
+ * heap refuses the growth. */
+static fsmgr_mount_wait_t* fsmgr_mount_wait_slot(void) {
+    for (uint32_t i = 0; i < g_mount_waits_len; ++i) {
+        if (!g_mount_waits[i].in_use) {
+            return &g_mount_waits[i];
+        }
+    }
+    const uint32_t len = g_mount_waits_len ? g_mount_waits_len * 2u : FSMGR_MOUNT_WAITS_FIRST;
+    fsmgr_mount_wait_t* grown =
+        (fsmgr_mount_wait_t*)realloc(g_mount_waits, (size_t)len * sizeof(*grown));
+    if (!grown) {
+        return 0;
+    }
+    memset(&grown[g_mount_waits_len], 0, (size_t)(len - g_mount_waits_len) * sizeof(*grown));
+    fsmgr_mount_wait_t* slot = &grown[g_mount_waits_len];
+    g_mount_waits = grown;
+    g_mount_waits_len = len;
+    return slot;
+}
 
 static void fsmgr_mount_pending_complete(void);
 
@@ -1258,7 +1283,7 @@ static int fsmgr_mount_exists(const char* path) {
 
 /* Answers every wait whose mount now exists. Run after each registration. */
 static void fsmgr_mount_waits_fire(void) {
-    for (uint32_t i = 0; i < FSMGR_MOUNT_WAITS_CAP; ++i) {
+    for (uint32_t i = 0; i < g_mount_waits_len; ++i) {
         fsmgr_mount_wait_t* w = &g_mount_waits[i];
         if (w->in_use && fsmgr_mount_exists(w->path)) {
             w->in_use = 0;
@@ -1269,7 +1294,7 @@ static void fsmgr_mount_waits_fire(void) {
 
 /* A waiter's process ended: nobody is left to answer. */
 static void fsmgr_mount_waits_drop(int32_t dead_endpoint) {
-    for (uint32_t i = 0; i < FSMGR_MOUNT_WAITS_CAP; ++i) {
+    for (uint32_t i = 0; i < g_mount_waits_len; ++i) {
         if (g_mount_waits[i].in_use && g_mount_waits[i].source == dead_endpoint) {
             g_mount_waits[i].in_use = 0;
         }
@@ -1279,7 +1304,7 @@ static void fsmgr_mount_waits_drop(int32_t dead_endpoint) {
 /* Answers every wait for the mount at `path` with `code`: the backend that
  * would have served it failed to open its channels. */
 static void fsmgr_mount_waits_fail(const char* path, wasmos_error_code_t code) {
-    for (uint32_t i = 0; i < FSMGR_MOUNT_WAITS_CAP; ++i) {
+    for (uint32_t i = 0; i < g_mount_waits_len; ++i) {
         fsmgr_mount_wait_t* w = &g_mount_waits[i];
         if (w->in_use && strcmp(w->path, path) == 0) {
             w->in_use = 0;
@@ -1320,12 +1345,7 @@ static void handle_mount_wait_req(int32_t source, int32_t context, int32_t reque
         (void)reply_to_client(source, FSMGR_IPC_MOUNT_WAIT_RESP, request_id, 0, 0, 0, 0);
         return;
     }
-    for (uint32_t i = 0; i < FSMGR_MOUNT_WAITS_CAP; ++i) {
-        if (!g_mount_waits[i].in_use) {
-            slot = &g_mount_waits[i];
-            break;
-        }
-    }
+    slot = fsmgr_mount_wait_slot();
     if (!slot) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_NO_CLIENT_SLOT);
         return;

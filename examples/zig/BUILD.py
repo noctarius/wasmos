@@ -60,7 +60,7 @@ def _window_parent(b):
         flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
-    install(b, "examples/window_parent.wap", wap)
+    install(b, "/examples/probes/window_parent.wap", wap)
 
 
 def _system_modal(b):
@@ -86,7 +86,7 @@ def _system_modal(b):
             flags=[coroutines_sources.WASM_DEFINE],
             lang="zig",
         )
-        install(b, f"examples/{name}.wap", wap)
+        install(b, f"/examples/probes/{name}.wap", wap)
 
 
 def _filechooser_probe(b):
@@ -107,7 +107,7 @@ def _filechooser_probe(b):
         flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
-    install(b, "examples/filechooser_probe.wap", wap)
+    install(b, "/examples/probes/filechooser_probe.wap", wap)
 
 
 def _hello(b):
@@ -130,7 +130,7 @@ def _hello(b):
         flags=[coroutines_sources.WASM_DEFINE],
         lang="zig",
     )
-    install(b, "apps/hello_zig.wap", wap)
+    install(b, "/examples/hello/hello_zig.wap", wap)
 
 
 def _dylink_zig(b):
@@ -144,7 +144,7 @@ def _dylink_zig(b):
         manifest=b.src("dylink_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/dylink_zig.wap", wap)
+    install(b, "/examples/probes/dylink_zig.wap", wap)
 
 
 def _libtls_zig(b):
@@ -158,7 +158,7 @@ def _libtls_zig(b):
         manifest=b.src("libtls_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/libtls_zig.wap", wap)
+    install(b, "/examples/probes/libtls_zig.wap", wap)
 
 
 def _libz_zig(b):
@@ -172,7 +172,7 @@ def _libz_zig(b):
         manifest=b.src("libz_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/libz_zig.wap", wap)
+    install(b, "/examples/probes/libz_zig.wap", wap)
 
 
 def _libzstd_zig(b):
@@ -186,7 +186,7 @@ def _libzstd_zig(b):
         manifest=b.src("libzstd_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/libzstd_zig.wap", wap)
+    install(b, "/examples/probes/libzstd_zig.wap", wap)
 
 
 def _libbz2_zig(b):
@@ -200,7 +200,7 @@ def _libbz2_zig(b):
         manifest=b.src("libbz2_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/libbz2_zig.wap", wap)
+    install(b, "/examples/probes/libbz2_zig.wap", wap)
 
 
 def _liblzma_zig(b):
@@ -214,7 +214,7 @@ def _liblzma_zig(b):
         manifest=b.src("liblzma_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/liblzma_zig.wap", wap)
+    install(b, "/examples/probes/liblzma_zig.wap", wap)
 
 
 def _libcompress_zig(b):
@@ -229,4 +229,4 @@ def _libcompress_zig(b):
         manifest=b.src("libcompress_zig/linker.metadata"),
         lang="zig",
     )
-    install(b, "examples/libcompress_zig.wap", wap)
+    install(b, "/examples/probes/libcompress_zig.wap", wap)

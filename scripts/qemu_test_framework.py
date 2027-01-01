@@ -62,6 +62,21 @@ class QemuConfig:
     # place of the shared image (docs/architecture/42-system-volumes-and-
     # search-paths.md, "Test Harness").
     volume_prepare: Optional[Callable[[str], None]] = None
+    # The examples volume examples.img (docs/architecture/42-system-volumes-
+    # and-search-paths.md), attached over virtio-blk at EXAMPLES_VIRTIO_BLK_ADDR
+    # on every architecture and mounted at /examples by the system rule that
+    # names EXAMPLES_VOLUME_UUID. Always a snapshot=on overlay, like the system
+    # image: a write to /examples (the hellos' long-name check) lasts one boot.
+    # Empty: WASMOS_EXAMPLES_IMAGE, else out/default/examples.img; a
+    # WASMOS_EXAMPLES_IMAGE set empty (a tree built without the volume) or a
+    # path that does not exist attaches none, and the guest has no /examples.
+    examples_image: str = ""
+    # Called with the path of a private copy of the staged examples tree
+    # (examples/ beside examples_image) before the session boots, to rearrange
+    # a probe; the session then boots a private examples.img formatted from the
+    # copy under EXAMPLES_VOLUME_UUID (prepare_examples_image), as
+    # volume_prepare does for /wasmos.
+    examples_prepare: Optional[Callable[[str], None]] = None
     # Whether the WFS drive gets a throwaway copy-on-write overlay. True keeps
     # the suite repeatable; a test that has to prove a write REACHED the media --
     # the clean-unmount flag surviving a halt, say -- sets it False and must then
@@ -241,8 +256,11 @@ class QemuConfig:
             )
         if not self.system_image:
             self.system_image = os.environ.get(
-                "WASMOS_SYSTEM_IMAGE", os.path.join("out", "default", "wasmos.img")
+                "WASMOS_SYSTEM_IMAGE",
+                os.path.join(default_build_dir("out/default"), "wasmos.img"),
             )
+        if not self.examples_image:
+            self.examples_image = default_examples_image(os.path.join("out", "default"))
         if self.userfs_image:
             return
         env_userfs = os.environ.get("WASMOS_USERFS_IMAGE", "")
@@ -620,6 +638,23 @@ def build_config_enabled(symbol: str, build_dir: str = "out/default") -> bool:
     return f"CONFIG_{symbol}=y" in _build_config_lines(build_dir)
 
 
+def default_examples_image(build_dir: str) -> str:
+    """The examples image a session attaches when QemuConfig names none:
+    WASMOS_EXAMPLES_IMAGE when it is set (the run targets set it, empty in a
+    configuration without the volume), else examples.img in the tree under
+    test (default_build_dir) -- but nothing when that tree's .config switches
+    WASMOS_EXAMPLES_VOLUME off, so an examples.img an earlier configuration
+    left there is not attached."""
+    if "WASMOS_EXAMPLES_IMAGE" in os.environ:
+        return os.environ["WASMOS_EXAMPLES_IMAGE"]
+    try:
+        if build_config_disabled("WASMOS_EXAMPLES_VOLUME", build_dir):
+            return ""
+    except RuntimeError:
+        pass  # no .config: the default, on
+    return os.path.join(default_build_dir(build_dir), "examples.img")
+
+
 def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
     """Whether the tree under test switched Kconfig bool `symbol` off
     (`# CONFIG_<symbol> is not set` or `=n` in its .config). False when the
@@ -662,30 +697,48 @@ def flaky(issue: int):
 
 
 def switched_off_packages(build_dir: str = "out/default") -> set:
-    """The system-volume paths the tree under test leaves out because the
-    configuration switched their component off: the "remove" list of the
-    system tree's staging plan (<build-dir>/wasmos-plan.json,
-    scripts/system/BUILD.py esp). Empty when the tree has no plan, so a package
+    """The packages the tree under test leaves out because the configuration
+    switched their component off: the "remove" lists of the staging plans
+    (scripts/system/BUILD.py esp), the system tree's (<build-dir>/
+    wasmos-plan.json) as paths relative to /wasmos, such as
+    "system/drivers/virtio_net.wap", and the examples tree's
+    (<build-dir>/examples-plan.json) as absolute /examples paths, such as
+    "/examples/probes/aotfat.wap". Empty when the tree has no plan, so a package
     reads as present."""
-    path = os.path.join(default_build_dir(build_dir), "wasmos-plan.json")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return set(json.load(fh).get("remove", []))
-    except (OSError, ValueError):
-        return set()
+    found = set()
+    for plan, prefix in (
+        ("wasmos-plan.json", ""),
+        ("examples-plan.json", "/examples/"),
+    ):
+        path = os.path.join(default_build_dir(build_dir), plan)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                found |= {prefix + d for d in json.load(fh).get("remove", [])}
+        except (OSError, ValueError):
+            pass
+    return found
 
 
 # Where the CLI looks up a bare command name: its default PATH
-# (src/services/cli/cli.c), each relative to /wasmos.
-COMMAND_DIRS = ("apps", "examples", "system/services", "system/drivers", "system/utils")
+# (src/services/cli/cli.c, CLI_DEFAULT_PATH), as switched_off_packages names
+# the packages there: relative to /wasmos, or absolute on /examples.
+COMMAND_DIRS = (
+    "apps",
+    "system/services",
+    "system/drivers",
+    "system/utils",
+    "/examples/hello",
+    "/examples/apps",
+    "/examples/probes",
+)
 
 
 def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
     """Raise unittest.SkipTest when the command `line` runs a package the tree
     under test switched off: its command word (the first, or the one after the
     CLI's `spawn`/`exec`) names one through the CLI's command lookup
-    (COMMAND_DIRS), or any word names one by its /wasmos path, with or without
-    the .wap suffix."""
+    (COMMAND_DIRS), or any word names one by its /wasmos or /examples path,
+    with or without the .wap suffix."""
     off = switched_off_packages(build_dir)
     if not off:
         return
@@ -694,6 +747,8 @@ def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
     for w in words:
         if w.startswith("/wasmos/"):
             named |= {w[len("/wasmos/") :], w[len("/wasmos/") :] + ".wap"}
+        elif w.startswith("/examples/"):
+            named |= {w, w + ".wap"}
     if words and words[0] in ("spawn", "exec"):
         words = words[1:]
     if words and "/" not in words[0]:
@@ -705,8 +760,9 @@ def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
 
 def requires_package(*dests: str, on: tuple = ()):
     """Skip a test or test class when the tree under test switched off the
-    component that installs any of `dests` (system-volume paths such as
-    "system/drivers/virtio_net.wap"). The subject is then absent, not broken;
+    component that installs any of `dests` (paths as switched_off_packages
+    names them: "system/drivers/virtio_net.wap" on /wasmos,
+    "/examples/probes/aotfat.wap" on /examples). The subject is then absent, not broken;
     a package missing for any other reason fails the test. `on` limits the
     requirement to those guest architectures -- the virtio GPU is aarch64's
     display but nothing on x86_64."""
@@ -835,8 +891,9 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
         "WASMOS_WFS_VIRTIO_IMAGE", os.path.join(build_dir, "wfs_virtio.img")
     )
     system_image = os.environ.get(
-        "WASMOS_SYSTEM_IMAGE", os.path.join(build_dir, "wasmos.img")
+        "WASMOS_SYSTEM_IMAGE", os.path.join(default_build_dir(build_dir), "wasmos.img")
     )
+    examples_image = default_examples_image(build_dir)
     # On by default: the monitor is what makes dump_stall_state possible, and a
     # stall that produces no diagnosis is the failure mode this is here to end.
     enable_monitor = os.environ.get("WASMOS_QEMU_MONITOR", "1") != "0"
@@ -858,6 +915,7 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
         wfs_image=wfs_image,
         wfs_virtio_image=wfs_virtio_image,
         system_image=system_image,
+        examples_image=examples_image,
         enable_monitor=enable_monitor,
         monitor_socket=monitor_socket,
         smp_count=smp_count,
@@ -866,7 +924,7 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
     )
 
 
-# wasmos.img's size from its tree, as scripts/system/BUILD.py wasmos_image
+# A volume image's size from its tree, as scripts/system/BUILD.py volume_image
 # computes it: the tree plus a tenth plus the headroom, at least the minimum.
 SYSTEM_IMAGE_MIN_MIB = 32
 SYSTEM_IMAGE_HEADROOM_MIB = 16
@@ -891,6 +949,20 @@ def system_tree_dir(cfg: Optional["QemuConfig"] = None) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(cfg.system_image)), "wasmos")
 
 
+# The uuid the build formats examples.img with (EXAMPLES_UUID,
+# scripts/system/BUILD.py), which the /examples rule names.
+EXAMPLES_VOLUME_UUID = "5741534d4f532d6578616d706c657331"
+
+
+def examples_tree_dir(cfg: Optional["QemuConfig"] = None) -> str:
+    """The staged examples tree, out/<dir>/examples beside the system image:
+    what /examples holds, under the same relative paths (hello/, apps/,
+    probes/, lib/). A test that inspects a staged probe or example library on
+    the host reads it here; neither the ESP nor the system tree holds one."""
+    cfg = cfg or default_config()
+    return os.path.join(os.path.dirname(os.path.abspath(cfg.system_image)), "examples")
+
+
 def prepare_system_image(
     cfg: "QemuConfig",
     into: str,
@@ -904,18 +976,48 @@ def prepare_system_image(
     sparse, as every image the build formats is (docs/BUILD_SYSTEM.md). Returns
     the image's path."""
     build_dir = os.path.dirname(os.path.abspath(cfg.system_image))
-    tree = os.path.join(into, "wasmos")
-    shutil.copytree(os.path.join(build_dir, "wasmos"), tree, symlinks=True)
+    return _prepare_volume_image(
+        build_dir, "wasmos", system_volume_uuid(cfg.esp_dir), into, prepare
+    )
+
+
+def prepare_examples_image(
+    cfg: "QemuConfig",
+    into: str,
+    prepare: Optional[Callable[[str], None]] = None,
+) -> str:
+    """A private examples image for one session: copies the staged examples
+    tree (examples_tree_dir) to `into`/examples, lets `prepare` rearrange the
+    copy, and formats `into`/examples.img from it under EXAMPLES_VOLUME_UUID,
+    so the /examples rule mounts it. Returns the image's path."""
+    build_dir = os.path.dirname(os.path.abspath(cfg.system_image))
+    return _prepare_volume_image(
+        build_dir, "examples", EXAMPLES_VOLUME_UUID, into, prepare
+    )
+
+
+def _prepare_volume_image(
+    build_dir: str,
+    name: str,
+    uuid: str,
+    into: str,
+    prepare: Optional[Callable[[str], None]],
+) -> str:
+    """`into`/<name>.img formatted under `uuid` from a copy of the staged tree
+    <build_dir>/<name>, which `prepare` may rearrange first; sized as
+    scripts/system/BUILD.py volume_image sizes the build's image."""
+    tree = os.path.join(into, name)
+    shutil.copytree(os.path.join(build_dir, name), tree, symlinks=True)
     if prepare:
         prepare(tree)
     kib = 0
-    for parent, _, names in os.walk(tree):
-        for name in names:
-            kib += (os.lstat(os.path.join(parent, name)).st_size + 1023) // 1024
+    for parent, _, files in os.walk(tree):
+        for file in files:
+            kib += (os.lstat(os.path.join(parent, file)).st_size + 1023) // 1024
     mib = max(
         SYSTEM_IMAGE_MIN_MIB, (kib + kib // 10) // 1024 + SYSTEM_IMAGE_HEADROOM_MIB
     )
-    image = os.path.join(into, "wasmos.img")
+    image = os.path.join(into, f"{name}.img")
     mkfs = os.environ.get("WASMOS_MKFS_WFS") or os.path.join(build_dir, "mkfs_wfs")
     subprocess.run(
         [
@@ -923,7 +1025,7 @@ def prepare_system_image(
             "--quiet",
             "--sparse",
             "--uuid",
-            system_volume_uuid(cfg.esp_dir),
+            uuid,
             "--populate",
             tree,
             image,
@@ -964,6 +1066,10 @@ WFS_VIRTIO_BLK_ADDR = "0x1b.0"
 # Decision 7): on x86_64 three of the four IDE units are taken. The run targets
 # pin it to the same slot (WASMOS_VIRTIO_ADDR, scripts/system/BUILD.py).
 SYSTEM_VIRTIO_BLK_ADDR = "0x19.0"
+# The examples volume (cfg.examples_image, mounted at /examples), over virtio-blk
+# on every architecture beside the system volume. The run targets pin it to the
+# same slot (EXAMPLES_VIRTIO_ADDR, scripts/system/BUILD.py).
+EXAMPLES_VIRTIO_BLK_ADDR = "0x18.0"
 
 
 @dataclass(frozen=True)
@@ -1313,6 +1419,14 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
             f"if=none,id=systemdisk,format=raw,{snapshot}file={cfg.system_image}",
             "-device",
             f"virtio-blk-pci,drive=systemdisk,id=systemdiskdev,addr={SYSTEM_VIRTIO_BLK_ADDR}",
+        ]
+    if cfg.examples_image and os.path.exists(cfg.examples_image):
+        # Pinned and under a snapshot=on overlay, as the system disk is.
+        cmd += [
+            "-drive",
+            f"if=none,id=examplesdisk,format=raw,snapshot=on,file={cfg.examples_image}",
+            "-device",
+            f"virtio-blk-pci,drive=examplesdisk,id=examplesdiskdev,addr={EXAMPLES_VIRTIO_BLK_ADDR}",
         ]
     if cfg.nic_model and cfg.nic_model != "none":
         # Give the NIC a stable device id so the monitor can target it with
@@ -1809,6 +1923,8 @@ class QemuSession:
         self.buf = b""
         self._esp_runtime_dir: Optional[str] = None
         self._system_runtime_dir: Optional[str] = None
+        self._examples_runtime_dir: Optional[str] = None
+        self._examples_attached = False
         self.monitor: Optional[QemuMonitor] = None
         self._monitor_tmp_dir: Optional[str] = None
         # The diagnosis doorbell's socket directory and connection (aarch64;
@@ -1824,10 +1940,12 @@ class QemuSession:
         self._cli_settled = False
 
     def _cleanup_system_runtime_dir(self) -> None:
-        if not self._system_runtime_dir:
-            return
-        shutil.rmtree(self._system_runtime_dir, ignore_errors=True)
-        self._system_runtime_dir = None
+        if self._system_runtime_dir:
+            shutil.rmtree(self._system_runtime_dir, ignore_errors=True)
+            self._system_runtime_dir = None
+        if self._examples_runtime_dir:
+            shutil.rmtree(self._examples_runtime_dir, ignore_errors=True)
+            self._examples_runtime_dir = None
 
     def _cleanup_esp_runtime_dir(self) -> None:
         if not self._esp_runtime_dir:
@@ -2001,6 +2119,25 @@ class QemuSession:
             runtime_cfg = replace(runtime_cfg, system_image=image, volume_prepare=None)
             self._system_runtime_dir = temp_root
             atexit.register(self._cleanup_system_runtime_dir)
+        if runtime_cfg.examples_prepare:
+            # Formatted from the build's examples tree, beside the build's system
+            # image: cfg.system_image may be a prepared copy by now.
+            temp_root = tempfile.mkdtemp(prefix="wasmos-ex-")
+            image = prepare_examples_image(
+                replace(runtime_cfg, system_image=self.cfg.system_image),
+                temp_root,
+                runtime_cfg.examples_prepare,
+            )
+            runtime_cfg = replace(
+                runtime_cfg, examples_image=image, examples_prepare=None
+            )
+            self._examples_runtime_dir = temp_root
+            atexit.register(self._cleanup_system_runtime_dir)
+        # Whether build_qemu_cmd attaches an examples volume, which
+        # require_prompt then waits for.
+        self._examples_attached = bool(
+            runtime_cfg.examples_image and os.path.exists(runtime_cfg.examples_image)
+        )
 
         if runtime_cfg.vserial_ports and not runtime_cfg.vserial_socket_dir:
             self._vserial_tmp_dir = tempfile.mkdtemp(prefix="wasmos-vser-", dir="/tmp")
@@ -2848,6 +2985,9 @@ class QemuSession:
     # What fs-fat prints once fs-manager has placed /boot and the backend serves
     # it (fs_fat.c, fat_on_registered).
     BOOT_MOUNTED = b"[fat] fs.backend registered mount=/boot"
+    # What fs-wfs prints once it serves /examples and has registered the
+    # backend fs-manager places there (fs_wfs.c).
+    EXAMPLES_MOUNTED = b"[fs-wfs] fs.backend registered mount=/examples"
 
     def require_boot_mount(
         self, timeout_s: int = 60, close_on_failure: bool = True
@@ -2870,6 +3010,96 @@ class QemuSession:
             f"/boot was never mounted: no {self.BOOT_MOUNTED.decode()!r} within "
             f"{timeout_s} s\n--- tail ---\n{tail}\n"
         )
+
+    @property
+    def examples_attached(self) -> bool:
+        """Whether the session boots with an examples volume attached (the
+        image QemuConfig.examples_image names exists): one more disk, volume
+        and fs-wfs instance than a boot without it."""
+        return self._examples_attached
+
+    def require_examples_mount(
+        self, timeout_s: int = 60, close_on_failure: bool = True
+    ) -> None:
+        """Wait until /examples is served, or raise naming it.
+
+        /examples is mounted by a system rule (docs/architecture/42-system-
+        volumes-and-search-paths.md), and nothing in the boot waits for it: the
+        prompt can come first. A test that runs a hello, an example or a probe
+        right after the prompt waits here first, or it races the mount. Closes
+        the session on failure by default, as require_prompt does, since it is
+        called from setUpClass.
+        """
+        if self.expect_from(0, self.EXAMPLES_MOUNTED, timeout_s=timeout_s):
+            return
+        tail = self.tail()
+        if close_on_failure:
+            self.close()
+        raise RuntimeError(
+            f"/examples was never mounted: no {self.EXAMPLES_MOUNTED.decode()!r} "
+            f"within {timeout_s} s\n--- tail ---\n{tail}\n"
+        )
+
+    # The app registry's lines (src/services/appreg/appreg.c): its wait for
+    # /examples answered, a pass beginning, and the listing a pass ended with;
+    # and the workbench's line for each listing it takes.
+    APPREG_EXAMPLES_ANSWERED = b"[appreg] mount wait answered: /examples"
+    APPREG_PASS_BEGINS = b"[appreg] pass begins"
+    APPREG_LISTED = re.compile(rb"\[appreg\] applications: \d+ \(generation (\d+)\)")
+    WORKBENCH_LISTED = re.compile(
+        rb"\[workbench\] applications: \d+ \(registry generation (\d+)\)"
+    )
+
+    def require_examples_listed(
+        self,
+        timeout_s: int = 90,
+        workbench: bool = False,
+        close_on_failure: bool = True,
+    ) -> int:
+        """Wait until the app registry's listing includes /examples, or raise.
+
+        The registry's first pass does not wait for /examples (doc 23), so a
+        listing can predate the mount and lack /examples/apps; the mount runs
+        one more pass. This waits for the first pass that BEGAN after the
+        registry's wait for /examples was answered to end, and returns the
+        listing generation it ended with -- 0 without an examples image, when
+        there is nothing to wait for. With `workbench`, it also waits until the
+        workbench has taken a listing of that generation or later. A test that
+        reads the registry (`pkg list`, a describe, an opener lookup) or the
+        workbench's list and expects anything under /examples calls this after
+        require_prompt.
+        """
+        if not self._examples_attached:
+            return 0
+        self.require_examples_mount(
+            timeout_s=timeout_s, close_on_failure=close_on_failure
+        )
+
+        def fail(what: str) -> None:
+            tail = self.tail()
+            if close_on_failure:
+                self.close()
+            raise RuntimeError(f"{what} within {timeout_s} s\n--- tail ---\n{tail}\n")
+
+        if not self.expect_from(0, self.APPREG_EXAMPLES_ANSWERED, timeout_s=timeout_s):
+            fail("the app registry's wait for /examples was never answered")
+        answered = bytes(self.buf).find(self.APPREG_EXAMPLES_ANSWERED)
+        if not self.expect_from(answered, self.APPREG_PASS_BEGINS, timeout_s=timeout_s):
+            fail("no registry pass began after /examples was mounted")
+        begins = bytes(self.buf).find(self.APPREG_PASS_BEGINS, answered)
+        if not self.expect_from(begins, self.APPREG_LISTED, timeout_s=timeout_s):
+            fail("the registry pass that began after /examples was mounted never ended")
+        generation = int(self.APPREG_LISTED.search(bytes(self.buf), begins).group(1))
+        if workbench:
+            deadline = time.time() + timeout_s * _TIMEOUT_SCALE
+            while not any(
+                int(m.group(1)) >= generation
+                for m in self.WORKBENCH_LISTED.finditer(bytes(self.buf))
+            ):
+                if time.time() >= deadline:
+                    fail(f"the workbench never took registry generation {generation}")
+                self._pump(0.2)
+        return generation
 
     def await_boot_complete(self, timeout_s: Optional[float] = None) -> str:
         """Wait for the supervisor's boot milestone in the kernel log.
@@ -2919,13 +3149,18 @@ class QemuSession:
         With boot_complete (the default) the supervisor's boot milestone must
         follow, and a boot it reports as failed raises naming the unit. Pass
         False for a prompt after the boot one, or a boot that has no
-        supervisor.
+        supervisor. A boot with an examples volume attached then waits for
+        /examples as well (require_examples_mount): the volume is not needed to
+        boot, and its mount may land after the prompt, but the hellos, examples
+        and probes the tests run are there.
         """
         if self.expect(prompt, timeout_s=timeout_s):
             if not boot_complete:
                 return
             failure = self.await_boot_complete(timeout_s)
             if not failure:
+                if self._examples_attached:
+                    self.require_examples_mount(close_on_failure=close_on_failure)
                 return
             message = f"{failure}\n--- syslog ---\n{self.syslog_tail()}\n"
             if close_on_failure:

@@ -657,6 +657,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-DWASMOS_SCHED_CALLER_CPU_BIAS={cfg.flag('WASMOS_SCHED_CALLER_CPU_BIAS')}",
         f"-DWASMOS_BOOT_SELFTESTS={cfg.flag('WASMOS_BOOT_SELFTESTS')}",
         f"-DWASMOS_TRACE_MEM={cfg.flag('WASMOS_TRACE_MEM')}",
+        f"-DWASMOS_EXAMPLES_VOLUME={cfg.flag('WASMOS_EXAMPLES_VOLUME')}",
     ]
     if cfg.WASMOS_SCHED_SMP_STRESS:
         kernel.append("-DWASMOS_SCHED_SMP_STRESS=1")

@@ -203,7 +203,7 @@ class SymlinkTest(unittest.TestCase):
         """Spawn open_probe with `args` and return its whole line starting
         `done` (expect_line_from)."""
         start = self.session.send_command(
-            f"spawn /wasmos/examples/open_probe {args}", timeout_s=30
+            f"spawn /examples/probes/open_probe {args}", timeout_s=30
         )
         line = self.session.expect_line_from(start, done, timeout_s=30)
         if line is None:
@@ -212,7 +212,7 @@ class SymlinkTest(unittest.TestCase):
             )
         return line
 
-    @requires_package("system/utils/mount.wap", "examples/open_probe.wap")
+    @requires_package("system/utils/mount.wap", "/examples/probes/open_probe.wap")
     def test_a_rename_through_a_link_onto_one_mount_is_done(self):
         """Regression: #632. Two paths that start on different mounts as
         written but resolve onto one are renamed; two that really span two

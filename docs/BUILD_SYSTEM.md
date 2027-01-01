@@ -234,6 +234,7 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Package signing | `WASMOS_SIGNING_KEY`, `WASMOS_APP_SIGNING_KEY` | `""` | Ed25519 seeds for system and app packages; empty creates development seeds in `signing/` |
 | Package signing | `WASMOS_TEST_SIGNING_KEYS` | `y` | generate and trust the RSA test key and pack the RSA-signed fixtures |
 | Applications | `AS_ENABLE`, `RUST_ENABLE`, `GO_ENABLE`, `ZIG_ENABLE` | `y` | build that language's modules. Zig and AssemblyScript carry core components: `WASMOS_CORE_LANGUAGES` keeps them on and configure fails without `zig`/`asc`. A Rust or Go module whose switch is off or whose tool is missing is not built and counts as switched off |
+| Applications | `WASMOS_EXAMPLES_VOLUME` | `y` | build `examples.img`, mounted at `/examples` (Section 11): the examples, the language and SDK hellos, the test probes and their libraries. Off, every `/examples/` destination is switched off, `WASMOS_EXAMPLE_BASIC`, `WASMOS_TEST_PROBES` and `WASMOS_APP_DOOM` are unavailable, and the default `PATH`, `APP_PATH` and library search name no `/examples` directory ([System Volumes](architecture/42-system-volumes-and-search-paths.md), Decisions 10-12) |
 | Applications | `WASMOS_EXAMPLE_APPS` (`WASMOS_APP_DOOM`, `_TETRIS`, `_MINESWEEPER`, `_CALCULATOR`, `_GFX_SMOKE`), `WASMOS_EXAMPLE_BASIC` (`WASMOS_EXAMPLE_HELLO_{C,ZIG,RUST,GO,AS}`, `_SDK_HELLO`), `WASMOS_TEST_PROBES` (`WASMOS_PROBE_<NAME>` per probe directory) | `y` | three groups, each switching off its items, and a component switch per item (Section 7, `examples/Kconfig`); sysinit starts the calculator and gfx_smoke when installed; the initfs and kernel-image examples have no switch |
 | Applications > Games | `WASMOS_GAMES_IMAGE` (needs `WASMOS_APP_DOOM`), the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
 | Networking | `WASMOS_NET_STATIC` / `_DHCP`, `WASMOS_NET_ADDRESS`, `_NETMASK`, `_GATEWAY`, `_DNS` | static 10.0.2.15/24 via 10.0.2.2, DNS 10.0.2.3 | generate `/wasmos/system/net/interfaces` for net-stack |
@@ -401,8 +402,12 @@ part only when the other is on.
   gets an edge that fails naming what is missing, and configure warns.
 - `asc_tool(b, name, source, wasm, manifest=None)` — a single-file AssemblyScript tool built
   with `asc` directly (`date`, `sched_info`).
-- `install(b, dest, path)` — stage a file at `dest` on the ESP (`None` stages
-  nothing); `kernel_blob(b, payload)` — wrap a build output as an ELF object
+- `install(b, dest, path)` — stage a file at `dest`, which names its volume:
+  a relative path is on `/wasmos` (the ESP for the bootstrap files), an
+  absolute path under `/examples/` on the examples volume, any other absolute
+  path fails configure (`None` stages nothing, and neither does an
+  `/examples/` destination without `WASMOS_EXAMPLES_VOLUME`; both are reported
+  switched off); `kernel_blob(b, payload)` — wrap a build output as an ELF object
   for the kernel link.
 
 ---
@@ -476,7 +481,8 @@ complete set of its own; payloads are found by name in the build directory),
 the system rules `scripts/system/devmgr/rules/default.<arch>.rules` installed as
 `system/devmgr/rules/default.rules`, `esp/` (Section 11), `wfs.img` and `wfs_virtio.img`
 (`mkfs_wfs --populate scripts/wfs`), `user.img` (`make_gpt_image.py` over
-`userfs/`), `wasmos.img` (the system volume, Section 11), `games.img` (a WFS
+`userfs/`), `wasmos.img` (the system volume, Section 11), `examples.img` (the
+examples volume, Section 11, with `WASMOS_EXAMPLES_VOLUME`), `games.img` (a WFS
 volume, with `WASMOS_GAMES_IMAGE`), and `run/`
 copies of the images that interactive sessions boot, so a session never mutates the fixtures the tests expect.
 Every WFS image is formatted with `mkfs_wfs --sparse`: its all-zero blocks are
@@ -620,11 +626,14 @@ remote-debug configuration that attaches to `localhost:1234` with
 
 ## 11. ESP Layout
 
-`scripts/system/BUILD.py` writes two staging plans from one file list, and
+`scripts/system/BUILD.py` writes three staging plans from one file list, and
 `scripts/stage_esp.py` populates a tree from each, copying only files whose
 content changed and removing every file the plan does not name (`--prune`):
-`esp-plan.json` stages `esp/`, the boot loader and `BOOTSTRAP_FILES`, and
-`wasmos-plan.json` stages `wasmos/`, every other `install()` destination. The
+`esp-plan.json` stages `esp/`, the boot loader and `BOOTSTRAP_FILES`,
+`examples-plan.json` stages `examples/`, the `install()` destinations under
+`/examples/` (written, with nothing staged, in a configuration without
+`WASMOS_EXAMPLES_VOLUME`), and `wasmos-plan.json` stages `wasmos/`, every other
+`install()` destination. The
 ESP is mounted read-only at `/boot` and the harness attaches it as
 `fat:<esp>` under a snapshot=on overlay, so nothing writes it at run time
 ([System Volumes](architecture/42-system-volumes-and-search-paths.md), step 3).
@@ -638,8 +647,7 @@ ESP is mounted read-only at `/boot` and the harness attaches it as
 └── startup.nsh                # UEFI shell startup script
 
 <dir>/wasmos/
-├── apps/                      # applications
-├── examples/                  # test probes and fixtures
+├── apps/                      # bundled applications
 └── system/
     ├── drivers/               # hardware drivers loaded by device-manager
     ├── services/              # system services
@@ -653,6 +661,12 @@ ESP is mounted read-only at `/boot` and the harness attaches it as
     ├── fonts/                 # TTF fonts for the font service
     ├── net/interfaces, net/certificates/ca-certs.pem
     └── sysinit.rc
+
+<dir>/examples/
+├── hello/                     # the language and SDK hellos
+├── apps/                      # example programs, app-registry fixtures
+├── probes/                    # test probes and fixtures
+└── lib/                       # example and probe .wlp libraries
 ```
 
 `initfs.img` holds the drivers and services needed before `/boot` and
@@ -664,7 +678,8 @@ afterwards. `kernel.cmdline` always carries
 
 `mkfs_wfs --populate` formats `<dir>/wasmos/` into `wasmos.img` with
 `WASMOS_UUID`, sized from the tree when it is built: the system volume mounted
-at `/wasmos`. The TLS trust store is the CA bundle
+at `/wasmos`; and `<dir>/examples/` into `examples.img` with `EXAMPLES_UUID`,
+mounted at `/examples` by a uuid rule the build appends to the system rules. The TLS trust store is the CA bundle
 `scripts/fetch_ca_certs.py` downloads (pinned by URL and SHA-256, cached in
 `<repo>/.cache/ca-certs`) when `WASMOS_TLS_CA_BUNDLE_FETCH` is set; with it off,
 the system tree carries `scripts/system/net/certificates/ca-certs.pem` when that

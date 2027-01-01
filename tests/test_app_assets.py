@@ -3,7 +3,7 @@
 The process manager keeps every process's package for the process's life and
 hands an asset of it on verbatim (PROC_IPC_APP_ASSET), never decoding it:
 the app manifest, or the icon the manifest names, so a process can be shown
-by its app's name and icon. /wasmos/examples/open_probe (examples/c/open_probe)
+by its app's name and icon. /examples/probes/open_probe (examples/c/open_probe)
 asks for an asset of a process by name and prints the answer. The calculator
 the desktop starts (examples/zig/calculator) carries a manifest naming
 "Calculator" and its icon, which the packer stores as the TinyVG asset
@@ -44,7 +44,7 @@ ICON_TOO_LARGE = re.compile(
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 @requires_package(
-    "examples/open_probe.wap",
+    "/examples/probes/open_probe.wap",
     "apps/calculator.wap",
     "system/services/workbench.wap",
     "system/utils/explorer.wap",
@@ -77,7 +77,7 @@ class AppAssetsTest(unittest.TestCase):
 
     def ask(self, process, asset, room):
         return self.session.send_command(
-            f"spawn /wasmos/examples/open_probe asset {process} {asset} {room}"
+            f"spawn /examples/probes/open_probe asset {process} {asset} {room}"
         )
 
     def test_a_process_manifest_is_handed_on_verbatim(self):
@@ -156,7 +156,7 @@ class AppAssetsTest(unittest.TestCase):
         }
         for case, status in cases.items():
             start = self.session.send_command(
-                f"spawn /wasmos/examples/open_probe badasset {case}"
+                f"spawn /examples/probes/open_probe badasset {case}"
             )
             self.expect(
                 start,

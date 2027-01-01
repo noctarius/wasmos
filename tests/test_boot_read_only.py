@@ -37,7 +37,7 @@ from qemu_test_framework import (
 
 # The probe whose `create` mode opens a path O_WRONLY|O_CREAT|O_TRUNC with
 # libc and prints the packed code's name.
-FSC_PROBE = "/wasmos/examples/fsc_probe.wap"
+FSC_PROBE = "/examples/probes/fsc_probe.wap"
 # What the CLI's utilities print for WASMOS_ERR_FS_READ_ONLY: the first words
 # of its description in abi/errors.yaml (wasmos_strerror).
 READ_ONLY_TEXT = b"the volume is mounted read-only"
@@ -74,7 +74,7 @@ class _Session(unittest.TestCase):
         return out
 
 
-@requires_package("examples/fsc_probe.wap")
+@requires_package("/examples/probes/fsc_probe.wap")
 class BootReadOnlyTest(_Session):
     """The shipped configuration: /boot mounted read-only by the initfs rule,
     through fs-manager; setUpClass waits for the mount, which the prompt does
@@ -162,7 +162,7 @@ def _user_rule_read_only(tree: str) -> None:
         handle.write(text.replace(USER_RULE, USER_RULE + ', ENV{RO}="1"'))
 
 
-@requires_package("examples/fsc_probe.wap")
+@requires_package("/examples/probes/fsc_probe.wap")
 class FstypeRuleReadOnlyTest(_Session):
     """ENV{RO} on a rule naming ENV{FSTYPE}: device-manager asks fs-manager for
     the mount with `ro=1`, and fs-manager spawns fs-fat with it."""

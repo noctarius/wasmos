@@ -268,7 +268,7 @@ typedef struct {
      * lands in `libs` (pm_link_lib_t, load order). A job that collects nothing
      * leaves `libs` zeroed, which list.h treats as an empty list. */
     uint8_t collecting;  /* the read in progress is a library's */
-    uint8_t search_step; /* the search directory being tried, 0..2 */
+    uint8_t search_step; /* the search step being tried (pm_lib_search_dir) */
     uint32_t lib_next;   /* the index in `libs` of the library being read */
     list_t libs;
     char main_path[256];
@@ -657,6 +657,15 @@ int32_t pm_spawn_refusal(int rc, int32_t otherwise);
  * `origin`, its pid; the kernel's carries 0. Returns the head, the code a
  * one-word reply carries. */
 int32_t pm_spawn_error(wasmos_error_t* err, int rc, int32_t head, uint32_t origin);
+/* The directory step `step` of a link set's library search tries
+ * (process_manager_lib_search.c; doc 41, "Naming and Search"): the fixed
+ * directories in order -- /wasmos/system/lib, /user/lib and, in a
+ * configuration that builds the examples volume, /examples/lib -- then the
+ * requester's own directory `own` (own_len bytes, NULL when the requester's
+ * path names none). Returns 1 with *dir and *dir_len set, 0 when the step tries
+ * nothing (the requester has no directory), -1 past the last step. */
+int pm_lib_search_dir(uint32_t step, const char* own, uint32_t own_len, const char** dir,
+                      uint32_t* dir_len);
 int pm_handle_spawn_sync(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg);
 /* PROC_IPC_NOTIFY_READY: latch the sender's ready flag, complete a pending

@@ -40,6 +40,15 @@
  * record names <bid> as an attached target as a client writing its SQ
  * without the library would.
  *
+ *   fsmgr_grant_probe waits <n>
+ *       Lends fs-manager READ one buffer of its own holding <n> MOUNT_WAIT
+ *       descriptors, each for a path nothing mounts (/fgp-never-<i>), sends
+ *       the <n> requests as plain IPC from an endpoint of its own, and after
+ *       PROBE_REPLY_MS prints "[fgp] waits n=<n> refused=<r> other=<o>": the
+ *       answers WASMOS_ERR_FS_NO_CLIENT_SLOT refused, and any other answer.
+ *       A held wait has no answer, so a table that holds every wait reports
+ *       refused=0 other=0. The waits end with the probe's process.
+ *
  * Regression: #1172 -- fs-manager wrote QUERY_MOUNTS, LIST_OPEN and CHDIR
  * answers into, and read MOUNT_WAIT, LIST_OPEN, CHDIR, MOUNT and UNMOUNT
  * requests out of, whatever buffer a request named, through any client's
@@ -70,7 +79,7 @@
 #define PROBE_NAMED_BYTES 16
 /* The files the fd ops open: one any app may read, and one on the writable
  * /user volume, unlinked afterwards. */
-#define PROBE_READ_PATH "/wasmos/examples/fsmgr_grant_probe.wap"
+#define PROBE_READ_PATH "/examples/probes/fsmgr_grant_probe.wap"
 #define PROBE_WRITE_PATH "/user/fgp_copy.bin"
 /* chanwrite's channel: no result buffer, records of a WRITE header. */
 #define PROBE_CHAN_SQ_BYTES 1024u
@@ -435,13 +444,76 @@ static int run_attack(int32_t bid, int32_t borrow, const char* op) {
     return 0;
 }
 
+static int run_waits(uint32_t n) {
+    const int32_t fs = wasmos_fs_endpoint();
+    const int32_t ep = wasmos_ipc_create_endpoint();
+    const uint32_t desc_bytes = (uint32_t)sizeof(wasmos_fsmgr_mount_wait_desc_t);
+    if (n == 0u || n > PROBE_BUFFER_BYTES / desc_bytes) {
+        printf("[fgp] waits n=%u out of range\n", (unsigned)n);
+        return 2;
+    }
+    const int32_t bid = wasmos_xfer_buffer_acquire((int32_t)PROBE_BUFFER_BYTES);
+    if (fs < 0 || ep < 0 || bid < 0) {
+        printf("[fgp] waits no fs-manager, endpoint or buffer\n");
+        return 1;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        wasmos_fsmgr_mount_wait_desc_t desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.version = FSMGR_MOUNT_WAIT_DESC_VERSION;
+        desc.path_len = (uint32_t)snprintf(desc.path, sizeof(desc.path), "/fgp-never-%u", i);
+        if (wasmos_xfer_buffer_write(bid, &desc, (int32_t)desc_bytes, (int32_t)(i * desc_bytes)) !=
+            0) {
+            printf("[fgp] waits could not stage\n");
+            return 1;
+        }
+    }
+    if (wasmos_xfer_buffer_borrow(fs, bid, WASMOS_BUFFER_GRANT_READ) <= 0) {
+        printf("[fgp] waits could not lend\n");
+        return 1;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        if (wasmos_ipc_send(fs,
+                            ep,
+                            FSMGR_IPC_MOUNT_WAIT_REQ,
+                            (int32_t)(i + 1u),
+                            bid,
+                            (int32_t)(i * desc_bytes),
+                            (int32_t)desc_bytes,
+                            0) != 0) {
+            printf("[fgp] waits send %u failed\n", (unsigned)i);
+            return 1;
+        }
+    }
+    uint32_t refused = 0;
+    uint32_t other = 0;
+    for (int32_t waited = 0; waited <= PROBE_REPLY_MS; waited += PROBE_POLL_MS) {
+        wasmos_ipc_message_t msg;
+        while (wasmos_ipc_try_recv_message(ep, &msg) == 1) {
+            if (msg.type == FS_IPC_ERROR && msg.arg0 == (int32_t)WASMOS_ERR_FS_NO_CLIENT_SLOT) {
+                refused++;
+            } else {
+                other++;
+            }
+        }
+        (void)wasmos_sched_sleep_ms(PROBE_POLL_MS);
+    }
+    printf(
+        "[fgp] waits n=%u refused=%u other=%u\n", (unsigned)n, (unsigned)refused, (unsigned)other);
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 3 && strcmp(argv[1], "waits") == 0) {
+        return run_waits(parse_u32(argv[2]));
+    }
     if (argc >= 4 && strcmp(argv[1], "lender") == 0) {
         return run_lender(argv[2], (int32_t)parse_u32(argv[3]));
     }
     if (argc >= 5 && strcmp(argv[1], "attack") == 0) {
         return run_attack((int32_t)parse_u32(argv[2]), (int32_t)parse_u32(argv[3]), argv[4]);
     }
-    printf("usage: fsmgr_grant_probe lender <tag> <ms> | attack <bid> <borrow> <op>\n");
+    printf("usage: fsmgr_grant_probe lender <tag> <ms> | attack <bid> <borrow> <op> | "
+           "waits <n>\n");
     return 2;
 }

@@ -196,18 +196,19 @@ static void aarch64_fiq(irq_frame_t* frame) {
     }
     if (intid == GIC_SGI_STOP) {
         gic_fiq_eoi(intid);
-        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (intid == GIC_SGI_DIAG) {
         gic_fiq_eoi(intid);
-        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (aarch64_diag_doorbell_is(intid)) {
         aarch64_diag_doorbell_drain();
         gic_fiq_eoi(intid);
-        kpanic_diag_request("diag doorbell", frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        kpanic_diag_request(
+            "diag doorbell", frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (frame->spsr & SPSR_I) {

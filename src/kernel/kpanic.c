@@ -21,12 +21,13 @@ extern char __kernel_start[];
 extern char __kernel_end[];
 
 /* One CPU's captured state: program counter, stack pointer, frame pointer,
- * flags word and mode word (the arch's privilege/segment word; 0 for kpanic's
- * own call site). The dump prints them under the x86_64 register names
- * (rip/rsp/rbp/rflags), which scripts/qemu_test_framework.py parses. */
+ * link register (backtrace_regs_t), flags word and mode word (the arch's
+ * privilege/segment word; 0 for kpanic's own call site). The dump prints pc,
+ * sp, fp and flags under the x86_64 register names (rip/rsp/rbp/rflags), which
+ * scripts/qemu_test_framework.py parses; lr only feeds the backtrace. */
 typedef struct {
     volatile uint32_t captured;
-    uint64_t pc, sp, fp, flags, mode;
+    uint64_t pc, sp, fp, lr, flags, mode;
     uint32_t pid, tid;
 } panic_cpu_ctx_t;
 
@@ -91,11 +92,23 @@ int backtrace_code_ok(uint64_t addr) {
            addr < addr_cast(uint64_t, __kernel_end) && paging_virt_to_phys(addr) != 0u;
 }
 
+/* The kernel side of backtrace_function_start: the kallsyms symbol at or below
+ * `addr`, asked only for an address in the kernel image (kallsyms answers any
+ * address with the nearest symbol below it). kallsyms holds text symbols only,
+ * so the symbol is the function's, or an assembly label inside assembly code. */
+int backtrace_function_start(uint64_t addr, uint64_t* start) {
+    if (addr < addr_cast(uint64_t, __kernel_start) || addr >= addr_cast(uint64_t, __kernel_end)) {
+        return 0;
+    }
+    return kpanic_symbolize(addr, 0, start);
+}
+
 /* The interrupted code's return addresses (backtrace_interrupted), up to
  * DIAG_CPU_FRAMES, one per line. */
-static void panic_backtrace(uint64_t sp, uint64_t fp) {
+static void panic_backtrace(const panic_cpu_ctx_t* c) {
     uint64_t ret[DIAG_CPU_FRAMES];
-    uint32_t frames = backtrace_interrupted(sp, fp, ret, DIAG_CPU_FRAMES);
+    backtrace_regs_t regs = {.pc = c->pc, .sp = c->sp, .fp = c->fp, .lr = c->lr};
+    uint32_t frames = backtrace_interrupted(&regs, ret, DIAG_CPU_FRAMES);
     for (uint32_t i = 0; i < frames; ++i) {
         serial_printf_unlocked("    [%u] ret=%016llx", (unsigned)i, (unsigned long long)ret[i]);
         /* A return address points past its call, which in a function ending
@@ -114,7 +127,8 @@ static void panic_backtrace(uint64_t sp, uint64_t fp) {
  * last write and a reader that sees `captured` sees the whole frame.  It
  * overwrites any earlier capture for this CPU, so the most recent one wins.  A
  * CPU id at or above WASMOS_MAX_CPUS is ignored. */
-void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
+void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags,
+                           uint64_t mode) {
     uint32_t self = cpu_local()->cpu_id;
     if (self >= WASMOS_MAX_CPUS) {
         return;
@@ -124,6 +138,7 @@ void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags
     c->pc = pc;
     c->sp = sp;
     c->fp = fp;
+    c->lr = lr;
     c->flags = flags;
     c->mode = mode;
     c->pid = cpu_local()->current_process ? cpu_local()->current_process->pid : 0u;
@@ -479,13 +494,13 @@ void diag_dump_sched_counters(void) {
     serial_printf_unlocked("\n");
 }
 
-/* The calling CPU's interrupted state as a diagnosis answer: the five values,
- * the pid and tid it runs, and up to DIAG_CPU_FRAMES return addresses of the
- * interrupted code (backtrace_interrupted, which screens every word it reads,
- * so a bad frame pointer ends the walk rather than faulting inside an FIQ or
- * NMI). */
+/* The calling CPU's interrupted state as a diagnosis answer: the values of
+ * kpanic_capture_origin but lr, the pid and tid it runs, and up to
+ * DIAG_CPU_FRAMES return addresses of the interrupted code
+ * (backtrace_interrupted, which screens every word it reads, so a bad frame
+ * pointer ends the walk rather than faulting inside an FIQ or NMI). */
 static void diag_fill_state(diag_cpu_state_t* st, uint64_t pc, uint64_t sp, uint64_t fp,
-                            uint64_t flags, uint64_t mode) {
+                            uint64_t lr, uint64_t flags, uint64_t mode) {
     st->pc = pc;
     st->sp = sp;
     st->fp = fp;
@@ -495,16 +510,18 @@ static void diag_fill_state(diag_cpu_state_t* st, uint64_t pc, uint64_t sp, uint
     thread_t* thread = cpu_local()->current_thread;
     st->pid = proc ? proc->pid : 0u;
     st->tid = thread ? thread->tid : 0u;
-    st->frames = backtrace_interrupted(sp, fp, st->ret, DIAG_CPU_FRAMES);
+    backtrace_regs_t regs = {.pc = pc, .sp = sp, .fp = fp, .lr = lr};
+    st->frames = backtrace_interrupted(&regs, st->ret, DIAG_CPU_FRAMES);
 }
 
-int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
+int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags,
+                       uint64_t mode) {
     uint32_t self = cpu_local()->cpu_id;
     if (!diag_cpus_owed(self)) {
         return 0;
     }
     diag_cpu_state_t st;
-    diag_fill_state(&st, pc, sp, fp, flags, mode);
+    diag_fill_state(&st, pc, sp, fp, lr, flags, mode);
     return diag_cpus_answer(self, &st);
 }
 
@@ -556,8 +573,8 @@ static void diag_print_cpus(uint32_t round, uint32_t asked, uint32_t missing, ui
     serial_printf_unlocked("[diag] cpu backtraces end\n");
 }
 
-void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags,
-                         uint64_t mode) {
+void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr,
+                         uint64_t flags, uint64_t mode) {
     /* During a panic the request is ignored: a round would wait on CPUs the
      * panic stops and print its block into the panic dump. The caller has
      * already drained and ended the request's interrupt. */
@@ -584,7 +601,7 @@ void kpanic_diag_request(const char* source, uint64_t pc, uint64_t sp, uint64_t 
         return;
     }
     diag_cpu_state_t st;
-    diag_fill_state(&st, pc, sp, fp, flags, mode);
+    diag_fill_state(&st, pc, sp, fp, lr, flags, mode);
     (void)diag_cpus_answer(self, &st);
 #if WASMOS_SMP
     if ((asked & ~(1u << self)) != 0u) {
@@ -618,7 +635,7 @@ int kpanic_in_progress(void) {
     return __atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE) != 0u;
 }
 
-void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
+void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags, uint64_t mode) {
     if (!__atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE)) {
         /* Not a panic stop -- an NMI the kernel did not initiate, which is how a
          * diagnosis is requested from outside on x86_64: the test framework
@@ -626,7 +643,7 @@ void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t 
          * delivers it through LINT1, which only the boot CPU has set up as NMI
          * (by the firmware; lapic.c programs LINT0 only), so it reaches CPU 0.
          * The request asks the other CPUs itself. */
-        kpanic_diag_request("unexpected NMI", pc, sp, fp, flags, mode);
+        kpanic_diag_request("unexpected NMI", pc, sp, fp, lr, flags, mode);
         return;
     }
 
@@ -642,6 +659,7 @@ void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t 
         c->flags = flags;
         c->sp = sp;
         c->fp = fp;
+        c->lr = lr;
         c->pid = cpu_local()->current_process ? cpu_local()->current_process->pid : 0u;
         c->tid = cpu_local()->current_thread ? cpu_local()->current_thread->tid : 0u;
         __atomic_store_n(&c->captured, 1u, __ATOMIC_RELEASE);
@@ -686,6 +704,7 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
             c->pc = addr_cast(uint64_t, __builtin_return_address(0));
             c->fp = arch_read_fp();
             c->sp = arch_read_sp();
+            c->lr = 0; /* kpanic's own record is linked: the walk starts there */
             c->flags = arch_read_flags();
             c->mode = 0;
             c->pid = cpu_local()->current_process ? cpu_local()->current_process->pid : 0u;
@@ -748,7 +767,7 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
                                (unsigned long long)c->fp,
                                (unsigned long long)c->flags);
         serial_printf_unlocked("    backtrace:\n");
-        panic_backtrace(c->sp, c->fp);
+        panic_backtrace(c);
     }
     serial_printf_unlocked("=============== END KERNEL PANIC ===============\n");
 

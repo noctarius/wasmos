@@ -80,7 +80,9 @@ static int is_return_address(uint64_t addr) {
     return 0;
 }
 
-int arch_backtrace_unlinked_return(uint64_t sp, uint64_t fp, uint64_t* ret) {
+int arch_backtrace_unlinked_return(const backtrace_regs_t* regs, uint64_t* ret) {
+    uint64_t sp = regs->sp;
+    uint64_t fp = regs->fp;
     if (!backtrace_stack_ok(sp)) {
         return 0;
     }

@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WASMOS: a WebAssembly-first microkernel OS</title>
+  <meta name="description" content="WASMOS is a minimal UEFI operating system for x86_64 and aarch64: a small microkernel with a WebAssembly-first user space. Apps, services and device drivers run as WASM, JIT-compiled by WARP into ring 3.">
+  <meta property="og:title" content="WASMOS: a WebAssembly-first microkernel OS">
+  <meta property="og:description" content="Small boot path. Small kernel. Large mascot and agent energy.">
+  <meta property="og:image" content="assets/desktop.webp">
+  <meta name="theme-color" content="#0d0d0f">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="WASMOS home">
+      <img src="assets/favicon.svg" alt="" width="26" height="30">
+      <span>WAS<b>MOS</b></span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#languages">Languages</a>
+      <a href="#quickstart">Quick start</a>
+      <a href="#docs">Docs</a>
+    </nav>
+    <a class="btn btn-small" href="https://github.com/noctarius/wasmos">GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap hero-inner">
+      <div class="hero-text">
+        <img class="wordmark" src="assets/wordmark-dark.webp" alt="WASMOS" width="682" height="159">
+        <p class="tagline">Small boot path. Small kernel.<br>Large mascot and agent energy.</p>
+        <p class="lede">
+          A minimal UEFI operating system for <code>x86_64</code> and <code>aarch64</code>:
+          a small microkernel with a WebAssembly-first user space. Apps, services and even
+          device drivers run as WASM, compiled to native code by the <strong>WARP</strong>
+          JIT and isolated in ring&nbsp;3.
+        </p>
+        <div class="cta">
+          <a class="btn" href="#quickstart">Build &amp; boot it</a>
+          <a class="btn btn-ghost" href="https://github.com/noctarius/wasmos">View source</a>
+        </div>
+        <p class="fine">An experimentation playground, not a production system.</p>
+      </div>
+      <div class="hero-art">
+        <img class="mascot" src="assets/wasmo.webp" alt="Wasmo, the WASMOS mascot" width="398" height="392">
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="section">
+    <div class="wrap">
+      <h2 class="kicker">What makes it fun</h2>
+      <div class="grid features">
+        <article class="card">
+          <h3>A true microkernel</h3>
+          <p>Filesystems, networking, the desktop and the device drivers live outside the kernel, as separate services that talk over IPC and hold only the capabilities they were granted.</p>
+        </article>
+        <article class="card">
+          <h3>WebAssembly first</h3>
+          <p>Apps, services and drivers written in C, C++, Zig, Rust, Go or AssemblyScript, compiled to native code by the WARP single-pass JIT/AOT compiler.</p>
+        </article>
+        <article class="card">
+          <h3>Two architectures, one OS</h3>
+          <p>The same system boots on <code>x86_64</code> and <code>aarch64</code>, single CPU or SMP, and runs natively on Apple Silicon through Hypervisor.framework.</p>
+        </article>
+        <article class="card">
+          <h3>It heals itself</h3>
+          <p>Kill a driver or a service and the supervisor brings it back while the rest of the system keeps running.</p>
+        </article>
+        <article class="card">
+          <h3>A real desktop</h3>
+          <p>A compositor with windows, a menu bar, TrueType fonts, a widget toolkit, a graphical terminal, and Spaces: Ctrl+Left/Right to switch, fullscreen apps get their own.</p>
+        </article>
+        <article class="card">
+          <h3>It's online</h3>
+          <p>TCP/IP, DNS and verified TLS, enough for <code>curl</code> to fetch a page over HTTPS.</p>
+        </article>
+        <article class="card">
+          <h3>It makes noise</h3>
+          <p>An audio service mixes every app's stream. WAV, Ogg Vorbis, MP3 and FLAC play, and General MIDI songs are synthesized from a SoundFont.</p>
+        </article>
+        <article class="card">
+          <h3>It runs Doom</h3>
+          <p>As a WASM app in a compositor window, with its music played the way a Sound Blaster played it: on an emulated OPL3.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section shots">
+    <div class="wrap">
+      <figure>
+        <img src="assets/desktop.webp" alt="The WASMOS graphical desktop and compositor" width="1600" height="1000" loading="lazy">
+        <figcaption>The desktop: compositor, windows and the graphical terminal.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/doom.webp" alt="Doom (Freedoom: Phase 1) running as a WASM app in a WASMOS compositor window" width="1600" height="1008" loading="lazy">
+        <figcaption>Freedoom running as a WASM app in a compositor window.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="architecture" class="section">
+    <div class="wrap">
+      <h2 class="kicker">Architecture</h2>
+      <p class="section-lede">The kernel keeps to scheduling, memory, IPC and capabilities. Everything else is a process, and almost every process is a WASM module with its own isolated runtime instance.</p>
+
+      <div class="arch">
+        <div class="stack" role="img" aria-label="Layer diagram: hardware, UEFI loader, microkernel, WARP runtime, then drivers, services and apps in ring 3">
+          <div class="layer ring3">
+            <span class="ring-tag">ring 3</span>
+            <div class="cols">
+              <div class="col">
+                <h4>Apps</h4>
+                <p>cli · terminal · curl · player · explorer · doom</p>
+              </div>
+              <div class="col">
+                <h4>Services</h4>
+                <p>supervisor · fs-manager · device-manager · net-stack · compositor · audio · midi</p>
+              </div>
+              <div class="col">
+                <h4>Drivers</h4>
+                <p>virtio blk/net/gpu/snd/input · ATA · AC'97 · FAT · WFS · UART</p>
+              </div>
+            </div>
+          </div>
+          <div class="layer warp">
+            <h4>WARP</h4>
+            <p>single-pass JIT/AOT · one isolated instance per process · native drivers where hardware needs them</p>
+          </div>
+          <div class="layer bus">
+            <p>IPC endpoints · capabilities · transfer buffers &amp; DMA borrows · futures &amp; coroutines</p>
+          </div>
+          <div class="layer kernel">
+            <span class="ring-tag">ring 0</span>
+            <h4>Microkernel</h4>
+            <p>preemptive SMP scheduler · memory management · IPC · capability checks · host-call trampolines</p>
+          </div>
+          <div class="layer boot">
+            <h4>UEFI loader</h4>
+            <p><code>BOOTX64.EFI</code> / <code>BOOTAA64.EFI</code> loads <code>kernel.elf</code> and <code>initfs.img</code></p>
+          </div>
+          <div class="layer hw">
+            <p>x86_64 · aarch64 &mdash; QEMU (TCG, KVM, Hypervisor.framework)</p>
+          </div>
+        </div>
+
+        <ol class="boot">
+          <li><b>Loader</b> hands the kernel and the initial filesystem over from UEFI.</li>
+          <li><b>Kernel</b> brings up its core subsystems and starts <code>init</code>.</li>
+          <li><b>init</b> starts the <code>supervisor</code>, which brings up <code>fs-manager</code>, the in-memory root, and <code>device-manager</code> as critical units.</li>
+          <li><b>device-manager</b> enumerates PCI and ACPI and applies policy rules to spawn drivers and services.</li>
+          <li><b>Storage</b> drivers publish block devices; FAT mounts <code>/boot</code>, WFS mounts the <code>/wasmos</code> system volume.</li>
+          <li><b>sysinit</b> hands the configured services to the supervisor, which logs <code>boot complete</code> once every required one is up.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section id="languages" class="section">
+    <div class="wrap">
+      <h2 class="kicker">Bring your language</h2>
+      <p class="section-lede">The SDK wraps each toolchain so a plain program becomes a runnable <code>.wap</code> package without a target triple, sysroot, linker flag or packaging step to state.</p>
+
+      <div class="tabs" data-tabs>
+        <div class="tablist" role="tablist" aria-label="Language">
+          <button role="tab" aria-selected="true" aria-controls="lang-c" id="tab-c">C</button>
+          <button role="tab" aria-selected="false" aria-controls="lang-zig" id="tab-zig" tabindex="-1">Zig</button>
+          <button role="tab" aria-selected="false" aria-controls="lang-rust" id="tab-rust" tabindex="-1">Rust</button>
+          <button role="tab" aria-selected="false" aria-controls="lang-go" id="tab-go" tabindex="-1">Go</button>
+          <button role="tab" aria-selected="false" aria-controls="lang-as" id="tab-as" tabindex="-1">AssemblyScript</button>
+        </div>
+
+        <div class="panel" role="tabpanel" id="lang-c" aria-labelledby="tab-c">
+<pre class="code"><code><span class="c">/* hello.c: plain C, no WASMOS-specific call */</span>
+<span class="k">#include</span> <span class="s">&lt;stdio.h&gt;</span>
+
+<span class="t">int</span> main(<span class="t">int</span> argc, <span class="t">char</span>** argv) {
+    printf(<span class="s">"Hello WASMOS from the SDK!\n"</span>);
+    <span class="k">return</span> 0;
+}</code></pre>
+<pre class="term"><code><span class="p">$</span> wasmos-clang hello.c -o hello      <span class="c"># -&gt; hello.wap</span></code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="lang-zig" aria-labelledby="tab-zig" hidden>
+<pre class="code"><code><span class="k">const</span> wasmos = <span class="k">@import</span>(<span class="s">"wasmos.zig"</span>);
+
+<span class="k">pub fn</span> main() <span class="t">u8</span> {
+    wasmos.stdlib.println(<span class="s">"Hello WASMOS from Zig via the SDK!"</span>, .{}) <span class="k">catch return</span> 1;
+    <span class="k">return</span> 0;
+}</code></pre>
+<pre class="term"><code><span class="p">$</span> wasmos-zig hello.zig -o hello    <span class="c"># -&gt; hello.wap</span></code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="lang-rust" aria-labelledby="tab-rust" hidden>
+<pre class="code"><code><span class="k">#![no_std]</span>
+<span class="k">#![no_main]</span>
+
+<span class="k">use</span> core::panic::PanicInfo;
+<span class="k">mod</span> wasmos;
+
+<span class="k">#[panic_handler]</span>
+<span class="k">fn</span> panic(_info: &amp;PanicInfo) -&gt; ! { <span class="k">loop</span> {} }
+
+<span class="k">fn</span> main(_args: &amp;[&amp;<span class="t">str</span>]) -&gt; <span class="t">i32</span> {
+    <span class="k">let</span> _ = wasmos::std::puts(<span class="s">b"Hello WASMOS from Rust via the SDK!\n"</span>);
+    0
+}</code></pre>
+<pre class="term"><code><span class="p">$</span> wasmos-rustc hello.rs -o hello   <span class="c"># -&gt; hello.wap</span></code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="lang-go" aria-labelledby="tab-go" hidden>
+<pre class="code"><code><span class="k">package</span> main
+
+<span class="c">// The binding's wasmos_main export calls Main.</span>
+<span class="k">func</span> Main(args []<span class="t">string</span>) <span class="t">int32</span> {
+    _ = std.Puts(<span class="s">"Hello WASMOS from Go via the SDK!\n"</span>)
+    <span class="k">return</span> 0
+}</code></pre>
+<pre class="term"><code><span class="p">$</span> wasmos-tinygo hello.go -o hello  <span class="c"># -&gt; hello.wap</span></code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="lang-as" aria-labelledby="tab-as" hidden>
+<pre class="code"><code><span class="k">import</span> {std} <span class="k">from</span> <span class="s">"./wasmos"</span>;
+
+<span class="k">export function</span> main(args: Array&lt;<span class="t">string</span>&gt;): <span class="t">i32</span> {
+    std.println(<span class="s">"Hello WASMOS from AssemblyScript via the SDK!"</span>);
+    <span class="k">return</span> 0;
+}</code></pre>
+<pre class="term"><code><span class="p">$</span> wasmos-asc hello.ts -o hello     <span class="c"># -&gt; hello.wap</span></code></pre>
+        </div>
+      </div>
+      <p class="note">C++ works too, with <code>wasmos-clang++</code>, for freestanding code: classes and templates, no exceptions or RTTI.</p>
+    </div>
+  </section>
+
+  <section id="quickstart" class="section">
+    <div class="wrap">
+      <h2 class="kicker">Quick start</h2>
+      <div class="qs">
+        <div>
+          <h3>You need</h3>
+          <ul class="reqs">
+            <li>LLVM <code>clang</code> 19+, <code>lld</code> and <code>llvm-objcopy</code></li>
+            <li><code>ninja</code> 1.10+ and Python&nbsp;3 with <code>kconfiglib</code> and <code>fonttools</code></li>
+            <li>QEMU for x86_64 / aarch64 with OVMF / AAVMF firmware</li>
+            <li>Optional, per guest language: <code>zig</code> 0.17, <code>rustc</code>, <code>tinygo</code>, <code>asc</code></li>
+          </ul>
+          <p class="note">On macOS: <code>brew install llvm lld qemu ninja</code>. AppleClang cannot build the UEFI target.</p>
+
+          <h3>Pick a configuration</h3>
+          <table class="configs">
+            <thead><tr><th>defconfig</th><th>arch</th><th>CPUs</th></tr></thead>
+            <tbody>
+              <tr><td><code>x86_64_warp_single</code></td><td>x86_64</td><td>single</td></tr>
+              <tr><td><code>x86_64_warp_smp</code></td><td>x86_64</td><td>SMP</td></tr>
+              <tr><td><code>aarch64_warp_single</code></td><td>aarch64</td><td>single</td></tr>
+              <tr><td><code>aarch64_warp_smp</code></td><td>aarch64</td><td>SMP</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div>
+          <h3>Build and boot</h3>
+          <div class="copyable">
+<pre class="term"><code><span class="p">$</span> git clone https://github.com/noctarius/wasmos
+<span class="p">$</span> cd wasmos
+<span class="p">$</span> python3 -m pip install kconfiglib fonttools
+<span class="p">$</span> ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
+<span class="p">$</span> ninja -C out/warp-smp              <span class="c"># kernel, loader, modules, disk images</span>
+<span class="p">$</span> ninja -C out/warp-smp run-qemu-ui  <span class="c"># boot with a display</span></code></pre>
+            <button class="copy" type="button" data-copy>Copy</button>
+          </div>
+          <p class="note">One build directory per configuration; <code>run-qemu</code> boots to the serial console, <code>run-qemu-test</code> runs the boot smoke test, and <code>menuconfig</code> edits the configuration.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="docs" class="section">
+    <div class="wrap">
+      <h2 class="kicker">Read the design</h2>
+      <p class="section-lede">Every subsystem has an architecture document describing how it behaves today.</p>
+      <div class="grid docs">
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/ARCHITECTURE.md"><b>Architecture index</b><span>Structure, links and guardrails</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/04-boot-and-handoff.md"><b>Boot and handoff</b><span>UEFI loader to kernel entry</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/09-process-and-ipc.md"><b>Processes and IPC</b><span>Endpoints, messages, replies</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/10-capability-and-policy.md"><b>Capabilities and policy</b><span>Who may do what</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/11-ring3-isolation-and-separation.md"><b>Ring-3 isolation</b><span>Kernel and user-space separation</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/12-dma-transfers.md"><b>Transfer buffers and DMA</b><span>Ownership and borrows</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/18-filesystem-stack.md"><b>Filesystem stack</b><span>VFS, FAT, WFS, tmpfs, sysfs</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/20-graphics-framebuffer-and-compositor.md"><b>Graphics and compositor</b><span>Shared surfaces and windows</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/22-networking-virtio-net-and-stack.md"><b>Networking</b><span>virtio-net and the TCP/IP stack</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/28-smp.md"><b>SMP</b><span>Multiprocessor bring-up and scheduling</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/architecture/38-aarch64-platform.md"><b>aarch64 platform</b><span>QEMU virt, GIC, ECAM, ACPI</span></a>
+        <a class="doc" href="https://github.com/noctarius/wasmos/blob/main/docs/toolchain.md"><b>Toolchain and SDK</b><span>Building apps out of tree</span></a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <img src="assets/favicon.svg" alt="" width="22" height="25">
+    <p>WASMOS is an experimentation playground, not for production use. The WASM runtime is
+      <a href="https://github.com/noctarius/wasmos/tree/main/libs/warp">WARP</a> by BMW AG (Apache-2.0).</p>
+    <a href="https://github.com/noctarius/wasmos">github.com/noctarius/wasmos</a>
+  </div>
+</footer>
+
+</body>
+</html>

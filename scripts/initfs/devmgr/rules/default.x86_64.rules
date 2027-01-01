@@ -37,7 +37,10 @@ SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1042", ENV{RESTART}="
 # no table to parse. It mounts read-only (ENV{RO}): the ESP holds only what the
 # firmware loads, and nothing writes it after boot
 # (docs/architecture/42-system-volumes-and-search-paths.md, Decision 1).
-SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", ENV{RO}="1", RUN+="system/drivers/fs_fat.wap"
+# ENV{FSTYPE} rather than RUN+=, because a read-only mount goes through
+# fs-manager, which refuses `ro=1` for a type without a read-only mode; it
+# places /boot from the initfs copy of fs_fat.
+SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", ENV{FSTYPE}="fat", ENV{RO}="1"
 # /wasmos is the system volume (docs/architecture/42-system-volumes-and-search-
 # paths.md): the WFS volume whose uuid the kernel command line names as
 # `system.volume=<uuid>`. The build writes the uuid it formats wasmos.img with

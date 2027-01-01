@@ -134,12 +134,12 @@ mount needs three more things, which the initfs carries (implemented, step 1):
   `device_manager_types.h`) REPLACES each rule kind the initfs set holds
   (`dm_rules_load_block_fs`, `device_manager_rules.c`). Device-manager loads
   them once `/wasmos`, which holds them, is mounted (`dm_system_rules_due`,
-  `device_manager.c`), whether `/boot` is or not: nothing at run time reads
-  `/boot`, so the system configuration does not wait for it. The system
+  `device_manager.c`), whether `/boot` is or not: the system reads nothing
+  from `/boot` after boot, so the system configuration does not wait for it. The system
   rules carry a copy of the `/boot` rule, as step 1's ESP rules carried one of
   the `/wasmos` rule. The copy stands down when `/boot` is mounted already
-  (`dm_rule_mount_stands_down`) and otherwise mounts it with the system
-  volume's `fs_fat`. A rule left mid-flight by the replace is disarmed by
+  (`dm_rule_mount_stands_down`) and otherwise asks fs-manager for the same
+  read-only mount. A rule left mid-flight by the replace is disarmed by
   the reload if it is queued, or armed with its request not yet sent; a
   request in flight keeps the spawn pending until it is answered
   (`rule_spawn_complete`), and the copy then stands down.
@@ -167,11 +167,13 @@ The other device rules are configuration on `/wasmos`
 (`/wasmos/system/devmgr/rules/default.rules`, implemented, step 2);
 device-manager loads them once `/wasmos` and `/boot` are mounted and resolves
 a relative `RUN+=` path under `/init/`, then `/wasmos/` (`DEVMGR_SYSTEM_PREFIX`,
-`device_manager.c`). The ESP holds the five files above, and nothing reads it
-at run time; it stays mounted at `/boot`, read-only (implemented, step 3): the
-initfs rule carries `ENV{RO}="1"`, fs-fat is spawned with `ro=1` and refuses
-every request that would change the volume with `WASMOS_ERR_FS_READ_ONLY`
-before it reaches the device (doc 18, "Read-Only Mounts"). The system rules'
+`device_manager.c`). The ESP holds the five files above, and the system reads
+nothing from it after boot; it stays mounted at `/boot`, read-only
+(implemented, step 3), where a user or a test may still read it: the initfs
+rule names `ENV{FSTYPE}="fat"` and `ENV{RO}="1"`, fs-manager starts fs-fat with
+`ro=1`, and fs-fat refuses every request that would change the volume with
+`WASMOS_ERR_FS_READ_ONLY` before it reaches the device (doc 18, "Read-Only
+Mounts"). The system rules'
 copy of the `/boot` rule, which mounts it when the initfs rule did not, carries
 the key too.
 

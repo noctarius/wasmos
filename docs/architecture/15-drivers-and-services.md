@@ -1210,7 +1210,7 @@ Recognized keys:
 | `ATTR{fstype}`, `ATTR{label}`, `ATTR{uuid}`, `ATTR{boot}`, `ATTR{system}` | volume | Volume identity ([Volume Manager](37-volume-manager.md)) |
 | `ENV{MOUNT}`     | boot, block, partition, volume | Mount path; required with `ENV{FSTYPE}` |
 | `ENV{FSTYPE}`    | boot, block, partition, volume | Filesystem to mount through fs-manager, instead of `RUN+=` |
-| `ENV{RO}`        | boot, block, partition, volume | `1`: mount read-only (`ro=1` to the driver or in the mount request); `0` or absent: writable; any other value refuses the line ([Filesystem Stack](18-filesystem-stack.md), "Read-Only Mounts") |
+| `ENV{RO}`        | boot, block, partition, volume | `1`: mount read-only, as `ro=1` in the mount request; needs `ENV{FSTYPE}`, and a line with `RUN+=` and `ENV{RO}="1"` is refused; `0` or absent: writable; any other value, or the key on a pci or acpi rule, refuses the line ([Filesystem Stack](18-filesystem-stack.md), "Read-Only Mounts") |
 | `ENV{RESTART}`   | pci, acpi  | `never`, `on-failure` or `always`: hand the driver to the supervisor |
 | `RUN+=`          | All        | Driver/service path to spawn           |
 
@@ -1249,7 +1249,7 @@ SUBSYSTEM=="boot", RUN+="system/drivers/chardev_server.wap"
 SUBSYSTEM=="boot", RUN+="system/drivers/partition_manager.wap"
 SUBSYSTEM=="boot", RUN+="system/services/volume_manager.wap"
 SUBSYSTEM=="pci", ATTR{class}=="0x01", ATTR{subclass}=="0x01", ENV{RESTART}="on-failure", RUN+="system/drivers/ata.wap"
-SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", ENV{RO}="1", RUN+="system/drivers/fs_fat.wap"
+SUBSYSTEM=="volume", ATTR{boot}=="1", ENV{MOUNT}="/boot", ENV{FSTYPE}="fat", ENV{RO}="1"
 ```
 
 **`/wasmos/system/devmgr/rules/default.rules`** (system rules, excerpt):

@@ -326,11 +326,13 @@ typedef struct {
      * somewhere else by editing a rule rather than rewriting a partition
      * table. */
     char mount[16];
-    /* ENV{RO}="1": the volume mounts read-only. Delivered as `ro=1`, to the
-     * spawned filesystem driver as a startup argument and to fs-manager in the
-     * mount descriptor, which hands it to the driver it starts; the driver
-     * refuses every write with WASMOS_ERR_FS_READ_ONLY before it reaches the
-     * device (docs/architecture/18-filesystem-stack.md, "Read-Only Mounts"). */
+    /* ENV{RO}="1": the volume mounts read-only. Set only on a rule naming
+     * `fstype` (a rule naming `spawn_path` with it is refused at load).
+     * Delivered as `ro=1` in the mount descriptor; fs-manager refuses it for a
+     * type without a read-only mode and otherwise hands it to the driver it
+     * starts, which refuses every write with WASMOS_ERR_FS_READ_ONLY before it
+     * reaches the device (docs/architecture/18-filesystem-stack.md, "Read-Only
+     * Mounts"). */
     uint8_t read_only;
     /* The rule's target, exactly one of which is set -- see always_spawn_rule_t.
      * `fstype` means fs-manager mounts this volume and owns the result;

@@ -2702,7 +2702,8 @@ linked feature documents for rationale and rollout plans.
   EFI loader, `kernel.elf`, `kernel.cmdline`, `initfs.img` and `startup.nsh`,
   about 10 MiB (81 MiB before). Both staged trees are pruned; the harness reads
   `wasmos-plan.json` for switched-off packages. A mount is read-only through one
-  key, `ENV{RO}="1"` on a device-manager rule, `ro=1` in a mount descriptor
+  key, `ENV{RO}="1"` on a device-manager rule naming `ENV{FSTYPE}` (beside
+  `RUN+=` it refuses the line), `ro=1` in a mount descriptor
   (`mount -t fat -o ro`) and among the driver's startup arguments
   (`architecture/18-filesystem-stack.md`, "Read-Only Mounts"); fs-manager
   refuses it for a type without a read-only mode (`fs.MOUNT_FSTYPE`), and

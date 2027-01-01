@@ -4,15 +4,16 @@ docs/architecture/42-system-volumes-and-search-paths.md, step 3 of the
 Migration Plan (#1256). The ESP carries what the firmware and the kernel read
 before /wasmos mounts -- the EFI loader, kernel.elf, kernel.cmdline,
 initfs.img and startup.nsh -- and the initfs rule mounts it read-only
-(ENV{RO}="1"). fs-fat, spawned with `ro=1`, refuses every request that would
-change the volume with WASMOS_ERR_FS_READ_ONLY when it arrives, so no write
-reaches the device (docs/architecture/18-filesystem-stack.md, "Read-Only
-Mounts"). The harness attaches the ESP as `fat:<esp>` under a snapshot=on
-overlay, never `fat:rw:`.
+(ENV{FSTYPE}="fat", ENV{RO}="1"). The rule asks fs-manager for the mount with
+`ro=1` in the mount descriptor, and fs-fat, started with `ro=1`, refuses every
+request that would change the volume with WASMOS_ERR_FS_READ_ONLY when it
+arrives, so no write reaches the device
+(docs/architecture/18-filesystem-stack.md, "Read-Only Mounts"). The harness
+attaches the ESP as `fat:<esp>` under a snapshot=on overlay, never `fat:rw:`.
 
-The same key reaches a mount fs-manager places: a rule naming ENV{FSTYPE} asks
-for it with `ro=1` in the mount descriptor, and so does `mount -o ro`; a type
-whose backend has no read-only mode is refused fs.MOUNT_FSTYPE.
+The same key reaches any mount fs-manager places, from another rule or from
+`mount -o ro`; a type whose backend has no read-only mode is refused
+fs.MOUNT_FSTYPE.
 """
 
 import os

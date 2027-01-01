@@ -470,6 +470,13 @@ static int parse_read_only_token(const char* tok, uint8_t* out) {
     return 0;
 }
 
+/* Whether `tok` names ENV{RO}, in any spelling. A pci or acpi rule that does
+ * is refused: a device rule spawns a driver for a device, not a mount, so the
+ * key means nothing there, and a key silently ignored reads as one obeyed. */
+static int names_read_only_key(const char* tok) {
+    return strncmp(tok, "ENV{RO}", sizeof("ENV{RO}") - 1u) == 0;
+}
+
 static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* out_rule) {
     char line_buf[256];
     char path[96];
@@ -526,9 +533,11 @@ static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* o
     if (rule_target_invalid(path, fstype, mount)) {
         return -1;
     }
-    /* A boot rule delivers ENV{RO} only in a mount request: a module it spawns
-     * is not necessarily a filesystem, so RUN+= beside ENV{RO}="1" is refused
-     * rather than run writable. */
+    /* ENV{RO}="1" is delivered only in a mount request, where fs-manager
+     * refuses a type without a read-only mode: a module spawned by path need
+     * not honour `ro=1`, or be a filesystem at all, so RUN+= beside it is
+     * refused rather than run writable (docs/architecture/18-filesystem-
+     * stack.md, "Read-Only Mounts"). */
     if (read_only && path[0] != '\0') {
         return -1;
     }
@@ -765,6 +774,13 @@ static int parse_block_fs_rule_line(const char* line, block_fs_rule_t* out_rule)
     if (rule_target_invalid(path, fstype, mount)) {
         return -1;
     }
+    /* As on a boot rule (parse_always_spawn_rule_line): ENV{RO}="1" needs
+     * ENV{FSTYPE}, because only fs-manager knows which types honour `ro=1`; a
+     * module spawned by path -- fs_wfs, which has none -- would mount
+     * writable. */
+    if (rule.read_only && path[0] != '\0') {
+        return -1;
+    }
     if (strcmp(sub, "block") == 0) {
         rule.subsystem = (uint8_t)DEVMGR_BLOCK_SUBSYS_DISK;
     } else if (strcmp(sub, "partition") == 0) {
@@ -918,6 +934,9 @@ static int parse_pci_match_rule_line(const char* line, pci_match_rule_t* out_rul
         if (extract_op_value(tok, "SUBSYSTEM", "==", sub, sizeof(sub)) == 0) {
             continue;
         }
+        if (names_read_only_key(tok)) {
+            return -1;
+        }
         if (extract_op_value(tok, "RUN", "+=", path, sizeof(path)) == 0) {
             continue;
         }
@@ -1067,6 +1086,9 @@ static int parse_acpi_match_rule_line(const char* line, acpi_match_rule_t* out_r
         tok = (char*)wasmos_sys_trim_left(tok);
         if (extract_op_value(tok, "SUBSYSTEM", "==", sub, sizeof(sub)) == 0) {
             continue;
+        }
+        if (names_read_only_key(tok)) {
+            return -1;
         }
         if (extract_op_value(tok, "RUN", "+=", path, sizeof(path)) == 0) {
             continue;

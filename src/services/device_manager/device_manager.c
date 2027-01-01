@@ -983,19 +983,20 @@ static int hw_spawn_driver_index_caps(int32_t index, const spawn_caps_t* caps) {
  * DEVMGR_QUERY_BLOCK_MOUNT_REQ was, keyed on the unit -- cannot tell two volumes
  * on one disk apart.
  *
- * `ro=1` follows when the rule says ENV{RO}="1": the driver then refuses every
- * write before it reaches the device.
+ * No read-only key travels here: a rule with ENV{RO}="1" must name
+ * ENV{FSTYPE} (parse_block_fs_rule_line), so a read-only mount always goes
+ * through fs-manager, which knows which types honour `ro=1`.
  *
- * Only /boot is spawned this way now; every other block filesystem is mounted
- * through fs-manager, which builds the same tokens itself from the mount
- * descriptor (dm_mount_desc_build).
+ * The default rules spawn no filesystem this way: every block filesystem they
+ * place is mounted through fs-manager, which builds the same two tokens itself
+ * from the mount descriptor (dm_mount_desc_build).
  *
  * Refuses rather than truncates: a truncated id fingerprints to a different
  * value than the backend registered, so the filesystem would search forever for
- * an instance that does not exist, a truncated mount path puts a volume
- * somewhere nobody asked for, and a dropped `ro=1` mounts it writable. */
-static int build_block_fs_spawn_args(const char* canonical_id, const char* mount, uint8_t read_only,
-                                     char* out, uint32_t out_cap) {
+ * an instance that does not exist, and a truncated mount path puts a volume
+ * somewhere nobody asked for. */
+static int build_block_fs_spawn_args(const char* canonical_id, const char* mount, char* out,
+                                     uint32_t out_cap) {
     int n = 0;
     if (!out || out_cap == 0u || !canonical_id || canonical_id[0] == '\0' || !mount ||
         mount[0] == '\0') {
@@ -1013,9 +1014,6 @@ static int build_block_fs_spawn_args(const char* canonical_id, const char* mount
         return -1;
     }
     n = wasmos_args_quote_append(out, out_cap, (uint32_t)n, mount_arg);
-    if (n >= 0 && read_only) {
-        n = wasmos_args_quote_append(out, out_cap, (uint32_t)n, "ro=1");
-    }
     return n < 0 ? -1 : n;
 }
 
@@ -4178,7 +4176,6 @@ static void dm_spawn_armed_rule_driver(void) {
                ri < (int32_t)g_dm.block_fs_rule_count &&
                build_block_fs_spawn_args(g_dm.block_fs_rules[ri].matched_id,
                                          g_dm.block_fs_rules[ri].mount,
-                                         g_dm.block_fs_rules[ri].read_only,
                                          spawn_args,
                                          sizeof(spawn_args)) > 0) {
         args = spawn_args;

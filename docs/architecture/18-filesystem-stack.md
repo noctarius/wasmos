@@ -208,9 +208,13 @@ its descriptor (`mount -t fat -o ro ...`). The key has one spelling at every
 hop -- `ENV{RO}` on the rule, `ro=1` in the descriptor, `ro=1` among the
 driver's startup arguments -- and takes `1` or `0`; any other value refuses the
 rule line, the request (`WASMOS_ERR_FS_BAD_ARGS`) or the driver's start (it
-parks), so a misspelt key never mounts a volume writable. A rule that spawns its
-module (`RUN+=`) hands the driver `ro=1` itself; a rule naming `ENV{FSTYPE}`
-puts it in the mount descriptor and `fs_manager` passes it on.
+parks), so a misspelt key never mounts a volume writable. `ENV{RO}="1"` needs
+`ENV{FSTYPE}`: the rule puts `ro=1` in the mount descriptor and `fs_manager`,
+the one authority on which types have a read-only mode, passes it on or
+refuses it. A rule that spawns its module by path (`RUN+=`) with the key is
+refused at load, since the module need not honour `ro=1` (`fs_wfs` and
+`fs_tmpfs` do not) and would mount writable; so is the key on a pci or acpi
+rule, which places no mount.
 
 The backend enforces it. `fs_manager` does not: it checks only that the type's
 driver has a read-only mode (the `ro=1` column above) and routes requests to a
@@ -223,7 +227,8 @@ access mode, `O_CREAT`, `O_TRUNC` or `O_APPEND` -- with
 (`fat_block_t.read_only`). Reads, `STAT`, `READDIR` and a read-only `OPEN` are
 served.
 
-`/boot` is read-only: the initfs rule mounts the ESP with `ENV{RO}="1"`, since
+`/boot` is read-only: the initfs rule mounts the ESP with `ENV{FSTYPE}="fat"`
+and `ENV{RO}="1"`, since
 the ESP holds only what the firmware and the kernel read before `/wasmos`
 mounts ([42](42-system-volumes-and-search-paths.md), "The Bootstrap Set").
 

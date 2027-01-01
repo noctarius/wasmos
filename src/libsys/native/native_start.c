@@ -16,7 +16,10 @@
  * Each entry keeps the contract wasmos_native_driver.h states for it; where a
  * system call reports differently (a negative code for a NULL pointer, a
  * two-register result) the shim converts. Context-id arguments are passed on
- * and ignored by the kernel, which acts as the calling process. Pointers the
+ * and ignored by the kernel, which acts as the calling process; so the pid
+ * sched_current_pid answers, which callers pass as those arguments, is read
+ * once at start and is a load from then on (a process's pid never changes).
+ * Pointers the
  * table returns (vm_map, xfer_buffer_acquire, dma_region_alloc) are user
  * addresses of the calling process. */
 #include <stdint.h>
@@ -121,8 +124,12 @@ static uint32_t ns_sched_ticks(void) {
     return (uint32_t)wasmos_sys_sched_ticks();
 }
 
+/* The calling process's pid, read by wasmos_native_start_main before the
+ * entry runs. */
+static uint32_t g_native_pid;
+
 static uint32_t ns_sched_current_pid(void) {
-    return (uint32_t)wasmos_sys_getpid();
+    return g_native_pid;
 }
 
 static uint32_t ns_thread_current_tid(void) {
@@ -411,6 +418,7 @@ static wasmos_driver_api_t g_native_api = {
  * (process_exit_reason_self_ok); after it, the end is an ordinary exit. An
  * entry that ends the process itself (proc_exit) never comes back here. */
 void wasmos_native_start_main(void) {
+    g_native_pid = (uint32_t)wasmos_sys_getpid();
     int rc = wasmos_native_entry(&g_native_api);
     if (rc == -2) {
         (void)wasmos_sys_exit_reason(WASMOS_ERR_DRIVER_ABI_MISMATCH, PROC_EXIT_REASON_START_FAILED);

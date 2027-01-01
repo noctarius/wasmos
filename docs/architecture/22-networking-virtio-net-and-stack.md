@@ -1321,14 +1321,30 @@ wasmos_async_main():               /* root coroutine; ELF entry async_initialize
              discovery and binding, interface config, CA trust store
              (net_stack_fs_advance: READ_PATH requests on the fs channel)
     sys_check_timeouts()           /* lwIP timers: ARP, TCP retransmit, etc. */
-    log a DHCP timeout; start due RX polls
+    log a DHCP timeout; send owed RX polls
     yield to the service pump
 ```
 
 The pump's idle hook (`net_stack_idle`) blocks on the select set when no
-coroutine is ready. The wait is bounded by `sys_timeouts_sleeptime()`, by the
-fs channel's next deadline and by the RX poll interval of three scheduler ticks
-(12 ms), so lwIP's timers run without a separate timer service.
+coroutine is ready, until the earliest deadline of the work the main loop
+does on a timer, and with none pending without a deadline
+(`net_stack_idle_wait_ms`): lwIP's next timer (`sys_timeouts_sleeptime()`),
+the fs channel's next deadline, the hrng lookup backoff, the DHCP no-lease
+log, an owed RX poll, and the retry of a bring-up step whose last attempt
+failed (`NET_STACK_RETRY_TICKS`, 20 ms). lwIP's timers run without a separate
+timer service; idle, they wake net-stack a few times a second (the DHCP fine
+timer every 500 ms, ARP, DNS and reassembly every second;
+`tests/test_net_stack_idle_wakeups.py` bounds the rate through
+`/sys/proc/<pid>/dispatches`).
+
+Received frames need no timer. The first `NETDRV_IPC_RX_POLL`, sent when an
+interface comes up or is attached to a restarted driver, subscribes net-stack
+to the driver's `NETDRV_IPC_RX_FRAME_NOTIFY`; after that a poll follows a
+notification, or a reply whose `arg1` says frames remain. A notification the
+driver cannot queue is never the last word: the endpoint it found full holds
+earlier notifications, which wake net-stack. A poll the driver's endpoint
+refuses, or answers with an error, is owed and sent again after
+`NET_STACK_RETRY_TICKS`.
 
 The interface-config and CA trust-store loaders, with their fs channel, the
 fs-manager lookup and their retry bounds, are `net_stack_fs.c` (contract in

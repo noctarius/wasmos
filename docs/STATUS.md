@@ -10,14 +10,16 @@ linked feature documents for rationale and rollout plans.
 
 - `make_initfs` explicitly depends on the packed `net_stack.wap`, so net-stack
   changes rebuild the initfs payload that boot actually executes.
-- `net-stack` uses a dedicated virtio-net reply endpoint. RX delivery drains
-  notification-reported queued frames immediately, while empty polls are paced
-  at a 12 ms timer cadence to avoid a request/reply busy loop.
-- When its coroutine runtime has no runnable work, net-stack now blocks on a
+- `net-stack` uses a dedicated virtio-net reply endpoint. RX delivery polls
+  the driver on its RX_FRAME_NOTIFY and while a reply says frames remain; no
+  poll runs on a timer (#1327).
+- When its coroutine runtime has no runnable work, net-stack blocks on a
   select set covering its public, control, and driver-reply endpoints. The
   service pump invokes this idle wait on the process's main stack (never a
-  suspended coroutine stack), with a bounded timeout so lwIP timers and RX
-  polling continue to advance. The native-driver ABI exposes the corresponding
+  suspended coroutine stack), until the earliest deadline of its timed work
+  (lwIP's next timer above all), with no fixed cap. Idle, it wakes ~10 times
+  a second for lwIP's timers, not ~160 (#1327; measured below). The
+  native-driver ABI exposes the corresponding
   select hooks; the kernel build explicitly depends on that ABI header so a
   header change cannot leave `native_driver.o` stale.
 - `virtio-net` takes its device identity solely from the startup args written
@@ -1722,6 +1724,16 @@ linked feature documents for rationale and rollout plans.
   and its result only fills the context-id arguments the kernel ignores
   (docs/architecture/11, "Native System Calls"); then `ipc_recv` 22%,
   `sched_ticks` 16-19% (`sys_now`), `ipc_notification_take` 10-12%.
+- net-stack idle wakeups and `getpid` (#1327, 2027-01-01, aarch64 WARP SMP
+  under TCG, `-d int`, the same method): the idle wait runs to the earliest
+  real deadline instead of at most 12 ms, no empty RX poll runs on a timer,
+  and the ring-3 start file reads the pid once. Idle, net-stack goes from
+  ~2,630 system calls/s (159 wakes/s, 16.5 calls each) to ~105/s (10
+  wakes/s, 10.5 calls each: `sched_ticks` 4.5, `ipc_recv` 3,
+  `ipc_notification_take` 2, `ipc_select_wait` 1), from 71% of all EL0 system
+  calls on an idle machine to 14%. A 2 MiB HTTP fetch costs 19.5 net-stack
+  system calls per KiB instead of 32.6. `sched_ticks` is ~45 calls/s idle,
+  so it does not call for a shared ticks page.
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG

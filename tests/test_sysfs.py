@@ -412,7 +412,16 @@ class SysfsTest(unittest.TestCase):
         proc = f"/sys/proc/{fs_pid.decode()}"
         self.assertEqual(
             set(self._names(proc)),
-            {b"name", b"state", b"runtime", b"memory", b"ipc", b"ring", b"host"},
+            {
+                b"name",
+                b"state",
+                b"runtime",
+                b"memory",
+                b"ipc",
+                b"ring",
+                b"host",
+                b"dispatches",
+            },
         )
         self.assertEqual(self._value(f"{proc}/name"), b"fs-manager")
         self.assertIn(self._value(f"{proc}/state"), (b"blocked", b"ready", b"running"))

@@ -334,10 +334,11 @@ static int cli_env_set(const char* name, const char* value, int is_export) {
  * builds the examples volume, its hellos, example programs and probes, so a
  * system program of a name wins over an example's.
  * TODO(#1260): the default environment in /wasmos/etc/environment replaces
- * this constant. With the examples segments it is 128 bytes, the length of a
- * command line (CLI_LINE_MAX) and of the longest kenv value (KENV_VAL_MAX - 1):
- * it cannot be typed back in one `export`, and the file has to carry values
- * longer than 128 bytes. */
+ * this constant. With the examples segments it is 128 characters: more than a
+ * command line holds (CLI_LINE_MAX is 128 bytes with the NUL, 127 characters),
+ * so it cannot be typed back in one `export`; it also fills the longest kenv
+ * value (KENV_VAL_MAX - 1) exactly. The file has to carry values longer than
+ * 128 characters. */
 #if WASMOS_EXAMPLES_VOLUME
 #define CLI_PATH_EXAMPLES ":/examples/hello:/examples/apps:/examples/probes"
 #else

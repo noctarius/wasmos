@@ -3,7 +3,6 @@
  * Implements arch/arch_platform.h and system_control.h. */
 #include <stdint.h>
 
-#include "arch/aarch64/device_map.h"
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
 #include "arch/arch_platform.h"
@@ -19,8 +18,9 @@
  * without an SPCR, it is QEMU virt's PL011. Until paging_init it is reached
  * through entry.S's bootstrap window, whose first GiB
  * (KERNEL_BOOTSTRAP_DEVICE_BYTES) is Device-nGnRE; a UART above that is driven
- * only from paging_init on, which maps it through kernel_device_map
- * (aarch64_platform_map_devices). */
+ * only from paging_init on, which maps it at its kernel_device_map address in
+ * the kernel's tables before it loads them (aarch64_platform_console_uart_phys,
+ * aarch64_platform_console_uart_moved). */
 #define PL011_DEFAULT_PHYS 0x09000000ULL
 static uint64_t g_uart_phys = PL011_DEFAULT_PHYS;
 static uintptr_t g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | PL011_DEFAULT_PHYS);
@@ -124,16 +124,16 @@ void arch_platform_early_init(const boot_info_t* boot_info) {
     g_uart_has_cr = type == BOOT_CONSOLE_UART_PL011;
 }
 
-/* Called by paging_init right after it switches TTBR1, before the next
- * console write: entry.S's bootstrap window is gone, so the console UART moves
- * to its kernel_device_map mapping, which also reaches a UART the window did
- * not. A UART that cannot be mapped is no longer driven. */
-void aarch64_platform_map_devices(void) {
+/* paging_init's console handover (arch/aarch64/paging.c declares both). */
+uint64_t aarch64_platform_console_uart_phys(void) {
+    return g_uart_supported ? g_uart_phys : 0u;
+}
+
+void aarch64_platform_console_uart_moved(uintptr_t va) {
     uint8_t was_present = g_uart_present;
-    uintptr_t uart = g_uart_supported ? kernel_device_map(g_uart_phys, 0x1000u) : 0u;
-    g_uart_base = uart;
-    g_uart_present = uart != 0u;
-    if (g_uart_supported && !uart) {
+    g_uart_base = va;
+    g_uart_present = va != 0u;
+    if (g_uart_supported && !va) {
         g_uart_source = "cannot be mapped";
     }
     if (g_uart_present && !was_present) {

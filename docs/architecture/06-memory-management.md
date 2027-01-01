@@ -247,9 +247,10 @@ physical [0, `KERNEL_BOOTSTRAP_WINDOW_BYTES`) at `KERNEL_HIGHER_HALF_BASE`
 loader places the boot_info run below 4 GiB (`EFI_ALLOCATE_MAX_ADDRESS`). Page
 tables made before the root switch, the physmap's own included, come from
 below the boot mapping; after it, from anywhere. The bootstrap window ends
-with the root switch; the frame allocator's tables and, on aarch64, the
-console UART move off it at once (`pfa_tables_to_physmap`,
-`aarch64_platform_map_devices`).
+with the root switch. On aarch64 the console UART is mapped in the new tables
+before the switch and handed its new VA as the first step after it
+(`map_boot_console`); the frame allocator's tables move to the physmap next,
+before anything allocates (`pfa_tables_to_physmap`).
 
 #### Page Table Flags
 

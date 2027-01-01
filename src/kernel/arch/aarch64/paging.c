@@ -99,8 +99,15 @@ extern uint8_t __kernel_rodata_start[];
 extern uint8_t __kernel_data_start[];
 extern uint8_t __kernel_end[];
 extern void aarch64_switch_ttbr1(uint64_t ttbr1);
-/* platform_aarch64.c: moves the console UART off entry.S's bootstrap window. */
-void aarch64_platform_map_devices(void);
+/* platform_aarch64.c: the console UART's handover from entry.S's bootstrap
+ * window. aarch64_platform_console_uart_phys is the physical address of the
+ * console UART's registers, or 0 when it is a type platform_aarch64.c does not
+ * drive. aarch64_platform_console_uart_moved gives the console its VA in the
+ * tables paging_init just loaded, or 0 when it could not be mapped there, which
+ * stops the console; a UART the bootstrap window did not reach is programmed
+ * there and driven from then on. */
+uint64_t aarch64_platform_console_uart_phys(void);
+void aarch64_platform_console_uart_moved(uintptr_t va);
 
 /* Set once paging_init has loaded the TTBR1 table holding the physmap. */
 static uint8_t g_physmap_live;
@@ -402,26 +409,62 @@ static int ensure_table(volatile uint64_t* entry, uint64_t entry_va, uint64_t en
     return 0;
 }
 
-/* Maps the image VAs [start, end), page-aligned, below the level-1 table
- * hi_l1 to their load addresses (VA - KERNEL_HIGHER_HALF_BASE) as 4 KiB pages
- * with leaf_attrs(flags). Called only from paging_init, before the TTBR1 table
- * holding hi_l1 is loaded. Returns 0, or -1 when a table frame could not be
+/* Maps the 4 KiB page at `va` (slot 511 of TTBR1) to `phys` below the
+ * level-1 table hi_l1, with leaf_attrs(flags). Called only from paging_init,
+ * before the TTBR1 table holding hi_l1 is loaded. Returns 0, or -1 when a
+ * table frame could not be allocated. */
+static int map_boot_page(uint64_t hi_l1, uint64_t va, uint64_t phys, uint64_t flags) {
+    uint64_t l2 = 0;
+    uint64_t l3 = 0;
+    if (ensure_table(&table_ptr(hi_l1)[l1_index(va)],
+                     va & ~(LEVEL1_BLOCK - 1u),
+                     LEVEL1_BLOCK,
+                     &l2) != 0 ||
+        ensure_table(
+            &table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) != 0) {
+        return -1;
+    }
+    table_ptr(l3)[l3_index(va)] = phys | leaf_attrs(flags) | DESC_PAGE;
+    return 0;
+}
+
+/* Maps the image VAs [start, end), page-aligned, below hi_l1 to their load
+ * addresses (VA - KERNEL_HIGHER_HALF_BASE) with leaf_attrs(flags)
+ * (map_boot_page). Returns 0, or -1 when a table frame could not be
  * allocated. */
 static int map_image_range(uint64_t hi_l1, uint64_t start, uint64_t end, uint64_t flags) {
-    uint64_t attrs = leaf_attrs(flags) | DESC_PAGE;
     for (uint64_t va = start; va < end; va += PAGE_SIZE_4K) {
-        uint64_t l2 = 0;
-        uint64_t l3 = 0;
-        if (ensure_table(
-                &table_ptr(hi_l1)[l1_index(va)], va & ~(LEVEL1_BLOCK - 1u), LEVEL1_BLOCK, &l2) !=
-                0 ||
-            ensure_table(
-                &table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) != 0) {
+        if (map_boot_page(hi_l1, va, va - KERNEL_HIGHER_HALF_BASE, flags) != 0) {
             return -1;
         }
-        table_ptr(l3)[l3_index(va)] = (va - KERNEL_HIGHER_HALF_BASE) | attrs;
     }
     return 0;
+}
+
+/* Maps the console UART's register page(s) below hi_l1 at their
+ * kernel_device_map address (arch/aarch64/device_map.h), exactly as
+ * kernel_device_map would, so the console has a mapping the instant the new
+ * TTBR1 is loaded; kernel_device_map later finds the pages present. Returns
+ * the UART's VA in the new tables, or 0 when there is no UART the platform
+ * drives, it lies outside the device span or in RAM, or a table frame could
+ * not be allocated. */
+static uintptr_t map_boot_console(uint64_t hi_l1) {
+    uint64_t phys = aarch64_platform_console_uart_phys();
+    uint64_t end = phys + PAGE_SIZE_4K;
+    if (phys == 0u || end < phys || end > KERNEL_DEVICE_MAP_BYTES ||
+        pfa_range_overlaps_ram(phys, PAGE_SIZE_4K)) {
+        return 0;
+    }
+    for (uint64_t page = phys & ~(PAGE_SIZE_4K - 1u); page < end; page += PAGE_SIZE_4K) {
+        if (map_boot_page(hi_l1,
+                          KERNEL_DEVICE_MAP_VA + page,
+                          page,
+                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE) !=
+            0) {
+            return 0;
+        }
+    }
+    return (uintptr_t)(KERNEL_DEVICE_MAP_VA + phys);
 }
 
 /* Maps the RAM run [base, base + bytes) into the physmap below the level-1
@@ -477,11 +520,14 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
  *     bootstrap built it.
  * The TTBR0 switch keeps every translation and block size, so it is a plain
  * register write. The TTBR1 switch changes every upper-half translation, so it
- * runs through aarch64_switch_ttbr1's identity alias. Right after it, before
- * anything logs or allocates, the frame allocator's tables and the console
- * UART leave the bootstrap window, which is gone (pfa_tables_to_physmap,
- * aarch64_platform_map_devices). Every table frame comes from below the
- * bootstrap window and is never freed. Returns 0, or -1 when the memory map
+ * runs through aarch64_switch_ttbr1's identity alias. The bootstrap window is
+ * gone from that instruction on, so whatever was reached through it moves
+ * before anything can log, fault or allocate: the console UART is mapped at
+ * its kernel_device_map address in the new tables before the switch
+ * (map_boot_console) and handed its new VA as the first step after it, and
+ * the frame allocator's tables move to the physmap next
+ * (pfa_tables_to_physmap). Every table frame comes from below the bootstrap
+ * window and is never freed. Returns 0, or -1 when the memory map
  * is missing or a frame could not be allocated. */
 int paging_init(const boot_info_t* boot_info) {
     uint64_t root = 0;
@@ -508,6 +554,7 @@ int paging_init(const boot_info_t* boot_info) {
         klog_write("[paging] image table alloc failed\n");
         return -1;
     }
+    uintptr_t console = map_boot_console(hi_l1);
     volatile uint64_t* low = table_ptr(low_l1);
     uint64_t device = ttbr0_leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE);
     uint64_t normal = ttbr0_leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC);
@@ -526,11 +573,11 @@ int paging_init(const boot_info_t* boot_info) {
     void (*switch_ttbr1)(uint64_t) =
         (void (*)(uint64_t))((uintptr_t)aarch64_switch_ttbr1 - (uintptr_t)KERNEL_HIGHER_HALF_BASE);
     switch_ttbr1(hi_l0);
+    aarch64_platform_console_uart_moved(console);
     g_physmap_live = 1;
     g_kernel_hi_l0 = hi_l0;
     g_kernel_root = root;
     pfa_tables_to_physmap();
-    aarch64_platform_map_devices();
     klog_printf("[paging] ttbr0=%016llx ttbr1=%016llx\n[paging] higher-half=%016llx\n"
                 "[paging] physmap=%016llx\n",
                 (unsigned long long)root,

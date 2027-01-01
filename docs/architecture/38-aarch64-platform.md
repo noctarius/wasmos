@@ -107,8 +107,11 @@ geometry is shared (`src/kernel/include/arch/aarch64/vm_layout.h`):
   128 GiB, so a device anywhere the platform places it below 128 GiB is
   reachable. Until `paging_init`, the console UART is reached through
   `entry.S`'s bootstrap window, whose first GiB
-  (`KERNEL_BOOTSTRAP_DEVICE_BYTES`) is Device-nGnRE; right after the TTBR1
-  switch it moves to `kernel_device_map` (`aarch64_platform_map_devices`).
+  (`KERNEL_BOOTSTRAP_DEVICE_BYTES`) is Device-nGnRE. `paging_init` maps it at
+  its `kernel_device_map` address in the new tables before it loads them and
+  hands the console that VA as the first step after the TTBR1 switch
+  (`map_boot_console`), so no log line or fault dump ever writes to the
+  unmapped bootstrap address.
 
 Page-table updates follow break-before-make, and TLB maintenance is broadcast
 (`TLBI ...IS`). Every root carries an 8-bit ASID (`TCR_EL1.AS = 0`, `A1 = 0`)

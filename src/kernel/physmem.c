@@ -1,14 +1,18 @@
 /* physmem.c - Physical page frame allocator.
  *
- * Two structures, not one bitmap: g_ranges is a sorted list of FREE extents
- * (allocation carves from it, freeing merges back into it), and g_refcount is a
- * per-frame byte reference count used to catch double frees and to let several
- * owners pin the same frame.  Both are derived from the UEFI memory map, taking
+ * Two allocator structures, not one bitmap: g_ranges is a sorted list of FREE
+ * extents (allocation carves from it, freeing merges back into it), and
+ * g_refcount is a per-frame byte reference count used to catch double frees
+ * and to let several owners pin the same frame.  Both are derived from the UEFI memory map, taking
  * EfiConventionalMemory plus the boot-services code/data regions the firmware
  * no longer needs after ExitBootServices (is_usable).  The kernel image and the
  * AP trampoline page are carved out of the free list by pfa_init; everything the
  * firmware did not report as usable (ACPI tables, MMIO, runtime services) is
  * simply never added.
+ *
+ * Two lists answer questions about the original map, not the free list:
+ * g_ram_ranges holds every RAM run the physmap maps (pfa_range_overlaps_ram),
+ * g_acpi_ranges the firmware ACPI extents (pfa_range_is_firmware_table).
  *
  * Poisoning (docs/architecture/06-memory-management.md, Frame Poisoning and
  * Violations): once pfa_poison_enable runs, a frame whose last reference drops
@@ -115,14 +119,18 @@ static uint32_t g_range_count;
 static ksync_spinlock_t g_pfa_lock;
 static uint64_t g_initial_total_pages;
 
-/* The usable-RAM extents as the firmware reported them, kept separately from
- * g_ranges (which is the FREE list and shrinks as pages are handed out). Callers
- * asking "is this physical address system memory?" need the original map, not
- * what happens to be free right now. */
-static pfa_range_t g_ram_ranges[128];
-/* Set if any usable-RAM extent could not be recorded; see add_ram_range. */
-static uint8_t g_ram_ranges_truncated;
-static uint32_t g_ram_range_count;
+/* The RAM runs of the memory map exactly as the physmap maps them
+ * (pfa_for_each_physmap_range): every system-memory type, adjacent descriptors
+ * merged, in map order. Kept apart from g_ranges, which is the FREE list and
+ * shrinks as pages are handed out: pfa_range_overlaps_ram asks "is this
+ * address system memory?", which only the original map answers. pfa_init sizes
+ * the table to the map and fills it once; it is read without the lock
+ * afterwards. */
+static pfa_range_t* g_ram_ranges;
+/* The frame the RAM-run table starts at, 0 while there is none;
+ * pfa_tables_to_physmap re-derives g_ram_ranges from it. */
+static uint64_t g_ram_ranges_phys;
+static uint64_t g_ram_range_count;
 
 /* The firmware's ACPI table extents (EfiACPIReclaimMemory, EfiACPIMemoryNVS) as
  * the memory map reported them, adjacent extents merged. Never part of the free
@@ -261,33 +269,6 @@ static void add_range(uint64_t base, uint64_t pages) {
     g_ranges[g_range_count].base = base;
     g_ranges[g_range_count].pages = pages;
     g_range_count++;
-}
-
-/* Record a usable-RAM extent verbatim (no page-0 trimming, no reservations
- * carved out): this list answers "was this ever system memory?", so it must stay
- * a superset of everything the allocator might hand out. */
-static void add_ram_range(uint64_t base, uint64_t pages) {
-    if (pages == 0) {
-        return;
-    }
-    if (g_ram_range_count >= (sizeof(g_ram_ranges) / sizeof(g_ram_ranges[0]))) {
-        /* Dropping an extent makes this list an INCOMPLETE answer to "was this
-         * ever system memory?", and the gate below is only safe while it is a
-         * superset.  Record the truncation so pfa_range_overlaps_ram can refuse
-         * instead of reporting "not RAM" for memory it simply failed to note. */
-        g_ram_ranges_truncated = 1;
-        return;
-    }
-    if (g_ram_range_count > 0) {
-        pfa_range_t* prev = &g_ram_ranges[g_ram_range_count - 1];
-        if (prev->base + prev->pages * PAGE_SIZE == base) {
-            prev->pages += pages;
-            return;
-        }
-    }
-    g_ram_ranges[g_ram_range_count].base = base;
-    g_ram_ranges[g_ram_range_count].pages = pages;
-    g_ram_range_count++;
 }
 
 /* Record a firmware ACPI extent. An extent that does not fit is dropped, which
@@ -523,6 +504,58 @@ static uint64_t pfa_upgrade_ranges(void) {
     return table_pages;
 }
 
+/* pfa_for_each_physmap_range callback counting the runs into *(uint64_t*)ctx. */
+static int pfa_count_ram_run(uint64_t base, uint64_t bytes, void* ctx) {
+    (void)base;
+    (void)bytes;
+    (*(uint64_t*)ctx)++;
+    return 0;
+}
+
+/* pfa_for_each_physmap_range callback appending each run to g_ram_ranges; ctx
+ * is the table's capacity, which the counting walk over the same map set. */
+static int pfa_record_ram_run(uint64_t base, uint64_t bytes, void* ctx) {
+    if (g_ram_range_count >= *(const uint64_t*)ctx) {
+        return 1;
+    }
+    g_ram_ranges[g_ram_range_count].base = base;
+    g_ram_ranges[g_ram_range_count].pages = bytes / PAGE_SIZE;
+    g_ram_range_count++;
+    return 0;
+}
+
+/* Records every RAM run of boot_info's memory map (pfa_for_each_physmap_range,
+ * the physmap's own definition of RAM) in a table sized by a first walk over
+ * the same map, so no run is dropped however many the map holds. Called once
+ * from pfa_init with g_pfa_lock held, after the free list has its final table,
+ * while the map is still reachable through its physical pointer. Returns 0, or
+ * -1 when the map cannot be walked, no run inside the bootstrap window fits the
+ * table or the second walk disagrees with the first; g_ram_range_count is then
+ * 0, which
+ * pfa_range_overlaps_ram answers as RAM everywhere. */
+static int pfa_build_ram_table(const boot_info_t* boot_info) {
+    uint64_t runs = 0;
+    if (pfa_for_each_physmap_range(boot_info, pfa_count_ram_run, &runs) != 0) {
+        return -1;
+    }
+    if (runs == 0) {
+        return 0;
+    }
+    uint64_t table_pages = (runs * sizeof(pfa_range_t) + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t phys = pfa_alloc_pages_below_nolock(table_pages, KERNEL_BOOTSTRAP_WINDOW_BYTES);
+    if (phys == 0) {
+        return -1;
+    }
+    g_ram_ranges = (pfa_range_t*)pfa_phys_ptr(phys);
+    g_ram_ranges_phys = phys;
+    if (pfa_for_each_physmap_range(boot_info, pfa_record_ram_run, &runs) != 0 ||
+        g_ram_range_count != runs) {
+        g_ram_range_count = 0;
+        return -1;
+    }
+    return 0;
+}
+
 /* Builds both structures from the UEFI memory map handed over by the bootloader
  * and must run before any other pfa_* call.  Runs once on the BSP; the lock it
  * initialises here protects everything afterwards.
@@ -530,10 +563,11 @@ static uint64_t pfa_upgrade_ranges(void) {
  * boot_info->memory_map is borrowed for the duration of the call and is read
  * through whatever mapping is active at the time (the identity map during early
  * boot).  A missing or empty map leaves the allocator with zero ranges, so every
- * later allocation returns 0 rather than failing loudly.  At most 4096
- * descriptors are examined; a larger map is truncated, and extents beyond the
- * boot table's 128 entries are silently dropped by add_range. The free list then
- * moves into its worst-case table (pfa_upgrade_ranges).
+ * later allocation returns 0 rather than failing loudly.  Every descriptor is
+ * examined; free extents beyond the boot table's 128 entries are dropped by
+ * add_range. The free list then moves into its worst-case table
+ * (pfa_upgrade_ranges), and the map's RAM runs are recorded for
+ * pfa_range_overlaps_ram (pfa_build_ram_table).
  *
  * Physical page 0 is trimmed off so a NULL-looking frame is never handed out,
  * and the kernel image and the 0x1000 AP trampoline page are carved back out of
@@ -542,7 +576,8 @@ static uint64_t pfa_upgrade_ranges(void) {
  * Panics if the refcount array cannot be upgraded to cover all of RAM, since
  * every later free would then be unchecked past the static 64 MiB window, and
  * if the worst-case extent table cannot be allocated, since a free could then
- * find the table full. */
+ * find the table full, and if the RAM-run table cannot be allocated, since
+ * every device mapping would then be refused. */
 void pfa_init(const boot_info_t* boot_info) {
     ksync_spinlock_init(&g_pfa_lock);
     g_ranges = g_ranges_boot;
@@ -550,8 +585,9 @@ void pfa_init(const boot_info_t* boot_info) {
     g_range_capacity = PFA_BOOT_RANGES;
     g_range_count = 0;
     g_initial_total_pages = 0;
+    g_ram_ranges = 0;
+    g_ram_ranges_phys = 0;
     g_ram_range_count = 0;
-    g_ram_ranges_truncated = 0;
     g_acpi_range_count = 0;
     g_poison_live = 0;
     g_quarantined = 0;
@@ -570,17 +606,11 @@ void pfa_init(const boot_info_t* boot_info) {
 
     uint64_t desc_size = boot_info->memory_desc_size;
     uint64_t count = boot_info->memory_map_size / desc_size;
-    if (count > 4096) {
-        klog_write("[pfa] map too large, capping descriptors\n");
-        count = 4096;
-    }
-
     uint8_t* cursor = (uint8_t*)boot_info->memory_map;
     for (uint64_t i = 0; i < count; ++i) {
         efi_memory_descriptor_t* desc = (efi_memory_descriptor_t*)cursor;
         if (is_usable(desc->Type)) {
             add_range(desc->PhysicalStart, desc->NumberOfPages);
-            add_ram_range(desc->PhysicalStart, desc->NumberOfPages);
         } else if (desc->Type == EFI_MEMORY_TYPE_ACPI_RECLAIM ||
                    desc->Type == EFI_MEMORY_TYPE_ACPI_NVS) {
             add_acpi_range(desc->PhysicalStart, desc->NumberOfPages);
@@ -611,6 +641,7 @@ void pfa_init(const boot_info_t* boot_info) {
     ksync_spinlock_lock(&g_pfa_lock);
     int rc_status = pfa_upgrade_refcount(&rc_pages, &rc_alloc_pages);
     uint64_t range_pages = rc_status < 0 ? 0 : pfa_upgrade_ranges();
+    int ram_status = range_pages == 0 ? -1 : pfa_build_ram_table(boot_info);
     uint64_t test = pfa_alloc_pages_nolock(1);
     ksync_spinlock_unlock(&g_pfa_lock);
 
@@ -622,6 +653,10 @@ void pfa_init(const boot_info_t* boot_info) {
     if (range_pages == 0) {
         klog_write("[pfa] free-extent table allocation failed\n");
         kpanic("range_table_failed", g_initial_total_pages, 0);
+    }
+    if (ram_status != 0) {
+        klog_write("[pfa] RAM-run table allocation failed\n");
+        kpanic("ram_table_failed", g_initial_total_pages, 0);
     }
     klog_printf("[pfa] free-extent table: %llu extents (%llu KB)\n",
                 (unsigned long long)g_range_capacity,
@@ -1123,6 +1158,9 @@ void pfa_tables_to_physmap(void) {
     if (g_ranges_phys != 0) {
         g_ranges = (pfa_range_t*)pfa_physmap_ptr(g_ranges_phys);
     }
+    if (g_ram_ranges_phys != 0) {
+        g_ram_ranges = (pfa_range_t*)pfa_physmap_ptr(g_ram_ranges_phys);
+    }
     ksync_spinlock_unlock(&g_pfa_lock);
 }
 
@@ -1210,17 +1248,21 @@ uint64_t pfa_total_bytes(void) {
     return g_initial_total_pages * PAGE_SIZE;
 }
 
-/* Fail-closed test of whether [base, base+length) touches firmware-reported
- * system RAM.  Non-zero means "treat this as RAM"; 0 means "definitely not RAM",
- * and only that answer permits a caller such as mmio_write32_phys to proceed.
+/* Fail-closed test of whether [base, base+length) touches system RAM as the
+ * physmap defines it (is_physmap_ram): every system-memory type, including
+ * loader, runtime-services, ACPI and persistent memory the allocator never
+ * owns, because the physmap maps all of it below KERNEL_PHYSMAP_BYTES Normal
+ * write-back and a device alias of it would carry conflicting attributes. RAM
+ * above that bound counts as well. Non-zero means "treat this
+ * as RAM"; 0 means "definitely not RAM", and only that answer permits a caller
+ * such as mmio_write32_phys or kernel_device_map to proceed.
  *
- * Non-zero is therefore also the answer for cases where no honest answer exists:
- * an address range that wraps, a memory map that was never parsed, and a RAM
- * list that overflowed its 128 entries.  A zero length is the one benign case
- * and returns 0.
+ * Non-zero is therefore also the answer where no honest answer exists: an
+ * address range that wraps, and a memory map that was never parsed or holds no
+ * RAM. A zero length is the one benign case and returns 0.
  *
- * Answered from the original usable-RAM extents, not the free list, so a frame
- * currently handed out still counts as RAM. */
+ * Answered from every RAM run of the original map (g_ram_ranges), not the free
+ * list, so a frame currently handed out still counts as RAM. */
 int pfa_range_overlaps_ram(uint64_t base, uint64_t length) {
     if (length == 0) {
         return 0;
@@ -1229,14 +1271,11 @@ int pfa_range_overlaps_ram(uint64_t base, uint64_t length) {
     if (end < base) {
         return 1; /* wrapped — treat as overlapping so the caller refuses */
     }
-    /* An unparsed map carries no information, so refuse rather than allow.
-     * A truncated list is the same situation with the same answer: the retained
-     * ranges are not a superset of system RAM, so "no overlap found" would be a
-     * guess, and this gate exists to stop mmio_write32_phys writing into RAM. */
-    if (g_ram_range_count == 0 || g_ram_ranges_truncated) {
+    /* An unparsed map carries no information, so refuse rather than allow. */
+    if (g_ram_range_count == 0) {
         return 1;
     }
-    for (uint32_t i = 0; i < g_ram_range_count; ++i) {
+    for (uint64_t i = 0; i < g_ram_range_count; ++i) {
         uint64_t r_base = g_ram_ranges[i].base;
         uint64_t r_end = r_base + g_ram_ranges[i].pages * PAGE_SIZE;
         if (base < r_end && r_base < end) {

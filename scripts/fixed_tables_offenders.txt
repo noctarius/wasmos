@@ -201,7 +201,6 @@ src/kernel/pci_config.c g_pci_functions [PCI_FUNCTIONS_MAX] #1300
 src/kernel/phys_map.c g_valid [PHYS_MAP_WINDOW_SLOTS] #1300
 src/kernel/phys_map.c g_windows [PHYS_MAP_WINDOW_SLOTS] #1300
 src/kernel/physmem.c g_acpi_ranges [32] #1300
-src/kernel/physmem.c g_ram_ranges [128] #1300
 src/kernel/pm_sysfs_format.c out [10] #1300
 src/kernel/policy.c irqs [2] #1300
 src/kernel/process.c g_sched_trampoline_stacks [WASMOS_MAX_CPUS] #1300

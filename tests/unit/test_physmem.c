@@ -346,6 +346,131 @@ static void s_only_ranges_inside_firmware_acpi_memory_are_firmware_tables(void) 
     reset();
 }
 
+/* Boots `map` (`count` descriptors) in place of reset()'s single extent. */
+static void boot_map(efi_desc_t* map, uint64_t count) {
+    memset(&g_boot, 0, sizeof(g_boot));
+    g_boot.memory_map = map;
+    g_boot.memory_map_size = count * sizeof(map[0]);
+    g_boot.memory_desc_size = sizeof(map[0]);
+    pfa_init(&g_boot);
+}
+
+/* The RAM gate answers from the physmap's definition of RAM: every system-memory
+ * type the physmap maps as Normal write-back counts, whether or not the
+ * allocator owns it, and only reserved and MMIO ranges pass.
+ * Regression: #1342 -- the gate knew only conventional and boot-services memory,
+ * so a device mapping over loader, runtime-services or ACPI memory passed and
+ * became a writable Device (aarch64) or uncached alias of Normal RAM. */
+static void s_the_ram_gate_counts_every_type_the_physmap_maps(void) {
+    static efi_desc_t map[8];
+    const uint64_t high = 0x80000000ull;
+    memset(map, 0, sizeof(map));
+    map[0].Type = 7; /* EfiConventionalMemory */
+    map[0].PhysicalStart = MAP_BASE;
+    map[0].NumberOfPages = MAP_PAGES;
+    map[1].Type = 2; /* EfiLoaderData */
+    map[1].PhysicalStart = high;
+    map[1].NumberOfPages = 1;
+    map[2].Type = 5; /* EfiRuntimeServicesCode */
+    map[2].PhysicalStart = high + 0x10000;
+    map[2].NumberOfPages = 1;
+    map[3].Type = 9; /* EfiACPIReclaimMemory */
+    map[3].PhysicalStart = high + 0x20000;
+    map[3].NumberOfPages = 1;
+    map[4].Type = 10; /* EfiACPIMemoryNVS */
+    map[4].PhysicalStart = high + 0x30000;
+    map[4].NumberOfPages = 1;
+    map[5].Type = 14; /* EfiPersistentMemory */
+    map[5].PhysicalStart = high + 0x40000;
+    map[5].NumberOfPages = 1;
+    map[6].Type = 11; /* EfiMemoryMappedIO */
+    map[6].PhysicalStart = 0xFEC00000ull;
+    map[6].NumberOfPages = 1;
+    map[7].Type = 0; /* EfiReservedMemoryType */
+    map[7].PhysicalStart = high + 0x50000;
+    map[7].NumberOfPages = 1;
+    boot_map(map, 8);
+
+    CHECK(pfa_range_overlaps_ram(MAP_BASE + 0x2000, 0x1000) != 0, "conventional memory is RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x100, 4) != 0, "loader data is RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x10000, 0x1000) != 0, "runtime-services code is RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x20000, 0x1000) != 0, "ACPI reclaim memory is RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x30FFC, 4) != 0, "ACPI NVS memory is RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x40000, 0x1000) != 0, "persistent memory is RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0xF000, 0x2000) != 0,
+          "a range reaching from a hole into runtime memory is RAM");
+    CHECK(pfa_range_overlaps_ram(0xFEC00000ull, 0x1000) == 0, "device MMIO is not RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x50000, 0x1000) == 0, "reserved memory is not RAM");
+    CHECK(pfa_range_overlaps_ram(high + 0x1000, 0x1000) == 0, "a hole in the map is not RAM");
+    CHECK(pfa_range_overlaps_ram(~0ull - 0x10, 0x100) != 0, "a wrapping range is refused");
+    reset();
+}
+
+/* The gate answers over the whole map however many extents it holds.
+ * Regression: #1342 -- the gate recorded at most 128 extents and, past them,
+ * reported every address as RAM, so on a fragmented map kernel_device_map
+ * refused the GIC and the console UART and aarch64 boot panicked. */
+static void s_the_ram_gate_answers_past_128_extents(void) {
+    enum { EXTENTS = 300 };
+    static efi_desc_t map[EXTENTS + 1];
+    const uint64_t first = MAP_BASE + MAP_PAGES * PAGE;
+    memset(map, 0, sizeof(map));
+    map[0].Type = 7; /* EfiConventionalMemory */
+    map[0].PhysicalStart = MAP_BASE;
+    map[0].NumberOfPages = MAP_PAGES;
+    /* One page of RAM, one page of hole, EXTENTS times: no two extents merge. */
+    for (uint64_t i = 1; i <= EXTENTS; ++i) {
+        map[i].Type = (i % 2u) ? 7u : 2u; /* conventional and loader data */
+        map[i].PhysicalStart = first + 2u * i * PAGE;
+        map[i].NumberOfPages = 1;
+    }
+    boot_map(map, EXTENTS + 1);
+
+    const uint64_t last = first + 2ull * EXTENTS * PAGE;
+    CHECK(pfa_range_overlaps_ram(last, 0x1000) != 0, "the last extent is RAM");
+    CHECK(pfa_range_overlaps_ram(first + 2ull * 200u * PAGE + 0x80, 4) != 0,
+          "an extent past the 128th is RAM");
+    CHECK(pfa_range_overlaps_ram(last - PAGE, 0x1000) == 0, "the hole before it is not RAM");
+    CHECK(pfa_range_overlaps_ram(last + PAGE, 0x1000) == 0, "the page past the map is not RAM");
+    CHECK(pfa_range_overlaps_ram(0x08000000ull, 0x10000) == 0, "device MMIO is not RAM");
+    reset();
+}
+
+/* A descriptor anywhere in the map counts, however long the map is.
+ * Regression: #1342 -- pfa_init read at most 4096 descriptors, so RAM named
+ * after them was unknown to the gate and passed as a device address. */
+static void s_the_ram_gate_reads_every_descriptor(void) {
+    enum { DESCRIPTORS = 4200 };
+    static efi_desc_t map[DESCRIPTORS];
+    const uint64_t tail = 0x2000000ull;
+    memset(map, 0, sizeof(map));
+    map[0].Type = 7; /* EfiConventionalMemory */
+    map[0].PhysicalStart = MAP_BASE;
+    map[0].NumberOfPages = MAP_PAGES;
+    for (uint64_t i = 1; i + 1 < DESCRIPTORS; ++i) {
+        map[i].Type = 11; /* EfiMemoryMappedIO */
+        map[i].PhysicalStart = 0x100000000ull + i * 2u * PAGE;
+        map[i].NumberOfPages = 1;
+    }
+    map[DESCRIPTORS - 1].Type = 7;
+    map[DESCRIPTORS - 1].PhysicalStart = tail;
+    map[DESCRIPTORS - 1].NumberOfPages = 16;
+    boot_map(map, DESCRIPTORS);
+
+    CHECK(pfa_range_overlaps_ram(tail + 0x3000, 0x1000) != 0,
+          "RAM named by the last descriptor is RAM");
+    CHECK(pfa_range_overlaps_ram(0x100000000ull + 2u * PAGE, 0x1000) == 0,
+          "device MMIO is not RAM");
+    /* The free list reads the whole map too: the last descriptor's RAM is
+     * allocatable. */
+    uint64_t frame = pfa_alloc_pages_above(1, tail);
+    CHECK(frame == tail, "RAM named by the last descriptor is on the free list");
+    if (frame != 0) {
+        pfa_free_pages(frame, 1);
+    }
+    reset();
+}
+
 /* A mapping that names a frame without having allocated it (a library
  * instance's alias of a link set's linear memory, linmem_slots.c) takes a
  * reference only on a frame the allocator handed out: a firmware or device
@@ -777,6 +902,10 @@ static const wasmos_test_void_case_t k_cases[] = {
      s_a_window_too_small_for_the_boot_tables_panics},
     {"only_ranges_inside_firmware_acpi_memory_are_firmware_tables",
      s_only_ranges_inside_firmware_acpi_memory_are_firmware_tables},
+    {"the_ram_gate_counts_every_type_the_physmap_maps",
+     s_the_ram_gate_counts_every_type_the_physmap_maps},
+    {"the_ram_gate_answers_past_128_extents", s_the_ram_gate_answers_past_128_extents},
+    {"the_ram_gate_reads_every_descriptor", s_the_ram_gate_reads_every_descriptor},
     {"a_second_pfa_init_forgets_the_first_maps_frames",
      s_a_second_pfa_init_forgets_the_first_maps_frames},
 };

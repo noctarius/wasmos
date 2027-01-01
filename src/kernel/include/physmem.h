@@ -89,10 +89,11 @@ int pfa_page_in_use(uint64_t phys);
 void pfa_poison_enable(void);
 
 /* Moves the allocator's own tables -- the refcount array with its poison
- * bitmap, and the free-extent table -- from the bootstrap window pfa_init
- * reached them through (KERNEL_BOOTSTRAP_WINDOW_BYTES, arch/vm_layout.h) to
- * the physmap. paging_init calls it right after it loads the kernel's tables,
- * which no longer map the bootstrap window, before the next allocation. */
+ * bitmap, the free-extent table and the RAM-run table pfa_range_overlaps_ram
+ * answers from -- from the bootstrap window pfa_init reached them through
+ * (KERNEL_BOOTSTRAP_WINDOW_BYTES, arch/vm_layout.h) to the physmap.
+ * paging_init calls it right after it loads the kernel's tables, which no
+ * longer map the bootstrap window, before the next allocation. */
 void pfa_tables_to_physmap(void);
 
 /* Frames quarantined since boot: written after free, or named in a violation
@@ -117,11 +118,14 @@ uint64_t pfa_total_bytes(void);
 /* Current free physical bytes (sum of all free ranges under lock). */
 uint64_t pfa_free_bytes(void);
 
-/* Non-zero if [base, base+length) overlaps any region the UEFI memory map
- * reported as usable RAM. Device MMIO never does, so this is the predicate that
- * keeps a bus driver's MMIO access (mmio_write32) off system memory. Fails
- * closed: a wrapped range, an unparsed map, and a truncated RAM list all report
- * an overlap, because in none of those cases is "no overlap found" knowable. */
+/* Non-zero if [base, base+length) overlaps any run of the UEFI memory map the
+ * physmap maps as RAM (pfa_for_each_physmap_range): every system-memory type,
+ * loader, runtime-services, ACPI and persistent memory included, over the whole
+ * map. Device MMIO never does, so this is the predicate that keeps device
+ * mappings (kernel_device_map, device windows) and a bus driver's MMIO access
+ * (mmio_write32) off system memory. Fails closed: a wrapped range and an
+ * unparsed map report an overlap, because in neither case is "no overlap
+ * found" knowable. */
 int pfa_range_overlaps_ram(uint64_t base, uint64_t length);
 
 /* Non-zero if every byte of [base, base+length) lies inside one extent the UEFI

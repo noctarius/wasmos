@@ -175,8 +175,8 @@ level-triggered re-fire before the driver reads the device register.
 `lapic_init(hz)`:
 1. Reads the LAPIC physical base from `IA32_APIC_BASE MSR (0x1B)`, bits [51:12].
 2. Maps one 4 KB MMIO page at kernel VA `0xFFFFFFFF7FE00000` (`KERNEL_MMIO_LAPIC_VA`)
-   (a VA whose PT index lands in the reserved BIOS ROM region, guaranteed
-   PFA-unreachable) with cache-disable flags (`PT_FLAG_PCD`).
+   (the last 2 MiB of the kernel MMIO slot, PDPT slot 509, outside the span
+   `device_window_map` hands out, doc 06) with cache-disable flags (`PT_FLAG_PCD`).
 3. Enables the LAPIC via the SVR register (bit 8) and sets the spurious vector
    to `0xFF` (255).
 4. Programs LVT_LINT0 as ExtINT, unmasked (`0x700`), so the 8259's vectors reach

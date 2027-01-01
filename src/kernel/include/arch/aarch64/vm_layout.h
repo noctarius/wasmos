@@ -43,8 +43,9 @@
  * EFI_MEMORY_RUNTIME region at KERNEL_EFI_RUNTIME_VA + its physical address in
  * SetVirtualAddressMap (src/boot/efi_runtime_map.h), so a region must end below
  * KERNEL_EFI_RUNTIME_BYTES, and efi_rtc_init maps each there by its memory type
- * before the first call: runtime code read/execute, runtime data read/write,
- * memory-mapped I/O Device-nGnRE (docs/architecture/04-boot-and-handoff.md).
+ * before the first call: runtime code read/write/execute (the EFI Memory
+ * Attributes Table is not read, TODO(#1326) in efi_rtc.c), runtime data
+ * read/write and never executable, memory-mapped I/O Device-nGnRE (docs/architecture/04-boot-and-handoff.md).
  * Level-1 entries 64..127 of TTBR1 slot 511. Supervisor-only. */
 #define KERNEL_EFI_RUNTIME_VA 0xFFFFFF9000000000ULL
 #define KERNEL_EFI_RUNTIME_BYTES (64ULL * 1024ULL * 1024ULL * 1024ULL)

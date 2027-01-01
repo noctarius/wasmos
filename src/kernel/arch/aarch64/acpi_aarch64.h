@@ -24,8 +24,9 @@ typedef struct {
  * irq_late_init, before any table is looked up. */
 void acpi_init(const boot_info_t* boot_info);
 
-/* The first table with `signature` listed in the XSDT, through the kernel
- * direct map, or 0 when there is no RSDP, no XSDT or no such table. */
+/* The first table with `signature` listed in the XSDT, at its physmap address
+ * (firmware_table_map, firmware_table.h), or 0 when there is no RSDP, no XSDT,
+ * no such table, or it cannot be mapped. */
 const acpi_sdt_header_t* acpi_find_table(const char signature[4]);
 
 /* The GIC the MADT describes (ACPI 6.5, 5.2.12.14-18), as physical addresses:
@@ -68,8 +69,8 @@ int acpi_madt_gic(acpi_gic_t* out);
 /* The same decoding over a MADT already in memory (acpi_tables_aarch64.c). */
 int acpi_parse_madt_gic(const acpi_sdt_header_t* madt, acpi_gic_t* out);
 
-/* The firmware's MADT itself, through the direct map, or 0. Tables are never
- * freed, so the pointer stays valid. */
+/* The firmware's MADT itself, at its physmap address (acpi_find_table), or 0.
+ * Tables are never freed or unmapped, so the pointer stays valid. */
 const acpi_sdt_header_t* acpi_madt(void);
 
 /* The `index`th GICR discovery range of the MADT: its physical base and length.

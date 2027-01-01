@@ -480,7 +480,8 @@ calling convention, so `boot_info_t *` arrives in `x0`
 (`src/boot/boot.c`). Before the jump the loader cleans every loaded segment to
 the point of coherency and invalidates the instruction cache, and with
 `WASMOS_EFI_RUNTIME` it calls `SetVirtualAddressMap` so UEFI runtime services
-are callable at their direct-map addresses.
+are callable in the kernel's EFI runtime span (Runtime Services Handover,
+above).
 
 `_start` (`src/kernel/arch/aarch64/entry.S`, run at its physical address):
 

@@ -606,7 +606,7 @@ paging_init_after_bootstrap:
         /* TODO(#177): The kernel root keeps this low identity slot for good, because
          * early bring-up (boot_shadow_alloc_low and friends) still writes
          * through low physical addresses after the CR3 handoff.  Until those
-         * callers use the higher-half alias, the kernel root is weaker than the
+         * callers use the physmap, the kernel root is weaker than the
          * user roots, which already honour IDENTITY_PD_COUNT = 0. */
     }
 
@@ -692,7 +692,8 @@ static int paging_create_address_space_locked(uint64_t* out_root_table) {
     }
 
     /* A child address space starts with only the shared kernel mappings: the
-     * image window in slot 511, the physmap in slot KERNEL_PHYSMAP_TOP_INDEX,
+     * kernel image and MMIO slot in slot 511, the physmap in slot
+     * KERNEL_PHYSMAP_TOP_INDEX,
      * and a private copy of the low identity PDPT in slot 0 only when
      * IDENTITY_PD_COUNT > 0. At the current baseline of 0, slot 0 is empty.
      * Slot 1 stays private for process-owned mappings. */
@@ -902,7 +903,7 @@ int paging_clone_low_slot_in_root(uint64_t root_table) {
  *
  * root_table and phys are PHYSICAL frame addresses; virt is a virtual address in
  * root_table's address space, not necessarily the running one — the walk goes
- * through the higher-half alias, so mapping into a foreign root does not require
+ * through the physmap, so mapping into a foreign root does not require
  * switching CR3.  Both are truncated to 4 KiB granularity.
  *
  * flags are MEM_REGION_FLAG_* bits, not raw PTE bits.  The user bit and the VA

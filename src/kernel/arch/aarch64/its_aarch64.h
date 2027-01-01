@@ -6,8 +6,9 @@
 #include <stdint.h>
 
 /* Use the ITS at physical `phys` in place of QEMU virt's; 0 means the platform
- * has none. Call before its_init. Returns 0, or -1 when it lies outside the
- * direct map's device GiB -- the ITS is then treated as absent. */
+ * has none. Call before its_init. Returns 0, or -1 when kernel_device_map
+ * refuses or cannot map it (arch/aarch64/device_map.h) -- the ITS is then
+ * treated as absent. */
 int its_set_base(uint64_t phys);
 
 /* Whether the platform describes an ITS: one the MADT names, or QEMU virt's

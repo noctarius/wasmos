@@ -85,5 +85,6 @@ extern const gic_backend_t gic_v2_backend;
 void gicv3_set_madt(const acpi_sdt_header_t* madt);
 
 /* GICv2: use the CPU interface at physical `phys` in place of QEMU virt's.
- * Returns 0, or -1 when it lies outside the direct map's device GiB. */
+ * Returns 0, or -1 when kernel_device_map refuses it (RAM, or outside the
+ * device span, arch/aarch64/device_map.h) or cannot map it. */
 int gicv2_set_cpu_interface(uint64_t phys);

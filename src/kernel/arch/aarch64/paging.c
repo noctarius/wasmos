@@ -27,8 +27,8 @@
  * the ASID in bits 55:48. The kernel root has ASID 0. Every TTBR0 leaf is
  * non-global, so a translation is tagged with the ASID of the root it was
  * walked in, and a root switch keeps the other roots' entries. TTBR1 leaves
- * are global. Table walks reach a root through table_ptr unmasked: the
- * direct-map base already sets bits 63:39. */
+ * are global. Table walks reach a root through table_ptr, which keeps only the
+ * output-address field, so a root's ASID never reaches the table address. */
 #include "paging.h"
 #include "klog.h"
 #include "memory.h"

@@ -57,7 +57,7 @@ void aarch64_diag_doorbell_drain(void);
 
 /* The interrupt layer's bookkeeping only. The GIC is brought up by
  * irq_late_init: its addresses come from the ACPI MADT, which is not reachable
- * until the memory manager has built the direct map, and nothing takes an
+ * until the memory manager has built the physmap, and nothing takes an
  * interrupt before then (interrupts are enabled after irq_late_init). */
 void irq_init(void) {
     ksync_spinlock_init(&g_spi_lock);

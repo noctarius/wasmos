@@ -720,6 +720,8 @@ TESTS = [
     (RUN, 'test_tlb_shootdown_tsan', []),
     (CC, 'test_diag_cpus', [*C11, '-pthread', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_diag_cpus.c'), R('src/kernel/diag_cpus.c'), R('src/kernel/diag_doorbell.c')]),
     (RUN, 'test_diag_cpus', []),
+    (CC, 'test_backtrace', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), R('tests/unit/test_backtrace.c'), R('src/kernel/backtrace.c'), R('src/kernel/arch/x86_64/backtrace_x86_64.c')]),
+    (RUN, 'test_backtrace', []),
     (SAN, 'test_diag_cpus_tsan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_diag_cpus.c'), R('src/kernel/diag_cpus.c'), R('src/kernel/diag_doorbell.c')]),
     (RUN, 'test_diag_cpus_tsan', []),
     (CC, 'test_pci_config', [*C11, '-DWASMOS_HOST_TEST_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('tests/unit/shadow_io'), '-iquote', R('tests/unit/include'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_pci_config.c'), R('src/kernel/pci_config.c'), R('src/kernel/arch/x86_64/pci_cfg_x86_64.c'), R('tests/unit/stubs_spinlock.c')]),

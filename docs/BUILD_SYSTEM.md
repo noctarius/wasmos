@@ -352,8 +352,8 @@ when it is off.
 
 Integration tests skip a switched-off subject (`scripts/qemu_test_framework.py`):
 a command that runs one skips its test, and a test that needs one otherwise
-declares `requires_package("<esp path>", ...)`. Both skip only when the build's
-`esp-plan.json` lists the package as switched off. A component that consumes
+declares `requires_package("<system path>", ...)`. Both skip only when the
+build's `wasmos-plan.json` lists the package as switched off. A component that consumes
 another's build output (a fixture packed from a utility's module) builds that
 part only when the other is on.
 
@@ -585,10 +585,14 @@ remote-debug configuration that attaches to `localhost:1234` with
 
 ## 11. ESP Layout
 
-`scripts/system/BUILD.py` writes `esp-plan.json` (every `install()` destination
-plus the fixed files below) and `scripts/stage_esp.py` populates `esp/` from it,
-copying only files whose content changed. Entries outside the plan are left
-alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
+`scripts/system/BUILD.py` writes two staging plans from one file list, and
+`scripts/stage_esp.py` populates a tree from each, copying only files whose
+content changed and removing every file the plan does not name (`--prune`):
+`esp-plan.json` stages `esp/`, the boot loader and `BOOTSTRAP_FILES`, and
+`wasmos-plan.json` stages `wasmos/`, every other `install()` destination. The
+ESP is mounted read-only at `/boot` and the harness attaches it as
+`fat:<esp>` under a snapshot=on overlay, so nothing writes it at run time
+([System Volumes](architecture/42-system-volumes-and-search-paths.md), step 3).
 
 ```
 <dir>/esp/
@@ -596,8 +600,9 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 ├── kernel.elf                 # kernel
 ├── kernel.cmdline             # kernel command line (Kconfig "Boot command line")
 ├── initfs.img                 # boot-phase drivers and services
-├── startup.nsh                # UEFI shell startup script
-├── large_read.txt, write_smoke.txt   # test fixtures
+└── startup.nsh                # UEFI shell startup script
+
+<dir>/wasmos/
 ├── apps/                      # applications
 ├── examples/                  # test probes and fixtures
 └── system/
@@ -618,22 +623,19 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 `initfs.img` holds the drivers and services needed before `/boot` and
 `/wasmos` are mounted (`scripts/initfs.<arch>.toml`): the disk transports of
 both (ATA and virtio-blk on x86_64, virtio-blk on aarch64), FAT and WFS; the
-other hardware drivers live on the ESP and are loaded by device-manager
+other hardware drivers live on `/wasmos` and are loaded by device-manager
 afterwards. `kernel.cmdline` always carries
 `system.volume=<WASMOS_UUID>`.
 
-The same plan, without the boot loader and `BOOTSTRAP_FILES` (`kernel.elf`,
-`kernel.cmdline`, `initfs.img`, `startup.nsh`), stages `<dir>/wasmos/`
-(`wasmos-plan.json`), which `mkfs_wfs --populate` formats into `wasmos.img`
-with `WASMOS_UUID`, sized from the tree when it is built: the system volume
-mounted at `/wasmos`
-([System Volumes](architecture/42-system-volumes-and-search-paths.md)). It
-holds everything under `apps/`, `examples/` and `system/` above, at the same
-paths; nothing reads it yet. The TLS trust store is the CA bundle
+`mkfs_wfs --populate` formats `<dir>/wasmos/` into `wasmos.img` with
+`WASMOS_UUID`, sized from the tree when it is built: the system volume mounted
+at `/wasmos`. The TLS trust store is the CA bundle
 `scripts/fetch_ca_certs.py` downloads (pinned by URL and SHA-256, cached in
 `<repo>/.cache/ca-certs`) when `WASMOS_TLS_CA_BUNDLE_FETCH` is set; with it off,
-the ESP carries `scripts/system/net/certificates/ca-certs.pem` when that file
-exists and an empty placeholder otherwise.
+the system tree carries `scripts/system/net/certificates/ca-certs.pem` when that
+file exists and an empty placeholder otherwise. The FAT test fixtures are in
+`userfs/` (`smoke.txt`, `large.txt`), which `scripts/make_gpt_image.py` packs
+into `user.img`, mounted at `/user`.
 
 The fonts under `system/fonts` are generated, not vendored. `scripts/fetch_fonts.py`
 downloads the upstream files pinned by URL and SHA-256 in

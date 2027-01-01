@@ -150,23 +150,24 @@ dedicated endpoint, and retires the rule then.
 #### Establishing a Mount
 
 `FSMGR_IPC_MOUNT_REQ` places a filesystem. The request carries a `key=value`
-DESCRIPTOR in a client-owned transfer buffer — `type=`, `mount=`, and `source=`
-for a type that has a device — rather than packed arguments, because what a
-filesystem needs in order to be placed differs per type and the set grows.
+DESCRIPTOR in a client-owned transfer buffer — `type=`, `mount=`, `source=`
+for a type that has a device, and `ro=1` for a read-only mount (Read-Only
+Mounts, below) — rather than packed arguments, because what a filesystem needs
+in order to be placed differs per type and the set grows.
 
 `fs_manager` implements no filesystem. It validates the placement and asks the
 supervisor to run the driver for `type`, which receives `mount=` (and
-`id=<source>`) as startup arguments — the same contract a device-manager rule's
-`ENV{MOUNT}` uses, so placement is ONE mechanism whether a mount comes from a
-boot rule or from a request. The type-to-driver table is `g_fstypes` in
-`fs_manager.c`:
+`id=<source>`, and `ro=1`) as startup arguments — the same contract a
+device-manager rule's `ENV{MOUNT}` uses, so placement is ONE mechanism whether a
+mount comes from a boot rule or from a request. The type-to-driver table is
+`g_fstypes` in `fs_manager.c`:
 
-| `type=`  | Driver                               | `source=` |
-|----------|--------------------------------------|-----------|
-| `tmpfs`  | `/init/system/drivers/fs_tmpfs.wap`  | refused   |
-| `fat`    | `/init/system/drivers/fs_fat.wap`    | required  |
-| `wfs`    | `/init/system/drivers/fs_wfs.wap`    | required  |
-| `sysfs`  | `/wasmos/system/drivers/fs_sysfs.wap`  | refused   |
+| `type=`  | Driver                                | `source=` | `ro=1`  |
+|----------|---------------------------------------|-----------|---------|
+| `tmpfs`  | `/init/system/drivers/fs_tmpfs.wap`   | refused   | refused |
+| `fat`    | `/init/system/drivers/fs_fat.wap`     | required  | taken   |
+| `wfs`    | `/init/system/drivers/fs_wfs.wap`     | required  | refused |
+| `sysfs`  | `/wasmos/system/drivers/fs_sysfs.wap` | refused   | refused |
 
 `source` is required for a disk-backed type rather than optional. The drivers can
 self-select a volume when given none, but a mount that picks its own device is not
@@ -191,11 +192,40 @@ This is the general shape for any request `fs_manager` cannot answer from its ow
 state: defer, do not block. `fs_manager` is below everything that needs a file.
 
 Refusals: `WASMOS_ERR_FS_MOUNT_EXISTS` (a mount already occupies that path;
-mounts do not stack), `WASMOS_ERR_FS_MOUNT_FSTYPE` (no driver for that type, or a
-type/source mismatch), `WASMOS_ERR_FS_NOT_READY` (the driver did not come up),
+mounts do not stack), `WASMOS_ERR_FS_MOUNT_FSTYPE` (no driver for that type, a
+type/source mismatch, or `ro=1` for a type without a read-only mode),
+`WASMOS_ERR_FS_BAD_ARGS` (an `ro=` value other than `0` or `1`),
+`WASMOS_ERR_FS_NOT_READY` (the driver did not come up),
 `WASMOS_ERR_FS_NOT_DIR` (the path names something other than a directory),
 `WASMOS_ERR_FS_PATH_TOO_LONG` (the path or the unit name derived from it does not
 fit), `WASMOS_ERR_FS_MOUNT_PENDING` and `WASMOS_ERR_FS_BUSY` (above).
+
+#### Read-Only Mounts
+
+A mount is read-only when whoever places it asks: a device-manager rule with
+`ENV{RO}="1"` ([15](15-drivers-and-services.md), "Rule Syntax"), or a mount request with `ro=1` in
+its descriptor (`mount -t fat -o ro ...`). The key has one spelling at every
+hop -- `ENV{RO}` on the rule, `ro=1` in the descriptor, `ro=1` among the
+driver's startup arguments -- and takes `1` or `0`; any other value refuses the
+rule line, the request (`WASMOS_ERR_FS_BAD_ARGS`) or the driver's start (it
+parks), so a misspelt key never mounts a volume writable. A rule that spawns its
+module (`RUN+=`) hands the driver `ro=1` itself; a rule naming `ENV{FSTYPE}`
+puts it in the mount descriptor and `fs_manager` passes it on.
+
+The backend enforces it. `fs_manager` does not: it checks only that the type's
+driver has a read-only mode (the `ro=1` column above) and routes requests to a
+read-only mount like any other, so the refusal comes from the one process that
+owns the volume. `fs_fat` refuses, when the request arrives and before an op
+touches the device, every request that would change the volume -- `WRITE`,
+`UNLINK`, `RENAME`, `MKDIR`, `RMDIR`, `SYMLINK`, and an `OPEN` with a writing
+access mode, `O_CREAT`, `O_TRUNC` or `O_APPEND` -- with
+`WASMOS_ERR_FS_READ_ONLY`; its block layer sends no write and no flush
+(`fat_block_t.read_only`). Reads, `STAT`, `READDIR` and a read-only `OPEN` are
+served.
+
+`/boot` is read-only: the initfs rule mounts the ESP with `ENV{RO}="1"`, since
+the ESP holds only what the firmware and the kernel read before `/wasmos`
+mounts ([42](42-system-volumes-and-search-paths.md), "The Bootstrap Set").
 
 #### Removing a Mount
 
@@ -664,7 +694,9 @@ stalls nothing else: fs-manager never waits on a backend (Deferred Replies),
 so the restarted driver's own module is read through it meanwhile.
 
 - Supports `OPEN`, `READ`, `SEEK`, `CLOSE`, `STAT`, `READDIR`, `WRITE`, `MKDIR`,
-  `UNLINK`, `RMDIR` and `RENAME`. Every mount is writable, `/boot` included.
+  `UNLINK`, `RMDIR` and `RENAME`. Spawned with `ro=1` it serves the reading
+  requests only and refuses the rest `WASMOS_ERR_FS_READ_ONLY` (Read-Only
+  Mounts); `/boot` is mounted that way.
 - Registers an `fs.backend` class instance once the device has been identified
   and the FAT boot sector read and validated, answers `fs_manager`'s identity
   pull, and then signals readiness.

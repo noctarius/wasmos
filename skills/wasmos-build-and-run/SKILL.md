@@ -105,7 +105,9 @@ QEMU (need OVMF; **never run two in parallel** — they share `<dir>/esp/`):
 - `run-qemu-3d` — `run-qemu-ui` on a virgl QEMU with `virtio-gpu-gl-pci` (3D
   work); `fetch-qemu-gl` fetches the pinned macOS build into `.cache/qemu-gl`.
   configure says which QEMU it found. That macOS build has no vvfat: the ESP is
-  attached as `run/esp-3d.img`, never `fat:rw:`.
+  attached as the packed image `run/esp-3d.img` under a snapshot=on overlay.
+  Every other target attaches the ESP as `fat:<esp>` (read-only; `/boot`
+  mounts read-only, docs/architecture/42-system-volumes-and-search-paths.md).
 - `run-qemu-debug` — paused QEMU + GDB stub on `QEMU_GDB_PORT` (default 1234).
   The kernel is `-O2` unless the tree selects another
   `WASMOS_KERNEL_OPT_*` level; set `WASMOS_KERNEL_OPT_O0=y` for line-by-line

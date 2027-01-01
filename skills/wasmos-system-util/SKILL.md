@@ -24,7 +24,8 @@ unregistered, `int main()`.
 2. Read args, do work via libc (stdio/FS) and — if needed — service IPC as a client; return an exit code.
 3. Declare `linker.metadata` (`kind = "app"`, `entry = "wasmos_main"`).
 4. Add a `BUILD.py` with `guest(...)`; list the dir in `src/utils/BUILD.py`.
-5. `install(...)` the `.wap` at `system/utils/<name>.wap` on the ESP.
+5. `install(...)` the `.wap` at `system/utils/<name>.wap` on the system volume
+   (`/wasmos/system/utils/<name>.wap`).
 6. Run it from the CLI (typed by name via PATH); verify in QEMU.
 
 ## Step 1: Author `main()`

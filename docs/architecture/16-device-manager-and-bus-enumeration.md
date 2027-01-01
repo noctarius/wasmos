@@ -91,8 +91,8 @@ target from `next_spawn_target()`, in this order:
 
 The manager has no FAT-specific target. A FAT volume comes up through a rule:
 the `/boot` volume through an initfs `volume` rule naming
-`RUN+="system/drivers/fs_fat.wap"`, which spawns fs-fat as a block-fs rule
-driver, and any other FAT volume through an `ENV{FSTYPE}="fat"` rule, whose
+`RUN+="system/drivers/fs_fat.wap"` and `ENV{RO}="1"`, which spawns fs-fat as a
+block-fs rule driver with `ro=1`, and any other FAT volume through an `ENV{FSTYPE}="fat"` rule, whose
 mount request fs-manager performs by starting its own fs-fat backend.
 
 The manager has no target for fs-manager or fs-init either: the supervisor

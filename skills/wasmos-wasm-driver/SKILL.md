@@ -156,8 +156,9 @@ helpers in `scripts/buildgen/wasmos_rules.py` (API reference:
   `zig_object(...)` for a Zig root module), then `native(b, name, objs,
   entry="initialize", image_base=...)` links a static ELF and packs it without
   AOT (`src/drivers/gpu/bochs/BUILD.py`).
-- `install(b, "system/drivers/<name>.wap", wap)` stages the package on the ESP
-  (`out/<dir>/esp/system/drivers/<name>.wap`). An initfs payload is not
+- `install(b, "system/drivers/<name>.wap", wap)` stages the package on the
+  system volume (`out/<dir>/wasmos/system/drivers/<name>.wap`, mounted at
+  `/wasmos`). An initfs payload is not
   installed; `scripts/initfs.<arch>.toml` names it and the initfs step finds it by name
   in the build directory.
 - Add `<class>/<name>` to `b.subdir(...)` in `src/drivers/BUILD.py`.

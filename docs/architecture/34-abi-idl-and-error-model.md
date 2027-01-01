@@ -112,6 +112,23 @@ pointer stays in the hand-written body**: `warp_mem(ctx, off, len)`. A range
 outside linear memory is `BAD_POINTER`. Generating that step,
 so a body receives validated host pointers, is a proposal.
 
+The arithmetic of those checks is the body's, and three rules hold for it
+because each parameter is a guest-chosen 32-bit value:
+
+- An `offset + len` bound is computed in 64 bits, or checked for overflow
+  first: in 32 bits `offset = 0xFFFFFFFF, len = 1` wraps to 0 and passes
+  (`block_buffer_check_range`, `src/kernel/block_buffer.c`).
+- A zero-sized `out` is refused before `out_len - 1` is evaluated; the
+  subtraction wraps to 0xFFFFFFFF otherwise (`hostcall_name_clamp`,
+  `src/kernel/hostcall_buffer.c`).
+- A call that copies a name or value into a guest buffer reports the TRUE
+  length, not the clamped one, so the guest detects truncation; input that
+  does not fit a kernel table (an environment key or value) is refused, never
+  truncated (`kenv_set`, `src/kernel/kenv.c`).
+
+A rule of this kind lives in one shared helper that the host-call bodies
+call; a second hand-written copy of it is a defect.
+
 `returns` is `status` (0 or a negative code), `value` (a datum `>= 0`, or a
 negative code), or `void`. Larger results are returned through `out` parameters
 rather than a struct by value.
@@ -420,7 +437,10 @@ result appears:
   negative**, like the transport axis: `WASMOS_ERR_MAKE(domain, code)` is the
   negative of `(domain << 16) | local_code`, so a code is returned, compared and
   decoded as-is — the sign both signals failure (`ret < 0`) and carries the
-  reason, and no call site re-signs it. A plain-status host call (no datum)
+  reason, and no call site re-signs it: `-(int32_t)WASMOS_ERR_X` negates a
+  negative code into a positive value, which a caller reads as success. A
+  variable or parameter holding a packed code is `wasmos_error_code_t`
+  (`int32_t`). A plain-status host call (no datum)
   returns `0` or the same code. Some older calls, among them the `ipc_*` and
   select-set family and `futex_wait`, still document a bare `-1`, which a guest
   decodes as `WASMOS_INVAL`.
@@ -436,7 +456,9 @@ result appears:
   a port read, a guest-chosen exit status — cannot be expressed on this channel at
   all and needs an out-parameter, the shape `io_region_in32` already has.
 
-  **A domain holds only what is its own.** Where two subsystems would need the
+  **A domain holds only what is its own.** An error is attributed to the
+  subsystem that owns the condition, never to a catch-all domain named after
+  a layer (`hostcall`) or a caller. Where two subsystems would need the
   same condition, it belongs in the shared `kernel` domain rather than being
   spelled twice: that domain carries the facts the kernel establishes at the
   boundary (the caller cannot be resolved, the guest range is unmapped, the copy

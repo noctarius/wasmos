@@ -2508,6 +2508,15 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
   still queued at reuse is stranded or receives the next group's result; the
   runtime does not refuse that reuse (#989).
 
+  A caller-owned record starts zeroed (`= {0}`, or static storage), because
+  the runtime reads its state before it writes it: `wasmos_async_start`
+  refuses a coroutine whose state is neither `NEW` (0) nor `DEAD`, and
+  `wasmos_future_then`/`_then_flat` refuse a continuation whose `active` is
+  set (`coroutines_startable`, `src/shared/coroutines/coroutines_core.h`;
+  `wasmos_future_then`, `coroutines_core.c`). An uninitialised stack record
+  holds garbage there, so the call returns `NULL` depending on what the stack
+  held before.
+
   An await binds the future to the runtime whose loop is resuming the caller. A
   run loop started from inside a coroutine restores the outer runtime when its
   resume returns, so the outer coroutine can still await, yield and exit; an

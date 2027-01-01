@@ -263,6 +263,14 @@ itself after `START`, and again whenever it has data after rendering none. A
 loop has one handler per message type: an app with several streams on one loop
 adds them all to one renderer.
 
+An app that drains its loop until nothing is queued bounds what its fill
+function renders per drain. The service answers each take with another
+`AUDIO_IPC_SPACE`, so a source that renders slower than real time keeps the
+queue non-empty and the drain never returns to the app. The budget renews once
+per turn of the app's own loop, not per tick of its engine, which may sleep
+inside one tick (the Doom port's OPL music, `OPL_TURN_BUDGET` in
+`examples/c/doom/doom_opl.c`).
+
 ---
 
 ### Discovery, Devices and Restart

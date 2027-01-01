@@ -389,7 +389,10 @@ the link state and the MTU back into the descriptor before it answers
 `NETDRV_IPC_RESP`. The sender becomes the `NETDRV_IPC_LINK_NOTIFY`
 subscriber. net-stack awaits the answer through the native IPC-to-future
 adapter in a per-interface coroutine; a refused attach is tried again after
-`NET_STACK_RETRY_TICKS`.
+`NET_STACK_RETRY_TICKS`. The coroutine only records the answer: the main loop
+binds the netif and takes the frames published before it on its own stack,
+because lwIP's input and output paths run deeper than the coroutine's 4 KiB
+stack.
 
 **Doorbells, both directions, on the edge.** A producer publishes a batch with
 `wasmos_ringbuf_publish_wake` and rings the consumer's doorbell only when the

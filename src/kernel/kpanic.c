@@ -15,6 +15,7 @@
 #include "cpu_local.h"
 #include "arch/arch_context.h"
 #include "diag_cpus.h"
+#include "backtrace.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -72,26 +73,36 @@ static int panic_ptr_ok(uint64_t p) {
     return 1;
 }
 
-/* Best-effort frame-pointer backtrace. Bounded depth; stops at the first
- * suspicious frame rather than risk a fault. */
-static void panic_backtrace(uint64_t fp) {
-    for (int i = 0; i < 16; ++i) {
-        if (!panic_ptr_ok(fp)) {
-            break;
-        }
-        const uint64_t* frame = ptr_cast(uint64_t, fp);
-        uint64_t next = frame[0];
-        uint64_t ret = frame[1];
-        serial_printf_unlocked("    [%d] ret=%016llx", i, (unsigned long long)ret);
+/* The kernel side of backtrace.h's screens. A stack word: panic_ptr_ok, and
+ * mapped in this CPU's live root. A diagnosis runs while the machine goes on: a
+ * blocked thread can exit and have its stack unmapped while its saved frame
+ * pointer is being followed. paging_virt_to_phys takes no lock, so an unmap
+ * between this check and the read can still fault; the window is the read's.
+ * An 8-byte-aligned word never straddles a page, so one lookup covers it. */
+int backtrace_stack_ok(uint64_t addr) {
+    return panic_ptr_ok(addr) && paging_virt_to_phys(addr) != 0u;
+}
+
+/* A code byte: inside the kernel image and mapped in this CPU's live root, so a
+ * candidate return address whose bytes lie in a guard or unmapped page of the
+ * image is refused rather than read. */
+int backtrace_code_ok(uint64_t addr) {
+    return addr >= addr_cast(uint64_t, __kernel_start) &&
+           addr < addr_cast(uint64_t, __kernel_end) && paging_virt_to_phys(addr) != 0u;
+}
+
+/* The interrupted code's return addresses (backtrace_interrupted), up to
+ * DIAG_CPU_FRAMES, one per line. */
+static void panic_backtrace(uint64_t sp, uint64_t fp) {
+    uint64_t ret[DIAG_CPU_FRAMES];
+    uint32_t frames = backtrace_interrupted(sp, fp, ret, DIAG_CPU_FRAMES);
+    for (uint32_t i = 0; i < frames; ++i) {
+        serial_printf_unlocked("    [%u] ret=%016llx", (unsigned)i, (unsigned long long)ret[i]);
         /* A return address points past its call, which in a function ending
          * with a call to a noreturn function is the first byte of the next
          * function; the byte before it is still inside the caller. */
-        panic_print_symbol(ret - 1u);
+        panic_print_symbol(ret[i] - 1u);
         serial_printf_unlocked("\n");
-        if (next <= fp) {
-            break; /* frame chain must climb toward the stack base   */
-        }
-        fp = next;
     }
 }
 
@@ -156,14 +167,9 @@ static const char* diag_block_reason_name(thread_block_reason_t reason) {
     }
 }
 
-/* panic_ptr_ok, and the frame record at `fp` (two words) is mapped in this
- * CPU's live root. A diagnosis runs while the machine goes on: a blocked
- * thread can exit and have its stack unmapped while its saved frame pointer is
- * being followed. The walk takes no lock (paging_virt_to_phys), so an unmap
- * between this check and the read can still fault; the window is the read's. */
+/* Both words of the frame record at `fp` pass backtrace_stack_ok. */
 static int diag_frame_ok(uint64_t fp) {
-    return panic_ptr_ok(fp) && paging_virt_to_phys(fp) != 0u &&
-           paging_virt_to_phys(fp + sizeof(uint64_t)) != 0u;
+    return backtrace_stack_ok(fp) && backtrace_stack_ok(fp + sizeof(uint64_t));
 }
 
 /* Up to `frames` return addresses from a saved frame pointer, on one line.
@@ -474,9 +480,10 @@ void diag_dump_sched_counters(void) {
 }
 
 /* The calling CPU's interrupted state as a diagnosis answer: the five values,
- * the pid and tid it runs, and up to DIAG_CPU_FRAMES return addresses from `fp`,
- * screened like panic_backtrace's so a bad frame pointer ends the walk rather
- * than faulting inside an FIQ or NMI. */
+ * the pid and tid it runs, and up to DIAG_CPU_FRAMES return addresses of the
+ * interrupted code (backtrace_interrupted, which screens every word it reads,
+ * so a bad frame pointer ends the walk rather than faulting inside an FIQ or
+ * NMI). */
 static void diag_fill_state(diag_cpu_state_t* st, uint64_t pc, uint64_t sp, uint64_t fp,
                             uint64_t flags, uint64_t mode) {
     st->pc = pc;
@@ -488,22 +495,7 @@ static void diag_fill_state(diag_cpu_state_t* st, uint64_t pc, uint64_t sp, uint
     thread_t* thread = cpu_local()->current_thread;
     st->pid = proc ? proc->pid : 0u;
     st->tid = thread ? thread->tid : 0u;
-    st->frames = 0;
-    for (uint32_t i = 0; i < DIAG_CPU_FRAMES; ++i) {
-        if (!diag_frame_ok(fp)) {
-            break;
-        }
-        const uint64_t* frame = ptr_cast(uint64_t, fp);
-        uint64_t next = frame[0];
-        if (frame[1] == 0u) {
-            break; /* the outermost frame: a thread's first frame links to 0 */
-        }
-        st->ret[st->frames++] = frame[1];
-        if (next <= fp) {
-            break;
-        }
-        fp = next;
-    }
+    st->frames = backtrace_interrupted(sp, fp, st->ret, DIAG_CPU_FRAMES);
 }
 
 int kpanic_diag_answer(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
@@ -756,7 +748,7 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
                                (unsigned long long)c->fp,
                                (unsigned long long)c->flags);
         serial_printf_unlocked("    backtrace:\n");
-        panic_backtrace(c->fp);
+        panic_backtrace(c->sp, c->fp);
     }
     serial_printf_unlocked("=============== END KERNEL PANIC ===============\n");
 

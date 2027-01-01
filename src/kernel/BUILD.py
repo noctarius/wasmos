@@ -27,6 +27,7 @@ ARCH = {
             "arch/x86_64/pci_cfg_x86_64.c",
             "arch/x86_64/timer_x86_64.c",
             "arch/x86_64/user_enter_x86_64.c",
+            "arch/x86_64/backtrace_x86_64.c",
             "tlb_shootdown.c",
         ],
         # Compiled with the WARP glue. The SJLJ unwinder is dormant (WARP
@@ -72,6 +73,7 @@ ARCH = {
             "arch/aarch64/smp_aarch64.c",
             "arch/aarch64/diag_doorbell_aarch64.c",
             "arch/aarch64/serror_aarch64.c",
+            "arch/aarch64/backtrace_aarch64.c",
             "arch/aarch64/ring3_probes_aarch64.S",
             "arch/aarch64/user_enter_aarch64.c",
         ],
@@ -100,6 +102,7 @@ ARCH = {
 CORE = [
     "kernel.c",
     "kpanic.c",
+    "backtrace.c",
     "diag_cpus.c",
     "diag_doorbell.c",
     "kallsyms.c",

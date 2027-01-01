@@ -369,7 +369,14 @@ CPU, records its own state, and signals the others: the dedicated diagnosis SGI
 (`GIC_SGI_DIAG`, Group 0 at `GIC_DIAG_PRIORITY`) on aarch64, an NMI to each
 target on x86_64. Each asked CPU records its interrupted pc, sp, fp, flags, mode,
 pid, tid and a frame-pointer backtrace of at most 16 frames into its own slot
-(`kpanic_diag_answer`) and returns; it never forwards. The receiver waits a
+(`kpanic_diag_answer`) and returns; it never forwards. The backtrace, and the
+panic dump's per-CPU one, come from `backtrace_interrupted` (`backtrace.h`):
+when the interrupted function's frame record is not linked (its prologue, a
+shrink-wrapped early exit, its epilogue or a tail call's jump), fp is still the
+caller's, and on x86_64 the missing return address is read from the stack first
+(`[sp]`, or `[sp + 8]` right after `push %rbp`), accepted only when a call
+instruction ends at it. On aarch64 that return address is in LR, which the
+interrupted state does not carry (#1310). The receiver waits a
 bounded time (`DIAG_CPUS_WAIT_SPINS`) and prints one block, then the thread
 table:
 

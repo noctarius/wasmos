@@ -4,16 +4,20 @@ Host-only: drives scripts/buildgen/buildgen.py load_manifest against manifests
 in a temporary source root, and scripts/system/BUILD.py boot_rules against a
 temporary rules file and initfs manifest, and buildgen.Config's list of the
 Kconfig files a build regenerates on; and the integration-test skips that
-follow a tree's switched-off packages (scripts/qemu_test_framework.py).
-Nothing is configured or built.
+follow a tree's switched-off packages (scripts/qemu_test_framework.py); and
+the switches a ring-3 shadow tree takes from its parent, resolved through
+configure's write_config into a temporary .config. Nothing is built.
 """
 
+import importlib.machinery
+import importlib.util
 import io
 import os
 import runpy
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,6 +29,17 @@ sys.path.insert(0, str(ROOT / "scripts/buildgen"))
 import buildgen  # noqa: E402
 import wasmos_rules  # noqa: E402
 import qemu_test_framework as qtf  # noqa: E402
+
+
+def load_configure():
+    """The configure script as a module, for its .config assembly helpers."""
+    loader = importlib.machinery.SourceFileLoader(
+        "wasmos_configure", str(ROOT / "configure")
+    )
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 class FakeConfig:
@@ -185,6 +200,43 @@ class LanguageGateTest(unittest.TestCase):
     def test_available_language_builds(self):
         b = self.builder({"ZIG_ENABLE": True}, {"zig": "/usr/bin/zig"})
         self.assertTrue(wasmos_rules.lang_available(b, "zig"))
+
+
+class ShadowTreeSwitchTest(unittest.TestCase):
+    """A ring-3 shadow tree (scripts/system/BUILD.py) is reseeded from
+    configs/wasmos_defconfig and takes its parent's language switches through
+    the --set assignments shadow_config_sets returns. Each case resolves those
+    assignments the way configure does (write_config: defconfig, the
+    ring3-smoke fragment, then the sets) and reads the resolved .config.
+
+    Regression: #1309 -- a parent configured with RUST_ENABLE=n (no Rust
+    1.94.0 on the machine) produced a shadow tree with RUST_ENABLE=y, whose
+    build failed at libvector.wlp."""
+
+    def resolved(self, parent):
+        system = runpy.run_path(str(ROOT / "scripts/system/BUILD.py"))
+        sets = system["shadow_config_sets"](
+            types.SimpleNamespace(name="x86_64"), FakeConfig(parent)
+        )
+        configure = load_configure()
+        assignments = configure.read_fragment(configure.resolve_fragment("ring3-smoke"))
+        assignments += [configure.parse_set(s) for s in sets]
+        with tempfile.TemporaryDirectory() as tmp:
+            dotconfig = Path(tmp) / ".config"
+            base = (ROOT / "configs/wasmos_defconfig").read_text()
+            configure.write_config(dotconfig, base, assignments)
+            return buildgen.Config(ROOT / "Kconfig", dotconfig)
+
+    def test_parent_without_rust_or_go_turns_them_off_in_the_shadow_tree(self):
+        cfg = self.resolved({"RUST_ENABLE": False, "GO_ENABLE": False})
+        self.assertFalse(cfg.RUST_ENABLE)
+        self.assertFalse(cfg.GO_ENABLE)
+        self.assertTrue(cfg.WASMOS_RING3_SMOKE)
+
+    def test_parent_languages_are_the_shadow_trees(self):
+        cfg = self.resolved({"RUST_ENABLE": True, "GO_ENABLE": True})
+        self.assertTrue(cfg.RUST_ENABLE)
+        self.assertTrue(cfg.GO_ENABLE)
 
 
 class FakeBuilder:

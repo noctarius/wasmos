@@ -73,6 +73,13 @@ an assignment does not hold in the result: an unknown symbol, an unmet
 | `trace-mem` | `WASMOS_TRACE_MEM=y` | the copy trace: libc's memory functions timed by the kernel (doc 25, "Copy Trace"); `tests/test_mem_trace.py` checks the report only on such a tree |
 | `ring3-smoke` | `WASMOS_RING3_SMOKE=y`, `WASMOS_PM_TEST_HOOKS=y` | the ring-3 shadow trees (`run-qemu-ring3-*-test`) |
 
+A ring-3 shadow tree is reseeded from `configs/wasmos_defconfig` with the
+`ring3-smoke` fragment, beside its parent (`<build-dir>/ring3*`). It takes from
+its parent the tool paths (`SHADOW_TOOLS`, `--cargo` included), the compiler
+launcher, the architecture, and `WASMOS_TRACE`, `WASMOS_TLS_CA_BUNDLE_FETCH`,
+`RUST_ENABLE` and `GO_ENABLE` (`SHADOW_SWITCHES`, `scripts/system/BUILD.py`):
+a tree configured without Rust builds its shadow trees without Rust.
+
 `build.ninja` regenerates itself when `.config`, a Kconfig file, a `BUILD.py`
 manifest, a directory a manifest globbed, `configure` or
 `scripts/buildgen/*.py` changes. Re-running `configure` is needed only to change

@@ -251,9 +251,12 @@ two host calls.
 ### Exception Reporting
 
 The functions below are x86_64's. On aarch64 `src/kernel/arch/aarch64/cpu_aarch64.c`
-logs a fatal exception with its kind, `esr` and `far`, and panics with `esr` and
-`elr` (`aarch64_unhandled_exception`). Every SYNCHRONOUS exception taken from
-EL0 is contained instead: an instruction or data abort `mm_handle_page_fault`
+logs a fatal exception with its kind, `esr` and `far`, records the exception
+frame's `elr`, `sp`, `x29`, `x30` and `spsr` as the panicking CPU's context
+(`kpanic_capture_origin`), so its dump entry and backtrace start at the faulting
+instruction (for an SError, which is asynchronous, where it was taken), and
+panics with `esr` and `elr` (`aarch64_unhandled_exception`). Every SYNCHRONOUS
+exception taken from EL0 is contained instead: an instruction or data abort `mm_handle_page_fault`
 cannot resolve logs `[cpu] user page fault terminate pid=... ec=..`, and every
 other synchronous class -- an undefined instruction, `BRK`, a PC alignment
 fault -- logs `[cpu] user exception terminate pid=... ec=..`; both carry `esr`,
@@ -280,9 +283,12 @@ as well as ring-3 ones. The panic path snapshots the fault-time `rbp` before
 entering `kpanic()`, so the panicking CPU reports the interrupted call chain
 rather than a `kpanic()`-internal one.
 
-The boot option `debug.exception_test=<vector>` (x86_64; vectors 1 and 5)
-raises an exception in ring 0 from a stack of its own, after logging the rip
-and rsp the dump must report; `tests/test_exception_dump.py` compares the two.
+The boot option `debug.exception_test=<vector>` raises an exception in ring 0
+from a stack of its own, after logging the pc and sp the dump must report:
+on x86_64 vectors 1 and 5; on aarch64 the `ESR_EL1.EC`, 0 (`UDF`) or 60
+(`BRK`), raised from a leaf called with `bl` and x29 zero, which also logs the
+return address the dump's first backtrace frame must recover from LR.
+`tests/test_exception_dump.py` compares them.
 
 The boot option `debug.leak_test=1` runs build-and-teardown cycles -- an
 address space with a cloned low slot, the same with the slot stripped, and on

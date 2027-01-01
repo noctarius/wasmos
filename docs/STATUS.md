@@ -1428,8 +1428,9 @@ linked feature documents for rationale and rollout plans.
   `test_backtrace`). On aarch64 it takes LR, which the FIQ and IRQ handlers
   pass, when a `bl`/`blr` ends there in a function other than pc's and the
   record at x29 does not already hold it (#1310, `test_backtrace_aarch64`). An
-  aarch64 kernel fault's own dump entry still starts at kpanic's call site
-  (#1316).
+  aarch64 kernel fault records its exception frame as the panicking CPU's
+  context, so its dump entry and backtrace start at the faulting instruction,
+  as on x86_64 (#1316, `test_exception_dump`).
 - A diagnosis request that reaches the panicking CPU is ignored and counted in
   the dump (`diagnosis requests ignored during the panic`); on x86_64 such an
   NMI returns the panicker to its dump (#1037,

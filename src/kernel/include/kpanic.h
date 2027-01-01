@@ -32,9 +32,9 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
 /* Record the register context a fault came from, so a later kpanic reports the faulting
  * instruction instead of the panic call site.  Called by exception entry paths with the
  * faulting program counter, stack pointer, frame pointer, link register, flags word and
- * mode word (x86_64: rip, rsp, rbp, 0, rflags, cs from the IRET frame); lr lets the
- * backtrace name the caller of a function that has not linked its frame record
- * (backtrace.h; aarch64 x30, 0 where return addresses are on the stack). The calling
+ * mode word (x86_64: rip, rsp, rbp, 0, rflags, cs from the IRET frame; aarch64: ELR_EL1,
+ * sp, x29, x30, SPSR_EL1, 0 from the exception frame); lr lets the backtrace name the
+ * caller of a function that has not linked its frame record (backtrace.h). The calling
  * CPU's slot is filled in, and once captured it is not overwritten by kpanic's own
  * self-capture.  A CPU id past WASMOS_MAX_CPUS is silently ignored. */
 void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t lr, uint64_t flags,

@@ -203,12 +203,14 @@ kernel's EFI runtime span (`0xFFFFFF9000000000`, 64 GiB, the aarch64
 `BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT` clear. On success `efi_runtime_services`
 holds the table's kernel virtual address. Before the first call the kernel maps
 every runtime region at its `VirtualStart` by type (`efi_rtc_init`,
-`src/kernel/efi_rtc.c`): `EfiRuntimeServicesCode` read-only and executable,
+`src/kernel/efi_rtc.c`): `EfiRuntimeServicesCode` read/write and executable,
 `EfiMemoryMappedIO`/`EfiMemoryMappedIOPortSpace` Device-nGnRE, every other
 runtime type read/write and never executable; a region named outside the span,
-or one that cannot be mapped, leaves the clock unavailable. The EFI Memory
-Attributes Table is not read, so firmware keeping writable data inside a
-runtime-code region faults on its first write there (#1326). The call cannot be
+or one that cannot be mapped, leaves the clock unavailable. Runtime code is
+writable because firmware without Memory Attributes Table splitting keeps each
+runtime driver's `.data` and `.bss` inside its runtime-code allocation (UEFI
+2.10, 4.6); the table, which would let the kernel map the code read-only and
+the data non-executable, is not read (#1326). The call cannot be
 undone, which is why only this configuration makes it.
 
 ---

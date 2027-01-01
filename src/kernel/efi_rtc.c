@@ -79,16 +79,18 @@ typedef struct {
 #define EFI_RT_TYPE_MEMORY_MAPPED_IO_PORT_SPACE 12u
 
 /* The kernel mapping of a runtime region of EFI memory type `type`: runtime
- * code read-only and executable, device registers Device-nGnRE, anything else
+ * code read/write and executable, device registers Device-nGnRE, anything else
  * (runtime data, reserved, ACPI NVS) read/write and never executable.
- * TODO(#1326): runtime code is mapped read-only as a whole, though
- * firmware built without EFI_MEMORY_ATTRIBUTES_TABLE splitting keeps writable
- * data inside its runtime-code regions; such firmware faults on its first
- * write there, and the EFI Memory Attributes Table that names the split is not
- * read. */
+ * Runtime code is writable because firmware without EFI Memory Attributes
+ * Table splitting keeps each runtime driver's .data and .bss inside its
+ * EfiRuntimeServicesCode allocation (UEFI 2.10, 4.6).
+ * TODO(#1326): runtime code is mapped writable and executable as a whole
+ * because the Memory Attributes Table, which names the read-only code and the
+ * non-executable data inside each runtime-code region, is not read; a stray
+ * kernel store can therefore rewrite firmware code the kernel calls. */
 static uint64_t efi_rt_region_flags(uint32_t type) {
     if (type == EFI_RT_TYPE_RUNTIME_SERVICES_CODE) {
-        return MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC;
+        return MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC;
     }
     if (type == EFI_RT_TYPE_MEMORY_MAPPED_IO || type == EFI_RT_TYPE_MEMORY_MAPPED_IO_PORT_SPACE) {
         return MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE;

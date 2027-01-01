@@ -335,8 +335,9 @@ The physmap is never executable, WARP JIT allocations included. The kernel
 image is mapped by section: only `.text` is executable, and it is read-only;
 `.rodata` is read-only; `.data`, `.bss` and the boot stack are never
 executable (Address Space Layout). On x86_64 CR0.WP makes the read-only pages
-read-only to the kernel too. The aarch64 EFI runtime span maps runtime code
-read-only and executable, runtime data never executable (doc 04).
+read-only to the kernel too. The aarch64 EFI runtime span maps runtime data
+never executable; runtime code stays writable and executable until the EFI
+Memory Attributes Table is read (doc 04, #1326).
 
 ---
 

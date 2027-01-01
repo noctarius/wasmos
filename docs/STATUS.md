@@ -1658,8 +1658,9 @@ linked feature documents for rationale and rollout plans.
   devices (GIC, ITS, GICv2m, console UART, diagnosis doorbell) are mapped on
   demand through `kernel_device_map` at `0xFFFFFFA000000000 + phys`, anywhere
   below 128 GiB (#381), and the EFI runtime regions at
-  `0xFFFFFF9000000000 + phys`, runtime code read-only and executable; the
-  EFI Memory Attributes Table is not read (#1326).
+  `0xFFFFFF9000000000 + phys`, runtime data never executable; runtime code
+  stays writable and executable because the EFI Memory Attributes Table is not
+  read (#1326).
 - Kernel access to user memory goes through the physmap (#175 phase P1a-0):
   `mm_user_access` checks a `(context, range, access)` against the context's
   regions, demand-maps and pins each page's frame under the page-table lock

@@ -946,10 +946,13 @@ static int32_t wfs_lookup_block_server(uint32_t instance, int32_t request_id) {
     return -1;
 }
 
-/* Startup-argument blob this driver reads. Sized for
- * `driver=<name> unit=<n> id=<canonical id> mount=<path>`, whose id alone may be
- * BLOCK_DESCRIPTOR_ID_MAX bytes. The process manager truncates at
- * WASMOS_STARTUP_ARGS_MAX, so nothing longer can arrive. */
+/* Startup-argument blob this driver reads. Sized for `id=<canonical id>
+ * mount=<path>`, the list fs-manager (fsmgr_backend_args) and device-manager's
+ * RUN+= rules (build_block_fs_spawn_args) build: an id shorter than
+ * BLOCK_DESCRIPTOR_ID_MAX and a path shorter than 64 bytes, about 140 bytes in
+ * all. libc keeps up to WASMOS_STARTUP_ARGS_MAX (256) bytes of an argument
+ * list, more than this buffer, so wasmos_startup_args cuts a longer list here;
+ * neither builder produces one. */
 #define WFS_STARTUP_ARGS_MAX 192
 
 /* Copy one token's value out of the blob. Refuses a value that does not fit

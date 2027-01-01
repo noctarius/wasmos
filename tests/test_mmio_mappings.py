@@ -13,11 +13,11 @@ import unittest
 
 from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
 
-# Kernel VAs of the device-register windows (lapic.c LAPIC_VIRT_BASE,
-# ioapic.c IOAPIC_VIRT_BASE).
+# Kernel VAs of the device-register pages, in the kernel MMIO slot
+# (include/arch/x86_64/vm_layout.h KERNEL_MMIO_LAPIC_VA, KERNEL_MMIO_IOAPIC_VA).
 DEVICE_PAGES = {
-    "lapic": 0xFFFFFFFF800FE000,
-    "ioapic": 0xFFFFFFFF800FF000,
+    "lapic": 0xFFFFFFFF7FE00000,
+    "ioapic": 0xFFFFFFFF7FE01000,
 }
 
 # Column positions in QEMU's x86 `info tlb` attribute string.

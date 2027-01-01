@@ -160,7 +160,11 @@ int32_t dma_region_reserve(uint32_t context_id, uint32_t pages, uint64_t* out_ph
     if (g_sn.core_rc != 0) {
         return g_sn.core_rc;
     }
+    /* dma_region_reserve's contract: the frames are zero-filled. */
     *out_phys = pfa_alloc_pages(pages);
+    if (*out_phys) {
+        memset(g_sn_frames, 0, sizeof(g_sn_frames));
+    }
     return *out_phys ? 0 : WASMOS_ERR_DMA_UNAVAILABLE;
 }
 

@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "test_shuffle.h"
@@ -29,6 +30,7 @@
 extern "C" {
 #include "capability.h"
 #include "hostcall_dma.h"
+#include "physmap.h"
 #include "process.h"
 #include "wasmos_driver_abi.h"
 #include "xfer_buffer.h"
@@ -495,8 +497,19 @@ static const Scenario k_scenarios[] = {
 /* ------------------------------------------------------ dma_region_reserve */
 
 /* The frame allocator behind dma_region_reserve. Strong definitions override
- * stubs_slab.c's weak ones: the next run handed out, and what came back. */
-static uint64_t g_pfa_next = CAPABLE_WINDOW_BASE;
+ * stubs_slab.c's weak ones: the next run handed out, and what came back.
+ *
+ * A granted region is written through phys_to_virt, so the runs it can be
+ * granted from are host memory: RESERVE_ARENA_PAGES pages whose stand-in
+ * physical address (virt_to_phys) phys_to_virt maps back onto them. The arena
+ * is heap memory, so that address is computed at run time: folded against a
+ * static array it becomes a relocation addend the linker truncates. A refused
+ * run is never written and may be any address. */
+#define RESERVE_ARENA_PAGES 2u
+#define RESERVE_ARENA_BYTES (RESERVE_ARENA_PAGES * 4096u)
+static uint8_t* g_reserve_arena;
+static uint64_t g_arena_phys;
+static uint64_t g_pfa_next;
 static uint64_t g_pfa_last_ceiling;
 static int g_pfa_alloc_calls;
 static int g_pfa_free_calls;
@@ -514,8 +527,21 @@ extern "C" void pfa_free_pages(uint64_t base, uint64_t pages) {
     g_pfa_freed_base = base;
 }
 
+/* reset(), then narrows CTX_CAPABLE's DMA window to the arena, keeping its
+ * one-page budget, so the arena is the one run a reservation is granted. */
 static void reserve_reset(uint64_t next) {
     reset();
+    wasmos_dma_window_t arena = {g_arena_phys, RESERVE_ARENA_BYTES};
+    (void)capability_set_spawn_profile(CTX_CAPABLE,
+                                       1u << CAP_DMA_BUFFER,
+                                       0,
+                                       nullptr,
+                                       0,
+                                       nullptr,
+                                       WASMOS_DMA_DIR_BIDIR,
+                                       CAPABLE_MAX_BYTES,
+                                       1,
+                                       &arena);
     g_pfa_next = next;
     g_pfa_last_ceiling = 0;
     g_pfa_alloc_calls = 0;
@@ -538,9 +564,9 @@ static void reserve_check(bool ok, const char* what) {
 static void run_reserve_cases(void) {
     uint64_t phys = 0;
 
-    reserve_reset(CAPABLE_WINDOW_BASE);
+    reserve_reset(g_arena_phys);
     reserve_check(dma_region_reserve(CTX_CAPABLE, 1, &phys) == WASMOS_ERR_NONE &&
-                      phys == CAPABLE_WINDOW_BASE && g_pfa_free_calls == 0,
+                      phys == g_arena_phys && g_pfa_free_calls == 0,
                   "a page inside the window and the budget is granted and kept");
     reserve_check(g_pfa_last_ceiling == 0x80000000ull, "the frames are asked for below 2 GiB");
 
@@ -550,7 +576,7 @@ static void run_reserve_cases(void) {
                       g_pfa_free_calls == 1 && g_pfa_freed_base == NARROW_WINDOW_BASE && phys == 0,
                   "frames outside every approved window are refused and returned");
 
-    reserve_reset(CAPABLE_WINDOW_BASE);
+    reserve_reset(g_arena_phys);
     reserve_check(dma_region_reserve(CTX_CAPABLE, 2, &phys) == WASMOS_ERR_DMA_RANGE &&
                       g_pfa_free_calls == 1,
                   "two pages against a one-page budget are refused and returned");
@@ -560,7 +586,7 @@ static void run_reserve_cases(void) {
      * so two reservations outstanding at once (two threads of one driver, on
      * two CPUs) both passed the test and together pinned twice the declared
      * budget. A reservation counts from the moment it is granted. */
-    reserve_reset(CAPABLE_WINDOW_BASE);
+    reserve_reset(g_arena_phys);
     reserve_check(dma_region_reserve(CTX_CAPABLE, 1, &phys) == WASMOS_ERR_NONE,
                   "the first page of a one-page budget is granted");
     reserve_check(dma_region_reserve(CTX_CAPABLE, 1, &phys) == WASMOS_ERR_DMA_RANGE &&
@@ -569,7 +595,7 @@ static void run_reserve_cases(void) {
 
     /* Undoing a reservation whose mapping failed returns its frames and its
      * share of the budget, so the next reservation fits again. */
-    reserve_reset(CAPABLE_WINDOW_BASE);
+    reserve_reset(g_arena_phys);
     reserve_check(dma_region_reserve(CTX_CAPABLE, 1, &phys) == WASMOS_ERR_NONE,
                   "a page is granted before the mapping that fails");
     dma_region_unreserve(CTX_CAPABLE, phys, 1);
@@ -578,13 +604,13 @@ static void run_reserve_cases(void) {
     reserve_check(dma_region_reserve(CTX_CAPABLE, 1, &phys) == WASMOS_ERR_NONE,
                   "an undone reservation returns its budget");
 
-    reserve_reset(CAPABLE_WINDOW_BASE);
+    reserve_reset(g_arena_phys);
     g_proc.context_id = CTX_BARE;
     reserve_check(dma_region_reserve(CTX_BARE, 1, &phys) == WASMOS_ERR_DMA_DENY &&
                       g_pfa_alloc_calls == 0,
                   "a context without dma.buffer is denied before any allocation");
 
-    reserve_reset(CAPABLE_WINDOW_BASE);
+    reserve_reset(g_arena_phys);
     reserve_check(dma_region_reserve(CTX_CAPABLE, 0, &phys) == WASMOS_ERR_DMA_INVALID &&
                       dma_region_reserve(CTX_CAPABLE, DMA_REGION_MAX_PAGES + 1, &phys) ==
                           WASMOS_ERR_DMA_INVALID &&
@@ -597,12 +623,48 @@ static void run_reserve_cases(void) {
                   "an exhausted allocator is reported as unavailable");
 }
 
+/* Regression: #1318 -- dma_region_reserve handed its frames out as the
+ * allocator left them. The native paths cleared them on their own; WARP's
+ * region_alloc overlaid them into the guest as they were, so a WASM driver
+ * read the poison pattern or firmware leftovers where a native one read
+ * zeros. A granted region is zero-filled whoever asked for it. */
+static void run_reserve_zero_cases(void) {
+    uint64_t phys = 0;
+
+    reserve_reset(g_arena_phys);
+    memset(g_reserve_arena, 0xA5, RESERVE_ARENA_BYTES);
+    reserve_check(dma_region_reserve(CTX_CAPABLE, 1, &phys) == WASMOS_ERR_NONE &&
+                      phys == g_arena_phys,
+                  "a page of the arena is granted");
+    bool zeroed = true;
+    for (size_t i = 0; i < 4096u; ++i) {
+        zeroed = zeroed && g_reserve_arena[i] == 0;
+    }
+    reserve_check(zeroed, "a granted region is zero-filled");
+    reserve_check(g_reserve_arena[4096u] == 0xA5, "the page after the region is not written");
+
+    /* A refused region is never written: its frames go back to the allocator
+     * as they came. Two pages against the one-page budget lie inside the
+     * window and are refused on the budget alone. */
+    reserve_reset(g_arena_phys);
+    memset(g_reserve_arena, 0xA5, RESERVE_ARENA_BYTES);
+    reserve_check(dma_region_reserve(CTX_CAPABLE, 2, &phys) == WASMOS_ERR_DMA_RANGE &&
+                      g_reserve_arena[0] == 0xA5,
+                  "a region over the budget is refused untouched");
+}
+
 /* -------------------------------------------------------------------- main */
 
 /* Runs every scenario after its own reset() and asserts its value against the
  * row's expectation, then the dma_region_reserve cases. Returns 0 when
  * g_failures is zero, 1 otherwise. */
 int main(void) {
+    g_reserve_arena = static_cast<uint8_t*>(aligned_alloc(4096u, RESERVE_ARENA_BYTES));
+    if (!g_reserve_arena) {
+        printf("test_hostcall_dma: no host memory for the reserve arena\n");
+        return 1;
+    }
+    g_arena_phys = virt_to_phys(g_reserve_arena);
     reset();
 
     /* Randomized order: these scenarios share the capability table and the
@@ -627,6 +689,7 @@ int main(void) {
     }
 
     run_reserve_cases();
+    run_reserve_zero_cases();
 
     printf("test_hostcall_dma: %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures != 0) {

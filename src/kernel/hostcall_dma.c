@@ -4,11 +4,14 @@
 
 #include "capability.h"
 #include "hostcall_value.h"
+#include "physmap.h"
 #include "physmem.h"
 #include "policy.h"
 #include "process.h"
 #include "wasmos_driver_abi.h"
 #include "xfer_buffer.h"
+
+#include <string.h>
 
 /* Resolve the calling process's context. 0 and *out set, or -1 when there is no
  * current process -- which is not a state a guest can reach, but is one a
@@ -146,6 +149,9 @@ int32_t dma_region_reserve(uint32_t context_id, uint32_t pages, uint64_t* out_ph
         pfa_free_pages(phys, pages);
         return WASMOS_ERR_DMA_RANGE;
     }
+    /* Zeroed once here for every runtime: the frames reach a driver as they
+     * left their last owner, or as the allocator's poison pattern. */
+    memset(phys_to_virt(phys), 0, (size_t)bytes);
     *out_phys = phys;
     return WASMOS_ERR_NONE;
 }

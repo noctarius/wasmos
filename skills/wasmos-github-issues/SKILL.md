@@ -34,5 +34,4 @@ former task list to issue numbers and is not appended to.
 
 ## Closing
 
-Close an issue from the fixing PR (`Fixes #123`) and record the resulting
-baseline in `docs/STATUS.md`.
+Close an issue from the fixing PR (`Fixes #123`).

@@ -17,7 +17,7 @@
 #           go to the guest; Ctrl-] ends the session, and so does a guest
 #           poweroff (Bochs exits on an ACPI soft-off at PM1a_CNT, 0xB004).
 #           COM1 input needs the guest's serial driver, which acpi-bus does not
-#           start under Bochs today (see docs/STATUS.md)
+#           start under Bochs today.
 #   ui      interactive with an SDL2 display window; COM1 is this terminal as
 #           in serial mode. Needs SDL2 on the host when Bochs is built
 #

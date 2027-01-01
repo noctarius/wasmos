@@ -6,7 +6,7 @@
 > (`src/drivers/fs/wfs`), the host formatter (`src/tools/mkfs_wfs`) and
 > `fsck.wfs` (`src/utils/fsck_wfs`). The driver implements the four phases of
 > [§23](#23-minimal-implementation-order), within the limits listed below;
-> §26 is not implemented. Progress is recorded in [Current Status](STATUS.md).
+> §26 is not implemented.
 > WFS is one of the backends under the `fs_manager` router
 > ([Filesystem Stack](architecture/18-filesystem-stack.md)).
 

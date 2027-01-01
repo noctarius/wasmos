@@ -39,8 +39,7 @@ Every WARP service, driver, and utility runs through this path:
   memory-helper trampoline that remaps the module's user linear-memory window
   after WARP extends the backing allocation.
 
-Current validation baseline is tracked in `docs/STATUS.md`. This document
-remains the stable reference for the ring-3 model and its constraints.
+This document is the stable reference for the ring-3 model and its constraints.
 
 ---
 

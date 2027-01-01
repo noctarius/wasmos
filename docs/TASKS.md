@@ -2,7 +2,7 @@
 
 This file is the agent-facing work index: it lists unfinished, actionable work
 by subsystem. It is not a changelog and does not repeat completed baseline
-work. See `STATUS.md` for the current implementation snapshot, `git log` for
+work. See `git log` for
 history, and `ARCHITECTURE.md` for the complete document map.
 
 ## How to Use This File
@@ -14,8 +14,7 @@ history, and `ARCHITECTURE.md` for the complete document map.
   standing rules, not work. File new work as an issue, not here.
 - Treat each top-level section as an independent workstream. Read its linked
   architecture document before changing the subsystem.
-- Keep tasks concrete and remove them when their done condition is met; record
-  the resulting baseline in `STATUS.md`.
+- Keep tasks concrete and remove them when their done condition is met.
 - Preserve ABI parity across wasm3, WARP, native, libc, and libsys variants.
 - QEMU integration targets share `build/esp`; run them sequentially.
 - Code citations (`file:line`) point at a live `TODO`/`FIXME` marker or the
@@ -445,8 +444,7 @@ Source: `architecture/34-abi-idl-and-error-model.md`.
 The IDL surfaces (`abi/errors.yaml`, `abi/hostcalls.yaml`, `abi/opcodes.yaml`,
 `abi/constants.yaml`) and their generators are in place, swapped into the kernel,
 both runtimes, the AOT tool and all five guest languages, and guarded by the
-`quality` re-gen check; `STATUS.md` records that baseline. What remains is the
-tail.
+`quality` re-gen check. What remains is the tail.
 
 - [ ] [ENHANCEMENT][P3] Moved to #330: Extend the typed request/reply stub generator beyond the `rtc` proof of concept
 - [ ] [CLEANUP][P2] Moved to #219: Convert `libui.h` from its 0/-1 convention to packed error codes
@@ -1362,8 +1360,8 @@ Source: `architecture/25-diagnostics-status.md`,
 - [ ] [TEST][P2] Moved to #292: Add stress/negative tests for shootdown, restart, cancellation, link-down and DMA paths
 - [ ] [TEST][P2] Moved to #293: Add graphical input-injection tests on virtio-serial
 - [ ] [ENHANCEMENT][P2] Moved to #294: Make `scripts/quality.sh` clang-tidy lint C++ sources
-- [ ] [DOCS][P2] Keep architecture documents authoritative for design, `STATUS.md` concise
-  for current behavior, and this file limited to unfinished work.
+- [ ] [DOCS][P2] Keep architecture documents authoritative for design and current
+  behavior, and this file limited to unfinished work.
 
 
 - [ ] [TEST][P2] Moved to #295: Restore coverage for cases whose assertions no longer reach the documented scenario

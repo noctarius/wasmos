@@ -29,18 +29,27 @@ static inline uint64_t virt_to_phys(const void* virt) {
     return (uint64_t)(uintptr_t)virt - KERNEL_PHYSMAP_BASE;
 }
 
-/* Physical address behind a kernel pointer into the physmap or the kernel
- * image (at KERNEL_HIGHER_HALF_BASE + its load address), or 0 for any other
- * address. */
-static inline uint64_t kernel_virt_to_phys(uint64_t virt) {
+/* Physical address behind a kernel pointer into the physmap, or into the
+ * kernel image [image_start, image_end] (linker.ld's __kernel_start and
+ * __kernel_end, at KERNEL_HIGHER_HALF_BASE + the load address; image_end, one
+ * past the image, converts too), or 0 for any other address. The kernel's
+ * other spans -- device, EFI runtime, MMIO, the linear-memory window -- have no
+ * fixed offset to a physical address, and nothing but the image is mapped at
+ * KERNEL_HIGHER_HALF_BASE. The image bounds are parameters so a host test can
+ * supply them; kernel code calls kernel_virt_to_phys. */
+static inline uint64_t kernel_virt_to_phys_in(uint64_t virt, uint64_t image_start,
+                                              uint64_t image_end) {
     if (virt_is_physmap(virt)) {
         return virt - KERNEL_PHYSMAP_BASE;
     }
-    if (virt >= KERNEL_HIGHER_HALF_BASE) {
+    if (virt >= image_start && virt <= image_end && virt >= KERNEL_HIGHER_HALF_BASE) {
         return virt - KERNEL_HIGHER_HALF_BASE;
     }
     return 0;
 }
+
+/* kernel_virt_to_phys_in over the running kernel's own image (physmem.c). */
+uint64_t kernel_virt_to_phys(uint64_t virt);
 
 /* Lowest VA of the kernel range every root maps identically from the start:
  * the physmap and, above it, the kernel image. An address at or above

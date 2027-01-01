@@ -133,6 +133,13 @@ static uint32_t g_acpi_range_count;
 extern uint8_t __kernel_start;
 extern uint8_t __kernel_end;
 
+#ifndef WASMOS_PHYSMEM_TEST_SEAMS
+uint64_t kernel_virt_to_phys(uint64_t virt) {
+    return kernel_virt_to_phys_in(
+        virt, addr_cast(uint64_t, &__kernel_start), addr_cast(uint64_t, &__kernel_end));
+}
+#endif
+
 #ifdef WASMOS_PHYSMEM_TEST_SEAMS
 /* Supplied by the host test: backs the fake physical map with host memory. */
 void* physmem_test_phys_ptr(uint64_t phys);

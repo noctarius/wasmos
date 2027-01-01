@@ -2,7 +2,8 @@
  * kernel_device_map (src/kernel/arch/aarch64/device_map_aarch64.c, the
  * aarch64 platform devices at KERNEL_DEVICE_MAP_VA + phys) and firmware_map /
  * firmware_table_map (src/kernel/firmware_table.c, firmware memory at its
- * physmap address).
+ * physmap address), and kernel_virt_to_phys_in (physmap.h), which converts
+ * only the physmap and the kernel image, never an address in those spans.
  *
  * Both walk the pages a range covers, map the ones that are absent and leave
  * the present ones alone. The page tables here are a table of installed 4 KiB
@@ -227,6 +228,36 @@ static void test_firmware_table_short_or_absent_is_refused(void) {
     assert(firmware_table_map(FW_BASE) == 0);
 }
 
+/* --- kernel_virt_to_phys_in ------------------------------------------- */
+
+/* A kernel image as linker.ld places it: loaded at 0x40080000, 3 pages. */
+#define IMAGE_LOAD 0x40080000ULL
+#define IMAGE_START (KERNEL_HIGHER_HALF_BASE + IMAGE_LOAD)
+#define IMAGE_END (IMAGE_START + 3 * PAGE)
+
+static uint64_t to_phys(uint64_t virt) {
+    return kernel_virt_to_phys_in(virt, IMAGE_START, IMAGE_END);
+}
+
+static void test_virt_to_phys_converts_the_physmap_and_the_image(void) {
+    assert(to_phys(KERNEL_PHYSMAP_BASE) == 0u);
+    assert(to_phys(KERNEL_PHYSMAP_BASE + 0x12345678ULL) == 0x12345678ULL);
+    assert(to_phys(IMAGE_START) == IMAGE_LOAD);
+    assert(to_phys(IMAGE_START + PAGE + 8u) == IMAGE_LOAD + PAGE + 8u);
+    assert(to_phys(IMAGE_END) == IMAGE_LOAD + 3 * PAGE);
+}
+
+static void test_virt_to_phys_refuses_every_other_kernel_span(void) {
+    assert(to_phys(IMAGE_START - 1u) == 0u);
+    assert(to_phys(IMAGE_END + 1u) == 0u);
+    assert(to_phys(KERNEL_HIGHER_HALF_BASE) == 0u);
+    assert(to_phys(KERNEL_DEVICE_MAP_VA + 0x09000000ULL) == 0u);
+    assert(to_phys(KERNEL_EFI_RUNTIME_VA + 0x7F000000ULL) == 0u);
+    assert(to_phys(KERNEL_PHYSMAP_BASE - 1u) == 0u);
+    assert(to_phys(0x1000u) == 0u);
+    assert(to_phys(UINT64_MAX) == 0u);
+}
+
 int main(void) {
     g_fw = aligned_alloc(PAGE, FW_BYTES);
     assert(g_fw);
@@ -244,6 +275,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_firmware_bad_ranges_are_refused),
         WASMOS_TEST_CASE(test_firmware_table_is_mapped_to_its_length),
         WASMOS_TEST_CASE(test_firmware_table_short_or_absent_is_refused),
+        WASMOS_TEST_CASE(test_virt_to_phys_converts_the_physmap_and_the_image),
+        WASMOS_TEST_CASE(test_virt_to_phys_refuses_every_other_kernel_span),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     free(g_fw);

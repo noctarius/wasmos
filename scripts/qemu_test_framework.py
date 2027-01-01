@@ -2997,6 +2997,13 @@ class QemuSession:
             f"{timeout_s} s\n--- tail ---\n{tail}\n"
         )
 
+    @property
+    def examples_attached(self) -> bool:
+        """Whether the session boots with an examples volume attached (the
+        image QemuConfig.examples_image names exists): one more disk, volume
+        and fs-wfs instance than a boot without it."""
+        return self._examples_attached
+
     def require_examples_mount(
         self, timeout_s: int = 60, close_on_failure: bool = True
     ) -> None:

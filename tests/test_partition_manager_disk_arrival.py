@@ -81,7 +81,8 @@ MOUNT_POINT = "/spare"
 # SYSTEM_VIRTIO_BLK_ADDR) each contribute a disk and no partition: each holds a
 # filesystem written straight to the device with no table for the partition
 # manager to parse, which is the case a `volume` would cover and a `partition`
-# cannot (architecture/37-volume-manager.md).
+# cannot (architecture/37-volume-manager.md). So does the examples disk
+# (examples.img, EXAMPLES_VIRTIO_BLK_ADDR) when it is attached: nine.
 EXPECTED_PROVIDERS = 8
 
 # The test disk's slot is pinned, and with it its identity: a virtio-blk unit is
@@ -216,12 +217,13 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
         registered would pass the test above and fail this one.
         """
         assert self.session is not None
+        expected = EXPECTED_PROVIDERS + (1 if self.session.examples_attached else 0)
         self.session.send("blkinfo")
         self.assertTrue(
             self.session.expect(
-                f"[blkinfo] providers={EXPECTED_PROVIDERS}".encode(), timeout_s=60
+                f"[blkinfo] providers={expected}\r".encode(), timeout_s=60
             ),
-            f"the block class did not hold {EXPECTED_PROVIDERS} providers (see "
+            f"the block class did not hold {expected} providers (see "
             "EXPECTED_PROVIDERS for each architecture's). One fewer usually "
             "means the test disk's partition is missing; more means something "
             "registered twice",

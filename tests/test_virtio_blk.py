@@ -46,6 +46,12 @@ DISK_SECTORS = 2048
 WRITE_TAG = b"WASMOS-BLKWRITE"
 
 
+def _expected_providers(session: QemuSession) -> int:
+    """`block` providers with the test disk attached: seven, and one more for
+    the examples disk when the session attached examples.img."""
+    return 8 if session.examples_attached else 7
+
+
 def _why_the_command_produced_nothing(session, since: int, command: str = "") -> str:
     """An extra sentence for a failed expectation, when the guest explains it.
 
@@ -270,19 +276,24 @@ class VirtioBlkTest(unittest.TestCase):
         Seven providers on either architecture: the harness's four disks
         (boot, /user, WFS, and the system volume wasmos.img on virtio-blk), the
         partition the partition manager republishes on each of the two that
-        carry a table, and the test disk. The WFS and system disks are counted
-        rather than ignored: a disk the class does not hold is a disk no rule
-        can mount, and this assertion is the one that would catch it.
+        carry a table, and the test disk -- eight with the examples volume
+        (examples.img, virtio-blk) attached. The WFS, system and examples disks
+        are counted rather than ignored: a disk the class does not hold is a
+        disk no rule can mount, and this assertion is the one that would catch
+        it.
         """
         assert self.session is not None
+        expected = _expected_providers(self.session)
         self.session.send("blkinfo")
         self.assertTrue(
-            self.session.expect(b"[blkinfo] providers=7", timeout_s=60),
-            "the block class did not hold all seven providers — the harness's "
-            "four disks, the one partition on each of the two with a table, and "
-            "the test disk. A partition IS a block device here, so a count of "
-            "five means the partition manager did not publish, and a count above "
-            "seven means something registered twice",
+            self.session.expect(
+                f"[blkinfo] providers={expected}\r".encode(), timeout_s=60
+            ),
+            f"the block class did not hold all {expected} providers — the "
+            "harness's disks, the one partition on each of the two with a table, "
+            "and the test disk. A partition IS a block device here, so a count "
+            "two short means the partition manager did not publish, and a higher "
+            "count means something registered twice",
         )
         for disk, unit in (
             (LAYOUT.boot_disk, LAYOUT.boot_unit),
@@ -483,11 +494,14 @@ class VirtioBlkTest(unittest.TestCase):
 
     def test_block_class_read_returns_the_disk_signature(self) -> None:
         assert self.session is not None
+        expected = _expected_providers(self.session)
         self.session.send("blkinfo")
         self.assertTrue(
-            self.session.expect(b"[blkinfo] providers=7", timeout_s=60),
-            'the "block" class did not hold all seven providers — five disks plus '
-            "the partition the partition manager publishes on each of the two "
+            self.session.expect(
+                f"[blkinfo] providers={expected}\r".encode(), timeout_s=60
+            ),
+            f'the "block" class did not hold all {expected} providers — the disks '
+            "plus the partition the partition manager publishes on each of the two "
             "that carry a table",
         )
         self.assertTrue(

@@ -36,6 +36,7 @@ examples/spawn_reply_probe, run from the shell, prints the reply's words:
 
 import os
 import re
+import shutil
 import sys
 import unittest
 
@@ -46,7 +47,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_package
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    examples_tree_dir,
+    requires_package,
+)
 
 SYSINIT_RC = os.path.join("system", "sysinit.rc")
 FAILED = re.compile(rb"\[sysinit\] start failed for (\S+?)(?:: ([^\r\n]*))?\r?\n")
@@ -70,8 +76,11 @@ WASMOS_APP_FLAG_SERVICE = 1 << 1  # src/drivers/include/wasmos_wap_format.h
 
 class _StartFailure:
     """Boots a system volume whose sysinit.rc ends in `start <PATH>` and reads
-    the line sysinit logs when that start fails."""
+    the line sysinit logs when that start fails. PATH is a copy of the probe
+    PROBE names (under /examples) on that system volume: sysinit runs the
+    script at boot, when /examples may not be mounted yet (doc 42)."""
 
+    PROBE = ""
     PATH = ""
     # From the end of boot, which the start follows: the 30 s deadline plus
     # margin for a slow emulator.
@@ -85,6 +94,14 @@ class _StartFailure:
         cfg = default_config()
 
         def append_start(tree: str) -> None:
+            probe = os.path.join(tree, cls.PATH.removeprefix("/wasmos/"))
+            os.makedirs(os.path.dirname(probe), exist_ok=True)
+            shutil.copyfile(
+                os.path.join(
+                    examples_tree_dir(cfg), cls.PROBE.removeprefix("/examples/")
+                ),
+                probe,
+            )
             with open(os.path.join(tree, SYSINIT_RC), "a", encoding="utf-8") as rc:
                 rc.write(f"\nstart {cls.PATH}\n")
 
@@ -115,7 +132,8 @@ class _StartFailure:
 
 @requires_package("/examples/probes/entry_status.wap")
 class DiedBeforeReadyTest(_StartFailure, unittest.TestCase):
-    PATH = "/examples/probes/entry_status.wap"
+    PROBE = "/examples/probes/entry_status.wap"
+    PATH = "/wasmos/test/entry_status.wap"
 
     def test_a_child_dead_before_ready_is_named(self) -> None:
         self._assert_reason(DIED_REASON)
@@ -123,7 +141,8 @@ class DiedBeforeReadyTest(_StartFailure, unittest.TestCase):
 
 @requires_package("/examples/probes/ready_never.wap")
 class ReadyTimeoutTest(_StartFailure, unittest.TestCase):
-    PATH = "/examples/probes/ready_never.wap"
+    PROBE = "/examples/probes/ready_never.wap"
+    PATH = "/wasmos/test/ready_never.wap"
 
     def test_a_missed_ready_deadline_is_named(self) -> None:
         self._assert_reason(TIMEOUT_REASON)

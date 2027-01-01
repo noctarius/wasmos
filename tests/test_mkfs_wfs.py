@@ -158,10 +158,12 @@ class MkfsWfsTest(unittest.TestCase):
             "rescan did not reach the volume manager or did not update in place\n"
             f"--- line ---\n{line.decode('utf-8', 'replace')}\n",
         )
-        # The scratch disk, the /user and ESP partitions and the system volume
-        # (wasmos.img): four, before and after the rescan.
+        # The scratch disk, the /user and ESP partitions, the system volume
+        # (wasmos.img) and the examples volume (examples.img) when attached:
+        # the same count before and after the rescan.
+        volumes = 5 if self.session.examples_attached else 4
         self.assertIn(
-            b"volumes=4",
+            f"volumes={volumes}\r".encode(),
             out,
             "the volume count changed, so the rescan added a second volume for "
             "the device instead of updating the one already there\n"

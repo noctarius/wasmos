@@ -81,6 +81,7 @@ class MissingPaths(unittest.TestCase):
                 handoff.missing_paths(spec, root, build, env),
                 sorted(
                     [
+                        os.path.join(build, "examples-plan.json"),
                         os.path.join(build, "kernel.elf"),
                         os.path.join(build, "wasmos-plan.json"),
                     ]

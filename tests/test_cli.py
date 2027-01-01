@@ -439,9 +439,12 @@ class CliIntegrationTests(unittest.TestCase):
         self._cmd_expect("init_smoke", b"init-smoke: init start")
         self._cmd_expect("export PATH=", b"wamos> ")
         self._cmd_expect("init_smoke", b"no such command found: init_smoke")
+        # The default PATH does not fit a command line (CLI_LINE_MAX, 128
+        # bytes): the rest of the class gets the system directories and the
+        # probes, which is what it runs.
         self._cmd_expect(
-            "export PATH=/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils:"
-            "/examples/hello:/examples/apps:/examples/probes",
+            "export PATH=/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:"
+            "/wasmos/system/utils:/examples/probes",
             b"wamos> ",
         )
 

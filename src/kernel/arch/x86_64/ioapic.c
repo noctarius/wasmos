@@ -164,9 +164,14 @@ typedef struct { /* MADT entry type 0 — Processor Local APIC */
 /* ---------------------------------------------------------------- MADT parser */
 
 static uint64_t find_xsdt_phys(const boot_info_t* boot_info) {
+    /* ACPI 6.5, 5.2.5.3: a revision-2 RSDP is 36 bytes and carries XsdtAddress
+     * at offset 24, 8 bytes. Without such an RSDP the result is 0. */
+    const uint8_t* rsdp = (const uint8_t*)boot_info->rsdp;
+    if (!rsdp || boot_info->rsdp_length < 36u || rsdp[15] < 2u) {
+        return 0;
+    }
     uint64_t xsdt;
-    /* RSDP v2: xsdt_address at byte offset 24. */
-    __builtin_memcpy(&xsdt, (const uint8_t*)boot_info->rsdp + 24, 8);
+    __builtin_memcpy(&xsdt, rsdp + 24, 8);
     return xsdt;
 }
 
@@ -186,8 +191,12 @@ static void madt_parse(uint64_t xsdt_phys, uint64_t* out_ioapic_phys) {
     for (uint32_t i = 0; i < entry_count; i++) {
         uint64_t tbl_phys;
         __builtin_memcpy(&tbl_phys, entries + i * 8u, 8);
+        const acpi_sdt_hdr_t* head = (const acpi_sdt_hdr_t*)firmware_map(tbl_phys, sizeof(*head));
+        if (!head || __builtin_memcmp(head->signature, "APIC", 4) != 0) {
+            continue;
+        }
         const acpi_sdt_hdr_t* tbl = (const acpi_sdt_hdr_t*)firmware_table_map(tbl_phys);
-        if (!tbl || __builtin_memcmp(tbl->signature, "APIC", 4) != 0) {
+        if (!tbl) {
             continue;
         }
 
@@ -257,9 +266,10 @@ static void ioapic_program_rtes(void) {
 
 /* ----------------------------------------------------------------------- API */
 
-/* Discover and program the I/O APIC. boot_info is borrowed and must carry a
- * non-NULL rsdp: find_xsdt_phys() dereferences it without checking, so a build
- * that reaches here without ACPI faults rather than falling back.
+/* Discover and program the I/O APIC. boot_info is borrowed. Without a usable
+ * RSDP (absent, shorter than 36 bytes or revision below 2) the MADT is not
+ * parsed and the I/O APIC defaults apply: base 0xFEC00000 and an identity
+ * ISA IRQ to GSI map.
  *
  * Parses the MADT for the I/O APIC base (defaulting to 0xFEC00000), the ISA IRQ
  * source overrides and, under WASMOS_SMP, the AP APIC IDs — which is why this

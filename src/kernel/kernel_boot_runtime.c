@@ -438,6 +438,11 @@ static const void* boot_loader_ptr(const void* loader_ptr) {
     return loader_ptr ? phys_to_virt((uint64_t)(uintptr_t)loader_ptr) : 0;
 }
 
+/* The longest RSDP the kernel copies: one page. The revision-2 RSDP is 36
+ * bytes (ACPI 6.5, 5.2.5.3) and its 32-bit length field is firmware-supplied,
+ * so the kernel bounds it rather than trust the loader's copy of it. */
+#define BOOT_RSDP_MAX_BYTES 4096u
+
 /* Copies `size_bytes` at the loader pointer `src_ptr` into fresh frames and
  * stores their physmap pointer in *dst_ptr (0 for an absent or empty blob).
  * The source is read through firmware_map: the RSDP lies in firmware memory
@@ -492,8 +497,17 @@ int kernel_boot_build_bootinfo_shadow(const boot_info_t* loader_src, boot_info_t
     dst->memory_map = (void*)boot_loader_ptr(src->memory_map);
     /* The loader hands the RSDP over by its firmware address, which the low identity
      * map makes a physical one. */
-    g_boot_rsdp_phys = src->rsdp && src->rsdp_length ? (uint64_t)(uintptr_t)src->rsdp : 0;
-    if (boot_shadow_copy_blob(&dst->rsdp, src->rsdp, (uint64_t)src->rsdp_length) != 0) {
+    const void* rsdp = src->rsdp;
+    uint32_t rsdp_length = src->rsdp_length;
+    if (rsdp_length > BOOT_RSDP_MAX_BYTES) {
+        /* An RSDP longer than BOOT_RSDP_MAX_BYTES is treated as absent: the
+         * boot continues without ACPI. */
+        rsdp = 0;
+        rsdp_length = 0;
+        dst->rsdp_length = 0;
+    }
+    g_boot_rsdp_phys = rsdp && rsdp_length ? (uint64_t)(uintptr_t)rsdp : 0;
+    if (boot_shadow_copy_blob(&dst->rsdp, rsdp, (uint64_t)rsdp_length) != 0) {
         return -1;
     }
     if (boot_shadow_copy_blob(

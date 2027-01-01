@@ -50,6 +50,9 @@ const void* firmware_map(uint64_t phys, uint64_t bytes) {
         if (access != 0u) {
             continue;
         }
+        /* TODO(#1349): the page is mapped as Normal memory whatever the memory
+         * map types it, so a bad firmware pointer gives an MMIO page a
+         * read-only Normal alias that speculative reads may touch. */
         if (paging_map_4k_in_root(root, va, page, MEM_REGION_FLAG_READ) != 0) {
             ksync_spinlock_unlock(&g_firmware_map_lock);
             return 0;
@@ -69,7 +72,7 @@ const void* firmware_table_map(uint64_t phys) {
     }
     uint32_t length;
     __builtin_memcpy(&length, header + ACPI_SDT_LENGTH_OFFSET, sizeof(length));
-    if (length < ACPI_SDT_HEADER_BYTES) {
+    if (length < ACPI_SDT_HEADER_BYTES || length > FIRMWARE_TABLE_MAX_BYTES) {
         return 0;
     }
     return firmware_map(phys, length);

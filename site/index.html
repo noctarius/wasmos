@@ -75,7 +75,7 @@
         </article>
         <article class="card">
           <h3>Zero-copy transfers</h3>
-          <p>Borrow-based, zero-copy transfer buffers and DMA. The client owns each buffer; a peer borrows it and maps the same pages instead of copying them, and a device DMAs through a borrow of the same object.</p>
+          <p>Borrow-based, zero-copy transfer buffers and DMA. The client owns each buffer. A peer borrows it and maps the same pages instead of copying them, and a device DMAs through a borrow of the same object.</p>
         </article>
         <article class="card">
           <h3>Shared libraries, any language</h3>
@@ -160,7 +160,7 @@
           <li><b>Kernel</b> brings up its core subsystems and starts <code>init</code>.</li>
           <li><b>init</b> starts the <code>supervisor</code>, which brings up <code>fs-manager</code>, the in-memory root, and <code>device-manager</code> as critical units.</li>
           <li><b>device-manager</b> enumerates PCI and ACPI and applies policy rules to spawn drivers and services.</li>
-          <li><b>Storage</b> drivers publish block devices; FAT mounts <code>/boot</code>, WFS mounts the <code>/wasmos</code> system volume.</li>
+          <li><b>Storage</b> drivers publish block devices. FAT mounts <code>/boot</code>, WFS mounts the <code>/wasmos</code> system volume.</li>
           <li><b>sysinit</b> hands the configured services to the supervisor, which logs <code>boot complete</code> once every required one is up.</li>
         </ol>
       </div>
@@ -281,7 +281,7 @@
 <span class="p">$</span> ninja -C out/warp-smp run-qemu-ui  <span class="c"># boot with a display</span></code></pre>
             <button class="copy" type="button" data-copy>Copy</button>
           </div>
-          <p class="note">One build directory per configuration; <code>run-qemu</code> boots to the serial console, <code>run-qemu-test</code> runs the boot smoke test, and <code>menuconfig</code> edits the configuration.</p>
+          <p class="note">One build directory per configuration. <code>run-qemu</code> boots to the serial console, <code>run-qemu-test</code> runs the boot smoke test, and <code>menuconfig</code> edits the configuration.</p>
         </div>
       </div>
     </div>

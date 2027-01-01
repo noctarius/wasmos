@@ -104,11 +104,18 @@ void net_stack_fs_lookup_done(net_stack_fs_t* fs, uint32_t loader, int found, ui
                            (int)(sizeof(msg) - 1));
 }
 
+/* Look fs-manager up for `loader`. A lookup the hook could not send costs no
+ * attempt; the loader asks again after its retry interval. */
 static void net_stack_fs_lookup(net_stack_fs_t* fs, uint32_t loader) {
     const char* name = fs->lookup_stage == 0u ? "fs.vfs" : "fs";
     uint32_t name_len = fs->lookup_stage == 0u ? 6u : 2u;
-    if (fs->hooks.lookup(fs->hooks.user, name, name_len, loader) == 0)
+    if (fs->hooks.lookup(fs->hooks.user, name, name_len, loader) == 0) {
         fs->lookup_pending = 1u;
+    } else if (loader == NET_STACK_LOADER_CA) {
+        fs->ca_next_tick = net_stack_fs_ticks(fs) + NET_STACK_CA_RETRY_TICKS;
+    } else {
+        fs->ifcfg_next_tick = net_stack_fs_ticks(fs) + NET_STACK_IFCFG_RETRY_TICKS;
+    }
 }
 
 /* The service's end arrives on the hangup endpoint as a WASMOS_IPC_HANGUP
@@ -452,6 +459,63 @@ void net_stack_fs_advance(net_stack_fs_t* fs) {
     net_stack_try_load_ca(fs);
 }
 
+/* Whether net_stack_fs_chan_ready would neither use nor open the channel: an
+ * open is in flight, or the record can be neither used (it is not OPEN) nor
+ * opened afresh (something of its requests is outstanding). A poll settles
+ * each of these, not the clock. */
+static int net_stack_fs_chan_busy(const net_stack_fs_t* fs) {
+    if (fs->chan_opening) {
+        return 1;
+    }
+    if (fs->chan.state == WASMOS_SYS_CHAN_OPEN || fs->chan.state == 0u) {
+        return 0;
+    }
+    return fs->chan.state != WASMOS_SYS_CHAN_CLOSED || fs->chan.admitted || fs->chan.done_slices ||
+           fs->ifcfg_read_pending || fs->ca_read_pending;
+}
+
+/* Fold `tick` into the earliest deadline *best (*have: one is held). */
+static void net_stack_fs_deadline(uint32_t now, uint32_t tick, int* have, uint32_t* best) {
+    if (!*have || (int32_t)(tick - now) < (int32_t)(*best - now)) {
+        *best = tick;
+        *have = 1;
+    }
+}
+
+/* The tick at which a loader's next turn takes a step, under the guards of
+ * net_stack_try_load_ifcfg / net_stack_try_load_ca: now without a client
+ * core (it gives up), else its next_tick, unless it waits for a lookup reply
+ * or for the channel, which a message or a poll ends. */
+static int net_stack_fs_loader_due(const net_stack_fs_t* fs, uint32_t now, uint32_t next_tick,
+                                   uint32_t* tick) {
+    if (!fs->client_ready) {
+        *tick = now;
+        return 1;
+    }
+    if (fs->lookup_pending || (fs->endpoint != 0 && net_stack_fs_chan_busy(fs))) {
+        return 0;
+    }
+    *tick = next_tick;
+    return 1;
+}
+
 int net_stack_fs_next_deadline(net_stack_fs_t* fs, uint32_t* tick) {
-    return fs->client_ready && wasmos_sys_chan_client_next_deadline(&fs->client, tick);
+    const uint32_t now = net_stack_fs_ticks(fs);
+    uint32_t best = 0u;
+    uint32_t t = 0u;
+    int have = 0;
+    if (fs->client_ready && wasmos_sys_chan_client_next_deadline(&fs->client, &t)) {
+        net_stack_fs_deadline(now, t, &have, &best);
+    }
+    if (fs->ifcfg_kicked && !fs->ifcfg_loaded && !fs->ifcfg_read_pending &&
+        net_stack_fs_loader_due(fs, now, fs->ifcfg_next_tick, &t)) {
+        net_stack_fs_deadline(now, t, &have, &best);
+    }
+    if (fs->ca_kicked && !fs->ca_loaded && !fs->ca_read_pending &&
+        (!fs->client_ready || (fs->ifcfg_kicked && (fs->endpoint != 0 || fs->ifcfg_loaded))) &&
+        net_stack_fs_loader_due(fs, now, fs->ca_next_tick, &t)) {
+        net_stack_fs_deadline(now, t, &have, &best);
+    }
+    *tick = have ? best : 0u;
+    return have;
 }

@@ -95,11 +95,11 @@ int32_t fsmgr_unit_name(const char* module_path, const char* mount, char* out, u
 /* Write the startup arguments of the backend serving `mount` into `out`, as
  * argument text (wasmos/args.h): `ro=1` when `read_only`, then
  * `id=<source_id>` when `source_id` is not NULL, then `mount=<mount>`, each
- * quoted where it needs to be. `ro=1` comes first because the process manager
+ * quoted where it needs to be. `ro=1` comes first because the driver's libc
  * keeps only the first WASMOS_STARTUP_ARGS_MAX bytes of a list and drops an
- * argument it cuts, which the driver cannot detect: a cut list then loses
- * `mount=`, which the driver refuses to start without, never the key that
- * keeps the volume read-only (docs/architecture/18-filesystem-stack.md,
+ * argument it cuts (wasmos/startup.h), which the driver cannot detect: a cut
+ * list then loses `mount=`, which the driver refuses to start without, never
+ * the key that keeps the volume read-only (docs/architecture/18-filesystem-stack.md,
  * "Read-Only Mounts"). Returns the text's length, or, with `out` empty,
  * WASMOS_ERR_FS_PATH_TOO_LONG when it does not fit `cap` and WASMOS_NOMEM when
  * an argument cannot be assembled. */

@@ -1805,9 +1805,9 @@ static const fsmgr_fstype_t g_fstypes[] = {
 #define FSMGR_SV_LOOKUP_REQUEST_ID 0x5F00
 static int32_t g_sv_request_id = FSMGR_SV_LOOKUP_REQUEST_ID + 1;
 
-/* Longest mount descriptor accepted. The process manager truncates startup
- * arguments at WASMOS_STARTUP_ARGS_MAX (255), and the descriptor's tokens become
- * those arguments, so a longer one could not be delivered anyway. */
+/* Longest mount descriptor accepted. The descriptor's tokens become the
+ * backend's startup arguments, of which libc keeps WASMOS_STARTUP_ARGS_MAX
+ * bytes (wasmos/startup.h), so a longer one could not be delivered anyway. */
 #define FSMGR_MOUNT_DESC_MAX 256
 
 /* How long a mount waits for its backend to register once the supervisor has

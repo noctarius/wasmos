@@ -6,8 +6,8 @@ into the path and routes the result again -- possibly to another filesystem
 (docs/architecture/18-filesystem-stack.md, "Symbolic Links"). These cases pin
 what that buys and what it refuses, as a user sees it from the shell:
 
-- a link in the tmpfs root leads into the FAT volume at /boot, and a file read
-  through it is the file at its target,
+- a link in the tmpfs root leads into the system volume at /wasmos, and a file
+  read through it is the file at its target,
 - `ls` marks a link and names its target, including a dangling one,
 - a cycle ends in SYMLINK_LOOP instead of hanging,
 - `cd` through a link keeps the LOGICAL path (`pwd`), while fs-manager stands in
@@ -35,7 +35,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-# The first line of the boot script on the FAT volume: a file that exists on
+# The first line of the boot script on the system volume: a file that exists on
 # every build and is plain text, so reading it through a link is checkable.
 SYSINIT_FIRST_LINE = b"# sysinit.rc -- boot-time service startup script"
 # WASMOS_ERR_FS_NOT_FOUND as wasmos_strerror decodes it (abi/errors.yaml).

@@ -165,7 +165,8 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{system}=="1", ENV{MOUNT}="/wasmos
 
 The other device rules are configuration on `/wasmos`
 (`/wasmos/system/devmgr/rules/default.rules`, implemented, step 2);
-device-manager loads them once `/wasmos` and `/boot` are mounted and resolves
+device-manager loads them once `/wasmos` is mounted, whether `/boot` is or
+not (`dm_system_rules_due`), and resolves
 a relative `RUN+=` path under `/init/`, then `/wasmos/` (`DEVMGR_SYSTEM_PREFIX`,
 `device_manager.c`). The ESP holds the five files above, and the system reads
 nothing from it after boot; it stays mounted at `/boot`, read-only

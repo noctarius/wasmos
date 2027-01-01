@@ -225,9 +225,10 @@ static int fat_parse_requested_mount(char* out, uint32_t out_cap) {
 /* Whether this volume mounts read-only, from `ro=`: 1 for `ro=1`, 0 for
  * `ro=0` or no `ro=` at all, -1 for any other value, which bring-up refuses --
  * a mount asked to be read-only must not come up writable on a misspelling.
- * The device manager passes `ro=1` for a rule carrying ENV{RO}="1", and
- * fs-manager for a mount descriptor carrying it
- * (docs/architecture/18-filesystem-stack.md, "Read-Only Mounts"). */
+ * fs-manager passes `ro=1` for a mount descriptor carrying it, whether the
+ * descriptor came from a device-manager rule with ENV{RO}="1" or from
+ * `mount -o ro` (docs/architecture/18-filesystem-stack.md, "Read-Only
+ * Mounts"). */
 static int fat_parse_read_only(void) {
     char args[FAT_STARTUP_ARGS_MAX];
     const char* token = 0;

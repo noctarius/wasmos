@@ -16,6 +16,7 @@
 #include "process.h"
 #include "serror_aarch64.h"
 #include "syscall.h"
+#include "serial.h"
 #include "string.h"
 #include "paging.h"
 
@@ -448,8 +449,86 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
                 (unsigned long long)esr,
                 (unsigned long long)far);
     arch_irq_frame_log(frame);
-    /* TODO(#1316): the faulting frame is not recorded (kpanic_capture_origin),
-     * so this CPU's panic-dump entry and backtrace start at kpanic's call site
-     * instead of the faulting instruction. */
+    /* The faulting context becomes this CPU's panic-dump entry: its pc, stack
+     * and frame pointer, and LR for the caller of a function that links no
+     * frame record (backtrace.h). a=ESR; b=ELR, the faulting pc. */
+    kpanic_capture_origin(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
     kpanic("aarch64_unhandled_exception", esr, frame->elr);
+}
+
+/* debug.exception_test (aarch64_exception_test_raise). Each trigger moves sp to
+ * the top of g_aarch64_exception_test_stack, clears x29 so the frame-record
+ * walk has nothing to read, and calls with `bl` a leaf that raises its
+ * exception: the leaf links no frame record, so the faulting context's caller
+ * is only in LR, which is the trigger's *_return label (backtrace.h). The
+ * leaf's *_fault label is the instruction ELR_EL1 must name: for an exception
+ * an instruction generates, such as UDF or BRK, the preferred return address
+ * is that instruction (Arm ARM, "Preferred exception return address"). The
+ * stack is the only one the panic path
+ * then runs on, so it is sized for that path, not for the trigger. */
+#define AARCH64_EXCEPTION_TEST_STACK_SIZE 32768u
+static uint8_t g_aarch64_exception_test_stack[AARCH64_EXCEPTION_TEST_STACK_SIZE]
+    __attribute__((aligned(16)));
+
+extern void aarch64_exception_test_udf(uint64_t stack_top);
+extern void aarch64_exception_test_brk(uint64_t stack_top);
+extern const char aarch64_exception_test_udf_return[];
+extern const char aarch64_exception_test_udf_fault[];
+extern const char aarch64_exception_test_brk_return[];
+extern const char aarch64_exception_test_brk_fault[];
+
+__asm__(".text\n"
+        ".global aarch64_exception_test_udf\n"
+        ".type aarch64_exception_test_udf, %function\n"
+        "aarch64_exception_test_udf:\n"
+        "    mov sp, x0\n"
+        "    mov x29, xzr\n"
+        "    bl aarch64_exception_test_udf_fault\n"
+        ".global aarch64_exception_test_udf_return\n"
+        "aarch64_exception_test_udf_return:\n"
+        "1:  wfi\n"
+        "    b 1b\n"
+        ".global aarch64_exception_test_udf_fault\n"
+        ".type aarch64_exception_test_udf_fault, %function\n"
+        "aarch64_exception_test_udf_fault:\n"
+        "    udf #0\n"
+        ".global aarch64_exception_test_brk\n"
+        ".type aarch64_exception_test_brk, %function\n"
+        "aarch64_exception_test_brk:\n"
+        "    mov sp, x0\n"
+        "    mov x29, xzr\n"
+        "    bl aarch64_exception_test_brk_fault\n"
+        ".global aarch64_exception_test_brk_return\n"
+        "aarch64_exception_test_brk_return:\n"
+        "1:  wfi\n"
+        "    b 1b\n"
+        ".global aarch64_exception_test_brk_fault\n"
+        ".type aarch64_exception_test_brk_fault, %function\n"
+        "aarch64_exception_test_brk_fault:\n"
+        "    brk #0\n");
+
+void aarch64_exception_test_raise(uint32_t ec) {
+    uint64_t stack_top =
+        addr_cast(uint64_t, &g_aarch64_exception_test_stack[0]) + AARCH64_EXCEPTION_TEST_STACK_SIZE;
+    void (*trigger)(uint64_t) = 0;
+    uint64_t pc = 0;
+    uint64_t lr = 0;
+    if (ec == ESR_EC_UNKNOWN) {
+        trigger = aarch64_exception_test_udf;
+        pc = addr_cast(uint64_t, aarch64_exception_test_udf_fault);
+        lr = addr_cast(uint64_t, aarch64_exception_test_udf_return);
+    } else if (ec == ESR_EC_BRK64) {
+        trigger = aarch64_exception_test_brk;
+        pc = addr_cast(uint64_t, aarch64_exception_test_brk_fault);
+        lr = addr_cast(uint64_t, aarch64_exception_test_brk_return);
+    } else {
+        klog_printf("[exception-test] vector %u unsupported; not run\n", (unsigned)ec);
+        return;
+    }
+    serial_printf("[exception-test] vector=%u rip=%016llx rsp=%016llx ret=%016llx\n",
+                  (unsigned)ec,
+                  (unsigned long long)pc,
+                  (unsigned long long)stack_top,
+                  (unsigned long long)lr);
+    trigger(stack_top);
 }

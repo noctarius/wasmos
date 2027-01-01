@@ -210,8 +210,7 @@ void kernel_boot_exception_test(void) {
         vector = vector * 10u + (uint32_t)(*c - '0');
     }
 #if defined(WASMOS_ARCH_AARCH64)
-    (void)vector;
-    klog_write("[exception-test] needs x86_64; not run\n");
+    aarch64_exception_test_raise(vector);
 #else
     x86_exception_test_raise(vector);
 #endif

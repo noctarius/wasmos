@@ -59,9 +59,12 @@ void kernel_boot_diag_spin_test(void);
 void kernel_boot_diag_spin_test_idle(void);
 
 /* With the boot option debug.exception_test=<vector>, raise that CPU exception
- * in ring 0 from a rip and rsp logged beforehand, so a test can check the
- * exception dump against them. x86_64 only, vectors 1 (#DB) and 5; for any
- * other vector or architecture it logs that and returns. Boot CPU only. */
+ * in ring 0 from a pc and sp logged beforehand, so a test can check the
+ * exception dump against them. x86_64: vectors 1 (#DB) and 5
+ * (x86_exception_test_raise); aarch64: the ESR_EL1.EC, 0 (UDF) or 60 (BRK,
+ * 0x3C), raised from a leaf whose return address is logged too
+ * (aarch64_exception_test_raise). Any other value logs that and returns. Boot
+ * CPU only. */
 void kernel_boot_exception_test(void);
 
 /* With the boot option debug.tlb_shootdown_test=1, check that

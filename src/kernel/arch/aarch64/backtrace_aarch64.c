@@ -23,9 +23,12 @@
  *   the record at x29 does not hold it (the function has linked its record but
  *       has made no call yet).
  *
- * The rule needs both functions named (backtrace_function_start), so it takes
- * nothing when pc lies outside the kernel image. A value the allocator keeps in
- * a saved x30 that happens to pass adds one spurious frame, never drops one. A
+ * The first two tests read only the kernel's .text (backtrace_code_ok,
+ * backtrace_function_start), so LR is not taken when pc or LR lies outside it:
+ * a kernel leaf called from ring-0 JIT code in the physmap loses its caller, as
+ * the walk from x29 alone does. A value the allocator keeps in a saved x30 that
+ * happens to pass adds one spurious frame; the walk then still reports every
+ * real frame unless the bound (DIAG_CPU_FRAMES) cuts off the outermost one. A
  * recursive call interrupted in its unlinked range fails the second test and
  * loses the frame, as the walk from x29 alone does. */
 #include "backtrace.h"

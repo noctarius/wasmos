@@ -48,14 +48,14 @@ int arch_backtrace_unlinked_return(const backtrace_regs_t* regs, uint64_t* ret);
  * in kpanic.c; a host test defines its own. */
 int backtrace_stack_ok(uint64_t addr);
 
-/* Whether the code byte at `addr` lies in the kernel image and is mapped, so
- * the bytes before a candidate return address can be read. The kernel defines
+/* Whether the code byte at `addr` lies in the kernel's code (.text) and is
+ * mapped, so the bytes before a candidate return address can be read. The kernel defines
  * it in kpanic.c; a host test defines its own. */
 int backtrace_code_ok(uint64_t addr);
 
 /* The start of the kernel function containing the code byte at `addr`, stored
- * in *start: returns 1 when `addr` lies in the kernel image and a function
- * starts at or below it, 0 otherwise. Two addresses with the same start lie in
+ * in *start: returns 1 when `addr` lies in the kernel's code (.text) and a
+ * function starts at or below it, 0 otherwise. Two addresses with the same start lie in
  * the same function. The kernel defines it in kpanic.c (kallsyms); a host test
  * defines its own. */
 int backtrace_function_start(uint64_t addr, uint64_t* start);

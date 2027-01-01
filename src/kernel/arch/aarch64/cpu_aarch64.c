@@ -448,5 +448,8 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
                 (unsigned long long)esr,
                 (unsigned long long)far);
     arch_irq_frame_log(frame);
+    /* TODO(#1316): the faulting frame is not recorded (kpanic_capture_origin),
+     * so this CPU's panic-dump entry and backtrace start at kpanic's call site
+     * instead of the faulting instruction. */
     kpanic("aarch64_unhandled_exception", esr, frame->elr);
 }

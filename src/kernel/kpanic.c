@@ -19,6 +19,7 @@
 
 extern char __kernel_start[];
 extern char __kernel_end[];
+extern char __kernel_text_end[];
 
 /* One CPU's captured state: program counter, stack pointer, frame pointer,
  * link register (backtrace_regs_t), flags word and mode word (the arch's
@@ -84,20 +85,27 @@ int backtrace_stack_ok(uint64_t addr) {
     return panic_ptr_ok(addr) && paging_virt_to_phys(addr) != 0u;
 }
 
-/* A code byte: inside the kernel image and mapped in this CPU's live root, so a
- * candidate return address whose bytes lie in a guard or unmapped page of the
- * image is refused rather than read. */
-int backtrace_code_ok(uint64_t addr) {
+/* Whether `addr` lies in the kernel's code, [__kernel_start, __kernel_text_end)
+ * (linker.ld): .text, not the image's data, stack or bss. */
+static int kernel_text_contains(uint64_t addr) {
     return addr >= addr_cast(uint64_t, __kernel_start) &&
-           addr < addr_cast(uint64_t, __kernel_end) && paging_virt_to_phys(addr) != 0u;
+           addr < addr_cast(uint64_t, __kernel_text_end);
+}
+
+/* A code byte: inside the kernel's .text and mapped in this CPU's live root, so
+ * a candidate return address that points into data is refused, and one whose
+ * bytes lie in an unmapped page is refused rather than read. */
+int backtrace_code_ok(uint64_t addr) {
+    return kernel_text_contains(addr) && paging_virt_to_phys(addr) != 0u;
 }
 
 /* The kernel side of backtrace_function_start: the kallsyms symbol at or below
- * `addr`, asked only for an address in the kernel image (kallsyms answers any
- * address with the nearest symbol below it). kallsyms holds text symbols only,
- * so the symbol is the function's, or an assembly label inside assembly code. */
+ * `addr`, asked only for an address in the kernel's .text (kallsyms answers any
+ * address with the nearest symbol below it). kallsyms holds the text symbols
+ * (t, T, w, W; scripts/gen_kernel_kallsyms.py), so the symbol is the
+ * function's, or an assembly label inside assembly code. */
 int backtrace_function_start(uint64_t addr, uint64_t* start) {
-    if (addr < addr_cast(uint64_t, __kernel_start) || addr >= addr_cast(uint64_t, __kernel_end)) {
+    if (!kernel_text_contains(addr)) {
         return 0;
     }
     return kpanic_symbolize(addr, 0, start);

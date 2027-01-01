@@ -2,9 +2,9 @@
  * unlinked-return rule (src/kernel/backtrace.c,
  * src/kernel/arch/aarch64/backtrace_aarch64.c).
  *
- * A fake kernel image (g_text) of 4-byte instructions holds four functions of
+ * A fake kernel image (g_text) of 4-byte instructions holds three functions of
  * FUNCTION_WORDS words each: the outermost function, the interrupted function's
- * caller, the interrupted function, and one more. Calls (BL, BLR) in them end
+ * caller, and the interrupted function. Calls (BL, BLR) in them end
  * at the return addresses. A fake stack (g_stack) holds the frame records. The
  * screens backtrace.h asks the kernel for accept exactly those arrays, and
  * backtrace_function_start names the function of a g_text word by its block.
@@ -24,14 +24,13 @@
 #define FN_OUTER 0u
 #define FN_CALLER 1u
 #define FN_INTERRUPTED 2u
-#define FN_OTHER 3u
 
 #define INSN_BRK 0xd4200000u     /* BRK #0: no call */
 #define INSN_BL 0x94000010u      /* BL .+0x40 */
 #define INSN_BL_BACK 0x97fffff0u /* BL .-0x40 */
 #define INSN_BLR_X8 0xd63f0100u  /* BLR x8 */
 
-static uint32_t g_text[4u * FUNCTION_WORDS];
+static uint32_t g_text[3u * FUNCTION_WORDS];
 static uint64_t g_stack[32];
 
 int backtrace_stack_ok(uint64_t addr) {
@@ -110,10 +109,11 @@ static int named_caller_then_outer(uint32_t n, const uint64_t* ret) {
 
 /* Regression: #1310 -- a diagnosis FIQ or panic stop that lands in a leaf
  * function (diag_cpus_answered_round, which kernel_boot_diag_spin_test_idle's
- * masked spin calls in a loop, links no record), or before a prologue's
- * `mov x29, sp`, or after an epilogue's `ldp x29, x30`, found x29 still
- * holding the caller's frame: the walk started at the caller's caller and the
- * caller never appeared. Its return address is in LR. */
+ * masked spin calls in a loop, links no record), before a prologue's
+ * `mov x29, sp`, after an epilogue's `ldp x29, x30`, or in a function reached
+ * by a tail call (which runs with the jumping function's LR and x29), found x29
+ * still holding the caller's frame: the walk started at the caller's caller and
+ * the caller never appeared. Its return address is in LR. */
 static int test_a_function_without_its_record_names_its_caller_from_lr(void) {
     uint64_t fp = reset_caller_chain();
     uint64_t ret[8];
@@ -121,14 +121,29 @@ static int test_a_function_without_its_record_names_its_caller_from_lr(void) {
     return named_caller_then_outer(n, ret) ? 0 : __LINE__;
 }
 
-/* Regression: #1310 -- after a tail call (`ldp x29, x30`; `b`) the function
- * jumped to runs with the jumping function's LR and x29: LR names the caller of
- * the function that jumped, which is where this one returns. */
-static int test_a_tail_called_function_names_where_it_returns(void) {
+/* A caller whose last instruction is a call to a noreturn function has its
+ * return address at the first byte of the next function, here the interrupted
+ * one itself (a halt loop placed after its caller): the call is named by its
+ * own address, in the caller, so LR is still taken. */
+static int test_a_return_address_past_the_callers_end_names_the_caller(void) {
     uint64_t fp = reset_caller_chain();
+    g_ret_caller = put_insn(FN_CALLER, FUNCTION_WORDS - 1u, INSN_BL);
     uint64_t ret[8];
-    uint32_t n = walk(text_at(FN_OTHER, 0), fp, g_ret_caller, ret, 8);
+    uint32_t n = walk(text_at(FN_INTERRUPTED, 1), fp, g_ret_caller, ret, 8);
     return named_caller_then_outer(n, ret) ? 0 : __LINE__;
+}
+
+/* A leaf called from a thread's first function, whose x29 is 0: the chain is
+ * unreadable, and LR alone names the caller. */
+static int test_lr_is_taken_when_the_chain_is_unreadable(void) {
+    reset_caller_chain();
+    uint64_t ret[8];
+    uint32_t n = walk(text_at(FN_INTERRUPTED, 2), 0u, g_ret_caller, ret, 8);
+    if (n != 1u || ret[0] != g_ret_caller) {
+        fprintf(stderr, "  frames=%u\n", n);
+        return __LINE__;
+    }
+    return 0;
 }
 
 /* A function that has linked its record but made no call yet still holds its
@@ -225,7 +240,8 @@ static int test_the_bound_counts_lr(void) {
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_function_without_its_record_names_its_caller_from_lr),
-        WASMOS_TEST_CASE(test_a_tail_called_function_names_where_it_returns),
+        WASMOS_TEST_CASE(test_a_return_address_past_the_callers_end_names_the_caller),
+        WASMOS_TEST_CASE(test_lr_is_taken_when_the_chain_is_unreadable),
         WASMOS_TEST_CASE(test_a_linked_record_holding_lr_adds_nothing),
         WASMOS_TEST_CASE(test_the_functions_own_call_returning_is_not_a_caller),
         WASMOS_TEST_CASE(test_a_caller_interrupted_after_the_return_adds_nothing),

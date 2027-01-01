@@ -386,8 +386,7 @@ int main(void) {
     }
     if ((int32_t)req.reply.type != FSMGR_IPC_QUERY_MOUNTS_RESP) {
         (void)wasmos_xfer_buffer_release(bid);
-        fail("query",
-             req.reply.arg0 != 0 ? req.reply.arg0 : (int32_t)WASMOS_ERR_FS_BACKEND_IPC);
+        fail("query", req.reply.arg0 != 0 ? req.reply.arg0 : (int32_t)WASMOS_ERR_FS_BACKEND_IPC);
         return MOUNT_EXIT_FAILED;
     }
     len = req.reply.arg0;

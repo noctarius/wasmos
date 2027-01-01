@@ -391,7 +391,8 @@ static void test_device_rule_env_ro_refused(void) {
 
     memset(&state, 0, sizeof(state));
     dm_rules_load_acpi_match(
-        &state, "SUBSYSTEM==\"acpi\", ATTR{hid}==\"ARMH0011\", RUN+=\"system/drivers/pl011.wap\"\n");
+        &state,
+        "SUBSYSTEM==\"acpi\", ATTR{hid}==\"ARMH0011\", RUN+=\"system/drivers/pl011.wap\"\n");
     assert(state.acpi_match_rule_count == 1u);
 }
 

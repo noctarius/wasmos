@@ -2151,7 +2151,8 @@ static void the_read_only_key_takes_one_or_zero(void) {
 static void a_read_only_key_beside_run_refuses_the_line(void) {
     harness_reset();
     check(load_rule("SUBSYSTEM==\"block\", DRIVER==\"ata\", ATTR{unit}==\"2\", "
-                    "ENV{MOUNT}=\"/wfs\", ENV{RO}=\"1\", RUN+=\"system/drivers/fs_wfs.wap\"\n") == 0,
+                    "ENV{MOUNT}=\"/wfs\", ENV{RO}=\"1\", RUN+=\"system/drivers/fs_wfs.wap\"\n") ==
+              0,
           "a block rule spawning its module read-only is refused");
     harness_reset();
     check(load_rule("SUBSYSTEM==\"partition\", ATTR{partlabel}==\"user\", ENV{MOUNT}=\"/user\", "

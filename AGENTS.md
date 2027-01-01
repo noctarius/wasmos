@@ -89,6 +89,13 @@ Every turn re-reads the whole context, so cost is turns × context size.
 - Batch: send independent reads, searches and `git`/`gh` queries as parallel
   tool calls in ONE turn. Read a whole function or section in one call, not
   consecutive `sed -n` windows.
+- One fresh subagent per phase (implement, review, review-fix, CI-fix); it
+  hands back at a point named in its brief and is not resumed for the next one.
+- Pick the subagent model by the work, the cheapest that does it well:
+  `haiku` for lookups, fetches and mechanical search; `sonnet` for reading,
+  sorting, docs, review-fix of small findings, CI/bench runs and routine code;
+  `opus` for non-trivial implementation, concurrency, kernel and debugging
+  work. `fable` only when the user asks for it.
 
 ## Build and Test
 - `./configure out/default configs/<name>_defconfig`, then

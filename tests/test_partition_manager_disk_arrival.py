@@ -35,9 +35,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.make_gpt_image import build_image
 from scripts.qemu_test_framework import (
+    EXAMPLES_VIRTIO_BLK_ADDR,
+    SYSTEM_VIRTIO_BLK_ADDR,
     QemuSession,
     default_config,
     requires_package,
+    storage_layout,
 )
 
 # The volume label. Deliberately not "user": that label has a rule in
@@ -95,6 +98,12 @@ PUBLISHED = f"[virtio-blk] published id={DISK_ID} "
 VIRTIO_PARTITION_RE = re.compile(
     rb"\[partition-manager\] partition id=" + re.escape(DISK_ID.encode()) + rb"p\d+"
 )
+
+
+def _unit(addr: str) -> int:
+    """The virtio-blk unit of PCI address `addr`: (slot << 3) | function."""
+    slot, function = addr.split(".")
+    return (int(slot, 16) << 3) | int(function)
 
 
 def _config_with_gpt_disk(disk_path: str):
@@ -206,6 +215,36 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
             "a filesystem read timed out in the process manager while the "
             "partition manager probed the arriving disk: the probe blocked the "
             "partition manager, which forwards every /boot read",
+        )
+
+    def test_every_disk_is_probed_and_user_mounts(self) -> None:
+        """Every whole disk of the boot is probed, however many there are.
+
+        Regression: #1321 -- the partition manager's disk and backend tables
+        held four disks. This boot has six on either architecture (the
+        harness's boot, /user and WFS disks, the system disk, the examples disk
+        and the test disk), so the two that arrived last went unprobed: on
+        aarch64 that was the /user disk, whose GPT partition was never
+        published, so /user never mounted.
+        """
+        assert self.session is not None
+        layout = storage_layout()
+        disks = [layout.boot_disk, layout.user_disk, layout.wfs_disk, DISK_ID]
+        disks.append(f"block:virtio-blk:{_unit(SYSTEM_VIRTIO_BLK_ADDR)}")
+        if self.session.examples_attached:
+            disks.append(f"block:virtio-blk:{_unit(EXAMPLES_VIRTIO_BLK_ADDR)}")
+        for disk in disks:
+            self.assertTrue(
+                self.session.expect(
+                    f"[partition-manager] disk probed id={disk} ".encode(), timeout_s=90
+                ),
+                f"the partition manager never probed {disk} (of {len(disks)} disks)",
+            )
+        self.assertTrue(
+            self.session.expect(
+                b"[fat] fs.backend registered mount=/user", timeout_s=60
+            ),
+            "/user never mounted: its disk's partition was not published",
         )
 
     def test_every_disk_and_partition_appears_under_the_block_class(self) -> None:

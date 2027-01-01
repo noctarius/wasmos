@@ -462,6 +462,13 @@ linked feature documents for rationale and rollout plans.
   flag that asserts the two still differ, so converging them forces the row to
   be reclassified rather than left describing a fixed problem. No DMA row is
   currently divergent.
+- Every frame the kernel hands a process arrives zero-filled (#1318).
+  `dma_region_reserve` clears a granted run once for WARP's `region_alloc` and
+  both native `dma_region_alloc` paths. A refused run is never written
+  (`test_hostcall_dma`). A process's block buffer comes from
+  `block_buffer_alloc` (`test_block_buffer`). Ring-0 native `vm_map` pages come
+  from `nd_alloc_zeroed`, matching ring-3's zero-on-first-touch. That ring-0
+  path has no host test.
 
 ### Process Lifecycle
 

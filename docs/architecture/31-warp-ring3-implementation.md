@@ -511,6 +511,25 @@ bounds-checked by `warp_mem`. The user-memory accessor (`mm_user_access`,
 [06-memory-management.md](06-memory-management.md)) is not involved while that
 alias exists.
 
+- WARP's `getLinearMemoryRegion(offset, size)` with a non-zero size refuses a
+  range it cannot commit (past the module's maximum, past 4 GiB) by THROWING,
+  never by returning null. A host call reached from ring 3 runs with no
+  exception checkpoint armed, and a throw there panics the kernel
+  (`warp/cxx_abi.cpp`). Every host call that resolves a guest-supplied range
+  therefore goes through `warp_mem`, whose `warp_linmem_probe` arms a checkpoint
+  for that one probe and answers a refusal as `nullptr`
+  (`src/kernel/warp/link.cpp`, `warp_exception.h`); a direct
+  `getLinearMemoryRegion` call with a guest size is a kernel panic waiting for
+  a bad pointer.
+- A range past the live linear memory grows it, committing the pages on the
+  kernel side only. `warp_mem` brings the ring-3 view up to the committed size
+  (`warp_ring3_sync_linmem_user_window`) on every successful lookup before it
+  returns: the guest's bounds check reads the grown size, and a page committed
+  but not mapped for ring 3 faults on bytes the host call just wrote.
+- The pointer `warp_mem` returns is valid only until something can move or
+  extend linear memory (a later probe past the end, the memory helper);
+  re-fetch it after such a call.
+
 ### 13.5  Open items
 
 - W^X: the kernel alias of JIT code stays writable and executable

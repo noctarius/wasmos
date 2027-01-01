@@ -55,7 +55,12 @@ matter after it: the firmware's GOP on a virtio GPU is blit-only, so the loader
 allocates the scanout itself, and a loader built with `WASMOS_RTC_EFI` calls
 `SetVirtualAddressMap` with every UEFI runtime region at its kernel direct-map
 address, which is what lets the kernel call the firmware's clock later
-(`efi_runtime_services` in `boot_info`).
+(`efi_runtime_services` in `boot_info`). It calls `SetVirtualAddressMap` only
+when every runtime region is reachable there (`efi_runtime_region_reachable`,
+`src/boot/efi_runtime_map.h`): ending inside the image window and, unless it
+is MMIO, at or above the Device GiB (`KERNEL_DIRECT_MAP_DEVICE_BYTES`, see
+Memory Layout) -- firmware code in the Device-nGnRE GiB would take an
+instruction abort on its first call, and firmware data an alignment fault.
 
 `entry.S` drops from EL2 to EL1 when entered at EL2, builds the direct map,
 enables the MMU and calls `kmain`. The kernel runs at EL1 and user space at
@@ -75,6 +80,13 @@ argument first. The ring-3 self-test suite (`WASMOS_RING3_SMOKE`,
 `run-qemu-ring3-test`) runs A64 counterparts of x86_64's smoke process and
 fault probes (`arch/aarch64/ring3_probes_aarch64.S`), which `terminate_el0`
 classifies by exception class.
+
+`SCTLR_EL1` is its RES1 bits plus M, C and I (`entry.S`): A, SA and SA0 are
+clear, so an unaligned Normal-memory access and an unaligned EL0 stack pointer
+do not fault. An unaligned exclusive (`LDXR`) does not fault deterministically
+under QEMU's TCG or HVF either, so the alignment probe branches to a misaligned
+PC (EC 0x22), the one alignment fault every implementation raises. A test of
+an EL0 fault therefore never relies on an unaligned data access.
 
 ### Memory Layout
 
@@ -96,8 +108,15 @@ geometry is shared (`src/kernel/include/arch/aarch64/vm_layout.h`):
 - The direct map starts at physical 0 because QEMU virt's RAM does not:
   devices occupy the first GiB and RAM starts at 0x40000000. That first GiB is
   mapped Device-nGnRE, never executable; the other three are Normal
-  write-back. RAM is mapped in 4 KiB pages, so a guard-page unmap never splits
-  a live block.
+  write-back. Every 2 MiB chunk that holds RAM is mapped in 4 KiB pages, so a
+  guard-page unmap never splits a live block; the rest (firmware-reserved
+  memory) is 2 MiB blocks (`build_direct_map_gib`, `paging.c`).
+- `entry.S` maps the window as 1 GiB blocks; `paging_init` replaces them. The
+  TTBR1 switch changes block sizes under live translations, so it runs
+  `aarch64_switch_ttbr1` (`vectors.S`) through its TTBR0 identity alias with
+  IRQs masked, touching no TTBR1 address until the old entries are
+  invalidated: an access that hits a mix of old and new kernel-half entries of
+  different block sizes is a TLB conflict abort (ARM ARM D8.16.2).
 
 Page-table updates follow break-before-make, and TLB maintenance is broadcast
 (`TLBI ...IS`). Every root carries an 8-bit ASID (`TCR_EL1.AS = 0`, `A1 = 0`)

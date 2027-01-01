@@ -45,9 +45,15 @@ Usable EFI memory types accepted:
 - `EFI_MEMORY_TYPE_BOOT_SERVICES_CODE (3)`
 - `EFI_MEMORY_TYPE_BOOT_SERVICES_DATA (4)`
 
-The kernel image is carved out of the free list via `reserve_range(__kernel_start,
-__kernel_end - __kernel_start)` after the EFI map is scanned, and so is the AP
-trampoline page at `0x1000`. At most 4096 EFI descriptors are examined.
+The kernel image is carved out of the free list via `reserve_range(__kernel_start
+- KERNEL_HIGHER_HALF_BASE, __kernel_end - __kernel_start)` after the EFI map is
+scanned, and so is the AP trampoline page at `0x1000`. The linker symbols are
+higher-half virtual addresses and the free list holds physical extents, so the
+start is converted to physical; unconverted, the reservation overlaps nothing.
+It reaches `__kernel_end` (`== __stack_top`), not the end of `.bss`: the BSP
+boot stack past `.bss` belongs to no `PT_LOAD`, the firmware reports its frames
+as conventional memory, and the allocator would otherwise hand out the stack
+the kernel is running on (`pfa_init`, `physmem.c`). At most 4096 EFI descriptors are examined.
 
 #### Reference Count Array
 

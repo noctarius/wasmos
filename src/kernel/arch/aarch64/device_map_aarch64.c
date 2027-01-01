@@ -25,7 +25,13 @@ uintptr_t kernel_device_map(uint64_t phys, uint64_t bytes) {
     ksync_spinlock_lock(&g_device_map_lock);
     for (uint64_t page = phys & ~(DEVICE_MAP_PAGE - 1u); page < end; page += DEVICE_MAP_PAGE) {
         uint64_t va = KERNEL_DEVICE_MAP_VA + page;
-        if (paging_virt_to_phys_in_root(root, va) == page) {
+        /* Presence, not the translated address: physical page 0 translates
+         * to 0, which is also the walk's answer for an absent page. The span
+         * lives in TTBR1, shared by every root, so the live root's walk
+         * answers for the kernel root too. */
+        uint32_t access = 0;
+        (void)paging_virt_to_phys_access(va, &access);
+        if (access != 0u) {
             continue;
         }
         if (paging_map_4k_in_root(root, va, page, flags) != 0) {

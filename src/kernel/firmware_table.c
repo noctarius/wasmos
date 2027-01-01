@@ -17,6 +17,21 @@
  * absent page do not both install it. */
 static ksync_spinlock_t g_firmware_map_lock;
 
+#ifdef WASMOS_PHYSMEM_TEST_SEAMS
+/* The host test's stand-in for the physmap (tests/unit/test_kernel_span_maps.c). */
+void* physmem_test_phys_ptr(uint64_t phys);
+#endif
+
+/* Kernel pointer to firmware memory at `phys` once its pages are mapped: its
+ * physmap address. */
+static const void* firmware_ptr(uint64_t phys) {
+#ifdef WASMOS_PHYSMEM_TEST_SEAMS
+    return physmem_test_phys_ptr(phys);
+#else
+    return phys_to_virt(phys);
+#endif
+}
+
 const void* firmware_map(uint64_t phys, uint64_t bytes) {
     uint64_t end = phys + bytes;
     if (bytes == 0u || end < phys || end > KERNEL_PHYSMAP_BYTES) {
@@ -26,7 +41,13 @@ const void* firmware_map(uint64_t phys, uint64_t bytes) {
     ksync_spinlock_lock(&g_firmware_map_lock);
     for (uint64_t page = phys & ~(FIRMWARE_PAGE - 1u); page < end; page += FIRMWARE_PAGE) {
         uint64_t va = KERNEL_PHYSMAP_BASE + page;
-        if (paging_virt_to_phys_in_root(root, va) == page) {
+        /* Presence, not the translated address: physical page 0 translates
+         * to 0, which is also the walk's answer for an absent page. Every
+         * root shares the physmap's tables (paging_create_address_space), so
+         * the live root's walk answers for the kernel root too. */
+        uint32_t access = 0;
+        (void)paging_virt_to_phys_access(va, &access);
+        if (access != 0u) {
             continue;
         }
         if (paging_map_4k_in_root(root, va, page, MEM_REGION_FLAG_READ) != 0) {
@@ -35,7 +56,7 @@ const void* firmware_map(uint64_t phys, uint64_t bytes) {
         }
     }
     ksync_spinlock_unlock(&g_firmware_map_lock);
-    return phys_to_virt(phys);
+    return firmware_ptr(phys);
 }
 
 const void* firmware_table_map(uint64_t phys) {

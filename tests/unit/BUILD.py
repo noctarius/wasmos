@@ -708,6 +708,8 @@ TESTS = [
     (RUN, 'test_fbtext_server', []),
     (CC, 'test_efi_runtime_map', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_runtime_map.c')]),
     (RUN, 'test_efi_runtime_map', []),
+    (CC, 'test_kernel_span_maps', [*C11, '-DWASMOS_ARCH_AARCH64=1', '-DWASMOS_PHYSMEM_TEST_SEAMS=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), R('tests/unit/test_kernel_span_maps.c'), R('src/kernel/arch/aarch64/device_map_aarch64.c'), R('src/kernel/firmware_table.c'), R('tests/unit/stubs_spinlock.c')]),
+    (RUN, 'test_kernel_span_maps', []),
     (CC, 'test_efi_connect', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_connect.c')]),
     (RUN, 'test_efi_connect', []),
     (CC, 'test_efi_loader_alloc', [*C11, '-iquote', R('src/boot'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_efi_loader_alloc.c')]),

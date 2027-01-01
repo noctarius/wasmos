@@ -65,9 +65,9 @@ typedef struct {
 
 /* Per-process statistics returned by wasmos_proc_info_stats. It carries the
  * fields of the kernel's process_stats_t except host_tag (the execution
- * environment behind a brokered process, /sys/proc/<pid>/host), in this
- * fixed 80-byte layout; it is a snapshot taken while the process table is
- * walked and is stale the moment it lands in guest memory.
+ * environment behind a brokered process, /sys/proc/<pid>/host) and
+ * dispatches (/sys/proc/<pid>/dispatches), in this fixed 80-byte layout; it is a snapshot taken
+ * while the process table is walked and is stale the moment it lands in guest memory.
  *
  * state: kernel process_state_t (1=READY, 2=RUNNING, 3=BLOCKED, 4=ZOMBIE,
  *     7=NEW), derived for a live process from its threads: RUNNING if one is

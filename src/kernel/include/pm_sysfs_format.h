@@ -48,6 +48,7 @@ typedef enum {
     PMSYS_PROC_IPC,
     PMSYS_PROC_RING,
     PMSYS_PROC_HOST,
+    PMSYS_PROC_DISPATCHES,
     PMSYS_PROC_ATTR_COUNT
 } pmsys_proc_attr_t;
 

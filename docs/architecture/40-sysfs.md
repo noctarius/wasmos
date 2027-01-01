@@ -118,6 +118,7 @@ as does the test-only owner, `examples/c/sysfs_probe`.
     <class>/<instance>           link to ../../services/<name>
   proc/                        process manager, listed by the owner:
     <pid>/                       name state runtime memory ipc ring host
+                                 dispatches
   gfx/                         gfx compositor:
     pointer                      the pointer's screen position, "x y"
   tty/                         vt:
@@ -193,7 +194,12 @@ directories, with each sysfs that appears.
   mode sets ([Ring 3](11-ring3-isolation-and-separation.md), "User Entry
   Setup"). A WARP process reads `3` from its first guest call on; a native
   service the ring-0 loader runs reads `0`. `ps` prints
-  the same value (`process_stats_t.ring`) in its `ring` column.
+  the same value (`process_stats_t.ring`) in its `ring` column. `dispatches`
+  is how often the scheduler has put a thread of the process on a CPU, summed
+  over the threads it owns now (`process_stats_t.dispatches`, each thread's
+  `dispatch_count`). It moves every time the process runs, however briefly,
+  so the difference of two reads counts its wakeups in between: an idle
+  event-driven service shows the rate of its timers.
 
 **vt's `tty/`.** vt's slot table ([Virtual Terminal](19-virtual-terminal.md),
 "Slot kinds"), rendered from the table at every read (`vt_sysfs.c`, host-tested

@@ -625,6 +625,9 @@ static int pmsys_render(uint64_t token, char* out, uint32_t cap, uint32_t* len) 
         case PMSYS_PROC_RING:
             (void)pmsys_put_u64_line(out, cap, len, stats.ring);
             return WASMOS_ERR_NONE;
+        case PMSYS_PROC_DISPATCHES:
+            (void)pmsys_put_u64_line(out, cap, len, stats.dispatches);
+            return WASMOS_ERR_NONE;
         default:
             return WASMOS_ERR_SYSFS_NODE_GONE;
         }

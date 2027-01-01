@@ -987,6 +987,12 @@ TESTS = [
     (RUN, 'test_heap_native', []),
     (CC, 'test_heap_native_exit', [*C11, "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_heap_native_exit.c'), 'test_heap_native_alloc.o']),
     (RUN, 'test_heap_native_exit', []),
+    (CC, 'test_net_stack_idle', [*C11, "-I" + R('src/services/net_stack'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_net_stack_idle.c'), R('src/services/net_stack/net_stack_idle.c')]),
+    (RUN, 'test_net_stack_idle', []),
+    # net-stack's class requests to PM (net_stack_class.c) over the real
+    # native event loop and a fake driver API.
+    (CC, 'test_net_stack_class', [*C11, "-I" + R('src/services/net_stack'), "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_net_stack_class.c'), R('src/services/net_stack/net_stack_class.c'), R('tests/unit/stubs_native_libsys.c'), R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), coroutines_sources.NATIVE_DEFINE]),
+    (RUN, 'test_net_stack_class', []),
     (CC, 'test_net_socket', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('src/services/net_stack'), R('tests/unit/test_net_socket.c'), R('src/services/net_stack/socket.c')]),
     (RUN, 'test_net_socket', []),
     (CC, 'test_net_ifcfg', [*C11, "-I" + R('src/services/net_stack'), R('tests/unit/test_net_ifcfg.c'), R('src/services/net_stack/net_stack_ifcfg.c')]),

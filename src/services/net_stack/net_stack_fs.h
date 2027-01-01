@@ -7,7 +7,8 @@
  * "completion channels"). The owner of a net_stack_fs_t:
  *   - watches the client's doorbell (`client.doorbell`) in its idle select
  *     set and calls net_stack_fs_poll every turn, then net_stack_fs_advance;
- *   - bounds its idle wait by net_stack_fs_next_deadline (the open's);
+ *   - bounds its idle wait by net_stack_fs_next_deadline (the open's, and
+ *     each loader's next step);
  *   - routes the hangups arriving on the hangup endpoint given at init to
  *     net_stack_fs_on_hangup;
  *   - answers each lookup hook call with net_stack_fs_lookup_done.
@@ -57,7 +58,8 @@ typedef struct {
     /* Send a lookup of the service `name` (`name_len` bytes) for `loader`
      * (NET_STACK_LOADER_*), answered later by net_stack_fs_lookup_done with
      * the same `loader`. Returns 0 when the request went out; any other value
-     * leaves no lookup pending, and the loader asks again on a later turn. */
+     * leaves no lookup pending, and the loader asks again after its retry
+     * interval, at no attempt's cost. */
     int32_t (*lookup)(void* user, const char* name, uint32_t name_len, uint32_t loader);
     /* Apply the parsed interfaces file. */
     void (*apply_ifcfg)(void* user, const net_ifcfg_t* cfg);
@@ -130,7 +132,11 @@ void net_stack_fs_poll(net_stack_fs_t* fs);
 /* The loaders' turn: each due loader takes its next step (a lookup, an open,
  * a read). */
 void net_stack_fs_advance(net_stack_fs_t* fs);
-/* Whether the channel has a deadline, with its tick in *tick. */
+/* The earliest tick at which net_stack_fs_poll or net_stack_fs_advance has
+ * timed work: the channel's deadlines (an open, a close), and each loader's
+ * next step -- its retry tick while it backs off, or now when it is due. A
+ * loader waiting for a lookup reply or for the channel names none: a message
+ * or the doorbell ends that wait. Returns 1 with the tick in *tick, else 0. */
 int net_stack_fs_next_deadline(net_stack_fs_t* fs, uint32_t* tick);
 
 /* A WASMOS_IPC_HANGUP from the hangup endpoint. */

@@ -297,6 +297,10 @@ typedef struct {
     uint32_t current_tid;
     uint32_t context_id;
     uint64_t cpu_ticks; /* summed ticks_total over owner threads */
+    /* Summed dispatch_count over owner threads: how often the process was put
+     * on a CPU. Unlike cpu_ticks it moves every time the process runs, however
+     * briefly, so the difference of two reads counts its wakeups. */
+    uint64_t dispatches;
     /* Guest linear memory the WASM runtime has committed for the process
      * (wasm_runtime_mem_usage); 0 for a kernel or native process. */
     uint64_t linmem_bytes;

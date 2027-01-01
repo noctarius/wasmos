@@ -248,6 +248,9 @@ static char g_lookup_names[256][8];
 static uint32_t g_lookup_ticks[256];
 /* The endpoint the next lookup answers with; 0 answers "not found". */
 static uint32_t g_lookup_answer;
+/* The next lookup is refused (the hook returns WASMOS_DENIED, as a send the
+ * control endpoint refuses), and nothing is pending. */
+static int g_lookup_fail;
 
 static int g_ifcfg_applied;
 static net_ifcfg_t g_ifcfg;
@@ -259,6 +262,10 @@ static size_t g_log_len;
 
 static int32_t hook_lookup(void* user, const char* name, uint32_t name_len, uint32_t loader) {
     (void)user;
+    if (g_lookup_fail) {
+        g_lookup_fail = 0;
+        return WASMOS_DENIED;
+    }
     g_lookups++;
     g_lookup_loader = loader;
     memset(g_lookup_name, 0, sizeof(g_lookup_name));
@@ -311,6 +318,7 @@ static int g_nca_ids;
 static uint32_t g_released[64];
 static int g_nreleased;
 static int g_fail_ca_borrow;
+static int g_fail_ca_acquire;
 static uint32_t g_reuse_id;
 
 static int is_ca_id(uint32_t id) {
@@ -353,6 +361,11 @@ static const wasmos_sys_chan_att_t* attachment(uint32_t id) {
 
 static void* t_acquire(uint32_t kind, uint32_t size, uint32_t* out_id) {
     void* base;
+    if (size == NET_STACK_CA_CAP && g_fail_ca_acquire) {
+        g_fail_ca_acquire = 0;
+        *out_id = 0u;
+        return 0;
+    }
     if (size == NET_STACK_CA_CAP && g_reuse_id != 0u) {
         *out_id = g_reuse_id;
         base = sim_buf(&g_sim, g_reuse_id)->mem;
@@ -417,6 +430,8 @@ static void setup(int no_client) {
     g_nca_ids = 0;
     g_nreleased = 0;
     g_fail_ca_borrow = 0;
+    g_fail_ca_acquire = 0;
+    g_lookup_fail = 0;
     g_reuse_id = 0u;
     g_lookup_answer = fsm_start(0)->ep;
     g_hangup_ep = sim_ep_create(&g_sim, PROC_CTX, 0);
@@ -840,8 +855,8 @@ static void test_lookup_never_answered_gives_up(void) {
 
 /* The open's deadline bounds the owner's idle wait while the open is in
  * flight: net_stack_fs_next_deadline names it, NET_STACK_FS_OPEN_TIMEOUT_MS
- * after the open, and nothing once the open is answered (the reads carry no
- * deadline) or without a client core. */
+ * after the open, and nothing once both files are read (the reads carry no
+ * deadline) or once the loaders without a client core gave up. */
 static void test_next_deadline_bounds_open(void) {
     setup(0);
     set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
@@ -858,12 +873,96 @@ static void test_next_deadline_bounds_open(void) {
     CHECK((int32_t)(tick - bound) >= -1 && (int32_t)(tick - bound) <= 1,
           "NET_STACK_FS_OPEN_TIMEOUT_MS after the open");
     g_fsm[0].live = 1;
-    RUN_UNTIL(g_fs.ifcfg_loaded, 20);
-    CHECK(g_held, "the open is answered and the file loads");
-    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "no deadline once the open is answered");
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 0);
+    RUN_UNTIL(g_fs.ifcfg_loaded && g_fs.ca_loaded, 20);
+    CHECK(g_held, "the open is answered and both files load");
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "no deadline once both loaders are done");
 
     setup(1);
-    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "none without a client core");
+    turn();
+    CHECK(g_fs.ca_loaded, "without a client core the CA loader gives up at its first turn");
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "then there is no deadline");
+}
+
+/* Whether net_stack_fs_next_deadline names `expect`, and that tick is ahead
+ * of now. */
+static int deadline_is_ahead(uint32_t expect) {
+    uint32_t tick = 0u;
+    return net_stack_fs_next_deadline(&g_fs, &tick) == 1 && tick == expect &&
+           (int32_t)(tick - g_sim.ticks) > 0;
+}
+
+/* Whether net_stack_fs_next_deadline names a tick that has come. */
+static int deadline_is_due(void) {
+    uint32_t tick = 0u;
+    return net_stack_fs_next_deadline(&g_fs, &tick) == 1 && (int32_t)(tick - g_sim.ticks) <= 0;
+}
+
+/* A loader that will take a step at its next turn is due now: one just
+ * kicked, and one without a client core, which gives up at that turn. Once
+ * it has given up it names nothing. */
+static void test_next_deadline_names_due_loader(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    uint32_t tick = 0u;
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0,
+          "the CA loader waits for the interfaces loader: nothing is due");
+    net_stack_fs_kick_ifcfg(&g_fs);
+    CHECK(deadline_is_due(), "the kicked interfaces loader is due now");
+    turn();
+    CHECK(g_fs.lookup_pending, "its turn looks fs-manager up");
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "a pending lookup has no deadline");
+
+    setup(1);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    CHECK(deadline_is_due(), "without a client core the kicked loaders are due now");
+    turn();
+    CHECK(g_fs.ifcfg_loaded && g_fs.ca_loaded, "and give up at their turn");
+    CHECK(net_stack_fs_next_deadline(&g_fs, &tick) == 0, "then nothing is due");
+}
+
+/* A loader in its backoff names the tick it retries at: after a lookup miss
+ * (the fall back to "fs"), a failed read, a refused lookup and a CA buffer
+ * that could not be acquired. The retry then happens at that tick. */
+static void test_next_deadline_names_loader_backoff(void) {
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    g_lookup_answer = 0u;
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_lookups == 1, 10);
+    turn();
+    CHECK(g_fs.lookup_stage == 1u && !g_fs.lookup_pending, "the first miss falls back to fs");
+    CHECK(deadline_is_ahead(g_fs.ifcfg_next_tick), "the interfaces loader names its retry tick");
+
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, WASMOS_ERR_FS_NOT_FOUND, 0);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 1);
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fs.ifcfg_attempts == 1u && g_fsm[0].nheld == 1, 50);
+    CHECK(g_held, "the interfaces read failed; the CA read is held");
+    CHECK(deadline_is_ahead(g_fs.ifcfg_next_tick), "the failed read names its retry tick");
+
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    g_lookup_fail = 1;
+    net_stack_fs_kick_ifcfg(&g_fs);
+    turn();
+    CHECK(g_lookups == 0 && !g_fs.lookup_pending, "the lookup was refused");
+    CHECK(deadline_is_ahead(g_fs.ifcfg_next_tick), "the refused lookup names its retry tick");
+    const uint32_t retry = g_fs.ifcfg_next_tick;
+    RUN_UNTIL(g_lookups == 1, 60);
+    CHECK(g_held && g_lookup_ticks[0] == retry, "the lookup is asked again at that tick");
+
+    setup(0);
+    set_file(NET_STACK_IFCFG_PATH, IFCFG_TEXT, 0, 0);
+    set_file(NET_STACK_CA_PATH, CA_TEXT, 0, 0);
+    g_fail_ca_acquire = 1;
+    net_stack_fs_kick_ifcfg(&g_fs);
+    RUN_UNTIL(g_fs.ifcfg_loaded && !g_fail_ca_acquire, 50);
+    CHECK(g_held && g_fs.ca_buffer_id == 0u, "the CA buffer could not be acquired");
+    CHECK(deadline_is_ahead(g_fs.ca_next_tick), "the CA loader names its retry tick");
+    RUN_UNTIL(g_fs.ca_loaded, 60);
+    CHECK(g_held && g_ca_bytes != 0, "the retry loads the bundle");
 }
 
 /* A read that ends WASMOS_ERR_CHAN_CLOSED or WASMOS_PEER_GONE with no
@@ -1023,6 +1122,9 @@ int main(void) {
     failed += run_case("ca_lookup_miss_charges_ca", test_ca_lookup_miss_charges_ca);
     failed += run_case("lookup_never_answered_gives_up", test_lookup_never_answered_gives_up);
     failed += run_case("next_deadline_bounds_open", test_next_deadline_bounds_open);
+    failed += run_case("next_deadline_names_due_loader", test_next_deadline_names_due_loader);
+    failed +=
+        run_case("next_deadline_names_loader_backoff", test_next_deadline_names_loader_backoff);
     failed += run_case("closed_end_without_hangup_drops_endpoint",
                        test_closed_end_without_hangup_drops_endpoint);
     failed += run_case("reopen_waits_for_held_slice", test_reopen_waits_for_held_slice);

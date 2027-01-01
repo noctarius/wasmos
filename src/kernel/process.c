@@ -3813,10 +3813,16 @@ int process_info_at_ex(uint32_t index, uint32_t* out_pid, uint32_t* out_parent_p
     return -1;
 }
 
-static uint64_t process_sum_thread_ticks(const process_t* proc) {
-    uint64_t total = 0;
+/* ticks_total (out_ticks) and dispatch_count (out_dispatches) summed over the
+ * threads `proc` owns now; a thread that has ended no longer counts. */
+static void process_sum_thread_counts(const process_t* proc, uint64_t* out_ticks,
+                                      uint64_t* out_dispatches) {
+    uint64_t ticks = 0;
+    uint64_t dispatches = 0;
+    *out_ticks = 0;
+    *out_dispatches = 0;
     if (!proc || proc->pid == 0) {
-        return 0;
+        return;
     }
     for (uint32_t i = 0;; ++i) {
         uint32_t tid = 0;
@@ -3827,9 +3833,11 @@ static uint64_t process_sum_thread_ticks(const process_t* proc) {
         if (!thread || thread->owner_pid != proc->pid) {
             continue;
         }
-        total += thread->ticks_total;
+        ticks += thread->ticks_total;
+        dispatches += thread->dispatch_count;
     }
-    return total;
+    *out_ticks = ticks;
+    *out_dispatches = dispatches;
 }
 
 /* The state `ps` reports for `proc`, with its block reason in *out_reason.
@@ -3936,7 +3944,7 @@ static void process_fill_stats(process_t* proc, process_stats_t* out_stats) {
             ? cpu_local()->current_thread->tid
             : 0;
     out_stats->context_id = proc->context_id;
-    out_stats->cpu_ticks = process_sum_thread_ticks(proc);
+    process_sum_thread_counts(proc, &out_stats->cpu_ticks, &out_stats->dispatches);
     uint64_t linmem = 0;
     uint64_t runtime = 0;
     wasm_runtime_mem_usage(proc->pid, &linmem, &runtime);

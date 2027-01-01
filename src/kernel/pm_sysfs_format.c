@@ -21,6 +21,7 @@ static const char* const k_proc_attr[PMSYS_PROC_ATTR_COUNT] = {
     "ipc",
     "ring",
     "host",
+    "dispatches",
 };
 
 const char* pmsys_service_attr_name(uint32_t attr) {

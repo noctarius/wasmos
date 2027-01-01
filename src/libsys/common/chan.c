@@ -1597,9 +1597,19 @@ static void chan_deadline_min(uint32_t now, uint32_t tick, uint32_t* best, int* 
     }
 }
 
+/* Whether chan_expire ends `op` of `chan` once its deadline passes: a
+ * request of an OPEN or CLOSING channel that carries a deadline and has not
+ * ended or been given its end. chan_client_any_deadline and
+ * wasmos_sys_chan_client_next_deadline count exactly these, so a deadline the
+ * client reports is one its next poll at or after that tick acts on. */
+static int chan_op_expires(const wasmos_sys_chan_t* chan, const wasmos_sys_chan_op_t* op) {
+    return (chan->state == WASMOS_SYS_CHAN_OPEN || chan->state == WASMOS_SYS_CHAN_CLOSING) &&
+           op->has_deadline && !op->ended && !op->end_pending;
+}
+
 /* Whether any channel of the client, or any of their requests, carries a
- * deadline. A client with none reads no clock: a reading is a host call, and a
- * client polls every turn of its loop. */
+ * deadline chan_expire acts on. A client with none reads no clock: a reading
+ * is a host call, and a client polls every turn of its loop. */
 static int chan_client_any_deadline(const wasmos_sys_chan_client_t* cl) {
     for (const wasmos_sys_chan_t* chan = cl->chans; chan; chan = chan->next) {
         if (chan->has_deadline) {
@@ -1609,7 +1619,7 @@ static int chan_client_any_deadline(const wasmos_sys_chan_client_t* cl) {
             chan->admitted, chan->wait_head, chan->slice_head};
         for (int i = 0; i < 3; ++i) {
             for (const wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
-                if (op->has_deadline && !op->ended && !op->end_pending) {
+                if (chan_op_expires(chan, op)) {
                     return 1;
                 }
             }
@@ -1635,9 +1645,6 @@ static void chan_expire(wasmos_sys_chan_t* chan, uint32_t now) {
         chan->has_deadline = 0;
     }
     for (;;) {
-        if (chan->state != WASMOS_SYS_CHAN_OPEN && chan->state != WASMOS_SYS_CHAN_CLOSING) {
-            return;
-        }
         wasmos_sys_chan_op_t* due = 0;
         wasmos_sys_chan_op_t* const lists[3] = {chan->admitted, chan->wait_head, chan->slice_head};
         for (int i = 0; i < 3 && !due; ++i) {
@@ -1645,8 +1652,7 @@ static void chan_expire(wasmos_sys_chan_t* chan, uint32_t now) {
              * names the one it is on), so each pass reads live ops only. */
             for (wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
                 // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
-                if (op->has_deadline && !op->ended && !op->end_pending &&
-                    chan_tick_passed(now, op->deadline_tick)) {
+                if (chan_op_expires(chan, op) && chan_tick_passed(now, op->deadline_tick)) {
                     due = op;
                     break;
                 }
@@ -1730,7 +1736,7 @@ int32_t wasmos_sys_chan_client_next_deadline(const wasmos_sys_chan_client_t* cl,
             chan->admitted, chan->wait_head, chan->slice_head};
         for (int i = 0; i < 3; ++i) {
             for (const wasmos_sys_chan_op_t* op = lists[i]; op; op = op->next) {
-                if (op->has_deadline && !op->ended && !op->end_pending) {
+                if (chan_op_expires(chan, op)) {
                     chan_deadline_min(now, op->deadline_tick, &best, &found);
                 }
             }

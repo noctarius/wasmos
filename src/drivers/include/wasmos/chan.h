@@ -594,8 +594,10 @@ int32_t wasmos_sys_chan_client_on_message(wasmos_sys_chan_client_t* cl,
 void wasmos_sys_chan_client_poll(wasmos_sys_chan_client_t* cl);
 
 /* The earliest deadline among the client's requests, opens and closes, as a
- * sched_ticks value in *out_tick: 1 when there is one, else 0. A caller bounds
- * its park by it. */
+ * sched_ticks value in *out_tick: 1 when there is one, else 0. Only deadlines
+ * that wasmos_sys_chan_client_poll acts on count (a request of a channel past
+ * CLOSING, or one already ended, has none), so a poll at or after the tick
+ * clears it. A caller bounds its park by it. */
 int32_t wasmos_sys_chan_client_next_deadline(const wasmos_sys_chan_client_t* cl,
                                              uint32_t* out_tick);
 

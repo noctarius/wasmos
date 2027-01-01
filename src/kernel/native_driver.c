@@ -1912,7 +1912,7 @@ static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args
  *
  * init_argv and init_argc are accepted and DELIBERATELY IGNORED; a native driver
  * reads its startup values through api->spawn_info() instead, and entry receives
- * three zero integers.
+ * the api table as its only argument.
  *
  * Returns WASMOS_ERR_APP_START_NATIVE_LOAD for a failed ELF validation, a
  * missing memory context, a failed segment load, an entry point outside an

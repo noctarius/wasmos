@@ -53,14 +53,15 @@ Under `src/services/<name>/`. Three flavors (examples cited):
   `wasmos_startup_proc_endpoint()`, `src/libc/include/wasmos/startup.h`.)
 
 - **Native blocking** (`native = true`, ELF entry `-e initialize`) —
-  `src/services/font_service/font_service.zig:891`:
-  `int initialize(wasmos_driver_api_t* api, int module_count, ...)`. Everything
-  goes through the `wasmos_driver_api_t` vtable (`console_write`, `ipc_recv`,
+  `src/services/font_service/font_service.zig:1101`:
+  `int initialize(wasmos_driver_api_t* api)` — `api` is the only argument;
+  startup values (PM endpoint, module count/index, argv) come from
+  `api->spawn_info()`. Everything goes through the `wasmos_driver_api_t` vtable (`console_write`, `ipc_recv`,
   `ipc_wait`, `spawn_info`, `proc_notify_ready`, …); the loop blocks with
   `api->ipc_wait(...)` at idle.
 
 - **Native async** (`native = true`, ELF entry `-e async_initialize` provided by
-  libsys) — `src/services/net_stack/net_stack.c:2536`: define a
+  libsys) — `src/services/net_stack/net_stack.c:2929`: define a
   `wasmos_sys_native_async_service_config_t wasmos_async_service` and a root
   `int32_t wasmos_async_main(wasmos_driver_api_t*, wasmos_native_coroutine_runtime_t*, void*)`;
   cooperate with `wasmos_native_coroutine_yield()`.

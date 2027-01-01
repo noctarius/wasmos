@@ -51,7 +51,7 @@ new directory. Representative examples:
   `wasmos/startup.h`, plus `wasmos_driver_abi.h` for opcodes (DMA adds
   `wasmos/vring.h`).
 - Native includes: `wasmos_driver_abi.h` + `wasmos_native_driver.h` (the
-  `wasmos_driver_api_t` table, ABI version at `wasmos_native_driver.h:171`).
+  `wasmos_driver_api_t` table, ABI version `WASMOS_NATIVE_ABI_VERSION` in `wasmos_native_driver.h`).
 
 ## Step 2: The `initialize` entry + event loop
 
@@ -63,8 +63,10 @@ not return.
   (`src/drivers/char/virtio_rng/virtio_rng.c:536`). It takes NO parameters: the
   process manager calls every entry with an argument count of zero. Fetch the process-manager
   endpoint via `wasmos_startup_proc_endpoint()` (spawn-info contract).
-- Native entry: `int initialize(wasmos_driver_api_t* api, int module_count, int, int)`
-  (`src/drivers/gpu/bochs/framebuffer_pci_native.c:252`).
+- Native entry: `int initialize(wasmos_driver_api_t* api)`
+  (`native_driver_entry_fn_t`; `src/drivers/gpu/bochs/framebuffer_pci_native.c:66`).
+  `api` is the only argument: read the process-manager endpoint, module
+  count/index and argv from `api->spawn_info()`.
 
 Inside `initialize`:
 1. `ep = wasmos_ipc_create_endpoint()`.

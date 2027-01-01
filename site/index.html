@@ -77,17 +77,21 @@
           <h3>Zero-copy transfers</h3>
           <p>Bulk data moves through transfer buffers: kernel objects the client owns and lends to a peer, which maps the same pages instead of copying them. DMA is a borrow of the same object.</p>
         </article>
-        <article class="card wide">
-          <h3>A real desktop, and Doom on it</h3>
-          <p>A compositor with windows, a menu bar, TrueType fonts, a widget toolkit, a graphical terminal, and Spaces: Ctrl+Left/Right to switch, fullscreen apps get their own. Doom runs as a WASM app in a window, its music played the way a Sound Blaster played it: on an emulated OPL3.</p>
-        </article>
         <article class="card">
-          <h3>Online and audible</h3>
-          <p>TCP/IP, DNS and verified TLS, enough for <code>curl</code> to fetch over HTTPS. An audio service mixes every app's stream: WAV, Ogg Vorbis, MP3, FLAC, and MIDI synthesized from a SoundFont.</p>
+          <h3>Shared libraries, any language</h3>
+          <p>libc, the UI toolkit, compression and TLS ship as shared <code>.wlp</code> libraries, linked at spawn or loaded with <code>dlopen</code>. Compression and TLS come with bindings for all five guest languages.</p>
         </article>
         <article class="card">
           <h3>Concurrency built in</h3>
           <p>Coroutines and futures in C, Rust, Zig, Go and AssemblyScript, with IPC replies arriving as futures. Green threads for WASM guests are on the way.</p>
+        </article>
+        <article class="card">
+          <h3>A real desktop, and Doom on it</h3>
+          <p>Windows, a menu bar, TrueType fonts, a widget toolkit, a graphical terminal and macOS-style Spaces. Doom runs as a WASM app in a window, its music played on an emulated OPL3.</p>
+        </article>
+        <article class="card">
+          <h3>Online and audible</h3>
+          <p>TCP/IP, DNS and verified TLS, enough for <code>curl</code> to fetch over HTTPS. An audio service mixes every app's stream: WAV, Ogg Vorbis, MP3, FLAC, and MIDI synthesized from a SoundFont.</p>
         </article>
       </div>
     </div>

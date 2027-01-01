@@ -26,6 +26,7 @@
 extern "C" {
 #include "memory.h"
 #include "paging.h"
+#include "physmap.h"
 #include "warp_ring3.h"
 }
 
@@ -125,6 +126,11 @@ extern "C" uint64_t paging_virt_to_phys_access(uint64_t virt, uint32_t* out_acce
 }
 
 extern "C" void paging_sync_instruction_cache(const void*, uint64_t) {}
+
+/* The host has no kernel image: only a physmap address translates. */
+extern "C" uint64_t kernel_virt_to_phys(uint64_t virt) {
+    return kernel_virt_to_phys_in(virt, 1u, 0u);
+}
 
 extern "C" void klog_write(const char* s) {
     if (s && std::strstr(s, "no tracked allocation")) {

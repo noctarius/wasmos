@@ -18,8 +18,8 @@
  * GIC version its GICD entry declares, the GICv2 CPU interface its GICC entries
  * name, and, on a GICv3, each CPU's redistributor looked up in `madt` (its GICR
  * discovery ranges, or that CPU's GICC entry). Call before gic_init. Returns 0,
- * or -1 when the distributor lies outside the direct map's device GiB, leaving
- * QEMU virt's addresses in place. */
+ * or -1 when kernel_device_map refuses or cannot map the distributor
+ * (arch/aarch64/device_map.h), leaving QEMU virt's addresses in place. */
 int gic_set_platform(const acpi_gic_t* gic, const acpi_sdt_header_t* madt);
 
 /* Choose the backend, bring the distributor up with every SPI disabled, then

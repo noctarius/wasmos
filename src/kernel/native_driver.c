@@ -114,7 +114,7 @@ static nd_heap_entry_t* nd_heap_find_locked(uint32_t pid) {
 }
 
 /* Native coroutines may run on a driver-owned low virtual stack. Keep the
- * console staging buffer in the kernel image window: serial's
+ * console staging buffer in the kernel image: serial's
  * kernel-alias handling must never mistake a driver stack address for a
  * physical kernel pointer. */
 static char g_nd_console_buffer[NATIVE_CONSOLE_CHUNK_MAX + 1u];

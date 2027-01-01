@@ -57,7 +57,7 @@ void aarch64_diag_doorbell_drain(void);
 
 /* The interrupt layer's bookkeeping only. The GIC is brought up by
  * irq_late_init: its addresses come from the ACPI MADT, which is not reachable
- * until the memory manager has built the direct map, and nothing takes an
+ * until the memory manager has built the physmap, and nothing takes an
  * interrupt before then (interrupts are enabled after irq_late_init). */
 void irq_init(void) {
     ksync_spinlock_init(&g_spi_lock);
@@ -71,23 +71,23 @@ void irq_init(void) {
  * conduit from the FADT, then the GIC, the boot CPU's tick PPI (timer_init has
  * already started the timer) and the MSI controller -- the ITS, whose tables
  * need the frame allocator, or the GICv2m frame. A MADT that
- * names no GIC leaves QEMU virt's addresses; a distributor outside the direct
- * map's device GiB cannot be reached at all. */
+ * names no GIC leaves QEMU virt's addresses; a distributor kernel_device_map
+ * cannot map cannot be reached at all. */
 void irq_late_init(const boot_info_t* boot_info) {
     acpi_init(boot_info);
     acpi_gic_t gic;
     if (acpi_madt_gic(&gic) == 0) {
         if (gic_set_platform(&gic, acpi_madt()) != 0) {
-            klog_printf("[irq] MADT GIC distributor %016llx outside the direct map\n",
+            klog_printf("[irq] MADT GIC distributor %016llx cannot be mapped\n",
                         (unsigned long long)gic.gicd);
             kpanic("aarch64_gic_unreachable", gic.gicd, 0);
         }
         if (its_set_base(gic.its) != 0) {
-            klog_printf("[irq] MADT ITS %016llx outside the direct map: MSIs unavailable\n",
+            klog_printf("[irq] MADT ITS %016llx cannot be mapped: MSIs unavailable\n",
                         (unsigned long long)gic.its);
         }
         if (gicv2m_set_frame(gic.msi_frame, gic.msi_spi_base, gic.msi_spi_count) != 0) {
-            klog_printf("[irq] MADT MSI frame %016llx outside the direct map: MSIs unavailable\n",
+            klog_printf("[irq] MADT MSI frame %016llx cannot be mapped: MSIs unavailable\n",
                         (unsigned long long)gic.msi_frame);
         }
         klog_printf("[irq] MADT gicd=%016llx version=%u gicc=%016llx gicr ranges=%u"

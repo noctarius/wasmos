@@ -36,15 +36,26 @@ static ksync_spinlock_t g_paging_lock;
 #define IDENTITY_PD_COUNT 0u
 /* Upper bound used to size paging_init's scratch array of PD frames. */
 #define IDENTITY_PD_COUNT_MAX 4u
-/* Keep only the minimum higher-half span shared into child CR3 roots. */
-#define HIGHER_HALF_PD_COUNT 1
-/* The image window: KERNEL_HIGHER_HALF_WINDOW_BYTES as 2 MiB pages. */
-#define HIGHER_HALF_PDE_COUNT ((uint32_t)(KERNEL_HIGHER_HALF_WINDOW_BYTES / PAGE_SIZE_2M))
+/* The PDPT slot of PML4[511] that holds the kernel image (vm_layout.h). */
 #define HIGHER_HALF_PDPT_INDEX 510
 #define USER_PML4_INDEX 1
 
 static uint64_t g_pml4_phys;
 uint64_t g_current_pml4_phys;
+
+/* The kernel image's section bounds (linker.ld), as higher-half VAs. */
+extern uint8_t __kernel_start[];
+extern uint8_t __kernel_rodata_start[];
+extern uint8_t __kernel_data_start[];
+extern uint8_t __kernel_end[];
+
+/* Whether the image page directory's entry `pde` covers any of the kernel
+ * image: those entries, and no others, are present (paging_init). */
+static uint8_t is_image_pde(uint32_t pde) {
+    uint64_t first = ((uint64_t)(uintptr_t)__kernel_start - KERNEL_HIGHER_HALF_BASE) >> 21;
+    uint64_t last = ((uint64_t)(uintptr_t)__kernel_end - 1u - KERNEL_HIGHER_HALF_BASE) >> 21;
+    return (uint8_t)(pde >= first && pde <= last);
+}
 
 static uint64_t entry_phys(uint64_t entry);
 static volatile uint64_t* table_ptr(uint64_t phys_addr);
@@ -104,8 +115,7 @@ static int paging_verify_user_root_impl(uint64_t root_table, int log_failures) {
     uint64_t pdpt_high_phys = entry_phys(root[511]);
     volatile uint64_t* pdpt_high = table_ptr(pdpt_high_phys);
     for (uint32_t i = 0; i < ENTRIES_PER_TABLE; ++i) {
-        uint8_t is_kernel_slot =
-            (i >= HIGHER_HALF_PDPT_INDEX && i < (HIGHER_HALF_PDPT_INDEX + HIGHER_HALF_PD_COUNT));
+        uint8_t is_kernel_slot = (uint8_t)(i == HIGHER_HALF_PDPT_INDEX);
         uint8_t is_mmio_slot = (i == KERNEL_MMIO_PDPT_INDEX);
         uint8_t allowed = is_kernel_slot || is_mmio_slot;
         uint8_t present = (uint8_t)((pdpt_high[i] & PT_FLAG_PRESENT) != 0);
@@ -124,7 +134,7 @@ static int paging_verify_user_root_impl(uint64_t root_table, int log_failures) {
         uint64_t pd_phys = entry_phys(pdpt_high[i]);
         volatile uint64_t* pd = table_ptr(pd_phys);
         for (uint32_t pde = 0; pde < ENTRIES_PER_TABLE; ++pde) {
-            uint8_t pde_allowed = (uint8_t)(pde < HIGHER_HALF_PDE_COUNT);
+            uint8_t pde_allowed = is_image_pde(pde);
             uint8_t pde_present = (uint8_t)((pd[pde] & PT_FLAG_PRESENT) != 0);
             if (pde_present != pde_allowed) {
                 if (log_failures) {
@@ -455,13 +465,33 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
     return 0;
 }
 
+/* Maps the image VAs [start, end), page-aligned, into the image page directory
+ * at pd_phys as 4 KiB pages of their load addresses
+ * (VA - KERNEL_HIGHER_HALF_BASE), present with the PT_FLAG_* bits `bits`.
+ * Called only from paging_init, before the kernel root is loaded, so table_ptr
+ * is the identity map. Returns 0, or -1 when a table frame could not be
+ * allocated. */
+static int map_image_range(uint64_t pd_phys, uint64_t start, uint64_t end, uint64_t bits) {
+    volatile uint64_t* pd = table_ptr(pd_phys);
+    for (uint64_t va = start; va < end; va += PAGE_SIZE_4K) {
+        if (ensure_pt_for_pd((uint64_t*)&pd[(va >> 21) & 0x1FFu], 0) != 0) {
+            return -1;
+        }
+        volatile uint64_t* pt = table_ptr(entry_phys(pd[(va >> 21) & 0x1FFu]));
+        pt[(va >> 12) & 0x1FFu] = (va - KERNEL_HIGHER_HALF_BASE) | PT_FLAG_PRESENT | bits;
+    }
+    return 0;
+}
+
 /* Builds the kernel root from scratch and installs it in CR3, publishing it as
  * both g_pml4_phys and g_current_pml4_phys.  Runs once on the BSP while the
  * firmware identity map is still the active mapping, which is what lets
  * table_ptr address the freshly allocated frames by physical address.
  *
- * The image window (PML4 slot 511, PDPT slot 510) is built from 2 MiB large
- * pages covering the first KERNEL_HIGHER_HALF_WINDOW_BYTES of physical memory.
+ * The kernel image (PML4 slot 511, PDPT slot 510) is mapped and nothing else
+ * there: 4 KiB pages by section (map_image_range): .text read-only and
+ * executable, .rodata read-only, .data, .bss and the boot stack read/write,
+ * both never executable.
  * The physmap (PML4 slot KERNEL_PHYSMAP_TOP_INDEX) maps every RAM run of
  * boot_info's memory map (pfa_for_each_physmap_range); every later table_ptr
  * access goes through it.
@@ -471,7 +501,10 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
  * The `mov cr3` and the `jmp` to the higher-half address of the label that
  * follows are emitted as one asm block so no compiler-generated low-VA
  * instruction can sit between them.  The kernel root then keeps that low slot
- * (see the TODO at the label); user roots do not.
+ * (see the TODO at the label); user roots do not. Right after the switch,
+ * before anything logs or allocates, the frame allocator's tables leave
+ * entry.S's bootstrap window, which the new root does not map
+ * (pfa_tables_to_physmap).
  *
  * Returns 0 on success, -1 if any table frame could not be allocated.  Frames
  * already taken on a failure path are not returned to the allocator; a failure
@@ -482,7 +515,7 @@ int paging_init(const boot_info_t* boot_info) {
     uint64_t pdpt_high_phys = 0;
     uint64_t pdpt_physmap_phys = 0;
     uint64_t pd_phys[IDENTITY_PD_COUNT_MAX] = {0};
-    uint64_t pd_high_phys[HIGHER_HALF_PD_COUNT] = {0};
+    uint64_t pd_high_phys = 0;
     uint8_t bootstrap_low_slot = 0;
     uint32_t identity_pd_count = IDENTITY_PD_COUNT;
 
@@ -511,11 +544,19 @@ int paging_init(const boot_info_t* boot_info) {
             return -1;
         }
     }
-    for (uint32_t i = 0; i < HIGHER_HALF_PD_COUNT; ++i) {
-        if (alloc_table(&pd_high_phys[i]) != 0) {
-            klog_write("[paging] high pd alloc failed\n");
-            return -1;
-        }
+    if (alloc_table(&pd_high_phys) != 0) {
+        klog_write("[paging] high pd alloc failed\n");
+        return -1;
+    }
+    uint64_t text = (uint64_t)(uintptr_t)__kernel_start;
+    uint64_t rodata = (uint64_t)(uintptr_t)__kernel_rodata_start;
+    uint64_t data = (uint64_t)(uintptr_t)__kernel_data_start;
+    uint64_t end = ((uint64_t)(uintptr_t)__kernel_end + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);
+    if (map_image_range(pd_high_phys, text, rodata, 0) != 0 ||
+        map_image_range(pd_high_phys, rodata, data, PT_FLAG_NX) != 0 ||
+        map_image_range(pd_high_phys, data, end, PT_FLAG_WRITE | PT_FLAG_NX) != 0) {
+        klog_write("[paging] image table alloc failed\n");
+        return -1;
     }
 
     volatile uint64_t* pml4 = table_ptr(pml4_phys);
@@ -540,16 +581,7 @@ int paging_init(const boot_info_t* boot_info) {
             pd[pde_idx] = phys | PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_LARGE_PAGE;
         }
     }
-    for (uint32_t high_pdpt_idx = 0; high_pdpt_idx < HIGHER_HALF_PD_COUNT; ++high_pdpt_idx) {
-        uint32_t high_idx = HIGHER_HALF_PDPT_INDEX + high_pdpt_idx;
-        volatile uint64_t* high_pd = table_ptr(pd_high_phys[high_pdpt_idx]);
-        uint64_t phys_base = ((uint64_t)high_pdpt_idx) * (1ULL << 30);
-        pdpt_high[high_idx] = pd_high_phys[high_pdpt_idx] | PT_FLAG_PRESENT | PT_FLAG_WRITE;
-        for (uint32_t pde_idx = 0; pde_idx < HIGHER_HALF_PDE_COUNT; ++pde_idx) {
-            uint64_t phys = phys_base + ((uint64_t)pde_idx) * PAGE_SIZE_2M;
-            high_pd[pde_idx] = phys | PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_LARGE_PAGE;
-        }
-    }
+    pdpt_high[HIGHER_HALF_PDPT_INDEX] = pd_high_phys | PT_FLAG_PRESENT | PT_FLAG_WRITE;
 
     g_pml4_phys = pml4_phys;
     g_current_pml4_phys = g_pml4_phys;
@@ -569,11 +601,12 @@ int paging_init(const boot_info_t* boot_info) {
     }
 
 paging_init_after_bootstrap:
+    pfa_tables_to_physmap();
     if (bootstrap_low_slot) {
-        /* TODO: The kernel root keeps this low identity slot for good, because
+        /* TODO(#177): The kernel root keeps this low identity slot for good, because
          * early bring-up (boot_shadow_alloc_low and friends) still writes
          * through low physical addresses after the CR3 handoff.  Until those
-         * callers use the higher-half alias, the kernel root is weaker than the
+         * callers use the physmap, the kernel root is weaker than the
          * user roots, which already honour IDENTITY_PD_COUNT = 0. */
     }
 
@@ -659,7 +692,8 @@ static int paging_create_address_space_locked(uint64_t* out_root_table) {
     }
 
     /* A child address space starts with only the shared kernel mappings: the
-     * image window in slot 511, the physmap in slot KERNEL_PHYSMAP_TOP_INDEX,
+     * kernel image and MMIO slot in slot 511, the physmap in slot
+     * KERNEL_PHYSMAP_TOP_INDEX,
      * and a private copy of the low identity PDPT in slot 0 only when
      * IDENTITY_PD_COUNT > 0. At the current baseline of 0, slot 0 is empty.
      * Slot 1 stays private for process-owned mappings. */
@@ -869,7 +903,7 @@ int paging_clone_low_slot_in_root(uint64_t root_table) {
  *
  * root_table and phys are PHYSICAL frame addresses; virt is a virtual address in
  * root_table's address space, not necessarily the running one — the walk goes
- * through the higher-half alias, so mapping into a foreign root does not require
+ * through the physmap, so mapping into a foreign root does not require
  * switching CR3.  Both are truncated to 4 KiB granularity.
  *
  * flags are MEM_REGION_FLAG_* bits, not raw PTE bits.  The user bit and the VA
@@ -1279,8 +1313,8 @@ int paging_unmap_4k(uint64_t virt) {
  * user root is required to have: PML4[511] bit-identical to the kernel root's,
  * no populated PML4 slot other than 0, 1, 511 and the linear-memory window's (each
  * absent or identical to the kernel root's), the higher-half PDPT populated only in
- * the kernel and MMIO slots, each shared higher-half PD present exactly over its first
- * HIGHER_HALF_PDE_COUNT entries, and — when slot 0 exists — its PDPT populated
+ * the kernel and MMIO slots, the image's PD present exactly over the entries that
+ * cover the kernel image, and — when slot 0 exists — its PDPT populated
  * exactly over the first IDENTITY_PD_COUNT entries.
  *
  * Returns 0 when the layout matches and -1 on the first mismatch; a non-zero

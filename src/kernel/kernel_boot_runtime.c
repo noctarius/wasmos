@@ -16,6 +16,9 @@
  *   - kernel_boot_exception_test: the debug.exception_test boot option, which
  *     raises a CPU exception in ring 0 from a known rip and rsp, so a test can
  *     check what the exception dump reports for them.
+ *   - kernel_boot_protection_test: the debug.protection_test boot option, which
+ *     writes to the kernel's .text or fetches from an allocated frame through
+ *     a kernel alias, so a test can see the access fault.
  *   - kernel_boot_el0_fault_test: the debug.el0_fault_test boot option, which
  *     spawns EL0 probes that raise each non-abort exception class on aarch64,
  *     so a test can see each one end its process rather than the kernel.
@@ -26,6 +29,7 @@
 
 #include "arch/arch_cpu.h"
 #include "arch/vm_layout.h"
+#include "firmware_table.h"
 #include "paging.h"
 #include "physmap.h"
 #include "physmem.h"
@@ -230,6 +234,75 @@ void kernel_boot_exception_test(void) {
 #endif
 }
 
+extern uint8_t __kernel_end[];
+
+/* debug.protection_test image-exec: how far above the kernel image its frame
+ * may lie. The bound keeps the frame near the image, where a mapping at
+ * KERNEL_HIGHER_HALF_BASE broader than the image would most likely reach. */
+#define PROTECTION_TEST_IMAGE_REACH (256ULL * 1024ULL * 1024ULL)
+
+/* debug.protection_test: a return instruction, the one instruction the
+ * exec probes place in a frame and call. */
+#if defined(WASMOS_ARCH_AARCH64)
+static const uint8_t k_protection_test_ret[] = {0xc0, 0x03, 0x5f, 0xd6}; /* ret */
+#else
+static const uint8_t k_protection_test_ret[] = {0xc3}; /* ret */
+#endif
+
+/* Writes the return instruction into the frame `frame` through the physmap,
+ * makes it visible to instruction fetch, logs `kind` and `target`, and calls
+ * `target`, a kernel alias of the frame. Returns only when the fetch did not
+ * fault. */
+static void protection_test_call_frame(const char* kind, uint64_t frame, uint64_t target) {
+    uint8_t* bytes = (uint8_t*)phys_to_virt(frame);
+    memcpy(bytes, k_protection_test_ret, sizeof(k_protection_test_ret));
+    paging_sync_instruction_cache(bytes, sizeof(k_protection_test_ret));
+    serial_printf("[protection-test] %s addr=%016llx\n", kind, (unsigned long long)target);
+    ((void (*)(void))(uintptr_t)target)();
+}
+
+void kernel_boot_protection_test(void) {
+    /* The longest kind plus one byte, so a longer value never truncates
+     * (kenv_get) into a kind it merely starts with. */
+    char value[sizeof("physmap-exec") + 1u];
+    uint32_t written = 0;
+    if (kenv_get("debug.protection_test", value, sizeof(value), &written) != WASMOS_OK) {
+        return;
+    }
+    if (strcmp(value, "text-write") == 0) {
+        /* The first byte of this function, rewritten with its own value: a
+         * store the image mapping must refuse, harmless where it does not. */
+        volatile uint8_t* target = (volatile uint8_t*)(uintptr_t)&kernel_boot_protection_test;
+        serial_printf("[protection-test] text-write addr=%016llx\n",
+                      (unsigned long long)(uintptr_t)target);
+        *target = *target;
+    } else if (strcmp(value, "physmap-exec") == 0 || strcmp(value, "image-exec") == 0) {
+        /* An ordinary allocated frame, reached through the physmap, which is
+         * never executable. image-exec takes a frame from just above the
+         * kernel image and calls its alias at KERNEL_HIGHER_HALF_BASE + phys,
+         * where only the image is mapped. */
+        int image = strcmp(value, "image-exec") == 0;
+        uint64_t image_end =
+            (kernel_virt_to_phys(addr_cast(uint64_t, __kernel_end)) + 0xFFFULL) & ~0xFFFULL;
+        uint64_t frame =
+            image ? pfa_alloc_pages_between(1, image_end, image_end + PROTECTION_TEST_IMAGE_REACH)
+                  : pfa_alloc_pages(1);
+        if (frame == 0) {
+            klog_printf("[protection-test] %s: no frame; not run\n", value);
+            return;
+        }
+        protection_test_call_frame(value,
+                                   frame,
+                                   image ? KERNEL_HIGHER_HALF_BASE + frame
+                                         : (uint64_t)(uintptr_t)phys_to_virt(frame));
+        pfa_free_pages(frame, 1);
+    } else {
+        klog_printf("[protection-test] value %s unknown; not run\n", value);
+        return;
+    }
+    serial_printf("[protection-test] %s did not fault\n", value);
+}
+
 void kernel_boot_el0_fault_test(uint32_t init_pid) {
     static const char* const classes[] = {"udf", "brk", "pc"};
     char value[8];
@@ -367,8 +440,8 @@ static const void* boot_loader_ptr(const void* loader_ptr) {
 
 /* Copies `size_bytes` at the loader pointer `src_ptr` into fresh frames and
  * stores their physmap pointer in *dst_ptr (0 for an absent or empty blob).
- * The source is read through firmware_phys_ptr: the RSDP lies in firmware
- * memory that need not be in the physmap. */
+ * The source is read through firmware_map: the RSDP lies in firmware memory
+ * that need not be in the physmap. */
 static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t size_bytes) {
     if (!dst_ptr) {
         return -1;
@@ -377,11 +450,12 @@ static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t s
     if (!src_ptr || size_bytes == 0) {
         return 0;
     }
-    void* dst = boot_shadow_alloc(size_bytes);
+    const void* src = firmware_map((uint64_t)(uintptr_t)src_ptr, size_bytes);
+    void* dst = src ? boot_shadow_alloc(size_bytes) : 0;
     if (!dst) {
         return -1;
     }
-    memcpy(dst, firmware_phys_ptr((uint64_t)(uintptr_t)src_ptr), (size_t)size_bytes);
+    memcpy(dst, src, (size_t)size_bytes);
     *dst_ptr = dst;
     return 0;
 }

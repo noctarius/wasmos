@@ -19,14 +19,17 @@
 #include "arch/vm_layout.h"
 #include "boot.h"
 
-/* Build the kernel root page table and load it into CR3, replacing entry.S's
- * bootstrap tables.  Maps the image window (see KERNEL_HIGHER_HALF_BASE), the
- * physmap of every RAM run in boot_info's memory map (physmap.h), and keeps a low
- * identity PDPT in the kernel root only, so early code that still writes through
- * low physical addresses keeps working.  Returns 0 on success, -1 if the memory
- * map is missing or any page-table frame could not be allocated.  Call once, after
- * pfa_init and before any other paging entry point; the kernel root's table frames
- * are never freed. */
+/* Build the kernel root page table and load it (CR3, or TTBR0 and TTBR1),
+ * replacing entry.S's bootstrap tables.  Maps the kernel image alone at
+ * KERNEL_HIGHER_HALF_BASE, by section (.text read-only and executable, .rodata
+ * read-only, .data/.bss read/write, linker.ld), the physmap of every RAM run in
+ * boot_info's memory map (physmap.h), and keeps a low identity map in the
+ * kernel root only, so early code that still writes through low physical
+ * addresses keeps working.  Moves the frame allocator's tables off the
+ * bootstrap window right after the switch (pfa_tables_to_physmap).  Returns 0
+ * on success, -1 if the memory map is missing or any page-table frame could
+ * not be allocated.  Call once, after pfa_init and before any other paging
+ * entry point; the kernel root's table frames are never freed. */
 int paging_init(const boot_info_t* boot_info);
 
 /* Value of KERNEL_HIGHER_HALF_BASE, for callers that convert physical addresses to the

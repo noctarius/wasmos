@@ -11,9 +11,9 @@
  *
  * The pair accesses are unaligned whenever the pointers are, which Normal
  * memory permits with SCTLR_EL1.A clear. Device memory faults on an unaligned
- * access, so none of these may be pointed at a Device-nGnRE mapping (the low
- * 1 GiB of the direct map, ECAM, MMIO windows): device registers go through
- * arch_mmio.h.
+ * access, so none of these may be pointed at a Device-nGnRE mapping (the
+ * kernel device span, EFI runtime MMIO, ECAM, MMIO windows): device registers
+ * go through arch_mmio.h.
  *
  * Kept in a header of its own, free of kernel dependencies, so a host unit
  * test on an arm64 host runs the same instructions (test_arch_string_aarch64). */

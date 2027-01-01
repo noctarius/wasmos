@@ -2,8 +2,9 @@
  *
  * Available only when the boot loader handed the runtime services table over
  * (BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT, Kconfig WASMOS_RTC_EFI): it has called
- * SetVirtualAddressMap so the firmware's runtime regions run at their kernel
- * direct-map addresses. The rtc_efi driver reaches these through the
+ * SetVirtualAddressMap so the firmware's runtime regions run in the kernel's
+ * EFI runtime span (KERNEL_EFI_RUNTIME_VA + phys, arch/vm_layout.h), where
+ * efi_rtc_init maps them before the first call. The rtc_efi driver reaches these through the
  * rtc_efi_get/rtc_efi_set host calls (abi/hostcalls.yaml), gated on the rtc.efi
  * capability.
  *

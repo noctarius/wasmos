@@ -76,7 +76,7 @@ static void test_a_stack_pointer_inside_the_ring3_stack_passes(void) {
 
 static void test_a_stack_pointer_outside_the_ring3_stack_is_refused(void) {
     CHECK(!ok_at(0xFFFFFFFF80100000ULL, WIDEST), "a kernel address");
-    CHECK(!ok_at(0xFFFFFF8040100000ULL, WIDEST), "an aarch64 direct-map address");
+    CHECK(!ok_at(0xFFFFFF8040100000ULL, WIDEST), "an aarch64 kernel higher-half address");
     CHECK(!ok_at(WARP_R3_STACK_BASE - 8u, WIDEST), "just below the stack");
     CHECK(!ok_at(WARP_R3_LINMEM_BASE, WIDEST), "guest linear memory");
     CHECK(!ok_at(0, WIDEST), "null");

@@ -3,11 +3,15 @@
  * The runtime services are not reentrant (UEFI 2.10, 8.1): one call at a time,
  * serialised by g_efi_rtc_lock, which also masks interrupts and preemption for
  * the call's duration. The firmware code runs at EL1 / ring 0 in the caller's
- * context, on the caller's kernel stack, through the direct map the loader
- * named in SetVirtualAddressMap. */
+ * context, on the caller's kernel stack, at the addresses the loader named in
+ * SetVirtualAddressMap: the kernel's EFI runtime span (KERNEL_EFI_RUNTIME_VA,
+ * the aarch64 vm_layout.h), which efi_rtc_init maps region by region. */
 #include "efi_rtc.h"
 
+#include "arch/vm_layout.h"
 #include "klog.h"
+#include "memory.h"
+#include "paging.h"
 #include "sync/spinlock.h"
 #include "wasmos_status.h"
 
@@ -55,11 +59,101 @@ typedef struct {
 static const efi_runtime_services_t* g_efi_rt;
 static spinlock_t g_efi_rtc_lock;
 
+#ifdef KERNEL_EFI_RUNTIME_VA
+/* An EFI_MEMORY_DESCRIPTOR (UEFI 2.10, 7.2), read at the memory map's
+ * descriptor stride, never by sizeof. */
+typedef struct {
+    uint32_t type;
+    uint32_t pad;
+    uint64_t physical_start;
+    uint64_t virtual_start;
+    uint64_t number_of_pages;
+    uint64_t attribute;
+} efi_rt_descriptor_t;
+
+#define EFI_RT_PAGE 0x1000ULL
+#define EFI_RT_MEMORY_RUNTIME 0x8000000000000000ULL
+/* EFI_MEMORY_TYPE values (UEFI 2.10, 7.2, Table 7-6). */
+#define EFI_RT_TYPE_RUNTIME_SERVICES_CODE 5u
+#define EFI_RT_TYPE_MEMORY_MAPPED_IO 11u
+#define EFI_RT_TYPE_MEMORY_MAPPED_IO_PORT_SPACE 12u
+
+/* The kernel mapping of a runtime region of EFI memory type `type`: runtime
+ * code read/write and executable, device registers Device-nGnRE, anything else
+ * (runtime data, reserved, ACPI NVS) read/write and never executable.
+ * Runtime code is writable because firmware without EFI Memory Attributes
+ * Table splitting keeps each runtime driver's .data and .bss inside its
+ * EfiRuntimeServicesCode allocation (UEFI 2.10, 4.6).
+ * TODO(#1326): runtime code is mapped writable and executable as a whole
+ * because the Memory Attributes Table, which names the read-only code and the
+ * non-executable data inside each runtime-code region, is not read; a stray
+ * kernel store can therefore rewrite firmware code the kernel calls. */
+static uint64_t efi_rt_region_flags(uint32_t type) {
+    if (type == EFI_RT_TYPE_RUNTIME_SERVICES_CODE) {
+        return MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC;
+    }
+    if (type == EFI_RT_TYPE_MEMORY_MAPPED_IO || type == EFI_RT_TYPE_MEMORY_MAPPED_IO_PORT_SPACE) {
+        return MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE;
+    }
+    return MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+}
+
+/* Maps every EFI_MEMORY_RUNTIME region of boot_info's memory map at the
+ * VirtualStart the loader gave it, which must be KERNEL_EFI_RUNTIME_VA plus its
+ * physical address (efi_runtime_map.h). Returns 0, or -1 for a missing map, a
+ * region named elsewhere, or a page table that could not be allocated; the
+ * runtime services are then not called. */
+static int efi_rt_map_regions(const boot_info_t* info) {
+    if (!info->memory_map || info->memory_desc_size < sizeof(efi_rt_descriptor_t)) {
+        return -1;
+    }
+    uint64_t root = paging_get_root_table();
+    const uint8_t* map = (const uint8_t*)info->memory_map;
+    for (uint64_t off = 0; off + info->memory_desc_size <= info->memory_map_size;
+         off += info->memory_desc_size) {
+        efi_rt_descriptor_t d;
+        __builtin_memcpy(&d, map + off, sizeof(d));
+        if ((d.attribute & EFI_RT_MEMORY_RUNTIME) == 0u) {
+            continue;
+        }
+        uint64_t bytes = d.number_of_pages * EFI_RT_PAGE;
+        if (d.number_of_pages > (KERNEL_EFI_RUNTIME_BYTES / EFI_RT_PAGE) ||
+            d.physical_start + bytes > KERNEL_EFI_RUNTIME_BYTES ||
+            d.virtual_start != KERNEL_EFI_RUNTIME_VA + d.physical_start) {
+            klog_printf("[efi-rtc] runtime region %016llx named at %016llx, outside the span\n",
+                        (unsigned long long)d.physical_start,
+                        (unsigned long long)d.virtual_start);
+            return -1;
+        }
+        uint64_t flags = efi_rt_region_flags(d.type);
+        for (uint64_t page = 0; page < bytes; page += EFI_RT_PAGE) {
+            if (paging_map_4k_in_root(
+                    root, d.virtual_start + page, d.physical_start + page, flags) != 0) {
+                klog_printf("[efi-rtc] runtime region %016llx cannot be mapped\n",
+                            (unsigned long long)d.physical_start);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+#else
+/* Only the aarch64 loader hands the runtime services over (boot.c); there is
+ * no span to run them in elsewhere. */
+static int efi_rt_map_regions(const boot_info_t* info) {
+    (void)info;
+    return -1;
+}
+#endif
+
 void efi_rtc_init(const boot_info_t* info) {
     spinlock_init(&g_efi_rtc_lock);
     g_efi_rt = 0;
     if (!info || (info->flags & BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT) == 0u ||
         info->efi_runtime_services == 0) {
+        return;
+    }
+    if (efi_rt_map_regions(info) != 0) {
         return;
     }
     const efi_runtime_services_t* rt =

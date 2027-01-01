@@ -68,6 +68,17 @@ void kernel_boot_diag_spin_test_idle(void);
  * Boot CPU only. */
 void kernel_boot_exception_test(void);
 
+/* With the boot option debug.protection_test=<kind>, make one kernel access
+ * the kernel's mappings must refuse, after logging "[protection-test] <kind>
+ * addr=<hex16>" with the address it touches: text-write stores to the
+ * kernel's .text; physmap-exec calls an ordinary allocated frame
+ * through its physmap alias; image-exec calls a frame from just above the
+ * kernel image through its alias at KERNEL_HIGHER_HALF_BASE + phys. The fault
+ * ends in the exception dump. An access that does not fault logs
+ * "[protection-test] <kind> did not fault" and boot goes on; an unknown kind
+ * logs that and returns. Boot CPU only. */
+void kernel_boot_protection_test(void);
+
 /* With the boot option debug.tlb_shootdown_test=1, check that
  * paging_invalidate_range_all reaches every CPU: a reader pinned to each
  * started CPU but CPU 0 caches a translation of a kernel-half test page, the

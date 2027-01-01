@@ -30,13 +30,9 @@
  * is in an SPI's GICD_ITARGETSR byte and in GICD_SGIR's target list -- need
  * not follow MPIDR_EL1; each CPU reads its own from the banked, read-only
  * GICD_ITARGETSR0..7 (IHI 0048B 4.3.12). There are at most eight. SPIs target
- * the boot CPU.
- *
- * TODO(#381): the distributor and CPU interface are reached through the
- * direct map, so a GIC above its device GiB (KERNEL_DIRECT_MAP_DEVICE_BYTES)
- * is refused rather than mapped. */
+ * the boot CPU. The CPU interface is reached through kernel_device_map. */
+#include "arch/aarch64/device_map.h"
 #include "arch/arch_mmio.h"
-#include "arch/vm_layout.h"
 #include "cpu_local.h"
 #include "gic_aarch64.h"
 #include "gic_backend_aarch64.h"
@@ -64,8 +60,9 @@
 #define GICC_IAR_INTID(v) ((v) & 0x3FFu)
 #define GICC_IAR_CPUID(v) (((v) >> 10) & 0x7u)
 
-/* QEMU virt's CPU interface until gicv2_set_cpu_interface. */
-static uintptr_t g_gicc_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | 0x08010000ULL);
+/* The CPU interface's kernel VA, set by gicv2_set_cpu_interface before the
+ * GICv2 backend is chosen. */
+static uintptr_t g_gicc_base;
 /* What the kernel does with the interrupt groups (gicv2_dist_enable); written
  * once on the boot CPU before any secondary starts. */
 static gicv2_groups_t g_groups = GICV2_GROUPS_ONE_GROUP;
@@ -76,10 +73,11 @@ static uint32_t g_cpu_interfaces = 1u;
 
 int gicv2_set_cpu_interface(uint64_t phys) {
     /* GICC_CTLR..GICC_DIR span 8 KiB. */
-    if (!gic_window_reachable(phys, 0x2000u)) {
+    uintptr_t gicc = kernel_device_map(phys, 0x2000u);
+    if (!gicc) {
         return -1;
     }
-    g_gicc_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | phys);
+    g_gicc_base = gicc;
     return 0;
 }
 

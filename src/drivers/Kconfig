@@ -103,7 +103,7 @@ config WASMOS_RTC_EFI
       The rtc_efi driver asks the firmware, through the UEFI GetTime and
       SetTime runtime services, which work on any UEFI board. The boot
       loader calls SetVirtualAddressMap before entering the kernel, mapping
-      the firmware's runtime regions at their kernel direct-map addresses;
+      the firmware's runtime regions in the kernel's EFI runtime span;
       the call cannot be undone, so it is made only with this choice. The
       driver starts at boot and is not restarted if it ends.
 

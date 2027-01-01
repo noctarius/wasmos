@@ -62,15 +62,18 @@ static void panic_print_symbol(uint64_t addr) {
 
 /* Conservative "could this plausibly be a kernel stack pointer?" screen for the
  * frame-pointer walk: a nested fault mid-panic would be fatal, so obviously bad
- * frame pointers are rejected before dereferencing.  Only alignment and the
- * shared kernel range (physmap and image window) are checked, so a mapped-looking but bogus address
- * still gets through. */
+ * frame pointers are rejected before dereferencing.  A kernel stack lies in the
+ * physmap (a thread's stack frames) or in the kernel image (the boot stack,
+ * static per-CPU stacks), so only an aligned address in one of those two
+ * passes; the device, EFI runtime and MMIO spans, whose reads can have side
+ * effects, never do.  A bogus address inside them still gets through. */
 static int panic_ptr_ok(uint64_t p) {
     if (p == 0 || (p & 0x7u) != 0u) {
         return 0; /* null or misaligned                            */
     }
-    if (p < KERNEL_SHARED_VA_MIN) {
-        return 0; /* not in the physmap or the kernel image window  */
+    if (!virt_is_physmap(p) &&
+        (p < addr_cast(uint64_t, __kernel_start) || p >= addr_cast(uint64_t, __kernel_end))) {
+        return 0; /* not in the physmap or the kernel image         */
     }
     return 1;
 }

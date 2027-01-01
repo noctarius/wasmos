@@ -983,8 +983,8 @@ static void uefi_log_initfs_entry(EFI_SYSTEM_TABLE* system, const char* prefix,
 
 #if defined(WASMOS_EFI_RUNTIME) && defined(__aarch64__)
 /* Hand the runtime services to the kernel (Kconfig WASMOS_RTC_EFI): name every
- * runtime region at its direct-map address (efi_runtime_map.h) and call
- * SetVirtualAddressMap with that map.
+ * runtime region at its address in the kernel's EFI runtime span
+ * (efi_runtime_map.h) and call SetVirtualAddressMap with that map.
  *
  * Runs after ExitBootServices, before the kernel, on the firmware's identity
  * map: SetVirtualAddressMap is called once and only in this state (UEFI 2.10,
@@ -1006,7 +1006,7 @@ static void efi_runtime_handover(EFI_SYSTEM_TABLE* system, boot_info_t* info, UI
     if (EFI_ERROR(status)) {
         return;
     }
-    info->efi_runtime_services = (UINT64)(UINTN)rt | KERNEL_HIGHER_HALF_BASE;
+    info->efi_runtime_services = KERNEL_EFI_RUNTIME_VA + (UINT64)(UINTN)rt;
     info->flags |= BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT;
 }
 #endif

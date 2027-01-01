@@ -54,7 +54,7 @@ over it) checks a user range against the context's regions, pins the frames
 behind it and reaches them through the physmap, so the kernel never
 dereferences a user address and never switches roots to do so.
 On aarch64 the same slot geometry sits under TTBR0 (per-process) and TTBR1 (the
-shared kernel half, never switched), with the image window at
+shared kernel half, never switched), with the kernel image based at
 `0xFFFFFF8000000000` (`src/kernel/arch/aarch64/paging.c`). On both
 architectures every RAM frame is mapped in the physmap at
 `0xFFFFFF0000000000 + phys` (`physmap.h`).
@@ -325,7 +325,7 @@ Ring3 execution is implemented and validated end-to-end:
 - All CPL3 exception types are contained to the faulting process: `#PF`, `#GP`,
   `#UD`, `#DE`, `#DB`, `#OF`, `#NM`, `#SS`, `#AC`.
 - Low-slot stripping enforced before CPL3 entry; user-root paging verifier checks
-  allowed PML4 slots and constrained higher-half window footprint.
+  allowed PML4 slots and constrained higher-half footprint.
 - Strict ring3 test target (`run-qemu-ring3-test`) exercises: syscall paths,
   IPC deny/allow, fault injection across exception types, preemption stress, PM
   owner-deny inject paths, and native ABI smoke.

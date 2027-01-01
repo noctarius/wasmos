@@ -128,6 +128,7 @@
         "test_diag_dump.py",
         "test_el0_faults.py",
         "test_exception_dump.py",
+        "test_kernel_wx.py",
         "test_kpanic_stop.py",
         "test_native_ring3.py",
         "test_ps_lists_every_process.py",

@@ -1,11 +1,9 @@
 /* acpi_aarch64.c - XSDT walk over the firmware's ACPI tables. The tables are
- * read through the image window or the physmap (phys_to_kernel); the RSDP
- * itself is the kernel's shadow copy (see kernel_boot_build_bootinfo_shadow),
- * already a kernel pointer. */
+ * read through firmware_table_map; the RSDP itself is the kernel's shadow copy
+ * (see kernel_boot_build_bootinfo_shadow), already a kernel pointer. */
 #include "acpi_aarch64.h"
 
-#include "arch/vm_layout.h"
-#include "physmap.h"
+#include "firmware_table.h"
 
 static const uint8_t* g_rsdp;
 static uint32_t g_rsdp_length;
@@ -23,18 +21,13 @@ void acpi_init(const boot_info_t* boot_info) {
     g_rsdp_length = boot_info->rsdp_length;
 }
 
-/* A table's kernel address (firmware_phys_ptr), or 0 for a zero address. */
-static const void* phys_to_kernel(uint64_t phys) {
-    return phys ? firmware_phys_ptr(phys) : 0;
-}
-
 const acpi_sdt_header_t* acpi_find_table(const char signature[4]) {
     if (!g_rsdp || g_rsdp[RSDP_REVISION_OFFSET] < 2u) {
         return 0;
     }
     uint64_t xsdt_phys;
     __builtin_memcpy(&xsdt_phys, g_rsdp + RSDP_XSDT_OFFSET, sizeof(xsdt_phys));
-    const acpi_sdt_header_t* xsdt = (const acpi_sdt_header_t*)phys_to_kernel(xsdt_phys);
+    const acpi_sdt_header_t* xsdt = (const acpi_sdt_header_t*)firmware_table_map(xsdt_phys);
     if (!xsdt || xsdt->length < sizeof(*xsdt)) {
         return 0;
     }
@@ -43,7 +36,7 @@ const acpi_sdt_header_t* acpi_find_table(const char signature[4]) {
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t table_phys;
         __builtin_memcpy(&table_phys, entries + (uint64_t)i * 8u, sizeof(table_phys));
-        const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)phys_to_kernel(table_phys);
+        const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)firmware_table_map(table_phys);
         if (table && __builtin_memcmp(table->signature, signature, 4) == 0) {
             return table;
         }

@@ -10,8 +10,8 @@
 /* Use the MSI frame at physical `phys` in place of QEMU virt's; 0 means the
  * platform has none. `spi_base` and `spi_count` are the MADT's SPI range, or 0
  * to read it from the frame's MSI_TYPER. Call before gicv2m_init. Returns 0, or
- * -1 when the frame lies outside the direct map's device GiB -- it is then
- * treated as absent. */
+ * -1 when kernel_device_map refuses or cannot map the frame
+ * (arch/aarch64/device_map.h) -- it is then treated as absent. */
 int gicv2m_set_frame(uint64_t phys, uint16_t spi_base, uint16_t spi_count);
 
 /* Take the frame's SPI range (the MADT's, else MSI_TYPER's) and check that the

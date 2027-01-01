@@ -58,6 +58,7 @@ ARCH = {
         "sources": [
             "arch/aarch64/cpu_aarch64.c",
             "arch/aarch64/paging.c",
+            "arch/aarch64/device_map_aarch64.c",
             "arch/aarch64/gic_aarch64.c",
             "arch/aarch64/gicv3_aarch64.c",
             "arch/aarch64/gicv2_aarch64.c",
@@ -165,6 +166,7 @@ CORE = [
     "msi_vectors.c",
     "mmio.c",
     "device_window.c",
+    "firmware_table.c",
     "io_region.c",
     "timer.c",
     "trace_span.c",

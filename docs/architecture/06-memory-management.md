@@ -66,12 +66,14 @@ A byte-per-page refcount array tracks allocation state:
   copies the static data, and switches `g_refcount` to the dynamic array.
   Halts on upgrade failure.
 - **Placement:** `pfa_init` runs before `paging_init` builds the physmap, when
-  the image window aliases only the first `KERNEL_BOOTSTRAP_WINDOW_BYTES`
-  (64 MiB on x86_64, 4 GiB on aarch64, built by `entry.S`). The refcount array
-  and the free-extent table are both written through that alias, so both are
-  allocated below it; a window that cannot hold them halts boot rather than
-  faulting. The image window stays mapped under every root, so the pointers
-  remain valid after `paging_init`.
+  the only alias of physical memory at `KERNEL_HIGHER_HALF_BASE` is `entry.S`'s
+  bootstrap window over the first `KERNEL_BOOTSTRAP_WINDOW_BYTES` (64 MiB on
+  x86_64, 4 GiB on aarch64). The refcount array and the free-extent table are
+  both written through that alias, so both are allocated below it; a window
+  that cannot hold them halts boot rather than faulting. `paging_init`'s root
+  maps only the kernel image there, so right after the switch, before the next
+  allocation, `pfa_tables_to_physmap` re-points both tables (and the poison
+  bitmap beside the refcount array) at their physmap addresses.
 
 Count values: 0 is free, 1-254 are references held, and 255
 (`PFA_REF_QUARANTINED`) marks a quarantined frame (§Frame Poisoning and
@@ -177,11 +179,17 @@ PML4 index  Virtual range                            Use
 1           0x0000008000000000 – 0x000000FFFFFFFFFF  User process regions
 256–509     0xFFFF800000000000 – 0xFFFFFEFFFFFFFFFF  WASM linear-memory window
 510         0xFFFFFF0000000000 – 0xFFFFFF7FFFFFFFFF  Physmap (all RAM, 512 GiB)
-511         0xFFFFFFFF80000000 – 0xFFFFFFFF9FFFFFFF  Kernel image window (512 MB)
+511         0xFFFFFFFF40000000 – 0xFFFFFFFF7FFFFFFF  Kernel MMIO slot (below)
+511         0xFFFFFFFF80000000 + image load address    Kernel image, by section
 ```
 
 The same top-level indices hold the same ranges on aarch64, in the shared
-TTBR1 table; its image window is `0xFFFFFF8000000000` and 4 GiB
+TTBR1 table. Its slot 511 starts at `0xFFFFFF8000000000`
+(`KERNEL_HIGHER_HALF_BASE`) and holds, by level-1 entry: the kernel image at
+its base plus its load address, the EFI runtime span (`KERNEL_EFI_RUNTIME_VA`,
+`0xFFFFFF9000000000`, 64 GiB), the platform-device span
+(`KERNEL_DEVICE_MAP_VA`, `0xFFFFFFA000000000`, 128 GiB), and the framebuffer,
+ECAM and driver device-window spans from `0xFFFFFFC000000000`
 ([38-aarch64-platform.md](38-aarch64-platform.md)).
 
 **Physmap.** `KERNEL_PHYSMAP_BASE = 0xFFFFFF0000000000` maps every RAM frame
@@ -202,14 +210,30 @@ linear memory from `WASMOS_BUFFER_PHYS_LIMIT` (64 MiB) up, and WARP JIT code fro
 The physmap is read/write and never executable: WARP writes JIT code through
 it, and the code runs only in ring 3, through the user mapping.
 
-**Image window.** `KERNEL_HIGHER_HALF_BASE = 0xFFFFFFFF80000000` is the
-kernel's link base: the kernel image and its statics live here, and the first
-`KERNEL_HIGHER_HALF_WINDOW_BYTES` (512 MB) of physical memory are mapped
-here as 2 MB large pages, every memory type, executable. Kernel code reaches
-allocated frames through the physmap, never through this window; firmware
-memory (ACPI tables, the RSDP) is read through it when it lies inside it
-(`firmware_phys_ptr`), because the firmware may type it as reserved, which
-the physmap does not map.
+**Kernel image.** `KERNEL_HIGHER_HALF_BASE` (`0xFFFFFFFF80000000` on x86_64,
+`0xFFFFFF8000000000` on aarch64) is the kernel's link base: the image is linked
+at the base plus its physical load address, and `paging_init` maps exactly the
+image there and nothing else, as 4 KiB pages by section (`linker.ld`):
+
+| Range                                              | Sections                               | Access                     |
+|----------------------------------------------------|----------------------------------------|----------------------------|
+| `__kernel_start` – `__kernel_rodata_start`         | `.text`                                | read-only, executable      |
+| `__kernel_rodata_start` – `__kernel_data_start`    | `.rodata`, `.eh_frame`, except tables, `.init_array` | read-only, never executable |
+| `__kernel_data_start` – `__kernel_end`             | `.data`, `.bss`, boot stack            | read/write, never executable |
+
+None of it is user-accessible; on aarch64 `.text` is executable at EL1 only.
+Any VA at the base other than the image's pages is unmapped, so
+`KERNEL_HIGHER_HALF_BASE + phys` is not an alias of a frame: kernel code
+reaches frames through the physmap, devices through their own spans (the
+Kernel MMIO Slot below; on aarch64 `kernel_device_map`), and firmware memory
+through `firmware_map` (`firmware_table.h`). `firmware_map` returns the
+physmap address of firmware memory and maps any page the physmap lacks there
+on first use -- the firmware may type an ACPI table as reserved, which the
+physmap does not map -- read-only and never executable; `firmware_table_map`
+sizes the mapping from an ACPI table's header. `tests/test_kernel_wx.py`
+checks the image's permissions at run time: a store to `.text` and a fetch
+from an allocated frame's physmap or `KERNEL_HIGHER_HALF_BASE + phys` alias
+all fault (boot option `debug.protection_test`).
 
 `USER_PML4_INDEX = 1` is the single user-space PML4 slot. All user virtual
 regions live under this entry.
@@ -222,10 +246,17 @@ a kernel page fault meets it missing (`paging_sync_linmem_window`). On aarch64
 the same entries of the shared TTBR1 table hold the window.
 
 **Bootstrap.** Before `paging_init`, `entry.S` identity-maps physical
-[0, 4 GiB) (`KERNEL_BOOT_IDENTITY_BYTES`), and the loader places the boot_info
-run below 4 GiB (`EFI_ALLOCATE_MAX_ADDRESS`). Page tables made before the root
-switch, the physmap's own included, come from below the boot mapping; after
-it, from anywhere.
+[0, 4 GiB) (`KERNEL_BOOT_IDENTITY_BYTES`) and maps a bootstrap window of
+physical [0, `KERNEL_BOOTSTRAP_WINDOW_BYTES`) at `KERNEL_HIGHER_HALF_BASE`
+(64 MiB on x86_64; 4 GiB on aarch64, whose first GiB,
+`KERNEL_BOOTSTRAP_DEVICE_BYTES`, is Device-nGnRE for the early console). The
+loader places the boot_info run below 4 GiB (`EFI_ALLOCATE_MAX_ADDRESS`). Page
+tables made before the root switch, the physmap's own included, come from
+below the boot mapping; after it, from anywhere. The bootstrap window ends
+with the root switch. On aarch64 the console UART is mapped in the new tables
+before the switch and handed its new VA as the first step after it
+(`map_boot_console`); the frame allocator's tables move to the physmap next,
+before anything allocates (`pfa_tables_to_physmap`).
 
 #### Page Table Flags
 
@@ -242,7 +273,7 @@ it, from anywhere.
 
 Callers pass `MEM_REGION_FLAG_*`, never these bits. `MEM_REGION_FLAG_DEVICE`
 selects device memory: PCD|PWT, which is UC under the power-on PAT (the kernel
-does not reprogram the PAT). The LAPIC, IOAPIC and MMIO scratch windows and the
+does not reprogram the PAT). The LAPIC, IOAPIC and MMIO scratch pages and the
 driver device windows use it.
 
 #### Kernel MMIO Slot
@@ -250,10 +281,13 @@ driver device windows use it.
 PDPT slot 509 of the shared higher half (`KERNEL_MMIO_PDPT_INDEX`, 1 GiB at
 `0xFFFFFFFF40000000`) holds supervisor-only device mappings. Because the
 higher-half PDPT is one shared page, a mapping installed there appears under
-every CR3. Its lower half carries the GOP framebuffer (`KERNEL_MMIO_FB_VA`).
-Its upper half (`KERNEL_MMIO_DEVICE_VA`, 512 MiB) carries the memory-mapped
-register windows drivers are granted (doc 10, Register Windows), mapped by
-`device_window_map` (`src/kernel/device_window.c`):
+every CR3. Its lower half carries the GOP framebuffer (`KERNEL_MMIO_FB_VA`). The last
+2 MiB hold the kernel's fixed device pages: the LAPIC (`KERNEL_MMIO_LAPIC_VA`,
+`0xFFFFFFFF7FE00000`), the IOAPIC (`KERNEL_MMIO_IOAPIC_VA`) and the MMIO
+scratch page (`KERNEL_MMIO_SCRATCH_VA`). Between them
+(`KERNEL_MMIO_DEVICE_VA`, 510 MiB) lie the memory-mapped register windows
+drivers are granted (doc 10, Register Windows), mapped by `device_window_map`
+(`src/kernel/device_window.c`):
 
 - A window is page-aligned, at most `DEVICE_WINDOW_MAX_BYTES` (2 MiB), outside
   system RAM (`pfa_range_overlaps_ram`) and mapped uncached.
@@ -270,7 +304,7 @@ register windows drivers are granted (doc 10, Register Windows), mapped by
 
 `paging_create_address_space(out_root)` allocates a new PML4 page from any
 frame (`pfa_alloc_pages`) and copies three kernel ranges by value from the kernel
-root: PML4[511] (the image window), PML4[510] (the physmap), and the
+root: PML4[511] (the kernel image and MMIO slot), PML4[510] (the physmap), and the
 linear-memory window entries (256–509) the kernel root has so far. Slot 1 (user)
 starts empty, and so does slot 0, since `IDENTITY_PD_COUNT` is 0.
 
@@ -292,9 +326,10 @@ there: in the low slot they are the kernel's identity map.
 `paging_verify_user_root(root, log)` / `paging_verify_user_root_no_low_slot`
 enforce allowed PML4 slot constraints: only slots 0 (kernel bootstrap,
 pre-strip), 1 (user), 510 (physmap, identical to the kernel root's), 511
-(image window) and the linear-memory window's entries, each absent or
-identical to the kernel root's, are permitted. Any other
-populated slot is a verification failure.
+(kernel image and MMIO slot) and the linear-memory window's entries, each
+absent or identical to the kernel root's, are permitted; inside slot 511 the
+image's page directory may be present only over the entries that cover the
+image. Any other populated slot is a verification failure.
 
 #### W^X Enforcement
 
@@ -303,8 +338,13 @@ simultaneously. This is checked at `mm_context_add_region_slot` time and again i
 `mm_context_map_physical`; `paging_map_4k_in_root` refuses the combination too, so
 no writable-executable user mapping can be registered or installed.
 
-The physmap is never executable, WARP JIT allocations included. The image
-window is executable over its whole span.
+The physmap is never executable, WARP JIT allocations included. The kernel
+image is mapped by section: only `.text` is executable, and it is read-only;
+`.rodata` is read-only; `.data`, `.bss` and the boot stack are never
+executable (Address Space Layout). On x86_64 CR0.WP makes the read-only pages
+read-only to the kernel too. The aarch64 EFI runtime span maps runtime data
+never executable; runtime code stays writable and executable until the EFI
+Memory Attributes Table is read (doc 04, #1326).
 
 ---
 

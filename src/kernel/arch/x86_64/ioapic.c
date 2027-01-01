@@ -5,7 +5,7 @@
 #include "arch/x86_64/ioapic.h"
 #include "irq.h"
 #include "paging.h"
-#include "physmap.h"
+#include "firmware_table.h"
 #include "memory.h"
 #include "serial.h"
 #include "sync/spinlock.h"
@@ -40,9 +40,7 @@
 /* I/O APIC default physical base (QEMU).  Overridden from MADT type-1. */
 #define IOAPIC_PHYS_DEFAULT 0xFEC00000ULL
 
-/* Reserved kernel VA at PT_A index 0xFF (255), physical 0xFF000 — BIOS ROM
- * region, guaranteed PFA-unreachable.  See LAPIC_VIRT_BASE rationale. */
-#define IOAPIC_VIRT_BASE 0xFFFFFFFF800FF000ULL
+/* The I/O APIC register page is mapped at KERNEL_MMIO_IOAPIC_VA (vm_layout.h). */
 
 /* Indirect MMIO register access. */
 #define IOAPIC_REG_SELECT 0x00u
@@ -178,15 +176,18 @@ static void madt_parse(uint64_t xsdt_phys, uint64_t* out_ioapic_phys) {
         g_gsi_map[i] = (uint8_t)i;
     }
 
-    acpi_sdt_hdr_t* xsdt = (acpi_sdt_hdr_t*)firmware_phys_ptr(xsdt_phys);
+    const acpi_sdt_hdr_t* xsdt = (const acpi_sdt_hdr_t*)firmware_table_map(xsdt_phys);
+    if (!xsdt) {
+        return;
+    }
     uint32_t entry_count = (xsdt->length - 36u) / 8u;
     const uint8_t* entries = (const uint8_t*)xsdt + 36;
 
     for (uint32_t i = 0; i < entry_count; i++) {
         uint64_t tbl_phys;
         __builtin_memcpy(&tbl_phys, entries + i * 8u, 8);
-        acpi_sdt_hdr_t* tbl = (acpi_sdt_hdr_t*)firmware_phys_ptr(tbl_phys);
-        if (__builtin_memcmp(tbl->signature, "APIC", 4) != 0) {
+        const acpi_sdt_hdr_t* tbl = (const acpi_sdt_hdr_t*)firmware_table_map(tbl_phys);
+        if (!tbl || __builtin_memcmp(tbl->signature, "APIC", 4) != 0) {
             continue;
         }
 
@@ -231,12 +232,12 @@ static void madt_parse(uint64_t xsdt_phys, uint64_t* out_ioapic_phys) {
 
 static void ioapic_map(uint64_t phys) {
     uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE;
-    int rc = paging_map_4k(IOAPIC_VIRT_BASE, phys, flags);
+    int rc = paging_map_4k(KERNEL_MMIO_IOAPIC_VA, phys, flags);
     if (rc != 0) {
         serial_write("[ioapic] mmio map failed\n");
         return;
     }
-    g_ioapic_base = (uintptr_t)IOAPIC_VIRT_BASE;
+    g_ioapic_base = (uintptr_t)KERNEL_MMIO_IOAPIC_VA;
 }
 
 /* --------------------------------------------------------- RTE initialisation */

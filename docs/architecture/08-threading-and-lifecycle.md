@@ -329,7 +329,7 @@ Each process and each thread gets a kernel stack.  Both use `PROCESS_STACK_SIZE`
 ```
 
 Guard pages are restored before physical pages are freed so recycled pages
-remain reachable through the shared higher-half alias window.
+remain reachable through the physmap.
 
 ---
 

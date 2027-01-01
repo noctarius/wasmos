@@ -122,7 +122,6 @@ src/kernel/arch/x86_64/cpu_x86_64.c buf [192] #1300
 src/kernel/arch/x86_64/cpu_x86_64.c buf [3] #1300
 src/kernel/arch/x86_64/ioapic.c g_gsi_map [16] #1300
 src/kernel/arch/x86_64/msi_x86_64.c g_msi_vectors [MSI_VECTOR_COUNT] #1300
-src/kernel/arch/x86_64/paging.c pd_high_phys [HIGHER_HALF_PD_COUNT] #1300
 src/kernel/arch/x86_64/paging.c pd_phys [IDENTITY_PD_COUNT_MAX] #1300
 src/kernel/arch/x86_64/smp.c g_ap_ist_stacks [WASMOS_MAX_CPUS-1] #1300
 src/kernel/arch/x86_64/smp.c g_ap_rsp0_stacks [WASMOS_MAX_CPUS-1] #1300

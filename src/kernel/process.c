@@ -112,7 +112,8 @@ static inline uintptr_t process_kernel_alias_addr(uintptr_t addr) {
  * The check that was here was `entry != NULL`, which only rejects zero. A small
  * non-zero value survives it, and process_kernel_alias_addr then makes it look
  * like a kernel address -- alias(0x512) is 0xffffffff80000512, 2 MiB below the
- * start of .text, where the higher-half window maps physical 0x512. Eight CI
+ * start of .text and outside the kernel image, which is all that is mapped at
+ * KERNEL_HIGHER_HALF_BASE (doc 06, Address Space Layout). Eight CI
  * captures of the SMP scheduler stress panic jumped there, with the return
  * address inside the scheduler: an indirect call through this pointer, not a
  * resumed context.

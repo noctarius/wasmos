@@ -18,7 +18,15 @@
  * image and are used to decide whether an address is kernel text;
  * __kernel_start/__kernel_text_end bound its code (.text); __bss_start/__bss_end delimit what _start_high zeroes; __stack_top is the
  * initial kernel stack pointer, which grows down into the 64 KiB reserved just
- * below it. */
+ * below it.
+ *
+ * paging_init maps the image by section from the page-aligned bounds
+ * __kernel_rodata_start and __kernel_data_start: [__kernel_start,
+ * __kernel_rodata_start) read-only and executable, [__kernel_rodata_start,
+ * __kernel_data_start) read-only -- .rodata and the input sections that follow
+ * it unplaced (.eh_frame, .gcc_except_table, .init_array) --, and
+ * [__kernel_data_start, __kernel_end) read/write; neither of the last two is
+ * executable. */
 ENTRY(_start)
 
 SECTIONS {
@@ -51,11 +59,13 @@ SECTIONS {
     __kernel_text_end = .;
 
     . = ALIGN(0x1000);
+    __kernel_rodata_start = .;
     .rodata : AT(ADDR(.rodata) - KERNEL_HIGHER_HALF_BASE) {
         *(.rodata*)
     }
 
     . = ALIGN(0x1000);
+    __kernel_data_start = .;
     .data : AT(ADDR(.data) - KERNEL_HIGHER_HALF_BASE) {
         *(.data*)
     }

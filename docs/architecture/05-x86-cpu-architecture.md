@@ -103,8 +103,8 @@ ignored.
 
 #### Higher-Half Relocation
 
-`cpu_relocate_tables_high()` is called after the kernel remaps to the
-higher-half window. It adjusts all physical pointers in the GDT (TSS base),
+`cpu_relocate_tables_high()` is called after the kernel switches to its own
+root, which maps the kernel image at the higher half. It adjusts all physical pointers in the GDT (TSS base),
 TSS (rsp0, ist1), the per-CPU self pointer, and `IA32_GS_BASE`, and reloads
 GDTR/IDTR/TR with the high-alias addresses.
 
@@ -174,9 +174,9 @@ level-triggered re-fire before the driver reads the device register.
 
 `lapic_init(hz)`:
 1. Reads the LAPIC physical base from `IA32_APIC_BASE MSR (0x1B)`, bits [51:12].
-2. Maps one 4 KB MMIO page at kernel VA `0xFFFFFFFF800FE000`
-   (a VA whose PT index lands in the reserved BIOS ROM region, guaranteed
-   PFA-unreachable) with cache-disable flags (`PT_FLAG_PCD`).
+2. Maps one 4 KB MMIO page at kernel VA `0xFFFFFFFF7FE00000` (`KERNEL_MMIO_LAPIC_VA`)
+   (the last 2 MiB of the kernel MMIO slot, PDPT slot 509, outside the span
+   `device_window_map` hands out, doc 06) with cache-disable flags (`PT_FLAG_PCD`).
 3. Enables the LAPIC via the SVR register (bit 8) and sets the spurious vector
    to `0xFF` (255).
 4. Programs LVT_LINT0 as ExtINT, unmasked (`0x700`), so the 8259's vectors reach
@@ -206,7 +206,7 @@ Builds on LAPIC mode (the timer is identical); every interrupt is ended with
    - type-2 entries: ISA IRQ source overrides → GSI map (`g_gsi_map[isa_irq] = gsi`)
    - under `WASMOS_SMP`, type-0 entries: the CPUs ([28-smp.md](28-smp.md))
 
-2. **MMIO mapping**: maps the I/O APIC MMIO page at kernel VA `0xFFFFFFFF800FF000`
+2. **MMIO mapping**: maps the I/O APIC MMIO page at kernel VA `0xFFFFFFFF7FE01000` (`KERNEL_MMIO_IOAPIC_VA`)
    (one page above the LAPIC) using `paging_map_4k()` with cache-disable flags.
 
 3. **RTE programming**: programs all 16 ISA Redirection Table Entries via
@@ -430,7 +430,7 @@ exists for that one job. It is gated by the `mmio.map` capability **and** refuse
 a zero or misaligned address and any address overlapping usable RAM
 (`pfa_range_overlaps_ram()`, backed by a copy of the firmware memory map kept
 separately from the allocator's free list). The page is mapped uncached at a
-reserved scratch VA (`0xFFFFFFFF800FD000`) for the duration of the write. The result is an MMIO poke,
+reserved scratch VA (`KERNEL_MMIO_SCRATCH_VA`, `0xFFFFFFFF7FE02000`) for the duration of the write. The result is an MMIO poke,
 not an arbitrary physical-memory write.
 
 ---
@@ -564,7 +564,7 @@ mm_init() + further kernel init ...         ← paging/physmem ready
 timer_init(WASMOS_SCHED_TICK_HZ = 250)      ← phase 1.5
   ├─ [mode 0] PIT channel 0 → sq-wave 250 Hz, irq_unmask(0)
   └─ [mode >= 1] lapic_init(250)
-       ├─ lapic_map()       ← paging_map_4k at 0xFFFFFFFF800FE000
+       ├─ lapic_map()       ← paging_map_4k at 0xFFFFFFFF7FE00000
        ├─ lapic_enable()    ← SVR write, MSR global enable
        ├─ [mode 1] LVT_LINT0 = ExtINT; [mode 2] pic_disable()
        └─ lapic_timer_set_hz(250) ← calibrate via PIT ch.2, program LVT_TIMER
@@ -572,7 +572,7 @@ timer_init(WASMOS_SCHED_TICK_HZ = 250)      ← phase 1.5
 irq_late_init(boot_info)                    ← phase 2
   └─ [mode 2] ioapic_init(boot_info)
        ├─ madt_parse()      ← RSDP → XSDT → "APIC" table, GSI overrides
-       ├─ ioapic_map()      ← paging_map_4k at 0xFFFFFFFF800FF000
+       ├─ ioapic_map()      ← paging_map_4k at 0xFFFFFFFF7FE01000
        └─ ioapic_program_rtes() ← 16 RTEs, all masked, vectors 32–47
 
 arch_irq_enable()                           ← sti

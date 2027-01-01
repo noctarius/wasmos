@@ -7,11 +7,6 @@
 #include "sync/spinlock.h"
 #include "wasmos_status.h"
 
-/* Reserved kernel VA at PT_A index 253, physical 0xFD000 — the BIOS ROM region,
- * guaranteed PFA-unreachable. Sits directly below the LAPIC (0x...FE000) and
- * IOAPIC (0x...FF000) windows; see the LAPIC_VIRT_BASE rationale in lapic.c. */
-#define MMIO_SCRATCH_VIRT_BASE 0xFFFFFFFF800FD000ULL
-
 /* One scratch VA is shared by every caller, so the map/write/unmap sequence must
  * not interleave. The lock also masks interrupts, keeping the window from being seen
  * by an interrupt that lands mid-sequence on this CPU. */
@@ -43,18 +38,18 @@ int mmio_write32_phys(uint64_t phys, uint32_t value) {
     uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE;
 
     ksync_spinlock_lock(&g_mmio_scratch_lock);
-    int rc = paging_map_4k(MMIO_SCRATCH_VIRT_BASE, page, flags);
+    int rc = paging_map_4k(KERNEL_MMIO_SCRATCH_VA, page, flags);
     if (rc != 0) {
         ksync_spinlock_unlock(&g_mmio_scratch_lock);
         return WASMOS_ERR_MSI_MAP_FAILED;
     }
-    paging_invalidate(MMIO_SCRATCH_VIRT_BASE);
-    *(volatile uint32_t*)(MMIO_SCRATCH_VIRT_BASE + offset) = value;
+    paging_invalidate(KERNEL_MMIO_SCRATCH_VA);
+    *(volatile uint32_t*)(KERNEL_MMIO_SCRATCH_VA + offset) = value;
     /* Read the write back so it has left the CPU before the mapping goes away.
      * The value is discarded; only the ordering matters. */
-    (void)*(volatile uint32_t*)(MMIO_SCRATCH_VIRT_BASE + offset);
-    (void)paging_unmap_4k(MMIO_SCRATCH_VIRT_BASE);
-    paging_invalidate(MMIO_SCRATCH_VIRT_BASE);
+    (void)*(volatile uint32_t*)(KERNEL_MMIO_SCRATCH_VA + offset);
+    (void)paging_unmap_4k(KERNEL_MMIO_SCRATCH_VA);
+    paging_invalidate(KERNEL_MMIO_SCRATCH_VA);
     ksync_spinlock_unlock(&g_mmio_scratch_lock);
     return 0;
 }

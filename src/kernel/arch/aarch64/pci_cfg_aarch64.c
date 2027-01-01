@@ -2,7 +2,7 @@
  * Specification 3.3, 4.1.2), located by the ACPI MCFG. Implements
  * arch/arch_pci.h; pci_config.c serialises every access.
  *
- * The window is far above the direct map on QEMU virt (0x4010000000), so each
+ * The window lies above 4 GiB on QEMU virt (0x4010000000), so each
  * bus's 1 MiB is mapped Device-nGnRE into KERNEL_ECAM_VA the first time a
  * function on it is touched, and stays mapped. Only the MCFG's first
  * allocation (segment 0) is used. A function outside the decoded bus range

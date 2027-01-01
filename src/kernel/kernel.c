@@ -369,6 +369,7 @@ void kmain(boot_info_t* boot_info) {
     kernel_boot_kpanic_stop_test();
     kernel_boot_diag_spin_test();
     kernel_boot_exception_test();
+    kernel_boot_protection_test();
     kernel_boot_tlb_shootdown_test(init_pid);
 
     /* Each AP installs its own per-CPU idle thread in smp_ap_c_entry BEFORE it

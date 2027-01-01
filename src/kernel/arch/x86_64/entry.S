@@ -9,7 +9,9 @@
  *
  * After loading CR3 and jumping to _start_high (the linked virtual address),
  * the lower-half identity map remains valid for the entire kernel lifetime as
- * the boot-time physical alias.
+ * the boot-time physical alias. The 64 MB alias (KERNEL_BOOTSTRAP_WINDOW_BYTES)
+ * lasts only until paging_init, whose root maps the kernel image alone at
+ * KERNEL_HIGHER_HALF_BASE.
  */
 .section .start.low, "ax"
 .global _start

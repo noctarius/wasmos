@@ -149,8 +149,8 @@ int32_t dma_region_reserve(uint32_t context_id, uint32_t pages, uint64_t* out_ph
         pfa_free_pages(phys, pages);
         return WASMOS_ERR_DMA_RANGE;
     }
-    /* Zeroed once here for every runtime: the frames reach a driver as they
-     * left their last owner, or as the allocator's poison pattern. */
+    /* Cleared once here for every runtime, so no driver reads what the frames
+     * last held or the allocator's poison pattern. */
     memset(phys_to_virt(phys), 0, (size_t)bytes);
     *out_phys = phys;
     return WASMOS_ERR_NONE;

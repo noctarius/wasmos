@@ -446,7 +446,6 @@ src/services/fs_manager/fs_manager.c args [FSMGR_MOUNT_DESC_MAX] #1278
 src/services/fs_manager/fs_manager.c desc [FSMGR_MOUNT_DESC_MAX] #1278
 src/services/fs_manager/fs_manager.c g_backends [FS_BACKEND_CAP] #1278
 src/services/fs_manager/fs_manager.c g_join [FSMGR_PATH_MAX] #1278
-src/services/fs_manager/fs_manager.c g_mount_waits [FSMGR_MOUNT_WAITS_CAP] #1278
 src/services/fs_manager/fs_manager.c g_payload [FSMGR_LINK_MAX_REQUEST] #1278
 src/services/fs_manager/fs_manager.c g_req_path [FSMGR_PATH_MAX] #1278
 src/services/fs_manager/fs_manager.c g_req_path2 [FSMGR_PATH_MAX] #1278

@@ -35,6 +35,8 @@ WRITING_OPS = ("mounts", "listopen", "chdir", "fdread")
 READING_OPS = ("mountwait", "mount", "umount", "fdwrite", "chanwrite")
 # A channel READ whose attached target is another client's buffer writes it.
 WRITING_OPS = WRITING_OPS + ("chanread",)
+# Concurrent MOUNT_WAITs the waits case holds: more than a fixed table of four.
+MOUNT_WAITS = 8
 # The plain-IPC FS_IPC_* requests among them: refused fs.NOT_AUTHORIZED.
 UNAUTHORIZED_OPS = ("chdir", "fdread", "fdwrite")
 
@@ -131,6 +133,28 @@ class FsmgrClientGrantTest(unittest.TestCase):
         descriptor or path out of whatever buffer the request named.
         """
         self._run("r", READING_OPS)
+
+    def test_c_every_mount_wait_is_held(self):
+        """fs-manager holds every MOUNT_WAIT whose mount does not exist, however
+        many are outstanding: its table grows, and refuses one with
+        fs.NO_CLIENT_SLOT only when the heap does (#1278). Eight from one
+        probe, on top of the boot's own (the app registry's wait for
+        /examples stays held in a boot without examples.img), exceed the four
+        a fixed table held."""
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send(f"spawn {PROBE} waits {MOUNT_WAITS}")
+        pattern = re.compile(rb"\[fgp\] waits n=(\d+) refused=(\d+) other=(\d+)\r?\n")
+        if not self.session.expect_from(mark, pattern, timeout_s=60):
+            self.fail(f"the waits probe never reported{self._tail()}")
+        n, refused, other = pattern.search(self.session.buf[mark:]).groups()
+        self.assertEqual(int(n), MOUNT_WAITS)
+        self.assertEqual(
+            (int(refused), int(other)),
+            (0, 0),
+            f"fs-manager refused or answered mount waits for paths nothing "
+            f"mounts{self._tail()}",
+        )
 
 
 if __name__ == "__main__":

@@ -1,14 +1,18 @@
 /* physmem.c - Physical page frame allocator.
  *
- * Two structures, not one bitmap: g_ranges is a sorted list of FREE extents
- * (allocation carves from it, freeing merges back into it), and g_refcount is a
- * per-frame byte reference count used to catch double frees and to let several
- * owners pin the same frame.  Both are derived from the UEFI memory map, taking
+ * Two allocator structures, not one bitmap: g_ranges is a sorted list of FREE
+ * extents (allocation carves from it, freeing merges back into it), and
+ * g_refcount is a per-frame byte reference count used to catch double frees
+ * and to let several owners pin the same frame.  Both are derived from the UEFI memory map, taking
  * EfiConventionalMemory plus the boot-services code/data regions the firmware
  * no longer needs after ExitBootServices (is_usable).  The kernel image and the
  * AP trampoline page are carved out of the free list by pfa_init; everything the
  * firmware did not report as usable (ACPI tables, MMIO, runtime services) is
  * simply never added.
+ *
+ * Two lists answer questions about the original map, not the free list:
+ * g_ram_ranges holds every RAM run the physmap maps (pfa_range_overlaps_ram),
+ * g_acpi_ranges the firmware ACPI extents (pfa_range_is_firmware_table).
  *
  * Poisoning (docs/architecture/06-memory-management.md, Frame Poisoning and
  * Violations): once pfa_poison_enable runs, a frame whose last reference drops
@@ -525,8 +529,9 @@ static int pfa_record_ram_run(uint64_t base, uint64_t bytes, void* ctx) {
  * the same map, so no run is dropped however many the map holds. Called once
  * from pfa_init with g_pfa_lock held, after the free list has its final table,
  * while the map is still reachable through its physical pointer. Returns 0, or
- * -1 when no run inside the bootstrap window fits the table or the second walk
- * disagrees with the first; g_ram_range_count is then 0, which
+ * -1 when the map cannot be walked, no run inside the bootstrap window fits the
+ * table or the second walk disagrees with the first; g_ram_range_count is then
+ * 0, which
  * pfa_range_overlaps_ram answers as RAM everywhere. */
 static int pfa_build_ram_table(const boot_info_t* boot_info) {
     uint64_t runs = 0;
@@ -1246,8 +1251,9 @@ uint64_t pfa_total_bytes(void) {
 /* Fail-closed test of whether [base, base+length) touches system RAM as the
  * physmap defines it (is_physmap_ram): every system-memory type, including
  * loader, runtime-services, ACPI and persistent memory the allocator never
- * owns, because the physmap maps all of it Normal write-back and a device
- * alias of it would carry conflicting attributes. Non-zero means "treat this
+ * owns, because the physmap maps all of it below KERNEL_PHYSMAP_BYTES Normal
+ * write-back and a device alias of it would carry conflicting attributes. RAM
+ * above that bound counts as well. Non-zero means "treat this
  * as RAM"; 0 means "definitely not RAM", and only that answer permits a caller
  * such as mmio_write32_phys or kernel_device_map to proceed.
  *

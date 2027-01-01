@@ -63,8 +63,9 @@ driver device windows (`device_window_map`) and `mmio_write32_phys`. It answers
 from the physmap's own definition of RAM, every run
 `pfa_for_each_physmap_range` yields (all system-memory types, loader,
 runtime-services, ACPI reclaim/NVS and persistent memory included, adjacent
-descriptors merged), because the physmap maps all of it Normal write-back and
-a Device or uncached alias of it would carry conflicting attributes.
+descriptors merged), because the physmap maps all of it below
+`KERNEL_PHYSMAP_BYTES` Normal write-back and a Device or uncached alias of it
+would carry conflicting attributes. RAM above that bound counts as well.
 `pfa_init` records those runs once, after the free list has its final table,
 in a table sized by a first walk over the same map and allocated inside the
 bootstrap window, so no run is dropped however many the map holds; a table

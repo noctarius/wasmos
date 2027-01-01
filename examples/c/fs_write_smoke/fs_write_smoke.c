@@ -4,11 +4,14 @@
  * calls, in both flavours: the descriptor API (open/read/write/close, plus
  * mkdir/rmdir/unlink) and the stream API (fopen/fwrite/fread/fclose).
  *
+ * Everything runs on /user, the FAT volume of the GPT image user.img: /boot is
+ * mounted read-only (docs/architecture/42-system-volumes-and-search-paths.md).
+ *
  * Covered: O_CREAT of a new empty file, a 1 KiB write that forces the file to
- * grow across clusters, a 12 KiB write and read in one call each on /user
+ * grow across clusters, a 12 KiB write and read in one call each
  * (larger than a channel record, so fs-manager hands the backend the client's
  * buffer as an input target, docs/architecture/33-completion-ports.md), a
- * 4000-byte write and read in one call each on /user (within a channel record,
+ * 4000-byte write and read in one call each (within a channel record,
  * so fs-manager carries the bytes in the record itself; Regression: #1180,
  * where such a write overran fs-manager's record scratch), directory
  * create/remove including the requirement that
@@ -18,13 +21,13 @@
  *
  * Prints "fs-write-smoke: ok" and exits 0, or a step-specific line and 1.
  *
- * Preconditions and side effects: /boot/write_smoke.txt must exist with the
- * exact original contents this app compares against. The app rewrites that file
- * during the run and restores it before exiting, so a failure part-way leaves
- * it modified and the next run reports "original mismatch". It also leaves
- * /boot/create.txt and /boot/stdio.txt behind — create.txt is deliberately not
- * deleted, see the note at the recreate step. The large step needs /user
- * mounted writable and removes the file it writes there. */
+ * Preconditions and side effects: /user/smoke.txt (userfs/smoke.txt) must
+ * exist with the exact original contents this app compares against. The app
+ * rewrites that file during the run and restores it before exiting, so a
+ * failure part-way leaves it modified and the next run reports "original
+ * mismatch". It also leaves /user/create.txt and /user/stdio.txt behind. The
+ * harness boots user.img under a snapshot=on overlay, so none of this
+ * outlives the session. */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
@@ -59,7 +62,7 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
-    fd = open("/boot/write_smoke.txt", O_RDONLY);
+    fd = open("/user/smoke.txt", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: open read failed");
         return 1;
@@ -72,17 +75,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fd = open("/boot/create.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open("/user/create.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         puts("fs-write-smoke: create open failed");
         return 1;
     }
     close(fd);
-    if (stat("/boot/create.txt", &st) != 0 || st.st_size != 0) {
+    if (stat("/user/create.txt", &st) != 0 || st.st_size != 0) {
         puts("fs-write-smoke: create stat failed");
         return 1;
     }
-    fd = open("/boot/create.txt", O_RDONLY);
+    fd = open("/user/create.txt", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: create reopen failed");
         return 1;
@@ -96,7 +99,7 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < sizeof(grow_pattern); ++i) {
         grow_pattern[i] = (char)('A' + (i % 23u));
     }
-    fd = open("/boot/create.txt", O_WRONLY | O_TRUNC);
+    fd = open("/user/create.txt", O_WRONLY | O_TRUNC);
     if (fd < 0) {
         puts("fs-write-smoke: grow open failed");
         return 1;
@@ -107,11 +110,11 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: grow write failed");
         return 1;
     }
-    if (stat("/boot/create.txt", &st) != 0 || st.st_size != (off_t)sizeof(grow_pattern)) {
+    if (stat("/user/create.txt", &st) != 0 || st.st_size != (off_t)sizeof(grow_pattern)) {
         puts("fs-write-smoke: grow stat failed");
         return 1;
     }
-    fd = open("/boot/create.txt", O_RDONLY);
+    fd = open("/user/create.txt", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: grow reopen failed");
         return 1;
@@ -123,10 +126,6 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: grow verify failed");
         return 1;
     }
-    /* The large step runs on /user, a FAT image, not on the /boot ESP:
-     * TODO(#1161): CI's QEMU 8.2 vvfat returns wrong bytes for a /boot file
-     * written in clusters that are not contiguous, so a mismatch there could
-     * not be told from an fs-fat fault. */
     for (size_t i = 0; i < sizeof(large); ++i) {
         large[i] = large_pattern(i);
     }
@@ -203,52 +202,50 @@ int main(int argc, char** argv) {
     }
     /* Clear anything a previous run left behind, so mkdir below is verifying
      * that creation works rather than that this is the first run on this
-     * filesystem. Without it the test passes exactly once per ESP and fails on
-     * every later run with "mkdir failed" -- which reads as an FS regression and
-     * looks intermittent, because CI gets a fresh ESP each time while a
-     * developer's tree keeps the directory forever. Failures here are ignored on
-     * purpose: not existing is the normal case. */
-    (void)unlink("/boot/create_dir/nested.txt");
-    (void)rmdir("/boot/create_dir");
-    if (mkdir("/boot/create_dir", 0) != 0) {
+     * filesystem: a volume written without an overlay keeps the directory, and
+     * the test would then pass once and fail on every later run with "mkdir
+     * failed". Failures here are ignored on purpose: not existing is the normal
+     * case. */
+    (void)unlink("/user/create_dir/nested.txt");
+    (void)rmdir("/user/create_dir");
+    if (mkdir("/user/create_dir", 0) != 0) {
         puts("fs-write-smoke: mkdir failed");
         return 1;
     }
-    if (stat("/boot/create_dir", &st) != 0 || (st.st_mode & S_IFMT) != S_IFDIR) {
+    if (stat("/user/create_dir", &st) != 0 || (st.st_mode & S_IFMT) != S_IFDIR) {
         puts("fs-write-smoke: mkdir stat failed");
         return 1;
     }
-    fd = open("/boot/create_dir/nested.txt", O_WRONLY | O_CREAT | O_TRUNC);
+    fd = open("/user/create_dir/nested.txt", O_WRONLY | O_CREAT | O_TRUNC);
     if (fd < 0) {
         puts("fs-write-smoke: nested create failed");
         return 1;
     }
     close(fd);
-    if (rmdir("/boot/create_dir") == 0) {
+    if (rmdir("/user/create_dir") == 0) {
         puts("fs-write-smoke: non-empty rmdir passed");
         return 1;
     }
-    if (unlink("/boot/create_dir/nested.txt") != 0) {
+    if (unlink("/user/create_dir/nested.txt") != 0) {
         puts("fs-write-smoke: nested unlink failed");
         return 1;
     }
-    if (rmdir("/boot/create_dir") != 0) {
+    if (rmdir("/user/create_dir") != 0) {
         puts("fs-write-smoke: rmdir failed");
         return 1;
     }
-    if (stat("/boot/create_dir", &st) == 0) {
+    if (stat("/user/create_dir", &st) == 0) {
         puts("fs-write-smoke: rmdir stat failed");
         return 1;
     }
-    /* Keep /create.txt for subsequent truncate/write checks; deleting this
-     * grown file can trip QEMU vvfat host assertions on some versions. */
-    fd = open("/boot/create.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    /* O_CREAT | O_TRUNC of the existing, grown create.txt. */
+    fd = open("/user/create.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         puts("fs-write-smoke: recreate open failed");
         return 1;
     }
     close(fd);
-    stream = fopen("/boot/stdio.txt", "wb");
+    stream = fopen("/user/stdio.txt", "wb");
     if (!stream) {
         puts("fs-write-smoke: stdio write open failed");
         return 1;
@@ -259,7 +256,7 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: stdio write failed");
         return 1;
     }
-    stream = fopen("/boot/stdio.txt", "ab");
+    stream = fopen("/user/stdio.txt", "ab");
     if (!stream) {
         puts("fs-write-smoke: stdio append open failed");
         return 1;
@@ -269,7 +266,7 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: stdio append failed");
         return 1;
     }
-    stream = fopen("/boot/stdio.txt", "rb");
+    stream = fopen("/user/stdio.txt", "rb");
     if (!stream) {
         puts("fs-write-smoke: stdio read open failed");
         return 1;
@@ -280,7 +277,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_WRONLY | O_TRUNC);
+    fd = open("/user/smoke.txt", O_WRONLY | O_TRUNC);
     if (fd < 0) {
         puts("fs-write-smoke: open write failed");
         return 1;
@@ -291,12 +288,12 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: write failed");
         return 1;
     }
-    if (stat("/boot/write_smoke.txt", &st) != 0 || st.st_size != (off_t)(sizeof(updated) - 1u)) {
+    if (stat("/user/smoke.txt", &st) != 0 || st.st_size != (off_t)(sizeof(updated) - 1u)) {
         puts("fs-write-smoke: truncate stat failed");
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_RDONLY);
+    fd = open("/user/smoke.txt", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: reopen failed");
         return 1;
@@ -309,7 +306,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_WRONLY | O_TRUNC);
+    fd = open("/user/smoke.txt", O_WRONLY | O_TRUNC);
     if (fd < 0) {
         puts("fs-write-smoke: reopen write failed");
         return 1;
@@ -321,7 +318,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_WRONLY | O_APPEND);
+    fd = open("/user/smoke.txt", O_WRONLY | O_APPEND);
     if (fd < 0) {
         puts("fs-write-smoke: append open failed");
         return 1;
@@ -332,12 +329,12 @@ int main(int argc, char** argv) {
         puts("fs-write-smoke: append failed");
         return 1;
     }
-    if (stat("/boot/write_smoke.txt", &st) != 0 || st.st_size != (off_t)(sizeof(appended) - 1u)) {
+    if (stat("/user/smoke.txt", &st) != 0 || st.st_size != (off_t)(sizeof(appended) - 1u)) {
         puts("fs-write-smoke: append stat failed");
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_RDONLY);
+    fd = open("/user/smoke.txt", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: append reopen failed");
         return 1;
@@ -350,7 +347,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_WRONLY | O_TRUNC);
+    fd = open("/user/smoke.txt", O_WRONLY | O_TRUNC);
     if (fd < 0) {
         puts("fs-write-smoke: final restore open failed");
         return 1;
@@ -362,7 +359,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fd = open("/boot/write_smoke.txt", O_RDONLY);
+    fd = open("/user/smoke.txt", O_RDONLY);
     if (fd < 0) {
         puts("fs-write-smoke: final reopen failed");
         return 1;

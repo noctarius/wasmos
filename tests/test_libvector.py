@@ -42,6 +42,7 @@ from qemu_test_framework import (
     build_config_enabled,
     default_config,
     requires_package,
+    system_tree_dir,
 )
 from wasm_inspect import parse_wasm, parse_wasmos_app
 
@@ -106,7 +107,7 @@ class LibvectorTest(unittest.TestCase):
             cls.session.close()
 
     def _library(self):
-        path = os.path.join(default_config().esp_dir, *LIBVECTOR.split("/"))
+        path = os.path.join(system_tree_dir(), *LIBVECTOR.split("/"))
         with open(path, "rb") as f:
             data = f.read()
         app = parse_wasmos_app(data)

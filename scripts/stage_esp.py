@@ -10,17 +10,18 @@ The plan is JSON written by the build generator:
      "dirs":     [dest, ...],          # directories that exist even when empty
      "remove":   [dest, ...]}          # files and trees the configuration turned off
 
-Files are copied only when their content differs, so an unchanged ESP keeps
-its timestamps. On the ESP, entries that are not in the plan are left alone: a
-test may have written them, and QEMU's fat:rw: backend writes NvVars. An
-optional tree or package the configuration no longer stages is named under
-"remove" instead, so turning an option off takes its files out of an existing
-ESP.
+Files are copied only when their content differs, so an unchanged tree keeps
+its timestamps. An optional tree or package the configuration no longer stages
+is named under "remove", which deletes it from an existing tree and tells the
+test harness the configuration switched it off (switched_off_packages,
+scripts/qemu_test_framework.py).
 
 With --prune, every entry that is not in the plan is deleted, so the staged
-tree holds exactly the plan. The wasmos/ tree is staged that way: nothing but
-this script writes it, and mkfs_wfs --populate copies all of it into
-wasmos.img, so a file dropped from the plan must leave the tree.
+tree holds exactly the plan. Both trees are staged that way
+(scripts/system/BUILD.py esp): nothing but this script writes them -- the ESP
+is attached read-only (`fat:`, docs/architecture/42-system-volumes-and-search-
+paths.md, "Test Harness") -- and mkfs_wfs --populate copies all of wasmos/
+into wasmos.img, so a file dropped from a plan must leave its tree.
 """
 
 from __future__ import annotations

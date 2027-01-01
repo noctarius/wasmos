@@ -18,7 +18,7 @@ host. This script carries the target's command across instead.
                      checkout, with the stored paths resolved against it;
                      refused (status 2) when run-env.json is unreadable, or a
                      stored path, a tree file the harness reads (.config,
-                     esp-plan.json) or an absolute firmware or emulator path
+                     wasmos-plan.json) or an absolute firmware or emulator path
                      is missing
 
 A variable set non-empty in the environment of `run` overrides the stored one:
@@ -125,7 +125,7 @@ def save(build_dir):
 # paths (scripts/qemu_test_framework.py: build_config_enabled,
 # switched_off_packages). Without them every configuration check reads "off"
 # and every package "present", and tests skip or fail for the wrong reason.
-TREE_FILES = (".config", "esp-plan.json")
+TREE_FILES = (".config", "wasmos-plan.json")
 
 
 def battery_env(spec, root, environ):

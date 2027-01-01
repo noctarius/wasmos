@@ -31,6 +31,7 @@ from qemu_test_framework import (
     build_config_enabled,
     default_config,
     requires_build_output,
+    system_tree_dir,
 )
 
 
@@ -41,7 +42,7 @@ def requires_rsa_test_key(test):
     with it and missing the key lacks a build output (requires_build_output)."""
     if not build_config_enabled("WASMOS_TEST_SIGNING_KEYS"):
         return unittest.skip("the tree installs no RSA test key")(test)
-    key = os.path.join(default_config().esp_dir, "system", "keys", "rsa-test.pem")
+    key = os.path.join(system_tree_dir(), "system", "keys", "rsa-test.pem")
     return requires_build_output(key, reason="the RSA test key is not staged")(test)
 
 

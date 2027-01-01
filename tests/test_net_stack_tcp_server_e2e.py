@@ -1,13 +1,10 @@
-import os
 import re
-import shutil
 import socket
 import unittest
 
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    default_kernel_path,
     requires_package,
 )
 
@@ -50,10 +47,6 @@ class NetStackTcpServerE2ETest(unittest.TestCase):
             f",hostfwd=tcp:127.0.0.1:{CLOSE_HOST_PORT}-10.0.2.15:{CLOSE_GUEST_PORT}"
             f",hostfwd=tcp:127.0.0.1:{LINGER_HOST_PORT}-10.0.2.15:{LINGER_GUEST_PORT}"
         )
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            shutil.copyfile(kernel_src, kernel_dst)
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)

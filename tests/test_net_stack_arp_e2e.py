@@ -1,11 +1,8 @@
-import os
-import shutil
 import unittest
 
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    default_kernel_path,
     requires_package,
 )
 
@@ -19,10 +16,6 @@ class NetStackArpE2ETest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cfg = default_config()
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            shutil.copyfile(kernel_src, kernel_dst)
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
 

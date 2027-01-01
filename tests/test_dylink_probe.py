@@ -31,6 +31,7 @@ from qemu_test_framework import (
     build_config_enabled,
     default_build_dir,
     default_config,
+    system_tree_dir,
 )
 from wasm_inspect import parse_wasm, parse_wasmos_app
 
@@ -298,7 +299,7 @@ class DylinkLanguagesTest(_DylinkSession):
         # The package defines none of the C library or the service runtime:
         # malloc and the coroutine runtime are imports the link set binds, and
         # the module exports the heap libc.wlp's allocator manages.
-        path = os.path.join(default_config().esp_dir, "examples", "dylink_c.wap")
+        path = os.path.join(system_tree_dir(), "examples", "dylink_c.wap")
         with open(path, "rb") as f:
             data = f.read()
         app = parse_wasmos_app(data)
@@ -323,7 +324,7 @@ class DylinkLanguagesTest(_DylinkSession):
         before = self.session.syslog_tail(1 << 20)
         self._cmd_expect("cd /wasmos/examples", [b"/wasmos/examples wamos>"])
         self._cmd_expect("libc_files", [LIBC_FILES_LINE])
-        path = os.path.join(default_config().esp_dir, "examples", "libc_files.wap")
+        path = os.path.join(system_tree_dir(), "examples", "libc_files.wap")
         with open(path, "rb") as f:
             data = f.read()
         app = parse_wasmos_app(data)
@@ -331,7 +332,7 @@ class DylinkLanguagesTest(_DylinkSession):
             data[app["wasm_offset"] : app["wasm_offset"] + app["wasm_size"]]
         )
         self.assertEqual(module["dylink"]["needed"], ["libc.wlp"])
-        lib_path = os.path.join(default_config().esp_dir, "system", "lib", "libc.wlp")
+        lib_path = os.path.join(system_tree_dir(), "system", "lib", "libc.wlp")
         with open(lib_path, "rb") as f:
             lib_data = f.read()
         lib_app = parse_wasmos_app(lib_data)

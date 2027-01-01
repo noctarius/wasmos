@@ -1,11 +1,8 @@
-import os
-import shutil
 import unittest
 
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    default_kernel_path,
     requires_package,
 )
 
@@ -35,10 +32,6 @@ class NetStackLinkNotifyE2ETest(unittest.TestCase):
         cfg = default_config()
         # A monitor is required to drive `set_link` from the test.
         cfg.enable_monitor = True
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            shutil.copyfile(kernel_src, kernel_dst)
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
 

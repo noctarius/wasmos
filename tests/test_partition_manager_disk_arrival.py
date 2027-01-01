@@ -20,7 +20,7 @@ far enough behind the ATA drives to separate the two paths in a log.
 
 The disk is built here rather than checked in: `scripts/make_gpt_image.py` is the
 tree's own GPT writer, and QEMU cannot present a GPT any other way -- a
-directory-backed `fat:rw:` drive always synthesises a classic MBR.
+directory-backed `fat:` drive always synthesises a classic MBR.
 """
 
 import os

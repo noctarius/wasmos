@@ -10,7 +10,7 @@ pinned below -- upstream QEMU with virglrenderer and ANGLE on Metal, display
 WASMOS_QEMU_GL_RELEASE, WASMOS_QEMU_GL_SHA256); it is fetched into
 <repo>/.cache/qemu-gl (gitignored), checked against the pinned SHA-256, and
 never replaces the QEMU the test batteries run on. That build has no vvfat block driver, so the ESP directory
-cannot be attached as `fat:rw:`; `esp-image` packs it into a FAT32 disk image
+cannot be attached as `fat:`; `esp-image` packs it into a FAT32 disk image
 (hdiutil) instead.
 
 configure calls detect_3d() and hint(); scripts/system/BUILD.py generates
@@ -214,7 +214,7 @@ def fetch(pin: Pin, cache_dir: Path = DEFAULT_CACHE) -> Path:
 def esp_image(src: Path, out: Path, size_mib: int = 256) -> None:
     """Pack the ESP tree at `src` into a raw FAT32 disk image with an MBR at
     `out`, for a QEMU without vvfat. macOS only (hdiutil); elsewhere a GL QEMU
-    is a distribution build, which attaches the directory as fat:rw:."""
+    is a distribution build, which attaches the directory as `fat:`."""
     if platform.system() != "Darwin":
         raise RuntimeError("esp-image needs hdiutil (macOS)")
     out.parent.mkdir(parents=True, exist_ok=True)

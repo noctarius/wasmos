@@ -82,7 +82,7 @@ class MissingPaths(unittest.TestCase):
                 sorted(
                     [
                         os.path.join(build, "kernel.elf"),
-                        os.path.join(build, "esp-plan.json"),
+                        os.path.join(build, "wasmos-plan.json"),
                     ]
                 ),
             )

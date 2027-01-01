@@ -17,8 +17,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
 
 RESTARTS = 2
-BOOT_FILE = "/boot/system/devmgr/rules/default.rules"
-BOOT_TEXT = b'SUBSYSTEM=="boot", ENV{MOUNT}="/home/user"'
+# One of the bootstrap files, which are all /boot holds
+# (docs/architecture/42-system-volumes-and-search-paths.md, "The Bootstrap Set").
+BOOT_FILE = "/boot/kernel.cmdline"
+BOOT_TEXT = b"system.volume="
 WFS_FILE = "/wfs/hello.txt"
 WFS_TEXT = b"hello from the WFS volume"
 

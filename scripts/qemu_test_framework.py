@@ -115,15 +115,14 @@ class QemuConfig:
     # The qemu-system binary. Empty: WASMOS_QEMU, else qemu-system-<arch> from
     # PATH.
     qemu_binary: str = ""
-    isolate_esp: bool = False
     # Boot options appended to this session's \kernel.cmdline, e.g.
-    # ("linmem.slots=36",). Non-empty implies isolate_esp: the options go into a
-    # private copy of the ESP, never the shared one other sessions boot.
+    # ("linmem.slots=36",). The options go into a private copy of the ESP (the
+    # bootstrap set, about 10 MiB), never the shared one other sessions boot.
+    # Every other session boots the shared ESP, which is read-only
+    # (docs/architecture/42-system-volumes-and-search-paths.md, "Test
+    # Harness"); a test that rearranges system files does so on its own system
+    # volume (volume_prepare).
     kernel_options: tuple = ()
-    # Called with the path of this session's private ESP copy before it boots,
-    # to rearrange the files a test is about (a library moved, a directory in
-    # its place). Set implies isolate_esp, like kernel_options.
-    esp_prepare: Optional[Callable[[str], None]] = None
     # QMP monitor: set enable_monitor=True to have QemuSession auto-create the
     # socket, or set monitor_socket directly to a path to use a specific one.
     enable_monitor: bool = False
@@ -134,13 +133,10 @@ class QemuConfig:
     # session adds that UART as the second `-serial`, backed by a Unix socket
     # (diag_doorbell_socket, created by QemuSession.start), and names it to the
     # kernel with `debug.diag_doorbell=0x9040000,40` -- the address and INTID
-    # virt gives its second UART. The option travels in the ESP copy's
-    # kernel.cmdline, so a session gets the doorbell only when its ESP is copied
-    # anyway (isolate_esp, kernel_options or esp_prepare, as under the run
-    # targets): a test that keeps its ESP across sessions (isolate_esp=False)
-    # still sees its own writes. Ignored on x86_64, whose stall dump sends the
-    # monitor NMI, and with klog_port "com2". WASMOS_QEMU_DIAG_DOORBELL=0 turns
-    # it off.
+    # virt gives its second UART. The option is one of the session's
+    # kernel_options, so it travels in a private copy of the ESP. Ignored on
+    # x86_64, whose stall dump sends the monitor NMI, and with klog_port
+    # "com2". WASMOS_QEMU_DIAG_DOORBELL=0 turns it off.
     diag_doorbell: bool = True
     diag_doorbell_socket: str = ""
     smp_count: int = 1
@@ -666,11 +662,12 @@ def flaky(issue: int):
 
 
 def switched_off_packages(build_dir: str = "out/default") -> set:
-    """The ESP paths the tree under test leaves out because the configuration
-    switched their component off: the "remove" list of its staging plan
-    (<build-dir>/esp-plan.json, scripts/system/BUILD.py esp). Empty when the
-    tree has no plan, so a package reads as present."""
-    path = os.path.join(default_build_dir(build_dir), "esp-plan.json")
+    """The system-volume paths the tree under test leaves out because the
+    configuration switched their component off: the "remove" list of the
+    system tree's staging plan (<build-dir>/wasmos-plan.json,
+    scripts/system/BUILD.py esp). Empty when the tree has no plan, so a package
+    reads as present."""
+    path = os.path.join(default_build_dir(build_dir), "wasmos-plan.json")
     try:
         with open(path, encoding="utf-8") as fh:
             return set(json.load(fh).get("remove", []))
@@ -708,7 +705,7 @@ def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
 
 def requires_package(*dests: str, on: tuple = ()):
     """Skip a test or test class when the tree under test switched off the
-    component that installs any of `dests` (ESP paths such as
+    component that installs any of `dests` (system-volume paths such as
     "system/drivers/virtio_net.wap"). The subject is then absent, not broken;
     a package missing for any other reason fails the test. `on` limits the
     requirement to those guest architectures -- the virtio GPU is aarch64's
@@ -840,7 +837,6 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
     system_image = os.environ.get(
         "WASMOS_SYSTEM_IMAGE", os.path.join(build_dir, "wasmos.img")
     )
-    isolate_esp = os.environ.get("WASMOS_QEMU_ISOLATE_ESP", "0") == "1"
     # On by default: the monitor is what makes dump_stall_state possible, and a
     # stall that produces no diagnosis is the failure mode this is here to end.
     enable_monitor = os.environ.get("WASMOS_QEMU_MONITOR", "1") != "0"
@@ -862,7 +858,6 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
         wfs_image=wfs_image,
         wfs_virtio_image=wfs_virtio_image,
         system_image=system_image,
-        isolate_esp=isolate_esp,
         enable_monitor=enable_monitor,
         monitor_socket=monitor_socket,
         smp_count=smp_count,
@@ -885,6 +880,15 @@ def system_volume_uuid(esp_dir: str) -> str:
             if option.startswith("system.volume="):
                 return option[len("system.volume=") :]
     raise RuntimeError(f"{esp_dir}/kernel.cmdline names no system.volume")
+
+
+def system_tree_dir(cfg: Optional["QemuConfig"] = None) -> str:
+    """The staged system tree, out/<dir>/wasmos beside the system image: what
+    /wasmos holds, under the same relative paths. A test that inspects a
+    staged file on the host (a package's size, a key) reads it here; the ESP
+    holds only the bootstrap set."""
+    cfg = cfg or default_config()
+    return os.path.join(os.path.dirname(os.path.abspath(cfg.system_image)), "wasmos")
 
 
 def prepare_system_image(
@@ -970,8 +974,8 @@ class StorageLayout:
 
     # The driver that publishes all three, as `blkinfo` prints it (driver=).
     driver: str
-    # The ESP: a `fat:rw:` drive, which QEMU presents with a classic MBR and
-    # one FAT partition (<boot_disk>p1).
+    # The ESP: a `fat:` drive, which QEMU presents with a classic MBR and one
+    # FAT partition (<boot_disk>p1).
     boot_disk: str
     boot_unit: int
     # The /user image: GPT, one FAT partition labelled for the /user rule.
@@ -1222,19 +1226,26 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
             cmd += ["-display", cfg.display]
     if cfg.ovmf_vars:
         cmd += ["-drive", f"if=pflash,format=raw,file={cfg.ovmf_vars}"]
+    # The ESP is read-only (docs/architecture/42-system-volumes-and-search-
+    # paths.md, Decision 1): QEMU's vvfat without `rw:`, under a snapshot=on
+    # overlay because an IDE disk refuses a read-only node. vvfat never sees a
+    # guest write, which it cannot carry (#676); /boot mounts read-only
+    # (ENV{RO}), and a firmware write lands in the overlay, discarded when
+    # QEMU exits. The run targets attach it the same way (esp_drive,
+    # scripts/system/BUILD.py).
     if arch.qemu_ide:
-        cmd += ["-drive", f"format=raw,file=fat:rw:{cfg.esp_dir}"]
+        cmd += ["-drive", f"format=raw,snapshot=on,file=fat:{cfg.esp_dir}"]
     else:
         # Pinned like every other disk: a virtio-blk unit is derived from its
         # slot, and an automatic slot moves with the devices a test adds.
         cmd += [
             "-drive",
-            f"if=none,id=espdisk,format=raw,file=fat:rw:{cfg.esp_dir}",
+            f"if=none,id=espdisk,format=raw,snapshot=on,file=fat:{cfg.esp_dir}",
             "-device",
             f"virtio-blk-pci,drive=espdisk,id=espdiskdev,addr={BOOT_VIRTIO_BLK_ADDR}",
         ]
     if cfg.userfs_image:
-        # A raw GPT image, not a `fat:rw:` directory: the /user volume is a real
+        # A raw GPT image, not a `fat:` directory: the /user volume is a real
         # partition with a label, which is what its mount rule matches on.
         #
         # Overlaid for the same reason the WFS drive is: it is a build artifact
@@ -1885,8 +1896,6 @@ class QemuSession:
             return "WASMOS_QEMU_DIAG_DOORBELL=0"
         if cfg.klog_port == "com2":
             return "the kernel log takes the second UART"
-        if not (cfg.isolate_esp or cfg.kernel_options or cfg.esp_prepare):
-            return "the session keeps its ESP, which carries no boot option"
         qemu = cfg.qemu_binary or "qemu-system-aarch64"
         if not qemu_maps_diag_doorbell(qemu):
             return f"{qemu}'s virt machine maps no second PL011 at 0x{DIAG_DOORBELL_MMIO:x}"
@@ -1965,32 +1974,21 @@ class QemuSession:
                 runtime_cfg,
                 kernel_options=(*runtime_cfg.kernel_options, "log.serial=com2"),
             )
-        if (
-            runtime_cfg.isolate_esp
-            or runtime_cfg.kernel_options
-            or runtime_cfg.esp_prepare
-        ):
+        if runtime_cfg.kernel_options:
+            # The one file a session changes on the ESP is kernel.cmdline, so
+            # the bootstrap set is copied and the options appended there.
             temp_root = tempfile.mkdtemp(prefix="wasmos-esp-")
             runtime_esp = os.path.join(temp_root, "esp")
             shutil.copytree(runtime_cfg.esp_dir, runtime_esp)
-            if runtime_cfg.esp_prepare:
-                runtime_cfg.esp_prepare(runtime_esp)
-            if runtime_cfg.kernel_options:
-                cmdline_path = os.path.join(runtime_esp, "kernel.cmdline")
-                shipped = ""
-                if os.path.exists(cmdline_path):
-                    with open(cmdline_path, "r", encoding="ascii") as f:
-                        shipped = f.read().strip()
-                with open(cmdline_path, "w", encoding="ascii") as f:
-                    f.write(
-                        " ".join([shipped, *runtime_cfg.kernel_options]).strip() + "\n"
-                    )
-            # replace() rather than a field-by-field rebuild: this used to list
-            # every field, so a field added to QemuConfig was silently dropped
-            # from an isolated-ESP run and the test quietly ran without it.
-            runtime_cfg = replace(
-                runtime_cfg, esp_dir=runtime_esp, isolate_esp=False, esp_prepare=None
-            )
+            cmdline_path = os.path.join(runtime_esp, "kernel.cmdline")
+            shipped = ""
+            if os.path.exists(cmdline_path):
+                with open(cmdline_path, "r", encoding="ascii") as f:
+                    shipped = f.read().strip()
+            with open(cmdline_path, "w", encoding="ascii") as f:
+                f.write(" ".join([shipped, *runtime_cfg.kernel_options]).strip() + "\n")
+            # replace() keeps every other field of the configuration.
+            runtime_cfg = replace(runtime_cfg, esp_dir=runtime_esp)
             self._esp_runtime_dir = temp_root
             atexit.register(self._cleanup_esp_runtime_dir)
         if runtime_cfg.volume_prepare:
@@ -2021,7 +2019,6 @@ class QemuSession:
             monitor_socket = os.path.join(tmp_dir, "qmp.sock")
             runtime_cfg = replace(
                 runtime_cfg,
-                isolate_esp=False,
                 enable_monitor=True,
                 monitor_socket=monitor_socket,
             )

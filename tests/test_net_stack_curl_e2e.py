@@ -1,5 +1,3 @@
-import os
-import shutil
 import socket
 import threading
 import unittest
@@ -7,7 +5,6 @@ import unittest
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    default_kernel_path,
     requires_package,
 )
 
@@ -64,10 +61,6 @@ class NetStackCurlE2ETest(unittest.TestCase):
         cls.thread.start()
 
         cfg = default_config()
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            shutil.copyfile(kernel_src, kernel_dst)
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)
@@ -98,19 +91,19 @@ class NetStackCurlE2ETest(unittest.TestCase):
             "curl did not print the HTTP body to stdout",
         )
 
-        # 2) body to a file in the writable /boot volume, then read it back
+        # 2) body to a file on the writable /user volume, then read it back
         mark = session.mark()
         session.send(
-            "spawn /wasmos/system/utils/curl " + target + " -o /boot/curl_dl.txt"
+            "spawn /wasmos/system/utils/curl " + target + " -o /user/curl_dl.txt"
         )
         self.assertTrue(
             session.expect_from(
-                mark, b"[curl] wrote 19 bytes to /boot/curl_dl.txt", timeout_s=45
+                mark, b"[curl] wrote 19 bytes to /user/curl_dl.txt", timeout_s=45
             ),
             "curl did not report writing the body to the file",
         )
         mark = session.mark()
-        session.send("cat /boot/curl_dl.txt")
+        session.send("cat /user/curl_dl.txt")
         self.assertTrue(
             session.expect_from(mark, _BODY, timeout_s=30),
             "the downloaded file did not contain the HTTP body",

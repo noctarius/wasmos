@@ -1,12 +1,9 @@
-import os
 import re
-import shutil
 import unittest
 
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    default_kernel_path,
     requires_package,
 )
 
@@ -32,13 +29,6 @@ class VirtioNetE2ETest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cfg = default_config()
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            try:
-                shutil.copyfile(kernel_src, kernel_dst)
-            except Exception:
-                pass
         cls.session = QemuSession(cfg, timeout_s=150)
         cls.session.start()
 
@@ -110,13 +100,6 @@ class VirtioNetLateArpReplyTest(unittest.TestCase):
         cfg = default_config()
         if not cfg.enable_monitor:
             raise unittest.SkipTest("needs the QMP monitor (WASMOS_QEMU_MONITOR=0)")
-        kernel_src = default_kernel_path()
-        kernel_dst = os.path.join(cfg.esp_dir, "kernel.elf")
-        if os.path.exists(kernel_src) and os.path.isdir(cfg.esp_dir):
-            try:
-                shutil.copyfile(kernel_src, kernel_dst)
-            except Exception:
-                pass
         # interval is in microseconds (a uint32): 3600 s, far past the test.
         cfg.extra_args = tuple(cfg.extra_args) + (
             "-object",

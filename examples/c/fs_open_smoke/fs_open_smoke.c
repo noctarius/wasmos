@@ -11,9 +11,10 @@
  *
  * Prints "fs-open-smoke: ok" and exits 0, or a step-specific line and 1.
  *
- * Precondition: /boot/large_read.txt must exist, be exactly 6858 bytes, and
- * still carry the two byte sequences compared here — the expectations are
- * hard-coded against that fixture. */
+ * Precondition: /user/large.txt (userfs/large.txt, on the FAT volume of
+ * user.img) must exist, be exactly 6858 bytes, and still carry the two byte
+ * sequences compared here — the expectations are hard-coded against that
+ * fixture. */
 #include "string.h"
 #include "stdio.h"
 #include "sys/stat.h"
@@ -30,7 +31,7 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
-    if (stat("/boot/large_read.txt", &st) != 0) {
+    if (stat("/user/large.txt", &st) != 0) {
         puts("fs-open-smoke: stat failed");
         return 1;
     }
@@ -43,7 +44,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    file = fopen("/boot/large_read.txt", "r");
+    file = fopen("/user/large.txt", "r");
     if (!file) {
         puts("fs-open-smoke: open failed");
         return 1;

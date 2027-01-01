@@ -46,6 +46,9 @@ static uint8_t g_refcount_static[PFA_STATIC_TRACKED_PAGES];
 
 static uint8_t* g_refcount = g_refcount_static;
 static uint64_t g_tracked_pages = PFA_STATIC_TRACKED_PAGES;
+/* The frame the dynamic refcount array starts at, 0 while g_refcount is the
+ * static one; pfa_tables_to_physmap re-derives g_refcount from it. */
+static uint64_t g_refcount_phys;
 
 /* A frame's count is 0 (free), 1..PFA_REF_MAX (references held), or
  * PFA_REF_QUARANTINED (never reused, frees and pins ignored). */
@@ -104,6 +107,9 @@ typedef struct {
 #define PFA_BOOT_RANGES 128u
 static pfa_range_t g_ranges_boot[PFA_BOOT_RANGES];
 static pfa_range_t* g_ranges = g_ranges_boot;
+/* The frame the worst-case extent table starts at, 0 while g_ranges is the
+ * boot table; pfa_tables_to_physmap re-derives g_ranges from it. */
+static uint64_t g_ranges_phys;
 static uint32_t g_range_capacity = PFA_BOOT_RANGES;
 static uint32_t g_range_count;
 static ksync_spinlock_t g_pfa_lock;
@@ -140,15 +146,26 @@ typedef struct {
     uint32_t pid;
 } pfa_violation_t;
 
-/* Image-window pointer to the physical frame `phys`, for pfa_init's own
+/* Bootstrap-window pointer to the physical frame `phys`, for pfa_init's own
  * tables, which run before paging_init builds the physmap: `phys` must lie
- * below KERNEL_BOOTSTRAP_WINDOW_BYTES. The window is shared by every root, so
- * the pointer stays valid afterwards. */
+ * below KERNEL_BOOTSTRAP_WINDOW_BYTES. Valid only until paging_init loads the
+ * kernel's tables; pfa_tables_to_physmap then moves the tables to
+ * pfa_physmap_ptr. */
 static void* pfa_phys_ptr(uint64_t phys) {
 #ifdef WASMOS_PHYSMEM_TEST_SEAMS
     return physmem_test_phys_ptr(phys);
 #else
     return ptr_cast(void, phys + KERNEL_HIGHER_HALF_BASE);
+#endif
+}
+
+/* Physmap pointer to the physical frame `phys`, valid once paging_init has
+ * built the physmap. */
+static void* pfa_physmap_ptr(uint64_t phys) {
+#ifdef WASMOS_PHYSMEM_TEST_SEAMS
+    return physmem_test_phys_ptr(phys);
+#else
+    return phys_to_virt(phys);
 #endif
 }
 
@@ -467,6 +484,7 @@ static int pfa_upgrade_refcount(uint64_t* out_pages, uint64_t* out_alloc_pages) 
     }
 
     g_refcount = dyn;
+    g_refcount_phys = rc_phys;
     /* Every bit is clear: pfa_init runs before poisoning is enabled. */
     g_poisoned = dyn + needed_pages;
     g_tracked_pages = needed_pages;
@@ -493,6 +511,7 @@ static uint64_t pfa_upgrade_ranges(void) {
     pfa_range_t* table = (pfa_range_t*)pfa_phys_ptr(phys);
     memcpy(table, g_ranges, (size_t)g_range_count * sizeof(pfa_range_t));
     g_ranges = table;
+    g_ranges_phys = phys;
     g_range_capacity = (uint32_t)capacity;
     return table_pages;
 }
@@ -520,6 +539,7 @@ static uint64_t pfa_upgrade_ranges(void) {
 void pfa_init(const boot_info_t* boot_info) {
     ksync_spinlock_init(&g_pfa_lock);
     g_ranges = g_ranges_boot;
+    g_ranges_phys = 0;
     g_range_capacity = PFA_BOOT_RANGES;
     g_range_count = 0;
     g_initial_total_pages = 0;
@@ -1081,6 +1101,18 @@ int pfa_try_pin_page(uint64_t phys) {
 
 void pfa_poison_enable(void) {
     __atomic_store_n(&g_poison_live, 1u, __ATOMIC_RELEASE);
+}
+
+void pfa_tables_to_physmap(void) {
+    ksync_spinlock_lock(&g_pfa_lock);
+    if (g_refcount_phys != 0) {
+        g_refcount = (uint8_t*)pfa_physmap_ptr(g_refcount_phys);
+        g_poisoned = g_refcount + g_tracked_pages;
+    }
+    if (g_ranges_phys != 0) {
+        g_ranges = (pfa_range_t*)pfa_physmap_ptr(g_ranges_phys);
+    }
+    ksync_spinlock_unlock(&g_pfa_lock);
 }
 
 uint64_t pfa_quarantined_pages(void) {

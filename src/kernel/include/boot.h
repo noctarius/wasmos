@@ -163,10 +163,10 @@ typedef struct {
     /* The UEFI runtime services table, valid only with
      * BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT. Unlike every pointer above, this is a
      * KERNEL VIRTUAL address: the loader has called SetVirtualAddressMap with
-     * each EFI_MEMORY_RUNTIME region at its direct-map alias
-     * (phys | KERNEL_HIGHER_HALF_BASE), so the table and the code it points at
-     * run where the kernel already maps them, and the memory map's VirtualStart
-     * fields say so. The flag is set only on a loader built with
+     * each EFI_MEMORY_RUNTIME region at KERNEL_EFI_RUNTIME_VA + its physical
+     * address (aarch64 vm_layout.h), and the memory map's VirtualStart fields
+     * say so; the kernel maps the regions there (efi_rtc_init) before the
+     * first call. The flag is set only on a loader built with
      * WASMOS_EFI_RUNTIME (Kconfig WASMOS_RTC_EFI) whose map call succeeded. */
     uint64_t efi_runtime_services;
     /* The console UART the firmware names in its ACPI SPCR table (Microsoft

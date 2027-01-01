@@ -1,11 +1,10 @@
-"""Boot with more RAM than the kernel image's window covers.
+"""Boot with more RAM than entry.S's bootstrap window covers.
 
-The harness boots 512 MiB, which the kernel image's own window covers on both
-architectures, so no other suite hands the kernel a frame outside it. This
-class boots 4 GiB: on x86_64 that puts RAM above the 4 GiB PCI hole, on aarch64
-(RAM from 1 GiB on QEMU virt) up to 5 GiB, so the firmware's boot data, the
-frame allocator's tables and ordinary allocations all may lie above the image
-window and must be reached through the kernel's physmap
+The harness boots 512 MiB. This class boots 4 GiB: on x86_64 that puts RAM
+above the 4 GiB PCI hole, on aarch64 (RAM from 1 GiB on QEMU virt) up to
+5 GiB, so the firmware's boot data, the frame allocator's tables and ordinary
+allocations all may lie far from the kernel image and must be reached through
+the kernel's physmap, the only mapping of RAM besides the image itself
 (docs/architecture/06-memory-management.md, Address Space Layout).
 """
 

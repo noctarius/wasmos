@@ -16,14 +16,13 @@
 #include <stddef.h>
 
 #include "arch/arch_mmio.h"
-#include "arch/vm_layout.h"
+#include "arch/aarch64/device_map.h"
 #include "gic_backend_aarch64.h"
 #include "klog.h"
 #include "kpanic.h"
 #include "sync/spinlock.h"
 
-/* QEMU virt's distributor until gic_set_platform. */
-uintptr_t g_gicd_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | 0x08000000ULL);
+uintptr_t g_gicd_base;
 uint8_t g_gic_stop_fiq;
 uint8_t g_gic_spi_group1 = 1;
 
@@ -49,23 +48,20 @@ static ksync_spinlock_t g_gicd_lock;
 #define GICD_PIDR2_V2 0x0FE8u
 #define GICD_PIDR2_V3 0xFFE8u
 #define GICD_PIDR2_ARCH_REV(v) (((v) >> 4) & 0xFu)
-/* A GICv2 CPU interface's register frame: GICC_CTLR..GICC_DIR. */
-#define GICC_SPAN 0x2000u
 /* QEMU virt's GICv2 CPU interface, used when the MADT names none. */
 #define GICC_VIRT_PHYS 0x08010000ULL
-
-int gic_window_reachable(uint64_t phys, uint64_t bytes) {
-    return phys != 0u && bytes <= KERNEL_DIRECT_MAP_DEVICE_BYTES &&
-           phys <= KERNEL_DIRECT_MAP_DEVICE_BYTES - bytes;
-}
+/* QEMU virt's distributor, used when the MADT names none. */
+#define GICD_VIRT_PHYS 0x08000000ULL
+/* A distributor spans 64 KiB on a GICv3, 4 KiB on a GICv2; the larger window
+ * is mapped either way. */
+#define GICD_SPAN 0x10000u
 
 int gic_set_platform(const acpi_gic_t* gic, const acpi_sdt_header_t* madt) {
-    /* A distributor spans 64 KiB on a GICv3, 4 KiB on a GICv2; the larger
-     * window is required either way. */
-    if (!gic || !gic_window_reachable(gic->gicd, 0x10000u)) {
+    uintptr_t gicd = gic ? kernel_device_map(gic->gicd, GICD_SPAN) : 0u;
+    if (!gicd) {
         return -1;
     }
-    g_gicd_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | gic->gicd);
+    g_gicd_base = gicd;
     g_madt_version = gic->gic_version;
     g_madt_gicc = gic->gicc;
     gicv3_set_madt(madt);
@@ -102,7 +98,7 @@ static void gic_select_backend(void) {
     if (version == 2u) {
         uint64_t gicc = g_madt_gicc != 0u ? g_madt_gicc : GICC_VIRT_PHYS;
         if (gicv2_set_cpu_interface(gicc) != 0) {
-            klog_printf("[gic] GICv2 CPU interface %016llx outside the direct map\n",
+            klog_printf("[gic] GICv2 CPU interface %016llx cannot be mapped\n",
                         (unsigned long long)gicc);
             kpanic("aarch64_gicc_unreachable", gicc, 0);
         }
@@ -116,6 +112,12 @@ static void gic_select_backend(void) {
 
 void gic_init(void) {
     ksync_spinlock_init(&g_gicd_lock);
+    if (!g_gicd_base) {
+        g_gicd_base = kernel_device_map(GICD_VIRT_PHYS, GICD_SPAN);
+        if (!g_gicd_base) {
+            kpanic("aarch64_gicd_unmapped", GICD_VIRT_PHYS, 0);
+        }
+    }
     gic_select_backend();
     /* Distributor: off while reprogrammed, every SPI disabled, then on as the
      * backend chooses. */

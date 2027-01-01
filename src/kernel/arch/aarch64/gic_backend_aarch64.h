@@ -36,7 +36,8 @@
 #define GIC_DIAG_PRIORITY 0x60u
 #define GIC_PMR_ALL 0xF0u
 
-/* The distributor, as a kernel VA (gic_set_platform; QEMU virt's until then). */
+/* The distributor, as a kernel VA (kernel_device_map): the MADT's
+ * (gic_set_platform), else QEMU virt's, mapped by gic_init. */
 extern uintptr_t g_gicd_base;
 /* Set by the backend's dist_enable when the stop SGI is Group 0 (an FIQ).
  * Written once on the boot CPU before any secondary starts. */
@@ -46,9 +47,6 @@ extern uint8_t g_gic_stop_fiq;
  * group the backend's dist_enable enabled. 1 on a GICv3; written once on the
  * boot CPU before any SPI is configured. */
 extern uint8_t g_gic_spi_group1;
-
-/* Whether [phys, phys + bytes) lies in the direct map's device GiB. */
-int gic_window_reachable(uint64_t phys, uint64_t bytes);
 
 /* One GIC architecture. The front end owns the distributor's common part --
  * disabling it and its SPIs, priority, group and trigger of an SPI, enable and

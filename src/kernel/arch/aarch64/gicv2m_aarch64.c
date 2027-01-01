@@ -12,15 +12,14 @@
  * The frame is the one the ACPI MADT names (gicv2m_set_frame, from
  * irq_late_init), QEMU virt's until then. It is the MSI controller of a GICv2,
  * and of a GICv3 without an ITS (QEMU virt under HVF); a MADT that names
- * neither leaves MSIs unsupported.
- * TODO(#381): a frame above the direct map's device GiB is refused rather
- * than mapped.
+ * neither leaves MSIs unsupported. The frame is reached through
+ * kernel_device_map.
  * TODO(#746): only the first frame the MADT lists is used, so MSI vectors are
  * capped at its SPI count. */
 #include "gicv2m_aarch64.h"
 
+#include "arch/aarch64/device_map.h"
 #include "arch/arch_mmio.h"
-#include "arch/vm_layout.h"
 #include "gic_aarch64.h"
 #include "klog.h"
 
@@ -40,7 +39,7 @@ static uint32_t g_spi_count;
 int gicv2m_set_frame(uint64_t phys, uint16_t spi_base, uint16_t spi_count) {
     g_madt_spi_first = spi_base;
     g_madt_spi_count = spi_count;
-    if (phys != 0u && phys > KERNEL_DIRECT_MAP_DEVICE_BYTES - GICV2M_FRAME_BYTES) {
+    if (phys != 0u && !kernel_device_map(phys, GICV2M_FRAME_BYTES)) {
         g_frame_phys = 0;
         return -1;
     }
@@ -56,7 +55,12 @@ int gicv2m_init(void) {
     uint32_t first = g_madt_spi_first;
     uint32_t count = g_madt_spi_count;
     if (count == 0u) {
-        uintptr_t frame = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | g_frame_phys);
+        uintptr_t frame = kernel_device_map(g_frame_phys, GICV2M_FRAME_BYTES);
+        if (!frame) {
+            klog_printf("[gicv2m] frame %016llx cannot be mapped; MSIs unavailable\n",
+                        (unsigned long long)g_frame_phys);
+            return -1;
+        }
         uint32_t typer = arch_mmio_read32(frame + MSI_TYPER);
         first = MSI_TYPER_FIRST(typer);
         count = MSI_TYPER_COUNT(typer);

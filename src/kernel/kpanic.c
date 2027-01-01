@@ -63,14 +63,14 @@ static void panic_print_symbol(uint64_t addr) {
 /* Conservative "could this plausibly be a kernel stack pointer?" screen for the
  * frame-pointer walk: a nested fault mid-panic would be fatal, so obviously bad
  * frame pointers are rejected before dereferencing.  Only alignment and the
- * shared kernel range (physmap and image window) are checked, so a mapped-looking but bogus address
+ * shared kernel range (physmap and kernel image) are checked, so a mapped-looking but bogus address
  * still gets through. */
 static int panic_ptr_ok(uint64_t p) {
     if (p == 0 || (p & 0x7u) != 0u) {
         return 0; /* null or misaligned                            */
     }
     if (p < KERNEL_SHARED_VA_MIN) {
-        return 0; /* not in the physmap or the kernel image window  */
+        return 0; /* not in the physmap or the kernel image         */
     }
     return 1;
 }

@@ -12,13 +12,12 @@
  * QEMU virt's until then. A MADT without one leaves the GICv2m frame as the
  * MSI controller, when it names one (msi_aarch64.c).
  * TODO: take the DeviceID mapping from the IORT instead of assuming DeviceID ==
- * requester id; route collections to more than one CPU; map an ITS above the
- * direct map's device GiB instead of refusing it. */
+ * requester id; route collections to more than one CPU. */
 #include "its_aarch64.h"
 
+#include "arch/aarch64/device_map.h"
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
-#include "arch/vm_layout.h"
 #include "gic_aarch64.h"
 #include "klog.h"
 #include "physmem.h"
@@ -26,8 +25,11 @@
 
 /* QEMU virt's ITS until its_set_base; 0 when the platform has none. */
 static uint64_t g_gits_phys = 0x08080000ULL;
+/* Its register frames' kernel VA (kernel_device_map), 0 until mapped by
+ * its_set_base or its_init. */
+static uintptr_t g_gits_base;
 #define GITS_PHYS g_gits_phys
-#define GITS_BASE (KERNEL_HIGHER_HALF_BASE | GITS_PHYS)
+#define GITS_BASE g_gits_base
 /* An ITS's register frames: ITS_base and translation (64 KiB each). */
 #define GITS_SPAN 0x20000ULL
 #define GITS_CTLR 0x0000u
@@ -155,8 +157,8 @@ static int its_setup_baser(uint32_t n, uint32_t device_id_bits) {
 }
 
 int its_set_base(uint64_t phys) {
-    if (phys != 0u && (GITS_SPAN > KERNEL_DIRECT_MAP_DEVICE_BYTES ||
-                       phys > KERNEL_DIRECT_MAP_DEVICE_BYTES - GITS_SPAN)) {
+    g_gits_base = phys != 0u ? kernel_device_map(phys, GITS_SPAN) : 0u;
+    if (phys != 0u && !g_gits_base) {
         g_gits_phys = 0;
         return -1;
     }
@@ -169,7 +171,10 @@ int its_present(void) {
 }
 
 int its_init(void) {
-    if (g_gits_phys == 0u) {
+    if (g_gits_phys != 0u && !g_gits_base) {
+        g_gits_base = kernel_device_map(g_gits_phys, GITS_SPAN);
+    }
+    if (g_gits_phys == 0u || !g_gits_base) {
         klog_write("[its] no ITS: message-signalled interrupts unavailable\n");
         return -1;
     }

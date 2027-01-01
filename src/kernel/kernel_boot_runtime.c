@@ -29,6 +29,7 @@
 
 #include "arch/arch_cpu.h"
 #include "arch/vm_layout.h"
+#include "firmware_table.h"
 #include "paging.h"
 #include "physmap.h"
 #include "physmem.h"
@@ -439,8 +440,8 @@ static const void* boot_loader_ptr(const void* loader_ptr) {
 
 /* Copies `size_bytes` at the loader pointer `src_ptr` into fresh frames and
  * stores their physmap pointer in *dst_ptr (0 for an absent or empty blob).
- * The source is read through firmware_phys_ptr: the RSDP lies in firmware
- * memory that need not be in the physmap. */
+ * The source is read through firmware_map: the RSDP lies in firmware memory
+ * that need not be in the physmap. */
 static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t size_bytes) {
     if (!dst_ptr) {
         return -1;
@@ -449,11 +450,12 @@ static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t s
     if (!src_ptr || size_bytes == 0) {
         return 0;
     }
-    void* dst = boot_shadow_alloc(size_bytes);
+    const void* src = firmware_map((uint64_t)(uintptr_t)src_ptr, size_bytes);
+    void* dst = src ? boot_shadow_alloc(size_bytes) : 0;
     if (!dst) {
         return -1;
     }
-    memcpy(dst, firmware_phys_ptr((uint64_t)(uintptr_t)src_ptr), (size_t)size_bytes);
+    memcpy(dst, src, (size_t)size_bytes);
     *dst_ptr = dst;
     return 0;
 }

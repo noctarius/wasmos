@@ -46,16 +46,7 @@
 /* Divide-by-16: DCR value 0x3. */
 #define LAPIC_TIMER_DIVIDE_16 0x3u
 
-/*
- * Reserved kernel virtual address for the LAPIC MMIO page.
- * Index 0xFE (254) into PT_A — corresponds to physical 0xFE000, which lies
- * in the x86 BIOS ROM region (0xC0000–0xFFFFF).  UEFI marks this region as
- * reserved (not EfiConventionalMemory or BootServicesData), so the PFA never
- * allocates physical 0xFE000 as a page-table frame.  Using a VA whose PT_A
- * index is in this region prevents the higher-half alias for that physical
- * address from being clobbered by the MMIO mapping.
- */
-#define LAPIC_VIRT_BASE 0xFFFFFFFF800FE000ULL
+/* The LAPIC register page is mapped at KERNEL_MMIO_LAPIC_VA (vm_layout.h). */
 
 /* PIT channel 2 registers — used as a reference clock for calibration only. */
 #define PIT_CMD_PORT 0x43u
@@ -94,12 +85,12 @@ static void lapic_map(void) {
     uint64_t lapic_phys = apic_base_msr & IA32_APIC_BASE_MASK;
     uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE;
 
-    int rc = paging_map_4k(LAPIC_VIRT_BASE, lapic_phys, flags);
+    int rc = paging_map_4k(KERNEL_MMIO_LAPIC_VA, lapic_phys, flags);
     if (rc != 0) {
         serial_write("[lapic] mmio map failed\n");
         return;
     }
-    g_lapic_base = (uintptr_t)LAPIC_VIRT_BASE;
+    g_lapic_base = (uintptr_t)KERNEL_MMIO_LAPIC_VA;
 }
 
 static void lapic_enable(void) {

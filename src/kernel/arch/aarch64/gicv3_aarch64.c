@@ -15,16 +15,13 @@
  * GICR discovery ranges, or, where it has none, at the frame the CPU's GICC
  * entry names -- and records it in cpu_local, and every redistributor access
  * below goes through the calling CPU's frame. Device interrupts (SPIs) and the
- * ITS collection target the boot CPU.
- *
- * TODO(#381): the distributor and the redistributors are reached through the
- * direct map, so a GIC above its device GiB (KERNEL_DIRECT_MAP_DEVICE_BYTES) is
- * refused rather than mapped. */
+ * ITS collection target the boot CPU. Each redistributor frame is reached
+ * through kernel_device_map, mapped as the walk that finds it reaches it. */
 #include "gic_aarch64.h"
 
+#include "arch/aarch64/device_map.h"
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
-#include "arch/vm_layout.h"
 #include "acpi_aarch64.h"
 #include "cpu_local.h"
 #include "gic_backend_aarch64.h"
@@ -122,18 +119,19 @@ static void gicr_frame_write64(uintptr_t frame, uint32_t reg, uint64_t value) {
 }
 
 /* The redistributor frame in [phys, phys + bytes) whose GICR_TYPER.Affinity_Value
- * (bits 63:32: Aff3, Aff2, Aff1, Aff0) is `affinity`, or 0. A `bytes` of 0
- * leaves the walk bounded by GICR_TYPER.Last alone; a range outside the direct
- * map's device GiB is not walked. */
+ * (bits 63:32: Aff3, Aff2, Aff1, Aff0) is `affinity`, as a kernel VA, or 0. A
+ * `bytes` of 0 leaves the walk bounded by GICR_TYPER.Last alone. Each frame's
+ * RD_base and SGI_base pages are mapped (kernel_device_map) before it is read;
+ * a frame that cannot be mapped ends the walk. */
 static uintptr_t gicr_walk(uint64_t phys, uint64_t bytes, uint32_t affinity) {
-    if (!gic_window_reachable(phys, bytes != 0u ? bytes : GICR_FRAME_STRIDE)) {
-        return 0;
-    }
-    uintptr_t start = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | phys);
-    uintptr_t frame = start;
+    uint64_t frame_phys = phys;
     for (uint32_t i = 0; i < GICR_MAX_FRAMES; ++i) {
-        if (bytes != 0u && frame - start >= (uintptr_t)bytes) {
+        if (bytes != 0u && frame_phys - phys >= bytes) {
             break;
+        }
+        uintptr_t frame = kernel_device_map(frame_phys, GICR_FRAME_STRIDE);
+        if (!frame) {
+            return 0;
         }
         uint64_t typer = gicr_frame_read64(frame, GICR_TYPER);
         if ((uint32_t)(typer >> 32) == affinity) {
@@ -142,7 +140,7 @@ static uintptr_t gicr_walk(uint64_t phys, uint64_t bytes, uint32_t affinity) {
         if (typer & GICR_TYPER_LAST) {
             break;
         }
-        frame += (typer & GICR_TYPER_VLPIS) ? GICR_FRAME_STRIDE_VLPI : GICR_FRAME_STRIDE;
+        frame_phys += (typer & GICR_TYPER_VLPIS) ? GICR_FRAME_STRIDE_VLPI : GICR_FRAME_STRIDE;
     }
     return 0;
 }
@@ -282,7 +280,7 @@ static void gicr_write64(uint32_t reg, uint64_t value) {
 }
 
 uint64_t gic_redistributor_phys(void) {
-    return (uint64_t)(GICR_BOOT_BASE - (uintptr_t)KERNEL_HIGHER_HALF_BASE);
+    return kernel_device_phys(GICR_BOOT_BASE);
 }
 
 uint32_t gic_redistributor_processor_number(void) {

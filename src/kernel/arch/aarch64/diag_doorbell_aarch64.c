@@ -22,9 +22,9 @@
  * instead is not caught; QEMU's TCG, KVM and HVF report it synchronously. */
 #include <stdint.h>
 
+#include "arch/aarch64/device_map.h"
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
-#include "arch/vm_layout.h"
 #include "diag_cpus.h"
 #include "diag_doorbell.h"
 #include "gic_aarch64.h"
@@ -58,7 +58,7 @@ int aarch64_msi_owns_spi(uint32_t intid);
  * bytes (32 on r1p5), so anything past this is a stream, not a ring. */
 #define DOORBELL_DRAIN_MAX 64u
 
-/* The UART through the direct map's device GiB, and its INTID; 0 while there
+/* The UART's kernel VA (kernel_device_map) and its INTID; 0 while there
  * is no doorbell. Written once by aarch64_diag_doorbell_init on the boot CPU,
  * before any other CPU starts. */
 static uintptr_t g_uart;
@@ -126,9 +126,12 @@ void aarch64_diag_doorbell_init(void) {
         klog_printf("[diag] doorbell option '%s' is not <base>,<gsi>; no doorbell\n", value);
         return;
     }
-    if ((base & (DIAG_DOORBELL_WINDOW - 1u)) != 0u || base == 0u ||
-        base > KERNEL_DIRECT_MAP_DEVICE_BYTES - DIAG_DOORBELL_WINDOW) {
-        klog_printf("[diag] doorbell base %016llx is not a page in the device GiB; no doorbell\n",
+    uintptr_t uart = (base & (DIAG_DOORBELL_WINDOW - 1u)) == 0u
+                         ? kernel_device_map(base, DIAG_DOORBELL_WINDOW)
+                         : 0u;
+    if (!uart) {
+        klog_printf("[diag] doorbell base %016llx is not a device page the kernel can map; "
+                    "no doorbell\n",
                     (unsigned long long)base);
         return;
     }
@@ -137,7 +140,6 @@ void aarch64_diag_doorbell_init(void) {
                     (unsigned int)intid);
         return;
     }
-    uintptr_t uart = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | base);
     if (!pl011_present(uart)) {
         klog_printf("[diag] doorbell: no PL011 answers at %016llx; no doorbell\n",
                     (unsigned long long)base);

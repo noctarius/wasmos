@@ -3,6 +3,7 @@
  * Implements arch/arch_platform.h and system_control.h. */
 #include <stdint.h>
 
+#include "arch/aarch64/device_map.h"
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
 #include "arch/arch_platform.h"
@@ -13,17 +14,22 @@
 
 #include "klog.h"
 
-/* The console UART, reached through the direct map (its first GiB,
- * KERNEL_DIRECT_MAP_DEVICE_BYTES, is mapped Device-nGnRE from entry.S on). The
- * firmware names it in its SPCR table, which the loader passes in boot_info
- * (arch_platform_early_init); until then, and on firmware without an SPCR, it
- * is QEMU virt's PL011.
- * TODO: a UART above the direct map's device GiB is not mapped, so the console
- * is left off rather than driven at an address nothing maps. */
+/* The console UART. The firmware names it in its SPCR table, which the loader
+ * passes in boot_info (arch_platform_early_init); until then, and on firmware
+ * without an SPCR, it is QEMU virt's PL011. Until paging_init it is reached
+ * through entry.S's bootstrap window, whose first GiB
+ * (KERNEL_BOOTSTRAP_DEVICE_BYTES) is Device-nGnRE; a UART above that is driven
+ * only from paging_init on, which maps it through kernel_device_map
+ * (aarch64_platform_map_devices). */
 #define PL011_DEFAULT_PHYS 0x09000000ULL
+static uint64_t g_uart_phys = PL011_DEFAULT_PHYS;
 static uintptr_t g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | PL011_DEFAULT_PHYS);
-/* Zero when the firmware's console UART is one this file cannot drive. */
+/* Zero while the console UART is not driven: a type this file cannot drive,
+ * or a UART the bootstrap window does not reach before paging_init, or one
+ * kernel_device_map could not map. */
 static uint8_t g_uart_present = 1;
+/* Nonzero for a UART type this file drives. */
+static uint8_t g_uart_supported = 1;
 /* Nonzero for QEMU virt's PL011, the fallback, whose 24 MHz clock the baud
  * divisors below are computed for. A UART the firmware names keeps the baud
  * and line settings the firmware gave it -- its clock is not known here, and
@@ -85,7 +91,7 @@ static const char* g_uart_source = "QEMU virt default";
  * is up (irq_late_init), since arch_platform_early_init runs before it. */
 void aarch64_platform_report(void) {
     klog_printf("[platform] console uart=%016llx %s%s\n",
-                (unsigned long long)(g_uart_base - (uintptr_t)KERNEL_HIGHER_HALF_BASE),
+                (unsigned long long)g_uart_phys,
                 g_uart_source,
                 g_uart_present ? "" : " (not driven)");
 }
@@ -103,18 +109,36 @@ void arch_platform_early_init(const boot_info_t* boot_info) {
     }
     uint32_t type = boot_info->console_uart_type;
     uint64_t base = boot_info->console_uart_base;
-    if ((type != BOOT_CONSOLE_UART_PL011 && type != BOOT_CONSOLE_UART_SBSA &&
-         type != BOOT_CONSOLE_UART_SBSA_32BIT) ||
-        base + 0x1000u > KERNEL_DIRECT_MAP_DEVICE_BYTES) {
+    g_uart_phys = base;
+    if (type != BOOT_CONSOLE_UART_PL011 && type != BOOT_CONSOLE_UART_SBSA &&
+        type != BOOT_CONSOLE_UART_SBSA_32BIT) {
         g_uart_present = 0;
-        g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | (base & 0xFFFFFFFFu));
-        g_uart_source = "from SPCR, unsupported type or outside the direct map";
+        g_uart_supported = 0;
+        g_uart_source = "from SPCR, unsupported type";
         return;
     }
+    g_uart_present = base != 0u && base + 0x1000u <= KERNEL_BOOTSTRAP_DEVICE_BYTES;
     g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | base);
     g_uart_source = type == BOOT_CONSOLE_UART_PL011 ? "PL011 from SPCR" : "SBSA UART from SPCR";
     g_uart_set_baud = 0;
     g_uart_has_cr = type == BOOT_CONSOLE_UART_PL011;
+}
+
+/* Called by paging_init right after it switches TTBR1, before the next
+ * console write: entry.S's bootstrap window is gone, so the console UART moves
+ * to its kernel_device_map mapping, which also reaches a UART the window did
+ * not. A UART that cannot be mapped is no longer driven. */
+void aarch64_platform_map_devices(void) {
+    uint8_t was_present = g_uart_present;
+    uintptr_t uart = g_uart_supported ? kernel_device_map(g_uart_phys, 0x1000u) : 0u;
+    g_uart_base = uart;
+    g_uart_present = uart != 0u;
+    if (g_uart_supported && !uart) {
+        g_uart_source = "cannot be mapped";
+    }
+    if (g_uart_present && !was_present) {
+        arch_console_uart_init();
+    }
 }
 
 /* Receive and receive-timeout interrupts unmasked, and a PL011 enabled for

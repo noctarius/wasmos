@@ -7,14 +7,15 @@
  *     (kernel root only, cloned or stripped per address space), slot 1 the
  *     user slot, every other slot empty;
  *   - the kernel half is one TTBR1 level-0 table shared by every address
- *     space and never switched. Its slot 511 holds the image window of
- *     physical [0, KERNEL_HIGHER_HALF_WINDOW_BYTES) and the framebuffer and
- *     device-window spans, slot KERNEL_PHYSMAP_TOP_INDEX the physmap of all
- *     RAM (physmap.h), and the slots below it the linear-memory window. A walk
- *     of an upper-half VA uses it whatever root it is given.
+ *     space and never switched. Its slot 511 holds the kernel image, mapped
+ *     per section, the EFI runtime and platform-device spans, and the
+ *     framebuffer and device-window spans, slot KERNEL_PHYSMAP_TOP_INDEX the
+ *     physmap of all RAM (physmap.h), and the slots below it the
+ *     linear-memory window. A walk of an upper-half VA uses it whatever root
+ *     it is given.
  *
  * Tables are reached through the physmap (table_ptr); before paging_init
- * switches TTBR1, through entry.S's image window. Descriptor fields follow ARM ARM D8.3:
+ * switches TTBR1, through entry.S's bootstrap window. Descriptor fields follow ARM ARM D8.3:
  * MAIR index 0 is Device-nGnRE, 1 Normal write-back (entry.S programs MAIR).
  *
  * TLB maintenance uses the inner-shareable broadcast forms, so an invalidation
@@ -86,22 +87,27 @@ static uint32_t asid_alloc(void) {
 #define USER_L0_INDEX 1u
 #define LOW_L0_INDEX 0u
 #define KERNEL_L0_INDEX 511u
-/* Level-1 entries of TTBR1 slot 511 that make up the direct map. */
-#define DIRECT_MAP_L1_COUNT ((uint32_t)(KERNEL_HIGHER_HALF_WINDOW_BYTES / LEVEL1_BLOCK))
+/* Level-1 entries of the kernel root's low slot: entry.S's identity map of
+ * [0, KERNEL_BOOT_IDENTITY_BYTES). */
+#define IDENTITY_L1_COUNT ((uint32_t)(KERNEL_BOOT_IDENTITY_BYTES / LEVEL1_BLOCK))
 
 static uint64_t g_kernel_root;  /* TTBR0 table of the kernel address space */
 static uint64_t g_kernel_hi_l0; /* TTBR1 table, shared */
 
 extern uint8_t __kernel_start[];
+extern uint8_t __kernel_rodata_start[];
+extern uint8_t __kernel_data_start[];
 extern uint8_t __kernel_end[];
 extern void aarch64_switch_ttbr1(uint64_t ttbr1);
+/* platform_aarch64.c: moves the console UART off entry.S's bootstrap window. */
+void aarch64_platform_map_devices(void);
 
 /* Set once paging_init has loaded the TTBR1 table holding the physmap. */
 static uint8_t g_physmap_live;
 
 /* A table frame's kernel address: through the physmap once it is live, before
- * that through entry.S's image window, which covers every frame alloc_table
- * hands out until then. `phys` may be a root handle: the ASID above the
+ * that through entry.S's bootstrap window, which covers every frame
+ * alloc_table hands out until then. `phys` may be a root handle: the ASID above the
  * output-address field is not part of the frame. */
 static volatile uint64_t* table_ptr(uint64_t phys) {
     phys &= DESC_OA_MASK;
@@ -396,35 +402,25 @@ static int ensure_table(volatile uint64_t* entry, uint64_t entry_va, uint64_t en
     return 0;
 }
 
-/* Map one GiB of RAM-or-reserved physical space into the direct map below
- * *l1_entry: 4 KiB pages over every 2 MiB chunk that holds RAM, so a single
- * page can later be unmapped (stack guard pages) or remapped without splitting
- * a live block, and a Normal 2 MiB block over the rest (firmware-reserved
- * memory such as ACPI tables). Returns 0 or -1. */
-static int build_direct_map_gib(volatile uint64_t* l1_entry, uint64_t gib_base) {
-    uint64_t l2 = 0;
-    if (alloc_table(&l2) != 0) {
-        return -1;
-    }
-    volatile uint64_t* t2 = table_ptr(l2);
-    uint64_t attrs = leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC);
-    for (uint32_t i = 0; i < ENTRIES_PER_TABLE; ++i) {
-        uint64_t chunk = gib_base + (uint64_t)i * LEVEL2_BLOCK;
-        if (!pfa_range_overlaps_ram(chunk, LEVEL2_BLOCK)) {
-            t2[i] = chunk | attrs;
-            continue;
-        }
+/* Maps the image VAs [start, end), page-aligned, below the level-1 table
+ * hi_l1 to their load addresses (VA - KERNEL_HIGHER_HALF_BASE) as 4 KiB pages
+ * with leaf_attrs(flags). Called only from paging_init, before the TTBR1 table
+ * holding hi_l1 is loaded. Returns 0, or -1 when a table frame could not be
+ * allocated. */
+static int map_image_range(uint64_t hi_l1, uint64_t start, uint64_t end, uint64_t flags) {
+    uint64_t attrs = leaf_attrs(flags) | DESC_PAGE;
+    for (uint64_t va = start; va < end; va += PAGE_SIZE_4K) {
+        uint64_t l2 = 0;
         uint64_t l3 = 0;
-        if (alloc_table(&l3) != 0) {
+        if (ensure_table(
+                &table_ptr(hi_l1)[l1_index(va)], va & ~(LEVEL1_BLOCK - 1u), LEVEL1_BLOCK, &l2) !=
+                0 ||
+            ensure_table(
+                &table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) != 0) {
             return -1;
         }
-        volatile uint64_t* t3 = table_ptr(l3);
-        for (uint32_t j = 0; j < ENTRIES_PER_TABLE; ++j) {
-            t3[j] = (chunk + (uint64_t)j * PAGE_SIZE_4K) | attrs | DESC_PAGE;
-        }
-        t2[i] = l3 | DESC_VALID | DESC_TABLE;
+        table_ptr(l3)[l3_index(va)] = (va - KERNEL_HIGHER_HALF_BASE) | attrs;
     }
-    *l1_entry = l2 | DESC_VALID | DESC_TABLE;
     return 0;
 }
 
@@ -470,19 +466,23 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
 
 /* Builds the kernel's own tables and switches both TTBRs to them, replacing
  * entry.S's bootstrap tables:
- *   - a TTBR1 level-0 table whose slot 511 holds the direct map: the device
- *     GiB (physical [0, 1 GiB) on QEMU virt) as one Device-nGnRE block, the
- *     RAM GiBs as pages and 2 MiB blocks (build_direct_map_gib);
+ *   - a TTBR1 level-0 table whose slot 511 maps the kernel image and nothing
+ *     else, as 4 KiB pages by section (linker.ld): .text read-only and
+ *     executable, .rodata read-only, .data, .bss and the boot stack
+ *     read/write; none of it executable at EL0, only .text at EL1;
  *   - the physmap in TTBR1 slot KERNEL_PHYSMAP_TOP_INDEX, 4 KiB pages over
  *     every RAM run of boot_info's memory map (pfa_for_each_physmap_range);
- *   - the kernel root, whose low slot is the identity map of the window as
- *     1 GiB blocks, exactly as the bootstrap built it.
+ *   - the kernel root, whose low slot is the identity map of
+ *     [0, KERNEL_BOOT_IDENTITY_BYTES) as 1 GiB blocks, exactly as the
+ *     bootstrap built it.
  * The TTBR0 switch keeps every translation and block size, so it is a plain
- * register write. The TTBR1 switch changes block sizes under live
- * translations, so it runs through aarch64_switch_ttbr1's identity alias.
- * Every table frame comes from below the image window and is never freed.
- * Returns 0, or -1 when the memory map is missing or a frame could not be
- * allocated. */
+ * register write. The TTBR1 switch changes every upper-half translation, so it
+ * runs through aarch64_switch_ttbr1's identity alias. Right after it, before
+ * anything logs or allocates, the frame allocator's tables and the console
+ * UART leave the bootstrap window, which is gone (pfa_tables_to_physmap,
+ * aarch64_platform_map_devices). Every table frame comes from below the
+ * bootstrap window and is never freed. Returns 0, or -1 when the memory map
+ * is missing or a frame could not be allocated. */
 int paging_init(const boot_info_t* boot_info) {
     uint64_t root = 0;
     uint64_t low_l1 = 0;
@@ -498,19 +498,22 @@ int paging_init(const boot_info_t* boot_info) {
         klog_write("[paging] physmap build failed\n");
         return -1;
     }
+    uint64_t text = (uint64_t)(uintptr_t)__kernel_start;
+    uint64_t rodata = (uint64_t)(uintptr_t)__kernel_rodata_start;
+    uint64_t data = (uint64_t)(uintptr_t)__kernel_data_start;
+    uint64_t end = ((uint64_t)(uintptr_t)__kernel_end + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);
+    if (map_image_range(hi_l1, text, rodata, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC) != 0 ||
+        map_image_range(hi_l1, rodata, data, MEM_REGION_FLAG_READ) != 0 ||
+        map_image_range(hi_l1, data, end, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE) != 0) {
+        klog_write("[paging] image table alloc failed\n");
+        return -1;
+    }
     volatile uint64_t* low = table_ptr(low_l1);
-    volatile uint64_t* high = table_ptr(hi_l1);
-    uint64_t device = leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE);
+    uint64_t device = ttbr0_leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE);
     uint64_t normal = ttbr0_leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC);
-    low[0] = device | DESC_NG;
-    high[0] = device;
-    for (uint32_t i = 1; i < DIRECT_MAP_L1_COUNT; ++i) {
-        uint64_t gib = (uint64_t)i * LEVEL1_BLOCK;
-        low[i] = gib | normal;
-        if (build_direct_map_gib(&high[i], gib) != 0) {
-            klog_write("[paging] direct-map table alloc failed\n");
-            return -1;
-        }
+    low[0] = device;
+    for (uint32_t i = 1; i < IDENTITY_L1_COUNT; ++i) {
+        low[i] = ((uint64_t)i * LEVEL1_BLOCK) | normal;
     }
     table_ptr(root)[LOW_L0_INDEX] = low_l1 | DESC_VALID | DESC_TABLE;
     table_ptr(hi_l0)[KERNEL_L0_INDEX] = hi_l1 | DESC_VALID | DESC_TABLE;
@@ -526,6 +529,8 @@ int paging_init(const boot_info_t* boot_info) {
     g_physmap_live = 1;
     g_kernel_hi_l0 = hi_l0;
     g_kernel_root = root;
+    pfa_tables_to_physmap();
+    aarch64_platform_map_devices();
     klog_printf("[paging] ttbr0=%016llx ttbr1=%016llx\n[paging] higher-half=%016llx\n"
                 "[paging] physmap=%016llx\n",
                 (unsigned long long)root,

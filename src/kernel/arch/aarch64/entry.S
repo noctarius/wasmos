@@ -18,8 +18,10 @@
  *   5. builds one level-1 table mapping physical [0, 4 GiB) as 1 GiB blocks,
  *      the first Device-nGnRE (QEMU virt's devices), the rest Normal
  *      write-back, and hangs it below two level-0 tables: TTBR0 slot 0 (the
- *      identity map) and TTBR1 slot 511 (the direct map at
- *      KERNEL_HIGHER_HALF_BASE, include/arch/aarch64/vm_layout.h);
+ *      identity map) and TTBR1 slot 511 (the bootstrap window at
+ *      KERNEL_HIGHER_HALF_BASE, KERNEL_BOOTSTRAP_WINDOW_BYTES in
+ *      include/arch/aarch64/vm_layout.h), which paging_init replaces with a
+ *      mapping of the kernel image alone;
  *   6. turns the MMU and caches on and jumps to _start_high at its linked
  *      higher-half address.
  * _start_high installs the exception vectors, switches to the kernel stack,
@@ -150,7 +152,7 @@ el1_entry:
     orr x1, x0, #TABLE_DESC
     str x1, [x5]               /* TTBR0 L0[0] -> L1: identity */
     add x6, x5, #4096          /* bootstrap_l0_hi */
-    str x1, [x6, #(511 * 8)]   /* TTBR1 L0[511] -> L1: direct map */
+    str x1, [x6, #(511 * 8)]   /* TTBR1 L0[511] -> L1: bootstrap window */
     ldr x1, =BLOCK_DEVICE
     str x1, [x0]
     ldr x1, =BLOCK_NORMAL

@@ -88,6 +88,13 @@ int pfa_page_in_use(uint64_t phys);
  * reached; frames freed before that hold no pattern and are not checked. */
 void pfa_poison_enable(void);
 
+/* Moves the allocator's own tables -- the refcount array with its poison
+ * bitmap, and the free-extent table -- from the bootstrap window pfa_init
+ * reached them through (KERNEL_BOOTSTRAP_WINDOW_BYTES, arch/vm_layout.h) to
+ * the physmap. paging_init calls it right after it loads the kernel's tables,
+ * which no longer map the bootstrap window, before the next allocation. */
+void pfa_tables_to_physmap(void);
+
 /* Frames quarantined since boot: written after free, or named in a violation
  * by a process. */
 uint64_t pfa_quarantined_pages(void);

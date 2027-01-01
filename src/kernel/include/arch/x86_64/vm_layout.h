@@ -1,24 +1,25 @@
-/* vm_layout.h - x86_64 kernel virtual-address layout: the higher-half alias of
- * low physical memory that holds the kernel image, the physmap of all RAM, the
- * kernel MMIO slot, and the WARP linear-memory window. Included only through
- * arch/vm_layout.h. The values are tied to the 4-level page-table structure
- * paging.c builds (PML4 slots 510 and 511, PDPT slots 509/510 of slot 511) and
- * to entry.S and linker.ld, which repeat KERNEL_HIGHER_HALF_BASE. */
+/* vm_layout.h - x86_64 kernel virtual-address layout: the kernel image, the
+ * physmap of all RAM, the kernel MMIO slot, and the WARP linear-memory window.
+ * Included only through arch/vm_layout.h. The values are tied to the 4-level
+ * page-table structure paging.c builds (PML4 slots 510 and 511, PDPT slots
+ * 509/510 of slot 511) and to entry.S and linker.ld, which repeat
+ * KERNEL_HIGHER_HALF_BASE. */
 #pragma once
 
-/* Base of the kernel image's window: the kernel is linked at this base plus its
- * physical load address, and paging_init maps the first
- * KERNEL_HIGHER_HALF_WINDOW_BYTES of physical memory here as 2 MiB large pages
- * in PML4[511]/PDPT[510], shared by every root. The window exists for the
- * kernel image, its statics and the low boot alias of both; a frame is reached
- * through the physmap (physmap.h), never as `phys | KERNEL_HIGHER_HALF_BASE`. */
+/* The kernel's link base: the kernel is linked at this base plus its physical
+ * load address. paging_init maps the kernel image here, and nothing else, in
+ * PML4[511]/PDPT[510], shared by every root: 4 KiB pages whose permissions
+ * follow the image's sections (.text read/execute, .rodata read-only, .data,
+ * .bss and the boot stack read/write and never executable; linker.ld names
+ * their bounds). A frame is reached through the physmap (physmap.h), never as
+ * `phys | KERNEL_HIGHER_HALF_BASE`. */
 #define KERNEL_HIGHER_HALF_BASE 0xFFFFFFFF80000000ULL
-/* Size of the image window. */
-#define KERNEL_HIGHER_HALF_WINDOW_BYTES (512ULL * 1024ULL * 1024ULL)
 /* Size of the higher-half alias entry.S builds before paging_init (32 2 MiB
- * pages in bootstrap_pd_high). Anything that dereferences a frame before the
- * physmap exists -- the frame allocator's own tables in pfa_init, the
- * physmap's own tables in paging_init -- allocates below this. */
+ * pages in bootstrap_pd_high, read/write/execute). Only the kernel image is
+ * reached through it; paging_init replaces it. Anything that dereferences a
+ * frame before the physmap exists -- the frame allocator's own tables in
+ * pfa_init -- allocates below this and moves to the physmap once paging_init
+ * has built it (pfa_tables_to_physmap). */
 #define KERNEL_BOOTSTRAP_WINDOW_BYTES (64ULL * 1024ULL * 1024ULL)
 /* entry.S identity-maps physical [0, 4 GiB) until paging_init replaces its
  * tables. Everything the kernel reads before then through a physical pointer
@@ -47,9 +48,17 @@
 /* Kernel VA span, in the upper half of the KERNEL_MMIO_PDPT_INDEX slot, where
  * device_window_map maps the memory-mapped register windows drivers are
  * granted. Supervisor-only and uncached; the lower half stays the
- * framebuffer's. */
+ * framebuffer's, and the slot's last 2 MiB hold the fixed kernel device pages
+ * below. */
 #define KERNEL_MMIO_DEVICE_VA 0xFFFFFFFF60000000ULL
-#define KERNEL_MMIO_DEVICE_BYTES (512ULL * 1024ULL * 1024ULL)
+#define KERNEL_MMIO_DEVICE_BYTES (510ULL * 1024ULL * 1024ULL)
+/* Fixed supervisor-only device pages in the last 2 MiB of the
+ * KERNEL_MMIO_PDPT_INDEX slot, one page each: the local APIC (lapic.c), the
+ * I/O APIC (ioapic.c), and the scratch page mmio_write32_phys maps one
+ * register into at a time (mmio.c). */
+#define KERNEL_MMIO_LAPIC_VA 0xFFFFFFFF7FE00000ULL
+#define KERNEL_MMIO_IOAPIC_VA 0xFFFFFFFF7FE01000ULL
+#define KERNEL_MMIO_SCRATCH_VA 0xFFFFFFFF7FE02000ULL
 
 /* Per-app linear-memory kernel-VA window: PML4 entries [256, 510), the whole
  * kernel half below the physmap's entry 510, in 2 GiB slots (65024). Each

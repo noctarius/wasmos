@@ -1692,6 +1692,24 @@ linked feature documents for rationale and rollout plans.
   TCG, three pairs: 22.3, 24.2, 31.1 ms (ring 0) vs 25.5, 27.0, 33.5 ms
   (ring 3), +8-15% within each pair. The loop makes no system call; the x86
   TCG difference is not explained yet.
+- net-stack, ring 0 vs ring 3 (#175 P4, 2027-01-01): the same tree with
+  only net-stack's package differing, ring-0 and ring-3 boots interleaved,
+  WARP SMP, 4 vCPUs, host timing from the command to its output line. A
+  16 MiB HTTP body fetched by `curl -o /dev/null` from the SLIRP gateway, a
+  verified HTTPS fetch and `net_tcp_echo`. Raspberry Pi 4 under KVM (GICv2,
+  four boots each, five runs per boot): 34.5 s for 16 MiB either way (0.49
+  MB/s, within 1%), HTTPS ~0.20 s and echo ~0.17 s either way. aarch64 under
+  HVF on an Apple Silicon host loaded by other sessions: medians 12.9 / 18.2 s
+  (ring 0) vs 16.8 / 15.1 s (ring 3) in two rounds, HTTPS and echo ~0.12 s
+  either way. aarch64 under TCG (2 MiB, three pairs): medians 7.1 s vs 8.7 s,
+  HTTPS and echo alike. QEMU `-d int` under TCG counts the system calls
+  net-stack makes at ring 3: ~26k while the system boots, ~55k for the 2 MiB
+  body (~27 per KiB), ~3.5k for the HTTPS fetch, and ~1,430/s while idle,
+  when it wakes every ~12 ms (its RX poll cadence) for ~17 calls. `getpid`
+  is 38% of them: the ring-3 table's `sched_current_pid` is a system call,
+  and its result only fills the context-id arguments the kernel ignores
+  (docs/architecture/11, "Native System Calls"); then `ipc_recv` 22%,
+  `sched_ticks` 16-19% (`sys_now`), `ipc_notification_take` 10-12%.
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG

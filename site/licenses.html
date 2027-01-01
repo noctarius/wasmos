@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WASMOS: open source components and licenses</title>
+  <meta name="description" content="Every open source component WASMOS builds on, what it is used for, and its license.">
+  <meta name="theme-color" content="#0d0d0f">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="index.html" aria-label="WASMOS home">
+      <img src="assets/favicon.svg" alt="" width="26" height="30">
+      <span>WAS<b>MOS</b></span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="index.html">Home</a>
+      <a href="#shipped">In the system</a>
+      <a href="#rust">Rust crates</a>
+      <a href="#runtimes">Guest runtimes</a>
+      <a href="#tools">Build tools</a>
+    </nav>
+    <a class="btn btn-small" href="https://github.com/noctarius/wasmos">GitHub</a>
+  </div>
+</header>
+
+<main>
+  <section class="page-head">
+    <div class="wrap">
+      <h1>Open source components</h1>
+      <p class="section-lede">Every third-party component WASMOS builds on, what it is used for, and its license as an SPDX expression.
+        Vendored libraries keep their license files under <a href="https://github.com/noctarius/wasmos/tree/main/libs"><code>libs/</code></a> in the source tree.
+        Fonts and SoundFonts are downloaded at build time, pinned by checksum, and installed with their license files beside them.</p>
+    </div>
+  </section>
+
+  <div class="wrap" id="shipped">
+
+    <section class="lic-group">
+      <h2>Runtime and kernel</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/noctarius/wasmos/tree/main/libs/warp">WARP</a></td><td>WebAssembly single-pass JIT/AOT compiler and runtime</td><td>Apache-2.0</td></tr>
+          <tr><td><a href="https://github.com/uACPI/uACPI">uACPI</a></td><td>ACPI table parsing and AML evaluation in acpi-bus</td><td>MIT</td></tr>
+          <tr><td><a href="https://github.com/JuliaMath/openlibm">OpenLibm</a></td><td>Math library of libc and the font service</td><td>MIT AND BSD-2-Clause AND ISC (per file, some public domain)</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group">
+      <h2>Network and crypto</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://savannah.nongnu.org/projects/lwip/">lwIP</a></td><td>TCP/IP stack of the net-stack service</td><td>BSD-3-Clause</td></tr>
+          <tr><td><a href="https://github.com/Mbed-TLS/mbedtls">Mbed TLS</a></td><td>TLS and cryptography in libtls</td><td>Apache-2.0 OR GPL-2.0-or-later</td></tr>
+          <tr><td><a href="https://monocypher.org">Monocypher</a></td><td>Ed25519 signatures of <code>.wap</code> packages</td><td>BSD-2-Clause OR CC0-1.0</td></tr>
+          <tr><td><a href="https://curl.se/docs/caextract.html">Mozilla CA store</a></td><td>Root certificates for TLS verification, as extracted by curl</td><td>MPL-2.0</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group">
+      <h2>Graphics and fonts</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/linebender/vello">Vello CPU</a></td><td>2D vector rendering in libvector (its crates are listed <a href="#rust">below</a>)</td><td>Apache-2.0 OR MIT</td></tr>
+          <tr><td><a href="https://github.com/memononen/nanosvg">NanoSVG</a></td><td>SVG parsing and rasterizing in libvg</td><td>Zlib</td></tr>
+          <tr><td><a href="https://github.com/nothings/stb">stb_truetype</a></td><td>TrueType rasterizing in the font service</td><td>MIT OR Unlicense</td></tr>
+          <tr><td><a href="https://fonts.google.com/specimen/Roboto">Roboto</a>, Roboto Mono, Roboto Serif</td><td>System fonts of the desktop</td><td>OFL-1.1</td></tr>
+          <tr><td><a href="https://terminus-font.sourceforge.net">Terminus Font</a></td><td>Text console bitmap font, a modified version</td><td>OFL-1.1</td></tr>
+          <tr><td><a href="https://lucide.dev">Lucide</a></td><td>Icon font of the widget toolkit</td><td>ISC</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group">
+      <h2>Audio</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/schellingb/TinySoundFont">TinySoundFont</a></td><td>SoundFont synthesis in the midi service</td><td>MIT</td></tr>
+          <tr><td><a href="https://github.com/mrbumpy409/GeneralUser-GS">GeneralUser GS</a></td><td>Default General MIDI SoundFont</td><td>GeneralUser GS License v2.0</td></tr>
+          <tr><td>TimGM6mb</td><td>Alternative SoundFont, selected in menuconfig</td><td>GPL-2.0</td></tr>
+          <tr><td>FluidR3_GM</td><td>Alternative SoundFont, selected in menuconfig</td><td>MIT</td></tr>
+          <tr><td><a href="https://github.com/mackron/dr_libs">dr_mp3, dr_flac</a></td><td>MP3 and FLAC decoding in libaudiocodec</td><td>Unlicense OR MIT-0</td></tr>
+          <tr><td><a href="https://github.com/nothings/stb">stb_vorbis</a></td><td>Ogg Vorbis decoding in libaudiocodec</td><td>MIT OR Unlicense</td></tr>
+          <tr><td><a href="https://github.com/nukeykt/Nuked-OPL3">Nuked-OPL3</a></td><td>OPL3 FM synthesis for Doom's music</td><td>LGPL-2.1</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group">
+      <h2>Compression and data</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/zlib-ng/zlib-ng">zlib-ng</a></td><td>Deflate, zlib and gzip in libz</td><td>Zlib</td></tr>
+          <tr><td><a href="https://github.com/facebook/zstd">Zstandard</a></td><td>Zstandard compression in libzstd</td><td>BSD-3-Clause OR GPL-2.0-only</td></tr>
+          <tr><td><a href="https://sourceware.org/bzip2/">bzip2</a></td><td>bzip2 compression in libbz2</td><td>bzip2-1.0.6</td></tr>
+          <tr><td><a href="https://github.com/tukaani-project/xz">XZ Utils</a> (liblzma)</td><td>XZ and LZMA compression in liblzma</td><td>0BSD</td></tr>
+          <tr><td><a href="https://github.com/zlib-ng/minizip-ng">minizip-ng</a></td><td>ZIP archives in libcompress</td><td>Zlib</td></tr>
+          <tr><td><a href="https://github.com/intel/tinycbor">TinyCBOR</a></td><td>CBOR encoding and decoding in libcbor</td><td>MIT</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group">
+      <h2>Terminal and input</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/Aetf/libtsm">libtsm</a></td><td>Terminal emulation in libterm. Its hash table comes from CCAN.</td><td>MIT AND LGPL-2.1-or-later</td></tr>
+          <tr><td><a href="https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config">xkeyboard-config</a>, xorgproto</td><td>Source data of the generated keyboard layouts</td><td>MIT (X11 style)</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group">
+      <h2>Doom</h2>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/ozkl/doomgeneric">doomgeneric</a></td><td>The Doom engine of the WASM port</td><td>GPL-2.0</td></tr>
+          <tr><td><a href="https://github.com/chocolate-doom/chocolate-doom">Chocolate Doom</a></td><td>OPL music driver and MIDI file reader</td><td>GPL-2.0</td></tr>
+          <tr><td><a href="https://freedoom.github.io">Freedoom</a></td><td>Game data (IWADs)</td><td>BSD-3-Clause</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group" id="rust">
+      <h2>Rust crates</h2>
+      <p>The crates libvector's <code>Cargo.lock</code> pins, build-time procedural macros included.</p>
+      <div class="table-scroll"><table class="lic crates">
+        <thead><tr><th>License</th><th>Crates</th></tr></thead>
+        <tbody>
+          <tr><td>Apache-2.0 OR MIT</td><td>arrayvec, autocfg, color, etagere, euclid, fearless_simd, fearless_simd_macros, font-types, glifo, guillotiere, hashbrown, kurbo, linebender_resource_handle, log, num-traits, once_cell, peniko, polycool, proc-macro2, quote, read-fonts, skrifa, smallvec, stable_deref_trait, syn, thiserror, thiserror-impl, vello_common, vello_cpu</td></tr>
+          <tr><td>Zlib OR Apache-2.0 OR MIT</td><td>bytemuck, bytemuck_derive</td></tr>
+          <tr><td>Zlib</td><td>foldhash</td></tr>
+          <tr><td>MIT</td><td>core_maths, libm, synstructure</td></tr>
+          <tr><td>(MIT OR Apache-2.0) AND Unicode-3.0</td><td>unicode-ident</td></tr>
+          <tr><td>Unicode-3.0</td><td>yoke, yoke-derive, zerofrom, zerofrom-derive</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group" id="runtimes">
+      <h2>Guest language runtimes</h2>
+      <p>Linked into programs written in each language by its compiler.</p>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://www.rust-lang.org">Rust</a> core and alloc</td><td>Rust programs and libvector</td><td>MIT OR Apache-2.0</td></tr>
+          <tr><td><a href="https://ziglang.org">Zig</a> standard library</td><td>Zig programs and services</td><td>MIT</td></tr>
+          <tr><td><a href="https://tinygo.org">TinyGo</a> runtime, Go standard library</td><td>Go programs</td><td>BSD-3-Clause</td></tr>
+          <tr><td><a href="https://www.assemblyscript.org">AssemblyScript</a> runtime and standard library</td><td>AssemblyScript programs</td><td>Apache-2.0</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="lic-group" id="tools">
+      <h2>Build and run tools</h2>
+      <p>Used to build and boot WASMOS. None of them ships inside the system image.</p>
+      <div class="table-scroll"><table class="lic">
+        <thead><tr><th>Component</th><th>Used for</th><th>License</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://llvm.org">LLVM</a> (clang, lld)</td><td>Compiling the loader, kernel and C/C++ guests</td><td>Apache-2.0 WITH LLVM-exception</td></tr>
+          <tr><td><a href="https://ziglang.org">Zig</a></td><td>Compiling Zig guests</td><td>MIT</td></tr>
+          <tr><td><a href="https://www.rust-lang.org">Rust</a></td><td>Compiling Rust guests and libvector</td><td>MIT OR Apache-2.0</td></tr>
+          <tr><td><a href="https://tinygo.org">TinyGo</a></td><td>Compiling Go guests</td><td>BSD-3-Clause</td></tr>
+          <tr><td><a href="https://www.assemblyscript.org">AssemblyScript</a></td><td>Compiling AssemblyScript guests</td><td>Apache-2.0</td></tr>
+          <tr><td><a href="https://github.com/WebAssembly/binaryen">Binaryen</a> (wasm-opt)</td><td>Optimizing Go guests</td><td>Apache-2.0</td></tr>
+          <tr><td><a href="https://ninja-build.org">Ninja</a></td><td>Running the build</td><td>Apache-2.0</td></tr>
+          <tr><td><a href="https://github.com/ulfalizer/Kconfiglib">Kconfiglib</a></td><td>Configuration and menuconfig</td><td>ISC</td></tr>
+          <tr><td><a href="https://github.com/fonttools/fonttools">fontTools</a></td><td>Instancing and subsetting the installed fonts</td><td>MIT</td></tr>
+          <tr><td><a href="https://www.qemu.org">QEMU</a></td><td>Running WASMOS and its test suites</td><td>GPL-2.0</td></tr>
+          <tr><td><a href="https://github.com/tianocore/edk2">EDK II</a> (OVMF, AAVMF)</td><td>UEFI firmware under QEMU</td><td>BSD-2-Clause-Patent</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <p class="note" style="margin: 48px 0 0">Missing a component or spotted a wrong license? <a href="https://github.com/noctarius/wasmos/issues">Open an issue</a>.</p>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <img src="assets/favicon.svg" alt="" width="22" height="25">
+    <p>WASMOS is an experimentation playground, not for production use. The WASM runtime is
+      <a href="https://github.com/noctarius/wasmos/tree/main/libs/warp">WARP</a> by BMW AG (Apache-2.0).</p>
+    <a href="index.html">Home</a>
+    <a href="https://github.com/noctarius/wasmos">github.com/noctarius/wasmos</a>
+  </div>
+</footer>
+
+</body>
+</html>

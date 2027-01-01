@@ -23,11 +23,12 @@
 #include "wasmos/net.h"
 #include "wasmos/startup.h"
 
-/* Byte capacity requested for each of the socket's two SPSC data rings.  It
- * bounds how much the net-stack can buffer before the transfer stalls waiting
- * for this process to drain, so it is a throughput knob, not a size limit on the
- * response. */
-#define RING_CAP 16384u
+/* Byte capacity requested for each of the socket's two SPSC data rings. The
+ * TCP window net-stack advertises is the room left in the RX ring, so the ring
+ * holds a whole window (TCP_WND, 64,240 bytes in net-stack's lwipopts.h) and
+ * the transfer never waits on this process for window; 64 KiB is the power of
+ * two above it. A smaller ring is not an error, only a smaller window. */
+#define RING_CAP 65536u
 /* Per-iteration receive chunk.  Also the granularity at which the header/body
  * boundary is searched, which is why the CRLFCRLF match state is carried across
  * iterations rather than restarted. */

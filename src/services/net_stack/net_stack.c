@@ -802,11 +802,12 @@ static err_t net_stack_linger_recv(net_socket_t* socket, struct pbuf* p) {
  * stream socket with a pcb whose inbound data has all been taken, and run its
  * first step. Returns 1 when the socket lingers or the step already closed it
  * -- either way the close is answered -- and 0 when the caller closes it at
- * once. A socket lwIP holds a refused segment for is closed at once: lwIP then
- * resets the connection (tcp_close_shutdown; RFC 1122 4.2.2.13). */
+ * once. A socket holding received data its client never took is closed at
+ * once: its window is not fully open, so lwIP resets the connection
+ * (tcp_close_shutdown; RFC 1122 4.2.2.13). */
 static int net_stack_linger_begin(net_socket_t* socket, uint32_t owner, uint32_t client_tx_end) {
     if (socket->type != NET_SOCKET_STREAM || socket->state != NET_SOCKET_CONNECTED ||
-        socket->pcb == NULL || socket->rx_refused) {
+        socket->pcb == NULL || socket->rx_held != NULL) {
         return 0;
     }
     if (net_socket_linger(&g_socket_pool,
@@ -843,18 +844,92 @@ static err_t net_stack_tcp_connected(void* arg, struct altcp_pcb* pcb, err_t err
     return ERR_OK;
 }
 
-/* Inbound stream bytes (or a FIN when p == NULL). Copy the whole segment into
- * the client RX ring and acknowledge it; if the ring cannot hold it, refuse
- * with ERR_MEM so lwIP retains the data and redelivers (TCP flow control).
- * The room is net_socket_rx_room's, measured from net-stack's own write
- * position. A ring the client corrupted, or one whose room shrank under the
- * write (only the client's read index can move it), can never deliver the
- * segment: the connection is aborted, which reaches the client as a reset
- * (net_stack_tcp_err), rather than lwIP acknowledging bytes the client never
- * gets. */
+/* Drop the stream data the RX ring never took (a reset, or a close that
+ * resets the connection). */
+static void net_stack_rx_held_drop(net_socket_t* socket) {
+    if (socket->rx_held != NULL) {
+        pbuf_free((struct pbuf*)socket->rx_held);
+        socket->rx_held = NULL;
+    }
+    socket->rx_eof_held = 0u;
+}
+
+/* Move what a stream socket holds into its RX ring, as far as the ring has
+ * room, and reopen lwIP's window by the bytes moved: the window the peer sees
+ * is the room net-stack has, so the peer sends no more than the client will
+ * take (docs/architecture/22, "TCP Receive Window"). With data left over, a
+ * wait for room is armed on the ring; the client answers it by ringing the TX
+ * doorbell after it reads (wasmos/net.h), and net_stack_take_tx_doorbell
+ * flushes again. A peer close held behind the data is published once the
+ * data is in the ring. A ring the client corrupted moves nothing again: the
+ * connection is aborted, which reaches the client as a reset
+ * (net_stack_tcp_err), and 1 is returned -- a recv callback then answers
+ * ERR_ABRT; otherwise 0. */
+static int net_stack_rx_flush(net_socket_t* socket) {
+    struct altcp_pcb* pcb = (struct altcp_pcb*)socket->pcb;
+    uint32_t moved = 0u;
+    while (socket->rx_held != NULL) {
+        struct pbuf* head = (struct pbuf*)socket->rx_held;
+        if (head->tot_len == 0u) {
+            pbuf_free(head);
+            socket->rx_held = NULL;
+            break;
+        }
+        int32_t room = wasmos_ringbuf_space(&socket->rx_ring, 1u);
+        if (room < 0) {
+            net_stack_rx_held_drop(socket);
+            if (pcb != NULL) {
+                altcp_abort(pcb);
+            }
+            return 1;
+        }
+        if (room == 0) {
+            if (wasmos_ringbuf_arm_space(&socket->rx_ring) == 0u) {
+                break;
+            }
+            continue; /* the client freed room after all */
+        }
+        /* pbuf_free_header takes a u16_t count. */
+        uint32_t budget = (uint32_t)room < 0xF000u ? (uint32_t)room : 0xF000u;
+        uint32_t took = 0u;
+        for (struct pbuf* q = head; q != NULL && took < budget; q = q->next) {
+            uint32_t want = budget - took < q->len ? budget - took : q->len;
+            uint32_t n = wasmos_ringbuf_write(&socket->rx_ring, q->payload, want);
+            took += n;
+            if (n < q->len) {
+                break;
+            }
+        }
+        if (took == 0u) {
+            break; /* room reported but nothing taken: leave the rest held */
+        }
+        moved += took;
+        /* Frees every pbuf the ring took whole, zero-length ones among them. */
+        socket->rx_held = pbuf_free_header(head, (u16_t)took);
+    }
+    /* altcp_recved takes a u16_t count. */
+    for (uint32_t left = moved; pcb != NULL && left != 0u;) {
+        uint32_t step = left > 0xFFFFu ? 0xFFFFu : left;
+        altcp_recved(pcb, (u16_t)step);
+        left -= step;
+    }
+    if (socket->rx_held == NULL && socket->rx_eof_held) {
+        socket->rx_eof_held = 0u;
+        wasmos_ringbuf_set_flags(&socket->rx_ring, WASMOS_RINGBUF_FLAG_PEER_CLOSED);
+        net_stack_notify_rx(socket);
+    } else if (moved != 0u) {
+        net_stack_notify_rx(socket);
+    }
+    return 0;
+}
+
+/* Inbound stream bytes (or a FIN when p == NULL). The data is always taken --
+ * lwIP never holds a refused segment, which would make it drop every segment
+ * behind it -- and queued behind what the socket already holds, then moved
+ * into the client's RX ring as far as it has room (net_stack_rx_flush). */
 static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p, err_t err) {
     net_socket_t* socket = (net_socket_t*)arg;
-    struct pbuf* q;
+    (void)pcb;
     if (socket == NULL) {
         if (p != NULL) {
             pbuf_free(p);
@@ -871,35 +946,22 @@ static err_t net_stack_tcp_recv(void* arg, struct altcp_pcb* pcb, struct pbuf* p
         return net_stack_linger_recv(socket, p);
     }
     if (p == NULL) {
-        /* Peer half-closed: surface EOF to the client and notify it. */
+        /* Peer half-closed: the end of the stream follows its last byte. */
+        if (socket->rx_held != NULL) {
+            socket->rx_eof_held = 1u;
+            return ERR_OK;
+        }
         wasmos_ringbuf_set_flags(&socket->rx_ring, WASMOS_RINGBUF_FLAG_PEER_CLOSED);
         net_stack_notify_rx(socket);
         return ERR_OK;
     }
-    int32_t room = net_socket_rx_room(socket, p->tot_len);
-    if (room == WASMOS_ERR_NET_QUEUE_FULL) {
-        /* Backpressure: keep the data in lwIP and let it retry. */
-        socket->rx_refused = 1u;
-        return ERR_MEM;
+    if (socket->rx_held != NULL) {
+        pbuf_cat((struct pbuf*)socket->rx_held, p);
+    } else {
+        socket->rx_held = p;
     }
-    uint32_t wrote = 0u;
-    if (room == WASMOS_ERR_NONE) {
-        for (q = p; q != NULL; q = q->next) {
-            wrote += wasmos_ringbuf_write(&socket->rx_ring, q->payload, q->len);
-        }
-    }
-    if (wrote != p->tot_len) {
-        /* lwIP leaves a pbuf answered with ERR_ABRT to the callback, so it is
-         * freed here; the abort runs net_stack_tcp_err. */
-        pbuf_free(p);
-        altcp_abort(pcb);
-        return ERR_ABRT;
-    }
-    altcp_recved(pcb, p->tot_len);
-    pbuf_free(p);
-    socket->rx_refused = 0u;
-    net_stack_notify_rx(socket);
-    return ERR_OK;
+    /* An abort freed `p` with the rest of what was held. */
+    return net_stack_rx_flush(socket) ? ERR_ABRT : ERR_OK;
 }
 
 /* Peer acknowledged sent bytes: send-buffer space freed, resume draining TX. */
@@ -926,6 +988,7 @@ static void net_stack_tcp_err(void* arg, err_t err) {
         return;
     }
     socket->pcb = NULL;
+    net_stack_rx_held_drop(socket);
     if (socket->state == NET_SOCKET_LINGER) {
         net_stack_linger_end(socket);
         return;
@@ -2245,7 +2308,11 @@ static int32_t net_stack_pcb_connect(net_socket_t* socket, uint16_t port, uint32
 }
 
 static void net_stack_pcb_close(net_socket_t* socket) {
-    if (socket == NULL || socket->pcb == NULL) {
+    if (socket == NULL) {
+        return;
+    }
+    net_stack_rx_held_drop(socket);
+    if (socket->pcb == NULL) {
         return;
     }
     if (socket->type == NET_SOCKET_DGRAM) {
@@ -2324,9 +2391,10 @@ static void net_stack_resume_datagram_tx(void) {
 }
 
 /* Takes the TX doorbell and, when it was rung, drains every socket whose TX
- * ring holds bytes. The take comes first: a ring that lands during the drain
- * raises the doorbell again, so the next turn drains what it announced. One
- * doorbell serves every client, so a ring names no socket. */
+ * ring holds bytes and moves held stream data into RX rings that have room
+ * again. The take comes first: a ring that lands during the drain raises the
+ * doorbell again, so the next turn drains what it announced. One doorbell
+ * serves every client, so a ring names no socket. */
 static void net_stack_take_tx_doorbell(void) {
     if (g_api->ipc_notification_take(g_api->sched_current_pid(), g_tx_doorbell) <= 0) {
         return;
@@ -2335,8 +2403,18 @@ static void net_stack_take_tx_doorbell(void) {
         net_socket_t* socket = &g_socket_pool.sockets[i];
         if (socket->state == NET_SOCKET_LINGER) {
             (void)net_stack_linger_step(socket);
-        } else if (socket->state != NET_SOCKET_FREE && !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
+            continue;
+        }
+        if (socket->state == NET_SOCKET_FREE) {
+            continue;
+        }
+        if (!wasmos_ringbuf_is_empty(&socket->tx_ring)) {
             net_stack_drain_socket_tx(socket);
+        }
+        /* The doorbell also answers a wait for RX ring room: the client
+         * rings it after a read that freed room net-stack waited for. */
+        if (socket->rx_held != NULL || socket->rx_eof_held) {
+            (void)net_stack_rx_flush(socket);
         }
     }
 }

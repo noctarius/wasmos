@@ -17,6 +17,14 @@ linked feature documents for rationale and rollout plans.
   directions (`test_net_driver_burst.py`), where the per-frame protocol it
   replaces (`LINK_GET`, `TX_FRAME`, `RX_POLL`, `RX_FRAME_NOTIFY`) passed 4 out
   (four TX slots, #1125) and 8 in (the driver's 8-deep RX queue).
+- TCP uses the Ethernet MSS (1460) and a 64,240-byte receive window (100 Mbit/s
+  at a 5 ms round trip). A stream socket's window is the room net-stack has
+  for it: data the client's RX ring cannot take yet is held and the window
+  reopened only as the ring takes it, with the client ringing the TX doorbell
+  after a read that answers net-stack's wait for room (#1329, doc 22, "TCP
+  Receive Window"). Bulk receive through SLIRP (`curl -o /dev/null`, HVF) goes
+  from ~8 to ~70 Mbit/s, bound by curl's consumption; a slow reader with a
+  16 KiB ring causes no retransmission (`test_net_stack_tcp_window.py`).
 - When its coroutine runtime has no runnable work, net-stack blocks on a
   select set covering its public, control, and driver-reply endpoints. The
   service pump invokes this idle wait on the process's main stack (never a

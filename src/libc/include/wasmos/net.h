@@ -620,6 +620,18 @@ static inline int32_t wasmos_net__tx_doorbell(wasmos_net_tcp_t* s) {
     return rc;
 }
 
+/* After a read advanced the RX ring of stream socket `s`: when net-stack
+ * armed a wait for room -- it holds received bytes the ring could not take,
+ * and reopens the TCP window only as they go in -- ring its TX doorbell,
+ * which also answers that wait (docs/architecture/22, "TCP Receive Window").
+ * Returns 0, or the code the ring was refused with (s->tx_error). */
+static inline int32_t wasmos_net__rx_consumed(wasmos_net_tcp_t* s) {
+    if (!wasmos_ringbuf_space_waiter(&s->rx)) {
+        return 0;
+    }
+    return wasmos_net__tx_doorbell(s);
+}
+
 /* Transmit one complete ethernet frame, destination MAC first. A frame is
  * queued as one record -- a 4-byte length prefix plus the frame -- written
  * whole or not at all. Returns `len` on success; WASMOS_ERR_NET_INVALID for a
@@ -1122,6 +1134,9 @@ static inline int32_t wasmos_net_tcp_recv(wasmos_net_tcp_t* s, void* buf, int32_
     for (;;) {
         uint32_t n = wasmos_ringbuf_read(&s->rx, buf, (uint32_t)cap);
         if (n != 0u) {
+            /* A refused doorbell is kept in s->tx_error: the bytes read are
+             * the caller's either way. */
+            (void)wasmos_net__rx_consumed(s);
             return (int32_t)n;
         }
         if ((wasmos_ringbuf_flags(&s->rx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) &&

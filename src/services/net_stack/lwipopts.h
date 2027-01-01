@@ -34,27 +34,49 @@
 #define MEM_LIBC_MALLOC 0
 #define MEMP_MEM_MALLOC 0
 #define MEM_ALIGNMENT 4
-#define MEM_SIZE (64 * 1024)
+/* The heap holds the copy of every byte a TCP socket has written and the peer
+ * has not yet acknowledged (TCP_WRITE_FLAG_COPY): up to TCP_SND_BUF per
+ * sending socket. 256 KiB is three full send buffers plus 64 KiB for the
+ * frames and datagrams net-stack allocates as PBUF_RAM. */
+#define MEM_SIZE (256 * 1024)
 
 /* --- Pools / PCB counts --------------------------------------------------
  * All four are raised over upstream (16 / 4 / 5 / 16).  The pcb counts bound how
  * many sockets can be live at once and are sized against NET_SOCKET_MAX (32 in
- * socket.h); the pbuf pool and segment count are what absorb an inbound burst
- * from virtio-net between reactor turns — running out shows up as dropped
- * frames rather than an error. */
+ * socket.h).
+ *
+ * Every received frame is one pool pbuf (PBUF_POOL_BUFSIZE follows TCP_MSS: a
+ * whole 1514-byte frame). A stream socket holds at most one TCP_WND of them
+ * that its client's ring has not taken yet (44), and its out-of-sequence queue
+ * is bounded by the same window; 128 holds two such windows plus 40 frames
+ * arriving meanwhile. Running out drops frames rather than reporting an error.
+ *
+ * A TCP segment descriptor is needed per queued send segment
+ * (TCP_SND_QUEUELEN, 176 for one full send buffer) and per out-of-sequence
+ * segment; two sockets' worth. */
 #define PBUF_POOL_SIZE 128
 #define MEMP_NUM_UDP_PCB 16
 #define MEMP_NUM_TCP_PCB 16
-#define MEMP_NUM_TCP_SEG 64
+#define MEMP_NUM_TCP_SEG (2 * TCP_SND_QUEUELEN)
 
 /* --- TCP tuning ----------------------------------------------------------
- * TCP_WND is upstream's default (4 * TCP_MSS); TCP_SND_BUF doubles upstream's
- * (2 * TCP_MSS) so a socket can keep more unacknowledged data in flight —
- * altcp_sndbuf is what the socket TX path uses for backpressure, and a
- * one-segment send buffer would stall the ring drain after every segment.
- * TCP_MSS itself is left at upstream's 536. */
-#define TCP_WND (4 * TCP_MSS)
-#define TCP_SND_BUF (4 * TCP_MSS)
+ * TCP_MSS is the Ethernet MTU the driver reports (1500) less the IPv4 and TCP
+ * headers (RFC 879, RFC 6691), not upstream's 536.
+ *
+ * The window is the bandwidth-delay product of the link net-stack is built
+ * for: 100 Mbit/s (12,500 bytes/ms) at a 5 ms round trip is 62,500 bytes, the
+ * same wake bound the driver frame rings are sized for (net_stack.c,
+ * NET_STACK_DRIVER_RING_CAPACITY). 44 segments (64,240 bytes) is the smallest
+ * whole number of segments above it, and stays below 65,535, so no window
+ * scaling (RFC 7323) is needed. A stream socket opens its window only as its
+ * client's RX ring takes the data (net_stack.c, "TCP Receive Window" in doc 22),
+ * so a slow reader shrinks what the peer may send instead of having segments
+ * dropped. The send buffer matches the window, so one socket can keep a
+ * window of data in flight; altcp_sndbuf is what the socket TX path uses for
+ * backpressure. */
+#define TCP_MSS 1460
+#define TCP_WND (44 * TCP_MSS)
+#define TCP_SND_BUF (44 * TCP_MSS)
 
 /* --- Protocols -----------------------------------------------------------
  * IPv4 only: LWIP_IPV6 stays at upstream's 0 and nothing in the service builds

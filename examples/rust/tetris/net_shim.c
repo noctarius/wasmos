@@ -125,6 +125,9 @@ int32_t tnet_poll(void* buf, int32_t cap) {
         /* a full batch can leave more doorbells queued */
     }
     uint32_t n = wasmos_ringbuf_read(&g_sock.rx, buf, (uint32_t)cap);
+    if (n != 0u) {
+        (void)wasmos_net__rx_consumed(&g_sock); /* a refusal shows on the next send */
+    }
     if (n == 0u && (wasmos_ringbuf_flags(&g_sock.rx) & WASMOS_RINGBUF_FLAG_PEER_CLOSED) &&
         wasmos_ringbuf_is_empty(&g_sock.rx)) {
         return -2;

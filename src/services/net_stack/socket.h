@@ -102,10 +102,16 @@ typedef struct {
      * request id so the callback can answer the original NET_IPC_CONNECT. */
     uint32_t connect_request_id;
     uint8_t connect_pending;
-    /* Set while lwIP holds an inbound segment net_stack_tcp_recv refused for
-     * want of RX ring room; cleared when a segment is delivered.  A close
-     * then resets the connection rather than lingering (RFC 1122 4.2.2.13). */
-    uint8_t rx_refused;
+    /* Stream sockets: received data the RX ring had no room for yet, in
+     * order, as lwIP delivered it (struct pbuf*; net_stack.c owns it). lwIP's
+     * window is reopened only for bytes written into the ring, so this holds
+     * at most one TCP_WND. A close while it holds data resets the connection
+     * rather than lingering (RFC 1122 4.2.2.13). */
+    void* rx_held;
+    /* Set when the peer closed its half while rx_held still held data: the
+     * RX ring is marked WASMOS_RINGBUF_FLAG_PEER_CLOSED once rx_held has
+     * gone into it. */
+    uint8_t rx_eof_held;
     /* Set for a TLS stream socket (NET_SOCKET_OPEN_FLAG_TLS): its pcb is an
      * altcp_tls layer, whose mbedTLS context altcp_tls_context returns. */
     uint8_t tls;

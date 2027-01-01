@@ -19,7 +19,15 @@
  *   net_smoke burst-rx <port>: prints "[net-smoke] burst-rx ready", then
  *     counts the IPv4/UDP frames to <port> the socket receives, until one
  *     whose payload starts with "END", and prints
- *     "[net-smoke] burst-rx got=<k>" with the count of the others. */
+ *     "[net-smoke] burst-rx got=<k>" with the count of the others.
+ *
+ * One stream mode measures TCP receive flow control
+ * (tests/test_net_stack_tcp_window.py):
+ *   net_smoke tcp-sink <port> <delay_ms>: connects to the SLIRP host
+ *     (10.0.2.2:<port>) with a NET_SMOKE_SINK_RING_CAP receive ring, reads
+ *     the stream NET_SMOKE_SINK_CHUNK bytes at a time, sleeping <delay_ms>
+ *     after each read, and at the end of the stream prints
+ *     "[net-smoke] tcp-sink got=<bytes>". */
 
 #include <stdint.h>
 
@@ -49,6 +57,11 @@
 #define NET_SMOKE_BURST_RING_CAP 131072u
 #define NET_SMOKE_BURST_PAYLOAD 1000u
 #define NET_SMOKE_BURST_ETHERTYPE 0x88B5u
+
+/* The stream sink's receive ring and read size: a ring far smaller than the
+ * TCP window, read slowly, is what makes the sender outrun the reader. */
+#define NET_SMOKE_SINK_RING_CAP 16384u
+#define NET_SMOKE_SINK_CHUNK 1024
 
 /* Queue `count` numbered frames into the TX ring without waiting between
  * them. A frame the ring cannot take yet is an error here: the ring is sized
@@ -125,6 +138,40 @@ static int net_smoke_burst_rx(wasmos_net_tcp_t* sock, uint32_t port) {
     }
 }
 
+/* Read a TCP stream from the SLIRP host's `port` to its end, slowly. */
+static int net_smoke_tcp_sink(int32_t stack_ep, int32_t reply_ep, int32_t rid, uint32_t port,
+                              uint32_t delay_ms) {
+    static uint8_t chunk[NET_SMOKE_SINK_CHUNK];
+    wasmos_net_tcp_t sock;
+    uint32_t got = 0u;
+    /* 10.0.2.2 as a network-order word, octet a in the low byte. */
+    int32_t rc = wasmos_net_tcp_connect(
+        &sock, stack_ep, reply_ep, 0x0202000Au, (uint16_t)port, NET_SMOKE_SINK_RING_CAP, rid);
+    if (rc != 0) {
+        (void)printf("[net-smoke] tcp-sink connect failed rc=%d\n", (int)rc);
+        return 1;
+    }
+    puts("[net-smoke] tcp-sink connected");
+    for (;;) {
+        int32_t n = wasmos_net_tcp_recv(&sock, chunk, (int32_t)sizeof chunk);
+        if (n < 0) {
+            (void)printf("[net-smoke] tcp-sink recv failed rc=%d got=%u\n", (int)n, (unsigned)got);
+            wasmos_net_tcp_close(&sock);
+            return 1;
+        }
+        if (n == 0) {
+            break;
+        }
+        got += (uint32_t)n;
+        if (delay_ms != 0u) {
+            (void)wasmos_sched_sleep_ms(delay_ms);
+        }
+    }
+    (void)printf("[net-smoke] tcp-sink got=%u\n", (unsigned)got);
+    wasmos_net_tcp_close(&sock);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     int burst_tx = argc == 3 && strcmp(argv[1], "burst-tx") == 0;
     int burst_rx = argc == 3 && strcmp(argv[1], "burst-rx") == 0;
@@ -149,6 +196,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     puts("[net-smoke] found net.stack");
+    if (argc == 4 && strcmp(argv[1], "tcp-sink") == 0) {
+        return net_smoke_tcp_sink(
+            stack_ep, reply_ep, rid, (uint32_t)atoi(argv[2]), (uint32_t)atoi(argv[3]));
+    }
 
     wasmos_net_tcp_t sock;
     uint32_t ring_cap = (burst_tx || burst_rx) ? NET_SMOKE_BURST_RING_CAP : NET_SMOKE_RING_CAP;

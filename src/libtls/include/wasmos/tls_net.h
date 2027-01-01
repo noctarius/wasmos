@@ -156,6 +156,7 @@ static inline int32_t wasmos_tls_net__recv(int32_t tls, wasmos_net_tcp_t* s) {
         }
         (void)wasmos_ringbuf_skip(&s->rx, (uint32_t)took);
         fed += took;
+        (void)wasmos_net__rx_consumed(s); /* a refusal is kept in s->tx_error */
         if ((uint32_t)took < n) {
             return fed; /* the session's incoming buffer is full */
         }

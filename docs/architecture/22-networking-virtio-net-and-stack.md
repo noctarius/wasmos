@@ -712,7 +712,9 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
   client's process a ring of it on `NET_IPC_SOCKET_OPEN` and `NET_IPC_ACCEPT`,
   returning the endpoint in the reply's `arg1`
   ([Process Model and IPC](09-process-and-ipc.md), "Notify Grants: Peer
-  Doorbells"). A client rings it (`ipc_notify`) after each write to a TX ring.
+  Doorbells"). A client rings it (`ipc_notify`) after each write to a TX ring,
+  and after a read of a stream RX ring that answers net-stack's wait for room
+  ("TCP Receive Window").
   A ring is never refused for room, so net-stack hears of every byte. On each
   turn of its main loop net-stack takes the bit and, when it was rung, drains
   every socket whose TX ring holds bytes; a ring names no socket. It never
@@ -752,6 +754,43 @@ has one writer, so neither party needs an atomic read-modify-write on it. Both w
 - Edge-triggered with the standard lost-wakeup discipline: the producer
   publishes its index **then** checks was-empty-and-signals; the consumer
   re-checks the index **after** arming its wait.
+
+#### TCP Receive Window
+
+A stream socket's receive window is the room net-stack has for it, so a
+client that reads slower than the network slows the sender rather than
+losing segments.
+
+- lwIP delivers each in-sequence segment to `net_stack_tcp_recv`, which
+  always takes it. net-stack queues it behind what the socket already holds
+  (`rx_held`) and writes as much as the RX ring has room for. It reopens
+  lwIP's window (`altcp_recved`) by the bytes written, and only those. What
+  the ring has no room for stays held, and the peer's usable window shrinks by
+  it. A socket never holds more than one `TCP_WND`, because the peer may send
+  no more than that before net-stack reopens the window.
+- When data stays held, net-stack arms a wait for room on the RX ring
+  (`wasmos_ringbuf_arm_space`). The client, after every read that advanced the
+  ring, checks for an armed wait and, when there is one, rings net-stack's TX
+  doorbell (`wasmos_net__rx_consumed` in `wasmos/net.h`; `wasmos/tls_net.h`
+  and the Tetris shim call it). The TX doorbell's turn moves held data into
+  every ring with room again. The arm and the check are the same
+  sequentially consistent pair as the TX direction's, so a read that frees
+  room after the arm is not missed.
+- A peer close that arrives while data is held is published on the RX ring
+  (`PEER_CLOSED`) once the last held byte is in the ring.
+- lwIP never holds a refused segment. A segment refused with `ERR_MEM` makes
+  lwIP drop every segment behind it until the refused one is taken again on
+  its timer, and the peer retransmits after a timeout. With a window larger
+  than the client's ring, that stalled a transfer for seconds at a time
+  (#1329).
+
+`TCP_MSS` is the Ethernet MTU less the IPv4 and TCP headers (1460), and
+`TCP_WND` is 44 segments (64,240 bytes): the bandwidth-delay product of
+100 Mbit/s at a 5 ms round trip (62,500 bytes), rounded up to whole segments.
+It stays below 65,535, so no window scaling is needed. A client whose RX ring
+holds a whole window (`curl`: 64 KiB) never makes the sender wait for
+window. A smaller ring is a smaller window, not an error
+(`tests/test_net_stack_tcp_window.py`).
 
 #### Mapping baseline (implemented and validated)
 
@@ -1034,7 +1073,8 @@ typedef struct {
     uint32_t rx_borrow_id;
     uint32_t connect_request_id;  /* deferred CONNECT/ACCEPT reply */
     uint8_t connect_pending;
-    uint8_t rx_refused;           /* lwIP holds a segment the RX ring refused */
+    void* rx_held;                /* received data the RX ring has no room for */
+    uint8_t rx_eof_held;          /* the peer's close, behind rx_held */
     uint8_t tls;                  /* pcb is an altcp_tls layer */
     uint32_t linger_progress_ms;  /* LINGER: sys_now() at its last progress */
     uint32_t linger_tx_end;       /* LINGER: TX write index at the close */
@@ -1131,10 +1171,10 @@ hands the socket to net-stack instead of freeing it. The socket **lingers**
     as it would keep an open connection going;
   - lwIP reports the connection dead (`err` callback), which ends the linger
     too.
-- **A close is a full close.** A socket lwIP holds a refused inbound segment
-  for (the RX ring was full, `rx_refused`) does not linger: it closes at
-  once, and lwIP resets it (`tcp_close_shutdown`: `refused_data`, or a
-  receive window short of its maximum), dropping what was drained -- the
+- **A close is a full close.** A socket holding received data its RX ring
+  never took (`rx_held`, "TCP Receive Window") does not linger: it closes at
+  once, and lwIP resets it (`tcp_close_shutdown`: a receive window short of
+  its maximum), dropping what was drained -- the
   BSD behavior for a close with unread data (RFC 1122 §4.2.2.13). Bytes
   already in the client's RX ring were acknowledged when net-stack wrote
   them, and count as received.
@@ -1185,13 +1225,14 @@ net_stack_drain_rx_ring(slot)              /* driver → lwIP, every wake */
 #define LWIP_SOCKET            0     /* raw API only */
 #define MEM_LIBC_MALLOC        0     /* lwIP heap and pools, not malloc */
 #define MEMP_MEM_MALLOC        0
-#define MEM_SIZE               (64 * 1024)
-#define PBUF_POOL_SIZE         128
+#define MEM_SIZE               (256 * 1024)  /* three full send buffers + 64 KiB */
+#define PBUF_POOL_SIZE         128           /* two windows of frames + 40 */
 #define MEMP_NUM_UDP_PCB       16
 #define MEMP_NUM_TCP_PCB       16
-#define MEMP_NUM_TCP_SEG       64
-#define TCP_WND                (4 * TCP_MSS)
-#define TCP_SND_BUF            (4 * TCP_MSS)
+#define MEMP_NUM_TCP_SEG       (2 * TCP_SND_QUEUELEN)
+#define TCP_MSS                1460          /* Ethernet MTU - 40 */
+#define TCP_WND                (44 * TCP_MSS) /* 100 Mbit/s x 5 ms */
+#define TCP_SND_BUF            (44 * TCP_MSS)
 #define LWIP_ARP               1
 #define LWIP_IPV4              1
 #define LWIP_ICMP              1

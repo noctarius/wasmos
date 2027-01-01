@@ -239,6 +239,7 @@
         "test_net_stack_driver_restart_e2e.py",
         "test_net_stack_idle_wakeups.py",
         "test_net_driver_burst.py",
+        "test_net_stack_tcp_window.py",
         "test_net_stack_ifaddr_e2e.py",
         "test_net_stack_link_notify_e2e.py",
         "test_net_stack_ring3.py",

@@ -17,6 +17,13 @@ void pfa_init(const boot_info_t* boot_info);
  * base address, or 0 on failure. */
 uint64_t pfa_alloc_pages(uint64_t pages);
 
+/* pfa_alloc_pages, with every byte of the run set to zero through the physmap
+ * before it is returned: a caller may rely on the frames reading as zeros,
+ * whether they held the poison pattern, a previous owner's bytes from before
+ * poisoning was enabled, or firmware contents. Call only once paging_init has
+ * built the physmap. Returns 0 for a zero page count or when no run fits. */
+uint64_t pfa_alloc_pages_zeroed(uint64_t pages);
+
 /* Like pfa_alloc_pages but constrains the allocation below max_addr (e.g. for DMA
  * that requires addresses below 4 GB). */
 uint64_t pfa_alloc_pages_below(uint64_t pages, uint64_t max_addr);

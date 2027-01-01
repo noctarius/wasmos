@@ -393,6 +393,47 @@ static void s_a_freed_frame_holds_the_poison_pattern(void) {
     reset();
 }
 
+/* Whether every byte of the `pages` frames at `phys` is zero. */
+static int frames_are_zero(uint64_t phys, uint64_t pages) {
+    const uint8_t* bytes = (const uint8_t*)physmem_test_phys_ptr(phys);
+    for (uint64_t i = 0; i < pages * PAGE; ++i) {
+        if (bytes[i] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* pfa_alloc_pages_zeroed hands out frames that read as zeros: frames that come
+ * back holding the poison pattern, and frames that still hold what their last
+ * owner wrote because poisoning was not on when it freed them.
+ * Regression: #174 */
+static void s_a_zeroed_allocation_reads_as_zeros(void) {
+    uint64_t baseline = reset_poisoned();
+    uint64_t run = pfa_alloc_pages(3);
+    CHECK(run != 0, "a run is allocated");
+    memset(physmem_test_phys_ptr(run), 0x5a, 3u * PAGE);
+    pfa_free_pages(run, 3);
+    uint64_t again = pfa_alloc_pages_zeroed(3);
+    CHECK(again == run, "the poisoned run is handed out again");
+    CHECK(frames_are_zero(again, 3), "every byte of a poisoned run reads as zero");
+    pfa_free_pages(again, 3);
+    CHECK(pfa_free_bytes() == baseline, "nothing is lost");
+    CHECK(pfa_quarantined_pages() == 0, "the zeroing is not mistaken for a write after free");
+
+    (void)reset();
+    run = pfa_alloc_pages(2);
+    memset(physmem_test_phys_ptr(run), 0xa5, 2u * PAGE);
+    pfa_free_pages(run, 2);
+    again = pfa_alloc_pages_zeroed(2);
+    CHECK(again == run, "the unpoisoned run is handed out again");
+    CHECK(frames_are_zero(again, 2), "every byte of a run its last owner wrote reads as zero");
+    pfa_free_pages(again, 2);
+
+    CHECK(pfa_alloc_pages_zeroed(0) == 0, "a zero page count allocates nothing");
+    reset();
+}
+
 static void s_an_untouched_freed_frame_is_handed_out_again(void) {
     uint64_t baseline = reset_poisoned();
     uint64_t frame = pfa_alloc_pages(1);
@@ -657,6 +698,7 @@ static void s_a_double_free_by_the_kernel_still_panics(void) {
 
 static const wasmos_test_void_case_t k_cases[] = {
     {"a_freed_frame_holds_the_poison_pattern", s_a_freed_frame_holds_the_poison_pattern},
+    {"a_zeroed_allocation_reads_as_zeros", s_a_zeroed_allocation_reads_as_zeros},
     {"an_untouched_freed_frame_is_handed_out_again",
      s_an_untouched_freed_frame_is_handed_out_again},
     {"a_frame_written_after_free_is_quarantined", s_a_frame_written_after_free_is_quarantined},

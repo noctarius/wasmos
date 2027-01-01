@@ -1,8 +1,10 @@
 /* libc.c - Minimal freestanding C library functions for the kernel.
  * Provides the memory and string families (memcpy, memset, memmove, strlen,
  * strcmp, ...), vsnprintf, and the ctype predicates.  Declared snprintf has no
- * definition here.  Kept deliberately simple; only memset and the 8-byte copy
- * loops are tuned. */
+ * definition here.  Kept deliberately simple; only memset, memcpy and memmove
+ * are tuned: on aarch64 they are the loops WARP emits for memory.fill and
+ * memory.copy (arch/aarch64/arch_string.h), on x86_64 rep stosb and 8-byte
+ * copy loops. */
 #include <stdarg.h>
 #include "klog.h"
 #include <stdint.h>
@@ -13,6 +15,9 @@
 #include "stdlib.h"
 #include "serial.h"
 #include "paging.h"
+#if defined(__aarch64__)
+#include "arch/aarch64/arch_string.h"
+#endif
 
 extern uint8_t __kernel_start;
 extern uint8_t __kernel_end;
@@ -36,6 +41,8 @@ static inline const char* kernel_str_ptr(const char* s) {
     return (const char*)p;
 }
 
+#if !defined(__aarch64__)
+/* The 8-byte unaligned moves of the x86_64 memcpy and memmove loops. */
 static inline void copy8_forward(uint8_t* d, const uint8_t* s) {
     uint64_t v;
     __builtin_memcpy(&v, s, sizeof(v));
@@ -47,13 +54,17 @@ static inline void copy8_backward(uint8_t* d, const uint8_t* s) {
     __builtin_memcpy(&v, s, sizeof(v));
     __builtin_memcpy(d, &v, sizeof(v));
 }
+#endif
 
+/* Copies strictly forward and is NOT overlap-safe; use memmove when the ranges
+ * can overlap. */
 void* memcpy(void* dst, const void* src, size_t n) {
+#if defined(__aarch64__)
+    return arch_memcpy(dst, src, n);
+#else
     uint8_t* d = (uint8_t*)dst;
     const uint8_t* s = (const uint8_t*)src;
 
-    /* Copies strictly forward and is NOT overlap-safe; use memmove when the
-     * ranges can overlap. */
     while (n >= 32) {
         copy8_forward(d, s);
         copy8_forward(d + 8, s + 8);
@@ -74,6 +85,7 @@ void* memcpy(void* dst, const void* src, size_t n) {
         n--;
     }
     return dst;
+#endif
 }
 
 void* memset(void* dst, int c, size_t n) {
@@ -89,25 +101,25 @@ void* memset(void* dst, int c, size_t n) {
                          : "a"((uint8_t)c)
                          : "memory");
     return ret;
+#elif defined(__aarch64__)
+    /* 16-byte STP pairs, unaligned whenever dst is: Normal memory only, never
+     * a Device mapping (arch_string.h). */
+    return arch_memset(dst, c, n);
 #else
-    /* Byte stores: correct for any alignment, including the Device memory a
-     * memset must never be pointed at but an unaligned wide store would fault
-     * on. -fno-builtin keeps the compiler from turning the loop back into a
-     * memset call.
-     * TODO: a word-at-a-time or DC ZVA path for large clears (arm64 port). */
-    uint8_t* d = (uint8_t*)dst;
-    for (size_t i = 0; i < n; ++i) {
-        d[i] = (uint8_t)c;
-    }
-    return dst;
+#error "kernel memset: no implementation for this architecture"
 #endif
 }
 
-/* Overlap-safe copy: it copies backward only when dst falls strictly inside
- * [src, src+n), and forward otherwise, so both directions get the same 8-byte
- * chunking as memcpy.  Identical pointers and a zero n return immediately.  The
- * chunked loads and stores are unaligned by construction. */
+/* Overlap-safe copy.  On aarch64 it copies backward whenever src < dst and
+ * forward otherwise (arch_string.h).  On x86_64 it copies backward only when
+ * dst falls strictly inside [src, src+n), and forward otherwise, so both
+ * directions get the same 8-byte chunking as memcpy; identical pointers and a
+ * zero n return immediately.  The wide loads and stores are unaligned by
+ * construction on both. */
 void* memmove(void* dst, const void* src, size_t n) {
+#if defined(__aarch64__)
+    return arch_memmove(dst, src, n);
+#else
     uint8_t* d = (uint8_t*)dst;
     const uint8_t* s = (const uint8_t*)src;
     if (d == s || n == 0) {
@@ -159,6 +171,7 @@ void* memmove(void* dst, const void* src, size_t n) {
         }
     }
     return dst;
+#endif
 }
 
 /* Returns exactly -1, 0 or 1 from the first differing byte compared as unsigned,

@@ -548,13 +548,15 @@ static int xfer_buffer_get_borrowed_locked(uint32_t borrow_id, uint32_t context_
 }
 
 /* Physical backing for a new object, or 0 if none is available.  A TRANSFER
- * object OWNS freshly allocated frames, which object_free_backing returns.  A
- * FRAMEBUFFER object merely points at the firmware framebuffer, which the object
- * never owns and must never free. */
+ * object OWNS freshly allocated frames, which object_free_backing returns; they
+ * are zeroed here, once per object, so a fresh TRANSFER buffer reads as zeros
+ * and no borrow, map or copy path clears anything.  A FRAMEBUFFER object merely
+ * points at the firmware framebuffer, which the object never owns and must
+ * never free or clear. */
 static uint64_t object_alloc_backing(uint32_t kind, uint32_t size_bytes) {
     if (kind == BUFFER_KIND_TRANSFER) {
         uint64_t pages = ((uint64_t)size_bytes + XFER_PAGE_SIZE - 1u) / XFER_PAGE_SIZE;
-        return pfa_alloc_pages(pages);
+        return pfa_alloc_pages_zeroed(pages);
     }
     if (kind == BUFFER_KIND_FRAMEBUFFER) {
         framebuffer_info_t fb_info = {0};

@@ -2750,6 +2750,12 @@ linked feature documents for rationale and rollout plans.
   (#1262). sysinit starts the chardev tutorial client from its initfs copy.
   fs-wfs names its mount in `fs.backend registered mount=<path>`, which tests
   use to pick a WFS instance (`tests/test_examples_volume.py`).
+- The partition manager's disk table, arrival queue, rescan table and
+  class-enumeration buffer grow as disks arrive, and so does the backend table
+  it shares with the volume manager (`backends.zig`, #1321). The examples disk
+  makes five disks on either architecture, and the fixed four-disk tables left
+  the fifth unprobed. `MAX_PARTITIONS` and the mount-listing buffer remain
+  fixed (#1278).
 - Two unbounded waits are bounded, both exposed by `/boot` mounting later from a
   volume than from a disk rule. The kernel's broker self-test blocks on a
   readiness broadcast instead of polling the process table on every dispatch, and

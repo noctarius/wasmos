@@ -153,6 +153,16 @@ class DefaultExamplesImageTest(unittest.TestCase):
     def test_a_stale_image_in_a_tree_without_the_volume_is_not_attached(self):
         self.assertEqual(self._default(self._tree(volume=False)), "")
 
+    def test_the_image_comes_from_the_tree_whose_config_was_read(self):
+        # WASMOS_KERNEL names the tree under test, whatever directory the
+        # caller passes (default_build_dir).
+        tree = self._tree(volume=True)
+        env = {k: v for k, v in os.environ.items() if k != "WASMOS_EXAMPLES_IMAGE"}
+        env["WASMOS_KERNEL"] = os.path.join(tree, "kernel.elf")
+        with mock.patch.dict(os.environ, env, clear=True):
+            image = default_examples_image(os.path.join(tree, "no-such-dir"))
+        self.assertEqual(image, os.path.join(tree, "examples.img"))
+
     def test_the_run_targets_variable_wins_even_empty(self):
         tree = self._tree(volume=True)
         with mock.patch.dict(os.environ, {"WASMOS_EXAMPLES_IMAGE": ""}):

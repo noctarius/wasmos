@@ -256,7 +256,8 @@ class QemuConfig:
             )
         if not self.system_image:
             self.system_image = os.environ.get(
-                "WASMOS_SYSTEM_IMAGE", os.path.join("out", "default", "wasmos.img")
+                "WASMOS_SYSTEM_IMAGE",
+                os.path.join(default_build_dir("out/default"), "wasmos.img"),
             )
         if not self.examples_image:
             self.examples_image = default_examples_image(os.path.join("out", "default"))
@@ -640,9 +641,10 @@ def build_config_enabled(symbol: str, build_dir: str = "out/default") -> bool:
 def default_examples_image(build_dir: str) -> str:
     """The examples image a session attaches when QemuConfig names none:
     WASMOS_EXAMPLES_IMAGE when it is set (the run targets set it, empty in a
-    configuration without the volume), else <build_dir>/examples.img -- but
-    nothing when the tree under test switched WASMOS_EXAMPLES_VOLUME off, so
-    an examples.img an earlier configuration left there is not attached."""
+    configuration without the volume), else examples.img in the tree under
+    test (default_build_dir) -- but nothing when that tree's .config switches
+    WASMOS_EXAMPLES_VOLUME off, so an examples.img an earlier configuration
+    left there is not attached."""
     if "WASMOS_EXAMPLES_IMAGE" in os.environ:
         return os.environ["WASMOS_EXAMPLES_IMAGE"]
     try:
@@ -650,7 +652,7 @@ def default_examples_image(build_dir: str) -> str:
             return ""
     except RuntimeError:
         pass  # no .config: the default, on
-    return os.path.join(build_dir, "examples.img")
+    return os.path.join(default_build_dir(build_dir), "examples.img")
 
 
 def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
@@ -889,7 +891,7 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
         "WASMOS_WFS_VIRTIO_IMAGE", os.path.join(build_dir, "wfs_virtio.img")
     )
     system_image = os.environ.get(
-        "WASMOS_SYSTEM_IMAGE", os.path.join(build_dir, "wasmos.img")
+        "WASMOS_SYSTEM_IMAGE", os.path.join(default_build_dir(build_dir), "wasmos.img")
     )
     examples_image = default_examples_image(build_dir)
     # On by default: the monitor is what makes dump_stall_state possible, and a

@@ -53,7 +53,26 @@ start is converted to physical; unconverted, the reservation overlaps nothing.
 It reaches `__kernel_end` (`== __stack_top`), not the end of `.bss`: the BSP
 boot stack past `.bss` belongs to no `PT_LOAD`, the firmware reports its frames
 as conventional memory, and the allocator would otherwise hand out the stack
-the kernel is running on (`pfa_init`, `physmem.c`). At most 4096 EFI descriptors are examined.
+the kernel is running on (`pfa_init`, `physmem.c`). Every EFI descriptor is examined.
+
+#### System-RAM Gate
+
+`pfa_range_overlaps_ram(base, length)` is the test that keeps a device mapping
+off system memory: `kernel_device_map` and the boot console mapping on aarch64,
+driver device windows (`device_window_map`) and `mmio_write32_phys`. It answers
+from the physmap's own definition of RAM, every run
+`pfa_for_each_physmap_range` yields (all system-memory types, loader,
+runtime-services, ACPI reclaim/NVS and persistent memory included, adjacent
+descriptors merged), because the physmap maps all of it Normal write-back and
+a Device or uncached alias of it would carry conflicting attributes.
+`pfa_init` records those runs once, after the free list has its final table,
+in a table sized by a first walk over the same map and allocated inside the
+bootstrap window, so no run is dropped however many the map holds; a table
+that cannot be allocated halts boot. `pfa_tables_to_physmap` re-points it with
+the allocator's other tables, and it is read without the lock afterwards.
+Because it answers from the original map, not the free list, a frame handed out still
+counts as RAM. The gate fails closed: a wrapping range and a map that was never
+parsed or holds no RAM report an overlap.
 
 #### Reference Count Array
 
@@ -68,12 +87,13 @@ A byte-per-page refcount array tracks allocation state:
 - **Placement:** `pfa_init` runs before `paging_init` builds the physmap, when
   the only alias of physical memory at `KERNEL_HIGHER_HALF_BASE` is `entry.S`'s
   bootstrap window over the first `KERNEL_BOOTSTRAP_WINDOW_BYTES` (64 MiB on
-  x86_64, 4 GiB on aarch64). The refcount array and the free-extent table are
-  both written through that alias, so both are allocated below it; a window
-  that cannot hold them halts boot rather than faulting. `paging_init`'s root
-  maps only the kernel image there, so right after the switch, before the next
-  allocation, `pfa_tables_to_physmap` re-points both tables (and the poison
-  bitmap beside the refcount array) at their physmap addresses.
+  x86_64, 4 GiB on aarch64). The refcount array, the free-extent table and
+  the RAM-run table (§System-RAM Gate) are written through that alias, so all
+  three are allocated below it; a window that cannot hold them halts boot
+  rather than faulting. `paging_init`'s root maps only the kernel image there,
+  so right after the switch, before the next allocation,
+  `pfa_tables_to_physmap` re-points the tables (and the poison bitmap beside
+  the refcount array) at their physmap addresses.
 
 Count values: 0 is free, 1-254 are references held, and 255
 (`PFA_REF_QUARANTINED`) marks a quarantined frame (§Frame Poisoning and

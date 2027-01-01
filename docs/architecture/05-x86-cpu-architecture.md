@@ -427,9 +427,10 @@ An MSI-X table lives in a device BAR, so binding an entry is a memory write.
 `wasmos_phys_map` maps only firmware ACPI table memory, never a device
 register, so the `mmio_write32` host call (`mmio_write32_phys` in `mmio.c`)
 exists for that one job. It is gated by the `mmio.map` capability **and** refuses
-a zero or misaligned address and any address overlapping usable RAM
-(`pfa_range_overlaps_ram()`, backed by a copy of the firmware memory map kept
-separately from the allocator's free list). The page is mapped uncached at a
+a zero or misaligned address and any address overlapping system RAM
+(`pfa_range_overlaps_ram()`, which answers from every RAM run the physmap
+maps, kept separately from the allocator's free list; doc 06, System-RAM
+Gate). The page is mapped uncached at a
 reserved scratch VA (`KERNEL_MMIO_SCRATCH_VA`, `0xFFFFFFFF7FE02000`) for the duration of the write. The result is an MMIO poke,
 not an arbitrary physical-memory write.
 

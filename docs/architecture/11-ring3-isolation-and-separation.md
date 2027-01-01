@@ -140,8 +140,8 @@ Everything else executes at CPL=0.
 | WARP guest code, every start function included | 3 | `warp_r3_call_wrapper` (`src/kernel/warp_driver.cpp`; the start function first, `warp_r3_take_start`, then each export, `warp_r3_call_export`; the start function of a library `dlopen` links is called by libc through its table slot) → `arch_warp_r3_enter` → `WARP_R3_ENTRY_TRAMPOLINE`; host calls re-enter the kernel via `int 0x80` (x86_64) or `svc #0` (aarch64) with number `WARP_HC_SYSCALL_BASE` (0x100) + ordinal |
 | native ring-3 probes | 3 | `process_set_user_entry` (`src/kernel/process.c`), called only from `kernel_ring3_smoke_runtime.c` and `kernel_ring3_probe_runtime.c` |
 | native ring-3 threads | 3 | `process_thread_spawn_user_internal` (`src/kernel/process.c`), called only from the `THREAD_CREATE` case in `syscall.c` |
-| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, gfx-compositor, the GPU drivers framebuffer, bochs and ramfb, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
-| untagged native `.wap` images (net-stack, and `examples/r0probe.wap`, the test probe built for ring 0) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
+| native `.wap` images tagged with `WASMOS_NATIVE_SYSCALL_ABI_TAG` (font-service, gfx-compositor, net-stack, the GPU drivers framebuffer, bochs and ramfb, the test probe) | 3 | `native_driver_load_ring3` at start, then `native_driver_enter_ring3` → `process_enter_user` from the native subsystem's entry call (`src/kernel/wasmos_app.c`); see *Native Service Isolation* |
+| untagged native `.wap` images (only `examples/r0probe.wap`, the test probe built for ring 0) | 0 | `native_driver_start` calls the entry on the process's kernel thread; see *Native Service Isolation* |
 
 **A WARP guest is preempted normally**, because it is interrupted at CPL=3.
 Ring-0 code is not: `process_preempt_from_irq` (`src/kernel/process.c`) returns 0
@@ -305,8 +305,10 @@ the ring-0 function table `wasmos_driver_api_t`
 (`src/drivers/include/wasmos_native_driver.h`) that calls 0–18 do not already
 serve — console, framebuffer, port and register I/O, IPC endpoints and select
 sets, transfer buffers, anonymous memory, DMA regions, the early log and the
-startup record. The table itself is unchanged and ring-0 native services still
-call through it; no loader starts a native service in ring 3 yet (#175).
+startup record. The table itself is unchanged: a ring-3 image's start file
+fills it from the system-call wrappers, and the ring-0 loader still hands a
+kernel-built one to `examples/r0probe.wap` until phase P6 of #175 removes that
+loader.
 
 Each call is a generated dispatch case and a hand-written body. The case
 (`abi/generated/kernel/wasmos_syscall_dispatch.inc`) latches the argument registers,
@@ -673,11 +675,11 @@ The package header's `native_abi` decides where it runs
   addresses and calls its entry on the process's kernel thread with a
   kernel-built table. Such a service is a separate process with its own entry
   and heap, but it is not memory-separated from the kernel, so a bug in it is a
-  kernel compromise. TODO(#175): net_stack is the last service or driver
-  that builds untagged; it moves to ring 3 in its own phase. The ring-0
-  loader goes when it has (phase P6), and with it `examples/r0probe.wap`, the
-  test probe built for ring 0, and the ring-0 half of
-  `tests/test_framebuffer_gate.py`.
+  kernel compromise. No service or driver builds untagged; only
+  `examples/r0probe.wap`, the test probe built for ring 0, does. TODO(#175):
+  the ring-0 loader goes in phase P6, and with it that probe, the ring-0 half
+  of `tests/test_framebuffer_gate.py` and the ring-0 row of
+  `tests/test_ps_lists_every_process.py`.
 - **Any other value** is refused with `WASMOS_ERR_DRIVER_ABI_MISMATCH`: the
   image was built against a system-call table this kernel does not have.
 
@@ -693,6 +695,10 @@ and the graphics tests (`tests/test_native_borrow_revoke.py`,
 each display (bochs on x86_64 standard VGA, framebuffer on the virtio-gpu
 scanout, ramfb) runs at ring 3, and `tests/test_vt_mode_regrid.py` and
 `tests/test_ramfb_mode.py` that their mode changes reach the scanout.
+`tests/test_net_stack_ring3.py` checks that net-stack runs at ring 3 once it
+has brought its interface up, and the networking batteries (`net-stack` and
+`networking` in `tests/batteries.json`) check what it serves: DHCP, ARP, DNS,
+TCP and UDP sockets, and TLS.
 `tests/test_framebuffer_gate.py` runs the probe's `fb-gate` mode from both
 loaders (`examples/r3probe.wap`, and `examples/r0probe.wap`, the same source
 built for ring 0 with only its `fb-gate` and `hold` modes): without `mmio.map`
@@ -703,8 +709,8 @@ controller role.
 
 The following are intentionally left out of current scope:
 
-- Moving the existing native services and drivers to ring 3 — see
-  "Native Service Isolation" above and #175
+- Removing the ring-0 native loader, which only `examples/r0probe.wap` still
+  uses — see "Native Service Isolation" above and #175
 
 - Process-local exception handling for the vectors ring 3 can still panic the
   kernel with, and a fault policy beyond -11 termination

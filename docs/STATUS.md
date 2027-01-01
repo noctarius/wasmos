@@ -15,7 +15,7 @@ linked feature documents for rationale and rollout plans.
   at a 12 ms timer cadence to avoid a request/reply busy loop.
 - When its coroutine runtime has no runnable work, net-stack now blocks on a
   select set covering its public, control, and driver-reply endpoints. The
-  service pump invokes this idle wait on the kernel-thread stack (never a
+  service pump invokes this idle wait on the process's main stack (never a
   suspended coroutine stack), with a bounded timeout so lwIP timers and RX
   polling continue to advance. The native-driver ABI exposes the corresponding
   select hooks; the kernel build explicitly depends on that ABI header so a
@@ -1654,8 +1654,9 @@ linked feature documents for rationale and rollout plans.
   font-service (#175 phase P2, `tests/test_font_service_ring3.py`) and
   gfx-compositor (#175 phase P3, `tests/test_gfx_compositor_ring3.py`) and the
   GPU drivers framebuffer, bochs and ramfb (#175 phase P5,
-  `tests/test_gpu_drivers_ring3.py`) are built this way; net-stack still runs
-  in ring 0. bochs changes modes with `io_region_write` on its manifest's
+  `tests/test_gpu_drivers_ring3.py`) and net-stack with lwIP and its static
+  mbedTLS (#175 phase P4, `tests/test_net_stack_ring3.py`) are built this way;
+  only the test probe `examples/r0probe.wap` still runs in ring 0. bochs changes modes with `io_region_write` on its manifest's
   region 0, widened to `0x01CE`-`0x01D0` so the 16-bit data access at `0x01CF`
   lies inside it.
   `/sys/proc/<pid>/ring` reports a process's level (#669). The loader accepts

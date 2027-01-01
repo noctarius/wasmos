@@ -12,8 +12,9 @@ test_terminal_resize fail: the linmem_hold they typed into the terminal ran,
 but ps no longer listed it (#424).
 
 The ring column reports /sys/proc/<pid>/ring (process_t.user_mode): 0 for
-code that only runs in the kernel -- a ring-0 native such as net-stack -- and
-3 for a ring-3 native such as font-service and for a WARP guest.
+code that only runs in the kernel -- a ring-0 native, of which only the test
+probe examples/r0probe.wap is left -- and 3 for a ring-3 native such as
+font-service or net-stack and for a WARP guest.
 """
 
 import os
@@ -48,6 +49,11 @@ RING_ROW = re.compile(
 TREE_LINE = re.compile(
     rb"(?m)^\s*(\S+) \(pid (\d+), runtime=(\S+), ring=([03]), cpu=\d+\)\r?$"
 )
+# The test probe built for the ring-0 loader; `hold` prints its pid and parks.
+# TODO(#175): removed with the ring-0 loader in phase P6, after which no
+# process reports ring 0.
+R0_PROBE = "/wasmos/examples/r0probe.wap"
+R0_HOLD = re.compile(rb"\[r0probe\] hold pid=(\d+)\r?\n")
 # More than the 48 ps used to stop at, and well inside the kernel's
 # 64-slot process table.
 TARGET = 52
@@ -100,23 +106,35 @@ class PsListsEveryProcess(unittest.TestCase):
         )
         return int(line.search(self.session.buf[start:]).group(1))
 
-    @requires_package("system/services/fontsvc.wap", "system/services/net_stack.wap")
+    @requires_package(
+        "system/services/fontsvc.wap",
+        "system/services/net_stack.wap",
+        "examples/r0probe.wap",
+    )
     def test_ring_column(self):
+        start = self.session.send_command(f"spawn {R0_PROBE} hold", timeout_s=60)
+        self.assertTrue(
+            self.session.expect_from(start, R0_HOLD, timeout_s=60),
+            f"r0probe did not hold\n{self.session.tail()}",
+        )
+        self.assertTrue(self.session.expect_from(start, PROMPT, timeout_s=60))
+        # The rows to check: the probe the ring-0 loader runs, two ring-3
+        # native services, and a WASM guest under WARP.
+        expected = ((b"r0probe", b"0"), (b"net-stack", b"3"), (b"font-service", b"3"))
         out = self._listing("ps")
         rows = {r[4]: r for r in RING_ROW.findall(out)}
-        for name in (b"net-stack", b"font-service", b"ps"):
+        for name in (*(n for n, _ in expected), b"ps"):
             self.assertIn(
                 name, rows, f"ps printed no ring column for {name.decode()}\n{out!r}"
             )
-        # net-stack is a ring-0 native image, font-service a ring-3 one.
-        self.assertEqual(rows[b"net-stack"][3], b"0", rows[b"net-stack"])
-        self.assertEqual(rows[b"font-service"][3], b"3", rows[b"font-service"])
+        for name, ring in expected:
+            self.assertEqual(rows[name][3], ring, rows[name])
         # A WASM guest runs under WARP, at ring 3.
         ps_row = rows[b"ps"]
         self.assertEqual(ps_row[2], b"WARP", ps_row)
         self.assertEqual(ps_row[3], b"3", ps_row)
         # The column is the sysfs ring of the same process.
-        for name in (b"net-stack", b"font-service"):
+        for name, _ in expected:
             pid = int(rows[name][0])
             self.assertEqual(
                 self._sysfs_ring(pid),
@@ -125,14 +143,14 @@ class PsListsEveryProcess(unittest.TestCase):
             )
 
         human = {r[4]: r for r in RING_ROW.findall(self._listing("ps --human"))}
-        for name, ring in ((b"net-stack", b"0"), (b"font-service", b"3")):
+        for name, ring in expected:
             self.assertIn(
                 name, human, f"ps --human printed no ring for {name.decode()}"
             )
             self.assertEqual(human[name][3], ring, human[name])
 
         tree = {t[0]: t for t in TREE_LINE.findall(self._listing("ps tree"))}
-        for name, ring in ((b"net-stack", b"0"), (b"font-service", b"3")):
+        for name, ring in expected:
             self.assertIn(name, tree, f"ps tree printed no ring for {name.decode()}")
             self.assertEqual(tree[name][3], ring, tree[name])
 

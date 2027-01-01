@@ -9,7 +9,10 @@
 
 #include <stdint.h>
 
-#define BOOT_INFO_VERSION 8u /* increment on any boot_info_t field change */
+/* Incremented on any change to a boot_info_t field: its layout or its meaning.
+ * 9: efi_runtime_services and the runtime regions' VirtualStart name the EFI
+ * runtime span (KERNEL_EFI_RUNTIME_VA + phys), not phys | KERNEL_HIGHER_HALF_BASE. */
+#define BOOT_INFO_VERSION 9u
 /* boot_info_t.flags.  The three PRESENT bits say whether the corresponding
  * pointer/size pair is meaningful; a clear bit means the kernel must not read the
  * pointer at all.  The top nibble of the low 12 bits carries the UEFI

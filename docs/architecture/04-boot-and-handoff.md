@@ -152,7 +152,7 @@ While the firmware's identity map still covers its tables, the bootloader walks
 the XSDT (the RSDT under ACPI 1.0) for the SPCR (`find_spcr_console`). When the
 table gives its base address in system memory space, `console_uart_base` and
 the SPCR interface type `console_uart_type` are recorded and
-`BOOT_INFO_FLAG_CONSOLE_UART_PRESENT` is set (`BOOT_INFO_VERSION` 8). The
+`BOOT_INFO_FLAG_CONSOLE_UART_PRESENT` is set (since `BOOT_INFO_VERSION` 8). The
 kernel reads them before `serial_init` (`arch_platform_early_init`), so its
 first byte goes to the UART the firmware names -- it cannot reach the ACPI
 tables itself until the memory manager has built the physmap. aarch64 drives
@@ -243,7 +243,7 @@ After `paging_init` the kernel reaches them through the physmap
 
 ### `boot_info_t` Contract
 
-Current version: `BOOT_INFO_VERSION = 8` (`src/kernel/include/boot.h`). The table
+Current version: `BOOT_INFO_VERSION = 9` (`src/kernel/include/boot.h`). The table
 lists every field in declaration order.
 
 | Field                             | Type       | Meaning                                          |
@@ -276,7 +276,7 @@ lists every field in declaration order.
 | `boot_partition_signature_type`   | `uint8_t`  | 0 none, 1 MBR, 2 GPT                             |
 | `boot_partition_reserved`         | `uint8_t[3]` | padding                                        |
 | `cmdline`                         | `char[256]` | `\kernel.cmdline`, sanitized, NUL-terminated (`BOOT_CMDLINE_MAX`) |
-| `efi_runtime_services`            | `uint64_t` | runtime services table, KERNEL VIRTUAL address   |
+| `efi_runtime_services`            | `uint64_t` | runtime services table, KERNEL VIRTUAL address in the EFI runtime span (since 9) |
 | `console_uart_base`               | `uint64_t` | physical base of the SPCR's console UART         |
 | `console_uart_type`               | `uint32_t` | SPCR interface type (below)                      |
 | `console_uart_reserved`           | `uint32_t` | zero                                             |

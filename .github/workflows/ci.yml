@@ -693,8 +693,9 @@ jobs:
       # What a battery reads from the build, packed as one tar so that file
       # modes survive (the SDK's drivers are executables):
       #   run-env.json, and the ESP, kernel and images its paths name;
-      #   wasmos/ and examples/ (the staged system and examples volume trees)
-      #     and mkfs_wfs, from which prepare_system_image and
+      #   wasmos/ and examples/ (the staged system and examples volume trees;
+      #     examples/ exists only where WASMOS_EXAMPLES_VOLUME builds it, and a
+      #     configuration without it attaches no examples image) and mkfs_wfs, from which prepare_system_image and
       #     prepare_examples_image format a test's own image
       #     (QemuConfig.volume_prepare / examples_prepare; they look for both
       #     beside wasmos.img), and which tests inspect on the host;
@@ -707,10 +708,12 @@ jobs:
       - name: Pack the tree
         run: |
           shopt -s nullglob
+          examples=()
+          [ -d out/build/examples ] && examples=(out/build/examples)
           tar -cf "$RUNNER_TEMP/tree.tar" \
             .cache/fonts/*.ttf \
             out/build/run-env.json out/build/esp out/build/kernel.elf out/build/*.img \
-            out/build/wasmos out/build/examples out/build/mkfs_wfs \
+            out/build/wasmos "${examples[@]}" out/build/mkfs_wfs \
             out/build/.config out/build/wasmos-plan.json out/build/examples-plan.json \
             out/build/buildgen-tools.json \
             out/build/wasmos-sdk out/build/*.wap

@@ -14,8 +14,11 @@ segments of PATH naming directories that do not exist.
 """
 
 import os
+import shutil
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -30,6 +33,7 @@ from qemu_test_framework import (
     build_config_enabled,
     command_output_lines,
     default_config,
+    default_examples_image,
     examples_tree_dir,
     requires_package,
     skip_unless_built,
@@ -106,6 +110,48 @@ class ExamplesStagingTest(unittest.TestCase):
                 for p in staged[n]
             )
             self.assertEqual(both, [], f"{label} holds examples or probes")
+
+
+class DefaultExamplesImageTest(unittest.TestCase):
+    """Which examples image a session attaches when its QemuConfig names none
+    (default_examples_image, scripts/qemu_test_framework.py)."""
+
+    def _tree(self, volume: bool) -> str:
+        tree = tempfile.mkdtemp(prefix="wasmos-examples-image-")
+        self.addCleanup(shutil.rmtree, tree, True)
+        line = (
+            "CONFIG_WASMOS_EXAMPLES_VOLUME=y"
+            if volume
+            else "# CONFIG_WASMOS_EXAMPLES_VOLUME is not set"
+        )
+        with open(os.path.join(tree, ".config"), "w", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+        # An image in the tree either way: the one a volume-off tree holds is
+        # what an earlier configuration of the same directory left behind.
+        with open(os.path.join(tree, "examples.img"), "wb") as fh:
+            fh.write(b"\0")
+        return tree
+
+    def _default(self, tree: str) -> str:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("WASMOS_EXAMPLES_IMAGE", "WASMOS_KERNEL")
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            return default_examples_image(tree)
+
+    def test_a_tree_with_the_volume_attaches_its_image(self):
+        tree = self._tree(volume=True)
+        self.assertEqual(self._default(tree), os.path.join(tree, "examples.img"))
+
+    def test_a_stale_image_in_a_tree_without_the_volume_is_not_attached(self):
+        self.assertEqual(self._default(self._tree(volume=False)), "")
+
+    def test_the_run_targets_variable_wins_even_empty(self):
+        tree = self._tree(volume=True)
+        with mock.patch.dict(os.environ, {"WASMOS_EXAMPLES_IMAGE": ""}):
+            self.assertEqual(default_examples_image(tree), "")
 
 
 @requires_package("/examples/hello/hello_c.wap")

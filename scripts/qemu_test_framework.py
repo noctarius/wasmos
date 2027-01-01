@@ -259,9 +259,7 @@ class QemuConfig:
                 "WASMOS_SYSTEM_IMAGE", os.path.join("out", "default", "wasmos.img")
             )
         if not self.examples_image:
-            self.examples_image = os.environ.get(
-                "WASMOS_EXAMPLES_IMAGE", os.path.join("out", "default", "examples.img")
-            )
+            self.examples_image = default_examples_image(os.path.join("out", "default"))
         if self.userfs_image:
             return
         env_userfs = os.environ.get("WASMOS_USERFS_IMAGE", "")
@@ -639,6 +637,22 @@ def build_config_enabled(symbol: str, build_dir: str = "out/default") -> bool:
     return f"CONFIG_{symbol}=y" in _build_config_lines(build_dir)
 
 
+def default_examples_image(build_dir: str) -> str:
+    """The examples image a session attaches when QemuConfig names none:
+    WASMOS_EXAMPLES_IMAGE when it is set (the run targets set it, empty in a
+    configuration without the volume), else <build_dir>/examples.img -- but
+    nothing when the tree under test switched WASMOS_EXAMPLES_VOLUME off, so
+    an examples.img an earlier configuration left there is not attached."""
+    if "WASMOS_EXAMPLES_IMAGE" in os.environ:
+        return os.environ["WASMOS_EXAMPLES_IMAGE"]
+    try:
+        if build_config_disabled("WASMOS_EXAMPLES_VOLUME", build_dir):
+            return ""
+    except RuntimeError:
+        pass  # no .config: the default, on
+    return os.path.join(build_dir, "examples.img")
+
+
 def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
     """Whether the tree under test switched Kconfig bool `symbol` off
     (`# CONFIG_<symbol> is not set` or `=n` in its .config). False when the
@@ -877,9 +891,7 @@ def default_config(build_dir: str = "out/default") -> QemuConfig:
     system_image = os.environ.get(
         "WASMOS_SYSTEM_IMAGE", os.path.join(build_dir, "wasmos.img")
     )
-    examples_image = os.environ.get(
-        "WASMOS_EXAMPLES_IMAGE", os.path.join(build_dir, "examples.img")
-    )
+    examples_image = default_examples_image(build_dir)
     # On by default: the monitor is what makes dump_stall_state possible, and a
     # stall that produces no diagnosis is the failure mode this is here to end.
     enable_monitor = os.environ.get("WASMOS_QEMU_MONITOR", "1") != "0"

@@ -1227,9 +1227,12 @@ process, and a fault in it ends net-stack rather than the kernel, see
 [Native Service Isolation](11-ring3-isolation-and-separation.md#native-service-isolation).
 The transfer buffers it owns (the frame slots it lends the net driver, its
 lookup records) and the client buffers it is lent (socket rings and request
-descriptors, `xfer_buffer_map_borrowed`) are mapped into its device window;
-its heap, mbedTLS's included, is `vm_map` anonymous memory; it needs no
-capability beyond `ipc.basic`.
+descriptors, `xfer_buffer_map_borrowed`) are mapped into its device window.
+lwIP's heap and its memp and pbuf pools are static (`MEM_LIBC_MALLOC` and
+`MEMP_MEM_MALLOC` 0, `MEM_SIZE` 64 KiB in `lwipopts.h`) and lie in the
+image's zero-filled writable segment; the slab heap mbedTLS allocates from
+(`heap_native.c`) is `vm_map` anonymous memory. It needs no capability beyond
+`ipc.basic`.
 
 #### 3. Client Apps/Services
 Responsibilities:

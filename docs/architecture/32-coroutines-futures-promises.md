@@ -2725,8 +2725,11 @@ service runtime over the global `wasmos_async_service` configuration and invokes
 its `main` callback as the root coroutine with the loader-provided
 `wasmos_driver_api_t *`. The pump resumes one coroutine at a time and then calls the
 service's `idle` hook, or `sched_yield` when it has none. The hook runs on the
-kernel-thread stack and may block; a coroutine must not, because the scheduler
-rejects a thread suspended on a coroutine stack.
+thread's own stack, outside every coroutine, and may block. A coroutine must
+not: while it waits, no other coroutine of the service runs. In a ring-0 native
+image the scheduler also refuses to suspend a thread whose stack pointer lies
+outside the kernel's shared address range (`process_validate_thread_context`,
+`src/kernel/process.c`), where a coroutine stack in the image's own data lies.
 
 Deadlines, generic future cancellation, multi-worker synchronization, CQ
 dispatch, allocator ownership, and guard-page stack allocation are deferred.

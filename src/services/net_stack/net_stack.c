@@ -59,7 +59,7 @@
 /* --- TLS: verifying TLS 1.2 client via mbedTLS behind altcp_tls --------------
  *
  * mbedTLS's calloc/free are the native slab allocator (heap_native.c, backed by
- * kernel pages), so the TLS heap grows on demand. Entropy is synchronous inside
+ * vm_map anonymous memory), so the TLS heap grows on demand. Entropy is synchronous inside
  * mbedTLS but net-stack is a non-blocking reactor, so the hrng service pre-fills
  * g_entropy_pool at startup and mbedtls_hardware_poll() drains it.
  *
@@ -84,7 +84,7 @@ static uint8_t g_entropy_underflow_logged = 0u;
 /* Freestanding mbedTLS platform functions (bound at compile time via the
  * MBEDTLS_PLATFORM_*_MACRO forms in net_stack_mbedtls_config.h). calloc/free
  * forward to the native slab allocator so the TLS heap grows on demand from
- * kernel pages; snprintf is a stub only reached from unused X.509/debug string
+ * vm_map anonymous memory; snprintf is a stub only reached from unused X.509/debug string
  * helpers. Providing them here keeps the link free of libc stdio/stdlib. */
 void* net_stack_mbedtls_std_calloc(size_t nmemb, size_t size) {
     return calloc(nmemb, size);
@@ -2901,8 +2901,8 @@ static uint32_t net_stack_idle_wait_ms(void) {
 }
 
 /* Service idle hook. The pump calls this on the process's main stack after
- * the root coroutine yields, so blocking here suspends the thread with a valid
- * stack pointer.
+ * the root coroutine yields, outside every coroutine, so blocking here holds
+ * up no coroutine of the service.
  * Block on the watched endpoints only when the root reported the runtime idle;
  * otherwise cooperatively yield so ready child coroutines still get scheduled. */
 static void net_stack_idle(void* user) {
@@ -3090,8 +3090,8 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
          * has_ready() reflects only other coroutines. The service idle hook,
          * which runs on the process's main stack after this yield, uses the flag
          * to decide whether to block on the endpoints or keep cooperating.
-         * The blocking wait must NOT happen here: it would run on the coroutine
-         * stack and the scheduler rejects a thread suspended with that rsp. */
+         * The blocking wait must NOT happen here: inside the root coroutine it
+         * would hold up every other coroutine of the service until it returns. */
         g_net_want_block = !wasmos_native_coroutine_runtime_has_ready(runtime);
         wasmos_native_coroutine_yield();
     }

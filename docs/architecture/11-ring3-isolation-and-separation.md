@@ -301,14 +301,14 @@ Source: `abi/syscalls.yaml`, `src/kernel/syscall_native.c`,
 `src/kernel/native_driver.c`, `src/kernel/include/native_driver.h`
 
 Calls 19–55 are the native driver API as system calls: one call per entry of
-the ring-0 function table `wasmos_driver_api_t`
+the function table `wasmos_driver_api_t`
 (`src/drivers/include/wasmos_native_driver.h`) that calls 0–18 do not already
 serve — console, framebuffer, port and register I/O, IPC endpoints and select
 sets, transfer buffers, anonymous memory, DMA regions, the early log and the
-startup record. The table itself is unchanged: a ring-3 image's start file
-fills it from the system-call wrappers, and the ring-0 loader still hands a
-kernel-built one to `examples/r0probe.wap` until phase P6 of #175 removes that
-loader.
+startup record. Native code calls through that one table in either ring: a
+ring-3 image's start file fills it with the system-call wrappers, and the
+ring-0 loader hands a kernel-built one to `examples/r0probe.wap` until phase P6
+of #175 removes that loader.
 
 Each call is a generated dispatch case and a hand-written body. The case
 (`abi/generated/kernel/wasmos_syscall_dispatch.inc`) latches the argument registers,

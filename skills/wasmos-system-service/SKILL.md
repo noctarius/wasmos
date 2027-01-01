@@ -125,18 +125,31 @@ Per-service `BUILD.py` manifest, using the helpers in
   WARP an `aot = true` manifest is AOT-compiled and bundled. An async WASM
   service lists `src/libsys/wasm/service_async_entry_wasm.c` among its sources
   (`src/services/logger/BUILD.py`).
-- Native C: compile with `b.toolchain("native").compile(...)`, then
-  `native(b, name, objs, entry=...)` links `ld.lld -e <entry> -static` and packs
-  without AOT. `src/services/net_stack/BUILD.py` links with
+- Native C: a native service runs in ring 3 / EL0
+  (`docs/architecture/11-ring3-isolation-and-separation.md`, "Native Service
+  Isolation"). Compile every object -- the assembly included -- with
+  `b.toolchain("native").compile(..., flags=[..., *NATIVE_RING3_CFLAGS])`
+  (`-fPIE`: the image is linked above 4 GiB), then
+  `native(b, name, objs, entry=..., ring3=True)`. That links the libsys_native
+  start file (`src/libsys/native/native_start.c` + `native_start_<arch>.S`)
+  first as the ELF entry (`-e _wasmos_native_start`), binds the manifest's
+  entry with `--defsym=wasmos_native_entry=<entry>`, links `-static` at
+  `NATIVE_RING3_IMAGE_BASE` (`MM_USER_IMAGE_BASE`), and packs the `.wap`
+  without AOT, tagged `--native-abi ring3`. The start file fills the
+  `wasmos_driver_api_t` from the system-call wrappers, so every table call is
+  a system call. `src/services/net_stack/BUILD.py` links with
   `entry="async_initialize"` and compiles the libsys native runtime objects
   (`ipc_future_native.c`, `service_async_entry_native.c`, `heap_native.c`)
   and the native coroutine runtime (`src/shared/coroutines/coroutines_native.c`,
   `coroutines_core.c` with `WASMOS_COROUTINES_RUNTIME_NATIVE`, and
   `coroutines_<arch>.S`; `scripts/buildgen/coroutines_sources.py`) beside
-  lwIP/mbedTLS.
-- Native Zig: `zig_object(...)` compiles the Zig root module to an object for
-  the target architecture, linked with the C objects through
-  `native(..., entry="initialize")` (`src/services/font_service/BUILD.py`,
+  lwIP/mbedTLS. `native()` without `ring3=True` builds for the ring-0 loader,
+  which only the test probe `examples/r0probe.wap` still uses; it is removed
+  with that loader (#175).
+- Native Zig: `zig_object(..., pie=True)` compiles the Zig root module to a
+  position-independent object for the target architecture, linked with the C
+  objects (compiled as above) through `native(..., entry="initialize",
+  ring3=True)` (`src/services/font_service/BUILD.py`,
   `src/services/gfx_compositor/BUILD.py`; the latter writes a generated
   `build_options` Zig module from Kconfig with `b.write_file`). Zig 0.17 has no
   `@cImport`: put the service's C includes in one `<service>_imports.h`, turn it

@@ -1656,9 +1656,9 @@ linked feature documents for rationale and rollout plans.
   GPU drivers framebuffer, bochs and ramfb (#175 phase P5,
   `tests/test_gpu_drivers_ring3.py`) and net-stack with lwIP and its static
   mbedTLS (#175 phase P4, `tests/test_net_stack_ring3.py`) are built this way;
-  only the test probe `examples/r0probe.wap` still runs in ring 0. bochs changes modes with `io_region_write` on its manifest's
-  region 0, widened to `0x01CE`-`0x01D0` so the 16-bit data access at `0x01CF`
-  lies inside it.
+  only the test probe `examples/r0probe.wap` still runs in ring 0. bochs
+  changes modes with `io_region_write` on its manifest's region 0, widened to
+  `0x01CE`-`0x01D0` so the 16-bit data access at `0x01CF` lies inside it.
   `/sys/proc/<pid>/ring` reports a process's level (#669). The loader accepts
   lld's RELRO layout, a range that starts inside a page together with its
   segment (#818).

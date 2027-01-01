@@ -106,35 +106,16 @@ class PsListsEveryProcess(unittest.TestCase):
         )
         return int(line.search(self.session.buf[start:]).group(1))
 
-    @requires_package(
-        "system/services/fontsvc.wap",
-        "system/services/net_stack.wap",
-        "examples/r0probe.wap",
-    )
-    def test_ring_column(self):
-        start = self.session.send_command(f"spawn {R0_PROBE} hold", timeout_s=60)
-        self.assertTrue(
-            self.session.expect_from(start, R0_HOLD, timeout_s=60),
-            f"r0probe did not hold\n{self.session.tail()}",
-        )
-        self.assertTrue(self.session.expect_from(start, PROMPT, timeout_s=60))
-        # The rows to check: the probe the ring-0 loader runs, two ring-3
-        # native services, and a WASM guest under WARP.
-        expected = ((b"r0probe", b"0"), (b"net-stack", b"3"), (b"font-service", b"3"))
+    def _assert_rings(self, expected):
+        """Require each (name, ring) of `expected` in the ring column of `ps`,
+        `ps --human` and `ps tree`, and agreement with /sys/proc/<pid>/ring."""
         out = self._listing("ps")
         rows = {r[4]: r for r in RING_ROW.findall(out)}
-        for name in (*(n for n, _ in expected), b"ps"):
+        for name, ring in expected:
             self.assertIn(
                 name, rows, f"ps printed no ring column for {name.decode()}\n{out!r}"
             )
-        for name, ring in expected:
             self.assertEqual(rows[name][3], ring, rows[name])
-        # A WASM guest runs under WARP, at ring 3.
-        ps_row = rows[b"ps"]
-        self.assertEqual(ps_row[2], b"WARP", ps_row)
-        self.assertEqual(ps_row[3], b"3", ps_row)
-        # The column is the sysfs ring of the same process.
-        for name, _ in expected:
             pid = int(rows[name][0])
             self.assertEqual(
                 self._sysfs_ring(pid),
@@ -153,6 +134,27 @@ class PsListsEveryProcess(unittest.TestCase):
         for name, ring in expected:
             self.assertIn(name, tree, f"ps tree printed no ring for {name.decode()}")
             self.assertEqual(tree[name][3], ring, tree[name])
+
+    @requires_package("system/services/fontsvc.wap", "system/services/net_stack.wap")
+    def test_ring_column_ring3(self):
+        # Two ring-3 native services and, under WARP, the ps guest itself.
+        out = self._listing("ps")
+        rows = {r[4]: r for r in RING_ROW.findall(out)}
+        self.assertIn(b"ps", rows, f"ps printed no ring column for itself\n{out!r}")
+        self.assertEqual(rows[b"ps"][2], b"WARP", rows[b"ps"])
+        self.assertEqual(rows[b"ps"][3], b"3", rows[b"ps"])
+        self._assert_rings(((b"net-stack", b"3"), (b"font-service", b"3")))
+
+    @requires_package("examples/r0probe.wap")
+    def test_ring_column_ring0(self):
+        start = self.session.send_command(f"spawn {R0_PROBE} hold", timeout_s=60)
+        self.assertTrue(
+            self.session.expect_from(start, R0_HOLD, timeout_s=60),
+            f"r0probe did not hold\n{self.session.tail()}",
+        )
+        self.assertTrue(self.session.expect_from(start, PROMPT, timeout_s=60))
+        # The probe the ring-0 loader runs.
+        self._assert_rings(((b"r0probe", b"0"),))
 
     def test_every_process_has_a_row(self):
         count, _ = self._ps()

@@ -36,9 +36,10 @@ const acpi_sdt_header_t* acpi_find_table(const char signature[4]) {
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t table_phys;
         __builtin_memcpy(&table_phys, entries + (uint64_t)i * 8u, sizeof(table_phys));
-        const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)firmware_table_map(table_phys);
-        if (table && __builtin_memcmp(table->signature, signature, 4) == 0) {
-            return table;
+        const acpi_sdt_header_t* head =
+            (const acpi_sdt_header_t*)firmware_map(table_phys, sizeof(*head));
+        if (head && __builtin_memcmp(head->signature, signature, 4) == 0) {
+            return (const acpi_sdt_header_t*)firmware_table_map(table_phys);
         }
     }
     return 0;

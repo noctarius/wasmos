@@ -144,7 +144,9 @@ ACPI 2.0 is preferred. On the first ACPI 2.0 match the search stops. ACPI 1.0
 is accepted as a fallback if no 2.0 entry is found.
 
 `rsdp_length` is set to 20 bytes for a revision below 2 (ACPI 1.0) or to the
-descriptor's own length for revision ≥ 2 (ACPI 2.0 extended RSDP).
+descriptor's own length for revision ≥ 2 (ACPI 2.0 extended RSDP). The loader
+keeps 20 bytes for a revision-2 length over one page, and the kernel treats an
+`rsdp_length` over one page (4096 bytes) as no RSDP and boots without ACPI.
 
 ### Console UART from the SPCR
 

@@ -186,8 +186,12 @@ static void madt_parse(uint64_t xsdt_phys, uint64_t* out_ioapic_phys) {
     for (uint32_t i = 0; i < entry_count; i++) {
         uint64_t tbl_phys;
         __builtin_memcpy(&tbl_phys, entries + i * 8u, 8);
+        const acpi_sdt_hdr_t* head = (const acpi_sdt_hdr_t*)firmware_map(tbl_phys, sizeof(*head));
+        if (!head || __builtin_memcmp(head->signature, "APIC", 4) != 0) {
+            continue;
+        }
         const acpi_sdt_hdr_t* tbl = (const acpi_sdt_hdr_t*)firmware_table_map(tbl_phys);
-        if (!tbl || __builtin_memcmp(tbl->signature, "APIC", 4) != 0) {
+        if (!tbl) {
             continue;
         }
 

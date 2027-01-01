@@ -228,11 +228,9 @@ static void test_firmware_table_short_or_absent_is_refused(void) {
     assert(firmware_table_map(FW_BASE) == 0);
 }
 
-/* Regression: #1343 -- firmware_table_map mapped whatever length an SDT header
- * claimed, bounded only by the physmap's span. A corrupt length of 0xFFFFFFFF
- * walked a million pages under the firmware-map lock, installed a permanent
- * read-only Normal mapping for each absent one, MMIO holes included, and
- * handed the caller a 4 GiB table to checksum or parse. */
+/* Regression: #1343 -- firmware_table_map maps a table of up to
+ * FIRMWARE_TABLE_MAX_BYTES, whatever length the header claims up to that
+ * bound: a table of exactly the maximum is mapped in full, one page per leaf. */
 static void test_firmware_table_at_the_maximum_length_is_mapped(void) {
     reset();
     sdt_at(FW_BASE, FIRMWARE_TABLE_MAX_BYTES);
@@ -241,8 +239,8 @@ static void test_firmware_table_at_the_maximum_length_is_mapped(void) {
     assert(leaf_at(KERNEL_PHYSMAP_BASE + FW_BASE + FIRMWARE_TABLE_MAX_BYTES - PAGE));
 }
 
-/* Regression: #1343 -- see above. One byte past the maximum is refused with
- * only the header's page mapped. */
+/* Regression: #1343 -- a length one byte past the maximum is refused with only
+ * the header's page mapped. */
 static void test_firmware_table_past_the_maximum_length_is_refused(void) {
     reset();
     sdt_at(FW_BASE, FIRMWARE_TABLE_MAX_BYTES + 1u);
@@ -250,10 +248,10 @@ static void test_firmware_table_past_the_maximum_length_is_refused(void) {
     assert(g_map_calls == 1u && g_leaf_count == 1u);
 }
 
-/* Regression: #1343 -- see above. The corrupt length is refused before the
- * body is mapped: the header's page is the only map call. The table fails the
- * map call past the sixteenth, so a walk that ignores the length stops there
- * and reports it instead of walking a million pages. */
+/* Regression: #1343 -- a corrupt length of 0xFFFFFFFF is refused before the
+ * body is mapped: the header's page is the only map call. The harness fails
+ * any map call past the sixteenth, so a walk over the claimed length would be
+ * caught. */
 static void test_firmware_table_corrupt_length_maps_no_body(void) {
     reset();
     sdt_at(FW_BASE, 0xFFFFFFFFu);

@@ -21,11 +21,9 @@ const void* firmware_map(uint64_t phys, uint64_t bytes);
 
 /* The longest ACPI system description table firmware_table_map maps: 16 MiB.
  * The header's length field is 32 bits (ACPI 6.5, 5.2.6), so a corrupt header
- * can claim up to 4 GiB. Real tables are kilobytes; the largest, the DSDTs and
- * SSDTs of large multi-socket servers describing thousands of processor,
- * memory and PCI devices, reach the low MiB range. 16 MiB keeps about an order
- * of magnitude of headroom over those, and caps what a corrupt length costs
- * at 4096 page walks and 4096 read-only leaves. */
+ * can claim up to 4 GiB. Real tables are kilobytes to low MiB; 16 MiB leaves
+ * ample headroom over them and caps what a corrupt length costs at 4096 page
+ * walks and 4096 read-only leaves. */
 #define FIRMWARE_TABLE_MAX_BYTES 0x01000000u
 
 /* firmware_map for the ACPI system description table at `phys` (ACPI 6.5,

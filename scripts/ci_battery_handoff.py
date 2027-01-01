@@ -125,7 +125,7 @@ def save(build_dir):
 # paths (scripts/qemu_test_framework.py: build_config_enabled,
 # switched_off_packages). Without them every configuration check reads "off"
 # and every package "present", and tests skip or fail for the wrong reason.
-TREE_FILES = (".config", "wasmos-plan.json")
+TREE_FILES = (".config", "wasmos-plan.json", "examples-plan.json")
 
 
 def battery_env(spec, root, environ):

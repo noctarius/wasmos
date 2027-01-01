@@ -24,7 +24,12 @@ def build(b):
             b.src("../workbench/app_scan.c"),
             b.src("../workbench/pkg_probe.c"),
         ],
-        flags=[f"-I{b.src('../workbench')}"],
+        # The define selects the default search path and the mounts the first
+        # pass waits for (appreg.c, APPREG_DEFAULT_PATH and g_mounts).
+        flags=[
+            f"-I{b.src('../workbench')}",
+            f"-DWASMOS_EXAMPLES_VOLUME={b.cfg.flag('WASMOS_EXAMPLES_VOLUME')}",
+        ],
         # Package manifests are CBOR: wasmos/wap_meta.h, on TinyCBOR, both in
         # libcbor.a.
         libs=["-lcbor"],

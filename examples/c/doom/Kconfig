@@ -1,5 +1,6 @@
 config WASMOS_APP_DOOM
     bool "Doom (doomgeneric)"
     default y
+    depends on WASMOS_EXAMPLES_VOLUME
     help
-      The doomgeneric port; its game data is the games image (menu "Games").
+      The doomgeneric port, installed as /examples/apps/doom.wap; its game data is the games image (menu "Games").

@@ -44,7 +44,7 @@
 #include "wasmos/vt_pty.h"
 #include "wasmos_driver_abi.h"
 
-#define PROBE_PATH "/wasmos/examples/pty_stream_probe.wap"
+#define PROBE_PATH "/examples/probes/pty_stream_probe.wap"
 #define DEFAULT_LINES 512u
 #define MAX_LINES 4096u
 /* The child's line: "L<5 digits> " and FILLER, 64 bytes with its "\n". */

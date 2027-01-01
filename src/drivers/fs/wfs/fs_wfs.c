@@ -1861,7 +1861,13 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         wfs_log("[fs-wfs] fs.backend register failed\n");
         wfs_stall();
     }
-    wfs_log("[fs-wfs] fs.backend registered\n");
+    /* With its mount, as fs-fat's line is: the harness waits for a volume's
+     * mount by this line (QemuSession.require_examples_mount,
+     * scripts/qemu_test_framework.py). */
+    str_copy(mount_line, sizeof(mount_line), "[fs-wfs] fs.backend registered mount=");
+    wasmos_sys_str_append(mount_line, sizeof(mount_line), g_mount_name);
+    wasmos_sys_str_append(mount_line, sizeof(mount_line), "\n");
+    wfs_log(mount_line);
 
     /* Follow the block server across a restart (wfs_block.h). Subscribed after
      * every synchronous call that waits on g_reply_endpoint and discards what

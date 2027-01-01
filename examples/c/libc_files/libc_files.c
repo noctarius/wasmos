@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
-#define PACKAGE "/wasmos/examples/libc_files.wap"
+#define PACKAGE "/examples/probes/libc_files.wap"
 
 int main(void) {
     char magic[9] = {0};

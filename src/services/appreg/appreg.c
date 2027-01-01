@@ -31,8 +31,10 @@
  * and verifies every package, which is how a package replaced since the build
  * shows its own trust.
  *
- * The first pass waits for /user to be mounted (FSMGR_IPC_MOUNT_WAIT_REQ), at
- * most APPREG_MOUNT_GRACE_TICKS; when /user is mounted after a pass has begun
+ * The first pass waits for the volumes of the search path that rules mount --
+ * /user and, in a configuration that builds the examples volume, /examples
+ * (g_mounts) -- each through FSMGR_IPC_MOUNT_WAIT_REQ, at most
+ * APPREG_MOUNT_GRACE_TICKS in all; when one is mounted after a pass has begun
  * without it, one more pass runs. A pass also runs on each
  * APPREG_IPC_REFRESH_REQ; a refresh that arrives during a pass is answered by
  * the next one, which starts when the current one ends.
@@ -78,9 +80,21 @@
 #include "wasmos/signed_file.h"
 #include "wasmos/startup.h"
 
-#define APPREG_DEFAULT_PATH "/wasmos/apps:/wasmos/examples:/wasmos/system/utils"
+#ifndef WASMOS_EXAMPLES_VOLUME
+#error "WASMOS_EXAMPLES_VOLUME is a -D of the appreg build (src/services/appreg/BUILD.py)"
+#endif
+
+/* The search path when APP_PATH is not set: /examples/apps only in a
+ * configuration that builds the examples volume (docs/architecture/
+ * 42-system-volumes-and-search-paths.md). scripts/system/BUILD.py
+ * app_catalog_dirs names the same directories.
+ * TODO(#1260): APP_PATH from the default environment replaces this constant. */
+#if WASMOS_EXAMPLES_VOLUME
+#define APPREG_DEFAULT_PATH "/wasmos/apps:/examples/apps:/wasmos/system/utils"
+#else
+#define APPREG_DEFAULT_PATH "/wasmos/apps:/wasmos/system/utils"
+#endif
 #define APPREG_USER_APPS "/user/apps"
-#define APPREG_USER_MOUNT "/user"
 /* How long a parked loop waits while a pass runs, to drive the scan's timers. */
 #define APPREG_POLL_MS 50
 /* A filesystem request unanswered this many scheduler ticks ends the pass; a
@@ -91,7 +105,7 @@
 #define APPREG_RETRY_TICKS 1000
 /* A watcher whose queue stays full this long is dropped. */
 #define APPREG_WATCH_DROP_TICKS (30 * WASMOS_SCHED_TICK_HZ)
-/* The first pass waits this long for /user to be mounted. */
+/* The first pass waits this long for the volumes of g_mounts. */
 #define APPREG_MOUNT_GRACE_TICKS (5 * WASMOS_SCHED_TICK_HZ)
 /* The build's app catalog, and the data area its first read asks for; a
  * payload larger than that is asked for again with its own size, up to
@@ -122,20 +136,34 @@ static int32_t g_verify_sent_at; /* the tick it was sent at */
 /* The packages of the pass, each once, in the order they are verified. */
 static char** g_packages;
 static uint32_t g_package_count;
-/* Run one more pass when this one ends: /user was mounted during it. */
+/* Run one more pass when this one ends: a volume of g_mounts was mounted
+ * during it. */
 static int g_pass_again;
-/* Before the first pass: the tick it starts at if /user is not mounted by
- * then; 0 once it has started. */
+/* Before the first pass: the tick it starts at if a volume of g_mounts is not
+ * mounted by then; 0 once it has started. */
 static int32_t g_first_pass_at;
-/* The /user mount wait: its buffer while fs-manager holds it, -1 otherwise. */
-static int32_t g_mount_buffer = -1;
-/* Where fs-manager answers the mount wait: an endpoint of g_loop's of its
+/* A volume of the search path that a device-manager rule mounts, and so may
+ * land after this service starts: the first pass waits for it. */
+typedef struct {
+    const char* path;
+    int32_t buffer; /* the wait's descriptor while fs-manager holds it, -1 otherwise */
+} appreg_mount_t;
+static appreg_mount_t g_mounts[] = {
+    {"/user", -1},
+#if WASMOS_EXAMPLES_VOLUME
+    {"/examples", -1},
+#endif
+};
+#define APPREG_MOUNT_COUNT ((uint32_t)(sizeof(g_mounts) / sizeof(g_mounts[0])))
+/* The waits of g_mounts not answered yet; the first pass starts at 0. */
+static uint32_t g_mounts_waiting;
+/* Where fs-manager answers the mount waits: an endpoint of g_loop's of its
  * own, because g_endpoint takes every client's requests and fs-manager
  * answers a process other than the process manager with one send, lost when
  * the endpoint is full (doc 33, "Deadlock freedom on the channel path"). It
  * is not private -- any process may send to it (doc 09) -- so what reaches
  * it is that answer plus whatever other processes send there. With the
- * answer lost the first pass starts at APPREG_MOUNT_GRACE_TICKS, and a /user
+ * answer lost the first pass starts at APPREG_MOUNT_GRACE_TICKS, and a volume
  * mounted after that pass began is listed by the next APPREG_IPC_REFRESH_REQ
  * rather than by a pass of its own. */
 static int32_t g_mount_endpoint = -1;
@@ -1230,22 +1258,26 @@ static void on_change(void* user, const wasmos_ipc_message_t* msg) {
     change_next();
 }
 
-/* ---- /user ---------------------------------------------------------------------- */
+/* ---- mounted volumes ------------------------------------------------------------ */
 
-/* /user is mounted: the first pass starts now if it has not, and a pass that
- * began without /user is followed by one more. */
-static void on_user_mounted(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    (void)wasmos_xfer_buffer_release(g_mount_buffer);
-    g_mount_buffer = -1;
+/* A volume of g_mounts is mounted (or cannot be waited for): the first pass
+ * starts once every wait is answered, and a pass that began without the
+ * volume is followed by one more. */
+static void on_mounted(void* user, const wasmos_ipc_message_t* msg) {
+    appreg_mount_t* mount = (appreg_mount_t*)user;
+    (void)wasmos_xfer_buffer_release(mount->buffer);
+    mount->buffer = -1;
+    if (g_mounts_waiting > 0u)
+        g_mounts_waiting--;
     if (msg->type != FSMGR_IPC_MOUNT_WAIT_RESP) {
-        printf("[appreg] cannot wait for %s: %d\n", APPREG_USER_MOUNT, (int)msg->arg0);
-        if (g_first_pass_at != 0)
+        printf("[appreg] cannot wait for %s: %d\n", mount->path, (int)msg->arg0);
+        if (g_first_pass_at != 0 && g_mounts_waiting == 0u)
             pass_start(); /* nothing more to wait for */
         return;
     }
     if (g_first_pass_at != 0) {
-        pass_start();
+        if (g_mounts_waiting == 0u)
+            pass_start();
     } else if (g_pass_running) {
         g_pass_again = 1;
     } else {
@@ -1254,51 +1286,64 @@ static void on_user_mounted(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-/* Ask fs-manager to answer once /user is mounted (FSMGR_IPC_MOUNT_WAIT_REQ),
+/* The endpoint fs-manager answers the mount waits on, created on first use.
+ * Returns it, or a negative packed code. */
+static int32_t mount_endpoint(void) {
+    if (g_mount_endpoint >= 0)
+        return g_mount_endpoint;
+    const int32_t ep = wasmos_ipc_create_endpoint();
+    if (ep < 0)
+        return ep;
+    const int32_t added = wasmos_sys_event_loop_add_endpoint(&g_loop, ep);
+    if (added != WASMOS_ERR_NONE) {
+        /* Not kept, so nothing is sent from an endpoint g_loop does not take.
+         * The endpoint itself stays allocated: no host call destroys one, and
+         * it ends with this process. */
+        return added;
+    }
+    g_mount_endpoint = ep;
+    return ep;
+}
+
+/* Ask fs-manager to answer once `mount` is mounted (FSMGR_IPC_MOUNT_WAIT_REQ),
  * in a buffer this service owns and lends it READ until the answer, on
  * g_mount_endpoint. */
-static int32_t user_mount_wait_start(void) {
+static int32_t mount_wait_start(appreg_mount_t* mount) {
     const int32_t fs = wasmos_fs_endpoint();
     if (fs < 0)
         return WASMOS_PEER_GONE;
-    g_mount_endpoint = wasmos_ipc_create_endpoint();
-    if (g_mount_endpoint < 0)
-        return g_mount_endpoint;
-    const int32_t added = wasmos_sys_event_loop_add_endpoint(&g_loop, g_mount_endpoint);
-    if (added != WASMOS_ERR_NONE) {
-        /* Forgotten, so nothing is sent from an endpoint g_loop does not
-         * take. The endpoint itself stays allocated: no host call destroys
-         * one, and it ends with this process. */
-        g_mount_endpoint = -1;
-        return added;
-    }
+    const int32_t ep = mount_endpoint();
+    if (ep < 0)
+        return ep;
     wasmos_fsmgr_mount_wait_desc_t desc;
     memset(&desc, 0, sizeof(desc));
     desc.version = FSMGR_MOUNT_WAIT_DESC_VERSION;
-    desc.path_len = (uint32_t)(sizeof(APPREG_USER_MOUNT) - 1);
-    memcpy(desc.path, APPREG_USER_MOUNT, sizeof(APPREG_USER_MOUNT));
-    g_mount_buffer = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
-    if (g_mount_buffer < 0)
+    desc.path_len = (uint32_t)strlen(mount->path);
+    memcpy(desc.path, mount->path, desc.path_len + 1u);
+    mount->buffer = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
+    if (mount->buffer < 0) {
+        mount->buffer = -1;
         return WASMOS_NOMEM;
+    }
     /* TODO(#1251): the mount wait has no deadline of its own. An answer lost
      * to a stranger keeping g_mount_endpoint full leaves this intent pending,
-     * holding one of g_loop's intent slots, and g_mount_buffer lent to
-     * fs-manager for the life of the process; a /user mounted after the first
-     * pass began is listed only by the next APPREG_IPC_REFRESH_REQ. */
-    if (wasmos_xfer_buffer_borrow(fs, g_mount_buffer, WASMOS_BUFFER_GRANT_READ) < 0 ||
+     * holding one of g_loop's intent slots, and the buffer lent to fs-manager
+     * for the life of the process; a volume mounted after the first pass
+     * began is listed only by the next APPREG_IPC_REFRESH_REQ. */
+    if (wasmos_xfer_buffer_borrow(fs, mount->buffer, WASMOS_BUFFER_GRANT_READ) < 0 ||
         wasmos_sys_intent_send(&g_loop,
                                fs,
-                               g_mount_endpoint,
+                               ep,
                                FSMGR_IPC_MOUNT_WAIT_REQ,
-                               g_mount_buffer,
+                               mount->buffer,
                                0,
                                (int32_t)sizeof(desc),
                                0,
-                               on_user_mounted,
-                               NULL,
+                               on_mounted,
+                               mount,
                                NULL) != 0) {
-        (void)wasmos_xfer_buffer_release(g_mount_buffer);
-        g_mount_buffer = -1;
+        (void)wasmos_xfer_buffer_release(mount->buffer);
+        mount->buffer = -1;
         return WASMOS_PEER_GONE;
     }
     return WASMOS_ERR_NONE;
@@ -1375,15 +1420,20 @@ int32_t initialize(void) {
     const int32_t catalog_rc = catalog_read_send(APPREG_CATALOG_FIRST_BYTES);
     if (catalog_rc != WASMOS_ERR_NONE)
         catalog_refuse("cannot ask for it", catalog_rc);
-    /* The first pass waits for /user, at most APPREG_MOUNT_GRACE_TICKS; without
-     * a mount wait it starts at once. */
+    /* The first pass waits for the volumes of g_mounts, at most
+     * APPREG_MOUNT_GRACE_TICKS; without a mount wait it starts at once. */
     const int32_t first = wasmos_sched_ticks() + APPREG_MOUNT_GRACE_TICKS;
     g_first_pass_at = first != 0 ? first : 1;
-    const int32_t wait_rc = user_mount_wait_start();
-    if (wait_rc != WASMOS_ERR_NONE) {
-        printf("[appreg] cannot wait for %s: %d\n", APPREG_USER_MOUNT, (int)wait_rc);
-        pass_start();
+    for (uint32_t i = 0; i < APPREG_MOUNT_COUNT; ++i) {
+        const int32_t wait_rc = mount_wait_start(&g_mounts[i]);
+        if (wait_rc == WASMOS_ERR_NONE) {
+            g_mounts_waiting++;
+        } else {
+            printf("[appreg] cannot wait for %s: %d\n", g_mounts[i].path, (int)wait_rc);
+        }
     }
+    if (g_mounts_waiting == 0u)
+        pass_start();
     poll_update();
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);

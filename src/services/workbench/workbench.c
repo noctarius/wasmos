@@ -675,9 +675,20 @@ static void refresh_build(void) {
 
 /* ---- installed applications ---- */
 
+#ifndef WASMOS_EXAMPLES_VOLUME
+#error "WASMOS_EXAMPLES_VOLUME is a -D of the workbench build (src/services/workbench/BUILD.py)"
+#endif
+
 /* The search path when APP_PATH is not set (docs/architecture/24-environment-
- * scopes-and-inheritance.md: sysinit.rc exports it into the kenv store). */
-#define DEFAULT_APP_PATH "/wasmos/apps:/wasmos/examples:/wasmos/system/utils"
+ * scopes-and-inheritance.md: sysinit.rc exports it into the kenv store), the
+ * app registry's APPREG_DEFAULT_PATH: /examples/apps only in a configuration
+ * that builds the examples volume.
+ * TODO(#1260): APP_PATH from the default environment replaces this constant. */
+#if WASMOS_EXAMPLES_VOLUME
+#define DEFAULT_APP_PATH "/wasmos/apps:/examples/apps:/wasmos/system/utils"
+#else
+#define DEFAULT_APP_PATH "/wasmos/apps:/wasmos/system/utils"
+#endif
 /* A scan whose request goes unanswered this long (scheduler ticks) is given
  * up: the filesystem stopped answering. A start the process manager has not
  * answered for this long no longer holds a scan back either (scan_may_start):

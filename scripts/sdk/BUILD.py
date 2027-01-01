@@ -294,7 +294,7 @@ def build(b):
         for lang, driver, source, name, extra in hellos:
             wap = f"{name}.wap"
             if not lang_available(c, lang):
-                install(c, f"apps/{wap}", None)
+                install(c, f"/examples/hello/{wap}", None)
                 continue
             c.command(
                 [wap],
@@ -303,5 +303,5 @@ def build(b):
                 implicit=deps,
                 description=f"SDK {wap}",
             )
-            install(c, f"apps/{wap}", wap)
+            install(c, f"/examples/hello/{wap}", wap)
             c.alias("modules", wap)

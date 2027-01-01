@@ -2108,6 +2108,105 @@ static void the_boot_copy_mounts_boot_from_the_system_volume(void) {
     g_test_env_boot_partition[0] = '\0';
 }
 
+/* Whether the armed spawn's argument list (NUL-separated, args_len bytes)
+ * holds the argument `arg`. */
+static int spawn_args_hold(const char* arg) {
+    const wasmos_spawn_watch_desc_t* desc = (const wasmos_spawn_watch_desc_t*)g_dm_watch_spawn_req;
+    const char* at = (const char*)g_dm_watch_spawn_req + desc->args_off;
+    uint32_t off = 0;
+    while (off < desc->args_len) {
+        if (strcmp(at + off, arg) == 0) {
+            return 1;
+        }
+        off += (uint32_t)strlen(at + off) + 1u;
+    }
+    return 0;
+}
+
+/* ENV{RO} takes "1" or "0" and nothing else: a value the parser guessed at
+ * would mount /boot writable because a line misspelled the key's value. */
+static void the_read_only_key_takes_one_or_zero(void) {
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "
+                    "ENV{RO}=\"1\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 1u,
+          "ENV{RO}=\"1\" marks the rule read-only");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}=\"0\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 0u,
+          "ENV{RO}=\"0\" leaves it writable");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\"\n") == 1 &&
+              g_dm.block_fs_rules[0].read_only == 0u,
+          "and so does a rule without the key");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}=\"yes\"\n") == 0,
+          "any other value refuses the line");
+    harness_reset();
+    check(
+        load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                  "ENV{FSTYPE}=\"fat\", ENV{RO}=\"1111111111111111111111111111111111111111111111111"
+                  "11111111111111111111\"\n") == 0,
+        "and so does a value longer than any the parser copies");
+    harness_reset();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{uuid}==\"49d6938d\", ENV{MOUNT}=\"/user\", "
+                    "ENV{FSTYPE}=\"fat\", ENV{RO}==\"1\"\n") == 0,
+          "and a match operator in place of the assignment");
+}
+
+/* A read-only rule that spawns its module hands the driver `ro=1` beside
+ * `id=` and `mount=` (docs/architecture/18-filesystem-stack.md, "Read-Only
+ * Mounts"); a writable one does not. */
+static void a_read_only_spawn_rule_hands_its_driver_ro(void) {
+    match_the_boot_copy_with_mounts("/wasmos wfs\n");
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    check(sent_of(PROC_IPC_SPAWN_WATCHED, 0u) && spawn_args_hold("mount=/boot") &&
+              !spawn_args_hold("ro=1"),
+          "a writable rule's driver gets no ro=1");
+    g_test_env_boot_partition[0] = '\0';
+
+    removal_reset();
+    g_dm.system_mount_ready = 1;
+    g_dm.request_id = 1;
+    g_dm_call_select_id = 1;
+    g_test_mounts = "/wasmos wfs\n";
+    (void)snprintf(g_test_env_boot_partition, sizeof(g_test_env_boot_partition), "%s", "3f:fbfc1");
+    load_boot_partition();
+    check(load_rule("SUBSYSTEM==\"volume\", ATTR{boot}==\"1\", ENV{MOUNT}=\"/boot\", "
+                    "ENV{RO}=\"1\", RUN+=\"system/drivers/fs_fat.wap\"\n") == 1,
+          "the read-only /boot rule parses");
+    publish_volume_on_partition(
+        (uint8_t)BLOCK_BACKEND_ATA, 0u, 1u, 63u, 1032129u, (uint32_t)FS_TYPE_FAT);
+    g_test_mounts = 0;
+    g_dm_call_select_id = -1;
+    check(g_dm.rule_spawn_pending, "and is armed for the boot volume");
+    g_test_xfer_ok = 1;
+    dm_spawn_armed_rule_driver();
+    check(sent_of(PROC_IPC_SPAWN_WATCHED, 0u) && spawn_args_hold("mount=/boot") &&
+              spawn_args_hold("ro=1"),
+          "its driver gets ro=1");
+    g_test_env_boot_partition[0] = '\0';
+}
+
+/* A read-only rule naming a type asks fs-manager for the mount with `ro=1` in
+ * the descriptor; a descriptor that cannot hold it is refused rather than sent
+ * without it. */
+static void a_read_only_type_rule_asks_for_a_read_only_mount(void) {
+    char desc[96];
+    check(dm_mount_desc_build("fat", "/user", "block:ata:1", 1u, desc, sizeof(desc)) > 0 &&
+              strcmp(desc, "type=fat mount=/user source=block:ata:1 ro=1") == 0,
+          "the descriptor carries ro=1");
+    check(dm_mount_desc_build("fat", "/user", "block:ata:1", 0u, desc, sizeof(desc)) > 0 &&
+              strcmp(desc, "type=fat mount=/user source=block:ata:1") == 0,
+          "and a writable one does not");
+    check(dm_mount_desc_build("fat", "/user", "block:ata:1", 1u, desc, 40u) < 0,
+          "a descriptor cut short of ro=1 is refused");
+}
+
 /* Occupy all but `free_slots` of a loop's intent slots. */
 static void occupy_intents(wasmos_sys_event_loop_t* loop, int32_t free_slots) {
     for (int32_t k = 0; k < WASMOS_SYS_INTENT_MAX; ++k) {
@@ -2163,6 +2262,9 @@ int main(void) {
     a_filesystem_driver_given_up_at_its_deadline_is_stopped();
     the_boot_copy_stands_down_when_boot_is_mounted();
     the_boot_copy_mounts_boot_from_the_system_volume();
+    the_read_only_key_takes_one_or_zero();
+    a_read_only_spawn_rule_hands_its_driver_ro();
+    a_read_only_type_rule_asks_for_a_read_only_mount();
     queued_stops_leave_a_slot_and_follow_their_child();
     a_spawn_armed_for_a_departed_device_is_disarmed();
     a_pci_rule_does_not_match_an_acpi_device();

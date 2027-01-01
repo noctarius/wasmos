@@ -1779,18 +1779,23 @@ static void fsmgr_chdir_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, i
  *
  * `needs_source` says the filesystem has a device. Those drivers accept
  * `id=<canonical block id>`, so naming the volume is possible; requiring it is a
- * decision, not a limitation -- see handle_mount_req. */
+ * decision, not a limitation -- see handle_mount_req.
+ *
+ * `read_only` says the driver honours `ro=1`, refusing every write with
+ * WASMOS_ERR_FS_READ_ONLY. A read-only mount of a type without it is refused
+ * rather than placed writable. */
 typedef struct {
     const char* type;
     const char* module;
     int32_t needs_source;
+    int32_t read_only;
 } fsmgr_fstype_t;
 
 static const fsmgr_fstype_t g_fstypes[] = {
-    {"tmpfs", "/init/system/drivers/fs_tmpfs.wap", 0},
-    {"fat", "/init/system/drivers/fs_fat.wap", 1},
-    {"wfs", "/init/system/drivers/fs_wfs.wap", 1},
-    {"sysfs", "/wasmos/system/drivers/fs_sysfs.wap", 0},
+    {"tmpfs", "/init/system/drivers/fs_tmpfs.wap", 0, 0},
+    {"fat", "/init/system/drivers/fs_fat.wap", 1, 1},
+    {"wfs", "/init/system/drivers/fs_wfs.wap", 1, 0},
+    {"sysfs", "/wasmos/system/drivers/fs_sysfs.wap", 0, 0},
 };
 
 /* Request ids of what fs-manager asks the supervisor and the process manager
@@ -1846,6 +1851,34 @@ static int32_t desc_token(const char* desc, const char* key, char* out, uint32_t
             }
             out[j] = '\0';
             return j > 0u ? 1 : 0;
+        }
+        while (desc[i] != '\0' && desc[i] != ' ' && desc[i] != '\t') {
+            i++;
+        }
+    }
+    return 0;
+}
+
+/* The `ro=` key of a mount descriptor (docs/architecture/18-filesystem-stack.md,
+ * "Read-Only Mounts"): sets *read_only to 1 for `ro=1`, to 0 for `ro=0` or no
+ * key. Returns 0, or WASMOS_ERR_FS_BAD_ARGS for any other value, an empty one
+ * included, so a misspelt key never mounts a volume writable. */
+static int32_t desc_read_only(const char* desc, int32_t* read_only) {
+    uint32_t i = 0;
+
+    *read_only = 0;
+    while (desc[i] != '\0') {
+        while (desc[i] == ' ' || desc[i] == '\t') {
+            i++;
+        }
+        if (strncmp(desc + i, "ro=", 3) == 0) {
+            const char v = desc[i + 3u];
+            const char end = v != '\0' ? desc[i + 4u] : 'x';
+            if ((v != '0' && v != '1') || (end != '\0' && end != ' ' && end != '\t')) {
+                return WASMOS_ERR_FS_BAD_ARGS;
+            }
+            *read_only = v == '1';
+            return 0;
         }
         while (desc[i] != '\0' && desc[i] != ' ' && desc[i] != '\t') {
             i++;
@@ -2854,15 +2887,16 @@ static void handle_readdir_req(fs_client_state_t* state, fsmgr_reply_sink_t* sin
 
 static void fsmgr_mount_resolved(fsmgr_pending_t* entry, int32_t found, int32_t mode);
 static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fstype_t* fstype,
-                              const char* source_id, const char* mount);
+                              const char* source_id, int32_t read_only, const char* mount);
 
 /* FSMGR_IPC_MOUNT_REQ: establish a mount.
  *
  * fs-manager implements no filesystem. It validates the placement, asks the
  * process manager to spawn the driver for the requested type, and has it handed
- * `mount=` (plus `id=<source>` for a disk-backed one) as startup arguments — the
- * same contract a device-manager rule's ENV{MOUNT} uses, so placement is one
- * mechanism whether a mount comes from a boot rule or from a request.
+ * `mount=` (plus `id=<source>` for a disk-backed one, and `ro=1` for a
+ * read-only one) as startup arguments — the same contract a device-manager
+ * rule's ENV{MOUNT} and ENV{RO} use, so placement is one mechanism whether a
+ * mount comes from a boot rule or from a request.
  *
  * The descriptor is `key=value` text in a client-owned buffer rather than packed
  * arguments, because what a filesystem needs in order to be placed differs per
@@ -2874,6 +2908,10 @@ static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fs
  * the mount the caller asked for, and the caller has no way to discover which one
  * it got. Conversely a source given for a memory-backed type is refused rather
  * than ignored, because silently dropping it would answer a different request.
+ * `ro=1` is refused on the same terms for a type whose driver has no read-only
+ * mode (WASMOS_ERR_FS_MOUNT_FSTYPE), and a value other than 0 or 1 is
+ * WASMOS_ERR_FS_BAD_ARGS: either would place a writable mount the caller asked
+ * to be read-only.
  *
  * The backend is the supervisor's to run: fs-manager submits it as a unit
  * (fsmgr_mount_submit), so a backend that dies is restarted and its mount comes
@@ -2899,6 +2937,8 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
     char source_id[BLOCK_DESCRIPTOR_ID_MAX];
     const fsmgr_fstype_t* fstype;
     int32_t has_source;
+    int32_t read_only = 0;
+    int32_t rc;
 
     if (g_pending_mount.in_use) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_PENDING);
@@ -2933,6 +2973,15 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_FSTYPE);
         return;
     }
+    rc = desc_read_only((const char*)desc, &read_only);
+    if (rc != 0) {
+        send_fs_error(source, request_id, rc);
+        return;
+    }
+    if (read_only && !fstype->read_only) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_FSTYPE);
+        return;
+    }
     if (!desc_token((const char*)desc, "mount=", requested, (uint32_t)sizeof(requested))) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
         return;
@@ -2952,7 +3001,7 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         return;
     }
     if (mount[1] == '\0') {
-        fsmgr_mount_place(source, request_id, fstype, has_source ? source_id : 0, mount);
+        fsmgr_mount_place(source, request_id, fstype, has_source ? source_id : 0, read_only, mount);
         return;
     }
     /* One resolving STAT per context other than the process manager's at a
@@ -2967,9 +3016,10 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         return;
     }
     entry->fstype = (int32_t)(fstype - g_fstypes);
+    entry->read_only = (uint8_t)read_only;
     str_copy(entry->path, sizeof(entry->path), mount);
     str_copy(entry->path2, sizeof(entry->path2), has_source ? source_id : "");
-    const int32_t rc = pending_resolve(entry, FSMGR_STEP_MOUNT_RESOLVE, 0);
+    rc = pending_resolve(entry, FSMGR_STEP_MOUNT_RESOLVE, 0);
     if (rc == WASMOS_ERR_FS_NOT_FOUND) {
         fsmgr_mount_resolved(entry, 0, 0); /* nothing serves it: placed as written */
     } else if (rc != 0) {
@@ -2987,6 +3037,7 @@ static void fsmgr_mount_resolved(fsmgr_pending_t* entry, int32_t found, int32_t 
     const int32_t request_id = entry->sink.request_id;
     const fsmgr_fstype_t* fstype = &g_fstypes[entry->fstype];
     const int32_t has_source = entry->path2[0] != '\0';
+    const int32_t read_only = entry->read_only;
 
     if (found && ((uint32_t)mode & S_IFMT) != S_IFDIR) {
         pending_abort(entry, WASMOS_ERR_FS_NOT_DIR);
@@ -2999,16 +3050,17 @@ static void fsmgr_mount_resolved(fsmgr_pending_t* entry, int32_t found, int32_t 
     str_copy(source_id, sizeof(source_id), entry->path2);
     pending_end(entry);
     if (client >= 0) {
-        fsmgr_mount_place(client, request_id, fstype, has_source ? source_id : 0, mount);
+        fsmgr_mount_place(client, request_id, fstype, has_source ? source_id : 0, read_only, mount);
     }
 }
 
 /* Place a mount of `fstype` at the canonical physical `mount`, on the volume
- * `source_id` (NULL for a type without a device): refused while another is
- * being placed or when the path is a mount already, else submitted as a unit
- * and answered once its backend registers (fsmgr_mount_pending_complete). */
+ * `source_id` (NULL for a type without a device), read-only when `read_only`:
+ * refused while another is being placed or when the path is a mount already,
+ * else submitted as a unit and answered once its backend registers
+ * (fsmgr_mount_pending_complete). */
 static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fstype_t* fstype,
-                              const char* source_id, const char* mount) {
+                              const char* source_id, int32_t read_only, const char* mount) {
     if (g_pending_mount.in_use) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_PENDING);
         return;
@@ -3018,8 +3070,8 @@ static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fs
         return;
     }
 
-    /* The driver's arguments, built in the order the drivers document: `id=`
-     * then `mount=`. This is the unit spec's `-- args` text, which the
+    /* The driver's arguments, built in the order the drivers document: `id=`,
+     * `mount=`, then `ro=1`. This is the unit spec's `-- args` text, which the
      * supervisor makes the driver's argument list: `mount=<path>` is quoted
      * where the path needs it, so it stays one argument. */
     char args[sizeof(g_pending_mount.args)];
@@ -3033,7 +3085,9 @@ static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fs
     }
     str_copy(mount_arg, sizeof(mount_arg), "mount=");
     wasmos_sys_str_append(mount_arg, sizeof(mount_arg), mount);
-    if (wasmos_args_quote_append(args, sizeof(args), args_len, mount_arg) < 0) {
+    const int32_t mount_len = wasmos_args_quote_append(args, sizeof(args), args_len, mount_arg);
+    if (mount_len < 0 || (read_only && wasmos_args_quote_append(
+                                           args, sizeof(args), (uint32_t)mount_len, "ro=1") < 0)) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_PATH_TOO_LONG);
         return;
     }

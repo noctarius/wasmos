@@ -334,6 +334,37 @@ static void test_rule_needs_exactly_one_target(void) {
     assert(state.always_spawn_rule_count == 0u);
 }
 
+/* ENV{RO} on a boot mount rule: "1" marks the mount request read-only, and
+ * any value other than "1" or "0" refuses the line. Beside RUN+= it is refused:
+ * a boot rule's module need not be a filesystem, and running it writable would
+ * ignore what the line asked (docs/architecture/18-filesystem-stack.md,
+ * "Read-Only Mounts"). */
+static void test_boot_rule_env_ro(void) {
+    device_manager_state_t state;
+
+    memset(&state, 0, sizeof(state));
+    dm_rules_load_always_spawn(
+        &state, "SUBSYSTEM==\"boot\", ENV{MOUNT}=\"/ro\", ENV{FSTYPE}=\"tmpfs\", ENV{RO}=\"1\"\n");
+    assert(state.always_spawn_rule_count == 1u);
+    assert(state.always_spawn_rules[0].read_only == 1u);
+
+    memset(&state, 0, sizeof(state));
+    dm_rules_load_always_spawn(&state,
+                               "SUBSYSTEM==\"boot\", ENV{MOUNT}=\"/rw\", ENV{FSTYPE}=\"tmpfs\"\n");
+    assert(state.always_spawn_rule_count == 1u);
+    assert(state.always_spawn_rules[0].read_only == 0u);
+
+    memset(&state, 0, sizeof(state));
+    dm_rules_load_always_spawn(
+        &state, "SUBSYSTEM==\"boot\", ENV{MOUNT}=\"/ro\", ENV{FSTYPE}=\"tmpfs\", ENV{RO}=\"on\"\n");
+    assert(state.always_spawn_rule_count == 0u);
+
+    memset(&state, 0, sizeof(state));
+    dm_rules_load_always_spawn(
+        &state, "SUBSYSTEM==\"boot\", ENV{RO}=\"1\", RUN+=\"system/services/net_stack.wap\"\n");
+    assert(state.always_spawn_rule_count == 0u);
+}
+
 /* A type says WHAT to mount and ENV{MOUNT} says WHERE. Without the second there
  * is no mount request that could be sent, so the rule is refused at load instead
  * of firing into a default path nobody asked for. */
@@ -407,6 +438,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_always_spawn_rule_carries_env_fstype),
         WASMOS_TEST_CASE(test_rule_needs_exactly_one_target),
         WASMOS_TEST_CASE(test_fstype_rule_requires_a_mount),
+        WASMOS_TEST_CASE(test_boot_rule_env_ro),
         WASMOS_TEST_CASE(test_block_fs_rule),
         WASMOS_TEST_CASE(test_pci_match_rule),
         WASMOS_TEST_CASE(test_rule_sets_past_eight_rules_load_whole),

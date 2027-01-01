@@ -1,7 +1,7 @@
 /* mount.c - report the VFS namespace, or add a filesystem to it.
  *
  *   mount
- *   mount -t <type> <path> [source]
+ *   mount -t <type> [-o ro] <path> [source]
  *
  * With no operands, prints fs-manager's mount table: one line per mount, giving
  * the absolute path it occupies and the filesystem serving it, plus the PCI
@@ -19,6 +19,11 @@
  * for those types and refused for `tmpfs`, which has no device: a mount that
  * picked its own volume would not be the one that was asked for, and there would
  * be no way to find out which one it got.
+ *
+ * `-o ro` places the filesystem read-only: the descriptor carries `ro=1`, and
+ * fs-manager refuses it for a type whose backend has no read-only mode
+ * (fs.MOUNT_FSTYPE; docs/architecture/18-filesystem-stack.md, "Read-Only
+ * Mounts").
  *
  * On success the mount is already in the table, so a following `mount` shows it.
  *
@@ -82,7 +87,7 @@ static void fail(const char* what, int32_t code) {
 
 static void usage(void) {
     puts("usage: mount");
-    puts("       mount -t <tmpfs|fat|wfs> <path> [source]");
+    puts("       mount -t <tmpfs|fat|wfs> [-o ro] <path> [source]");
 }
 
 /* Copy the next whitespace-delimited token out of `args` starting at *pos.
@@ -166,6 +171,7 @@ int main(void) {
     char path[128];
     char src[128];
     uint32_t pos = 0;
+    int read_only = 0;
     char listing[MOUNT_LISTING_MAX];
     wasmos_ipc_message_t reply;
     int32_t proc_endpoint = wasmos_startup_proc_endpoint();
@@ -182,14 +188,22 @@ int main(void) {
     src[0] = '\0';
     (void)wasmos_startup_args(args, sizeof(args));
 
-    /* `-t <type>` first, then the path, then an optional source. Only that one
-     * flag is accepted, and only before the operands. */
+    /* `-t <type>` first, then an optional `-o ro`, then the path, then an
+     * optional source. The flags are accepted only before the operands. */
     while (next_token(args, &pos, token, sizeof(token)) == 1) {
         if (type[0] == '\0' && path[0] == '\0' && strcmp(token, "-t") == 0) {
             if (next_token(args, &pos, type, sizeof(type)) != 1) {
                 usage();
                 return MOUNT_EXIT_USAGE;
             }
+            continue;
+        }
+        if (type[0] != '\0' && path[0] == '\0' && strcmp(token, "-o") == 0) {
+            if (next_token(args, &pos, token, sizeof(token)) != 1 || strcmp(token, "ro") != 0) {
+                usage();
+                return MOUNT_EXIT_USAGE;
+            }
+            read_only = 1;
             continue;
         }
         if (type[0] == '\0') {
@@ -232,6 +246,9 @@ int main(void) {
         if (src[0] != '\0') {
             wasmos_sys_str_append(desc, sizeof(desc), " source=");
             wasmos_sys_str_append(desc, sizeof(desc), src);
+        }
+        if (read_only) {
+            wasmos_sys_str_append(desc, sizeof(desc), " ro=1");
         }
         return do_mount(fs_endpoint, reply_endpoint, desc);
     }

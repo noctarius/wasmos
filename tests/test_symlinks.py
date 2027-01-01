@@ -156,11 +156,13 @@ class SymlinkTest(unittest.TestCase):
         self._ok("cd /")
 
     def test_fat_refuses_to_create_a_link(self):
-        """FAT has no link type: SYMLINK is unsupported, and nothing is created."""
-        out = self._run("ln -s /tmp /boot/sl_fat_link")
-        self.assertIn(b"ln: /boot/sl_fat_link:", out, f"ln on FAT\n{out!r}")
+        """FAT has no link type: SYMLINK is unsupported, and nothing is created.
+        On /user, a writable FAT mount: /boot is read-only and refuses it as a
+        write first (tests/test_boot_read_only.py)."""
+        out = self._run("ln -s /tmp /user/sl_fat_link")
+        self.assertIn(b"ln: /user/sl_fat_link:", out, f"ln on FAT\n{out!r}")
         self.assertIn(b"unsupported", out.lower(), f"ln on FAT\n{out!r}")
-        self._ok("cd /boot")
+        self._ok("cd /user")
         self.assertNotIn(b"sl_fat_link", self._run("ls"))
         self._ok("cd /")
 

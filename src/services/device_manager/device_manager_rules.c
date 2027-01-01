@@ -439,6 +439,37 @@ static int rule_target_invalid(const char* path, const char* fstype, const char*
     return 0;
 }
 
+/* A rule token naming ENV{RO}: `ENV{RO}="1"` read-only, `ENV{RO}="0"`
+ * writable. Returns 1 when `tok` is not an ENV{RO} token, 0 when it set *out,
+ * and -1 for any other spelling or value, which refuses the rule: a mount the
+ * author asked to be read-only must not come up writable because the value was
+ * misspelled (docs/architecture/18-filesystem-stack.md, "Read-Only Mounts"). */
+static int parse_read_only_token(const char* tok, uint8_t* out) {
+    static const char key[] = "ENV{RO}";
+    const char* p = tok;
+    if (strncmp(p, key, sizeof(key) - 1u) != 0) {
+        return 1;
+    }
+    p += sizeof(key) - 1u;
+    if (*p != '=') {
+        return -1;
+    }
+    p++;
+    while (*p && wasmos_sys_is_space(*p)) {
+        p++;
+    }
+    if (p[0] != '"' || (p[1] != '0' && p[1] != '1') || p[2] != '"') {
+        return -1;
+    }
+    for (const char* q = p + 3; *q; ++q) {
+        if (!wasmos_sys_is_space(*q)) {
+            return -1;
+        }
+    }
+    *out = (uint8_t)(p[1] == '1');
+    return 0;
+}
+
 static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* out_rule) {
     char line_buf[256];
     char path[96];
@@ -447,6 +478,8 @@ static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* o
     char sub[32];
     char mount[64];
     char fstype[16];
+    uint8_t read_only = 0;
+    int ro;
     if (!line || !out_rule) {
         return -1;
     }
@@ -479,11 +512,24 @@ static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* o
         if (extract_op_value(tok, "ENV{FSTYPE}", "=", fstype, sizeof(fstype)) == 0) {
             continue;
         }
+        ro = parse_read_only_token(tok, &read_only);
+        if (ro < 0) {
+            return -1;
+        }
+        if (ro == 0) {
+            continue;
+        }
     }
     if (strcmp(sub, "boot") != 0) {
         return -1;
     }
     if (rule_target_invalid(path, fstype, mount)) {
+        return -1;
+    }
+    /* A boot rule delivers ENV{RO} only in a mount request: a module it spawns
+     * is not necessarily a filesystem, so RUN+= beside ENV{RO}="1" is refused
+     * rather than run writable. */
+    if (read_only && path[0] != '\0') {
         return -1;
     }
     out_rule->active = 1;
@@ -493,6 +539,7 @@ static int parse_always_spawn_rule_line(const char* line, always_spawn_rule_t* o
     str_copy(out_rule->spawn_path, sizeof(out_rule->spawn_path), path);
     str_copy(out_rule->mount, sizeof(out_rule->mount), mount);
     str_copy(out_rule->fstype, sizeof(out_rule->fstype), fstype);
+    out_rule->read_only = read_only;
     return 0;
 }
 
@@ -564,6 +611,7 @@ static int parse_block_fs_rule_line(const char* line, block_fs_rule_t* out_rule)
     char fslabel[VOLUME_DESCRIPTOR_LABEL_MAX];
     char uuid_text[40];
     block_fs_rule_t rule;
+    int ro;
     if (!line || !out_rule) {
         return -1;
     }
@@ -594,6 +642,13 @@ static int parse_block_fs_rule_line(const char* line, block_fs_rule_t* out_rule)
             continue;
         }
         if (extract_op_value(tok, "ENV{FSTYPE}", "=", fstype, sizeof(fstype)) == 0) {
+            continue;
+        }
+        ro = parse_read_only_token(tok, &rule.read_only);
+        if (ro < 0) {
+            return -1;
+        }
+        if (ro == 0) {
             continue;
         }
         if (extract_op_value(tok, "ATTR{unit}", "==", tmp, sizeof(tmp)) == 0) {

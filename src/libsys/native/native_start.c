@@ -19,9 +19,8 @@
  * and ignored by the kernel, which acts as the calling process; so the pid
  * sched_current_pid answers, which callers pass as those arguments, is read
  * once at start and is a load from then on (a process's pid never changes).
- * Pointers the
- * table returns (vm_map, xfer_buffer_acquire, dma_region_alloc) are user
- * addresses of the calling process. */
+ * Pointers the table returns (vm_map, xfer_buffer_acquire, dma_region_alloc)
+ * are user addresses of the calling process. */
 #include <stdint.h>
 #include "wasmos_native_driver.h"
 #include "wasmos_status.h"

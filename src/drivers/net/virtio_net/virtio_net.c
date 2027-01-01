@@ -158,12 +158,12 @@ static uint32_t g_tx_completed; /* completed transmits reaped from the used ring
  * boot ARP self-probe reply) frames are dropped.
  *
  * Per-consumer queues rather than one shared ring, because consumers here are
- * independent: net-stack polls on a timer as well as on notification, and a
- * single ring let whichever consumer asked first take a frame another was
- * waiting for -- and a single subscriber slot let the same poll silently
- * reassign the notification channel out from under a second consumer, which is
- * why an app subscribing alongside net-stack never received a push. Depth is
- * halved so two queues cost what one used to. */
+ * independent and each polls when it chooses: with a single ring whichever
+ * consumer asked first would take a frame another was waiting for, and with a
+ * single subscriber slot one consumer's poll would reassign the notification
+ * channel out from under another, so a second consumer alongside net-stack
+ * would never receive a push. Each queue is half the depth of a lone one, so
+ * two cost what one would. */
 #define VIRTIO_NET_RXQ_DEPTH 8u
 #define VIRTIO_NET_RX_SUBS_MAX 2u
 typedef struct {

@@ -1,11 +1,11 @@
 """An idle net-stack sleeps until its next timer (docs/architecture/22-
 networking-virtio-net-and-stack.md, "Stack Service Main Loop Structure").
 
-Once eth0 is up and nothing uses the network, net-stack has nothing to do but
-run lwIP's timers -- the DHCP fine timer every 500 ms and the ARP, DNS and
-reassembly timers every second -- so it may wake a few times a second. It
-must not wake on a fixed cadence of its own: every wake of a ring-3 service
-costs system calls, and net-stack used to poll its driver every 12 ms.
+Once eth0 is up, the CA store loaded and the entropy pool seeded, and nothing
+uses the network, net-stack has nothing to do but run lwIP's timers -- the
+DHCP fine timer every 500 ms and the ARP, DNS and reassembly timers every
+second -- so it wakes a few times a second. It must not wake on a fixed
+cadence of its own: every wake of a ring-3 service costs system calls.
 
 /sys/proc/<pid>/dispatches counts how often the scheduler put the process on
 a CPU; read twice, it counts the wakes in between. The test reads it across a
@@ -32,12 +32,17 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
 ETH0_READY = re.compile(rb"\[net-stack\] eth0 \d+\.\d+\.\d+\.\d+/\d+ ready")
+# The last of net-stack's bring-up: after these nothing but lwIP's timers is
+# pending (doc 22, "Stack Service Main Loop Structure").
+CA_LOADED = b"[net-stack] tls: CA trust store loaded"
+ENTROPY_SEEDED = b"[net-stack] tls: entropy seeded"
 # The quiet window the rate is taken over, in seconds of host time.
 WINDOW_S = 10.0
-# lwIP's timers wake an idle net-stack about five times a second (doc 22); the
-# bound leaves room for those and for the odd wake by an unrelated message,
-# and is far below the ~80 wakes a second a fixed 12 ms cadence makes.
-MAX_WAKES_PER_S = 25.0
+# An idle net-stack wakes ~10 times a second for lwIP's timers (10.1/s on
+# aarch64 HVF). The bound is twice that, room for a wake by an unrelated
+# message or a timer that fires late under load, and far below the ~168 a
+# second of a fixed 12 ms cadence.
+MAX_WAKES_PER_S = 20.0
 
 
 @requires_package("system/services/net_stack.wap")
@@ -81,14 +86,22 @@ class NetStackIdleWakeupsTest(unittest.TestCase):
             self.session.expect(ETH0_READY, timeout_s=90),
             f"net-stack did not bring eth0 up\n{self.session.tail()}",
         )
+        for line in (CA_LOADED, ENTROPY_SEEDED):
+            self.assertTrue(
+                self.session.expect(line, timeout_s=60),
+                f"net-stack never logged {line!r}\n{self.session.tail()}",
+            )
         pid = self._value("/sys/services/net.stack/pid").decode()
         self.assertRegex(pid, r"^\d+$", "the net.stack service is not registered")
-        # Let the rest of bring-up (CA store, entropy, gratuitous ARP) finish.
-        time.sleep(3)
+        # Let the gratuitous ARP and the last replies of bring-up settle.
+        time.sleep(2)
         first, t0 = self._dispatches(pid)
         time.sleep(WINDOW_S)
         second, t1 = self._dispatches(pid)
         rate = (second - first) / (t1 - t0)
+        print(
+            f"idle net-stack: {second - first} dispatches in {t1 - t0:.1f} s ({rate:.1f}/s)"
+        )
         self.assertLessEqual(
             rate,
             MAX_WAKES_PER_S,

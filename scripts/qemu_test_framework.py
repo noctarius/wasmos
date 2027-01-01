@@ -3038,6 +3038,67 @@ class QemuSession:
             f"within {timeout_s} s\n--- tail ---\n{tail}\n"
         )
 
+    # The app registry's lines (src/services/appreg/appreg.c): its wait for
+    # /examples answered, a pass beginning, and the listing a pass ended with;
+    # and the workbench's line for each listing it takes.
+    APPREG_EXAMPLES_ANSWERED = b"[appreg] mount wait answered: /examples"
+    APPREG_PASS_BEGINS = b"[appreg] pass begins"
+    APPREG_LISTED = re.compile(rb"\[appreg\] applications: \d+ \(generation (\d+)\)")
+    WORKBENCH_LISTED = re.compile(
+        rb"\[workbench\] applications: \d+ \(registry generation (\d+)\)"
+    )
+
+    def require_examples_listed(
+        self,
+        timeout_s: int = 90,
+        workbench: bool = False,
+        close_on_failure: bool = True,
+    ) -> int:
+        """Wait until the app registry's listing includes /examples, or raise.
+
+        The registry's first pass does not wait for /examples (doc 23), so a
+        listing can predate the mount and lack /examples/apps; the mount runs
+        one more pass. This waits for the first pass that BEGAN after the
+        registry's wait for /examples was answered to end, and returns the
+        listing generation it ended with -- 0 without an examples image, when
+        there is nothing to wait for. With `workbench`, it also waits until the
+        workbench has taken a listing of that generation or later. A test that
+        reads the registry (`pkg list`, a describe, an opener lookup) or the
+        workbench's list and expects anything under /examples calls this after
+        require_prompt.
+        """
+        if not self._examples_attached:
+            return 0
+        self.require_examples_mount(
+            timeout_s=timeout_s, close_on_failure=close_on_failure
+        )
+
+        def fail(what: str) -> None:
+            tail = self.tail()
+            if close_on_failure:
+                self.close()
+            raise RuntimeError(f"{what} within {timeout_s} s\n--- tail ---\n{tail}\n")
+
+        if not self.expect_from(0, self.APPREG_EXAMPLES_ANSWERED, timeout_s=timeout_s):
+            fail("the app registry's wait for /examples was never answered")
+        answered = bytes(self.buf).find(self.APPREG_EXAMPLES_ANSWERED)
+        if not self.expect_from(answered, self.APPREG_PASS_BEGINS, timeout_s=timeout_s):
+            fail("no registry pass began after /examples was mounted")
+        begins = bytes(self.buf).find(self.APPREG_PASS_BEGINS, answered)
+        if not self.expect_from(begins, self.APPREG_LISTED, timeout_s=timeout_s):
+            fail("the registry pass that began after /examples was mounted never ended")
+        generation = int(self.APPREG_LISTED.search(bytes(self.buf), begins).group(1))
+        if workbench:
+            deadline = time.time() + timeout_s * _TIMEOUT_SCALE
+            while not any(
+                int(m.group(1)) >= generation
+                for m in self.WORKBENCH_LISTED.finditer(bytes(self.buf))
+            ):
+                if time.time() >= deadline:
+                    fail(f"the workbench never took registry generation {generation}")
+                self._pump(0.2)
+        return generation
+
     def await_boot_complete(self, timeout_s: Optional[float] = None) -> str:
         """Wait for the supervisor's boot milestone in the kernel log.
 

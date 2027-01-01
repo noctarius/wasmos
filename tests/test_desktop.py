@@ -105,6 +105,9 @@ class DesktopTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed(workbench=True)
         # The demo apps take the focus with their first frame; one landing
         # after the desktop was clicked would take the keys meant for it.
         await_desktop_apps(cls.session)

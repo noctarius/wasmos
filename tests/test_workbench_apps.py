@@ -48,6 +48,9 @@ class WorkbenchAppsTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=200, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed(workbench=True)
 
     @classmethod
     def tearDownClass(cls):

@@ -90,6 +90,9 @@ class AppCatalogTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed()
         await_desktop_apps(cls.session)
 
     @classmethod

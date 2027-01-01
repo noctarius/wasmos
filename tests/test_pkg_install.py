@@ -86,6 +86,9 @@ class PkgInstallTest(unittest.TestCase):
         session = QemuSession(cfg, timeout_s=200, echo=True)
         session.start()
         session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        session.require_examples_listed()
         return session
 
     @classmethod

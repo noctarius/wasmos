@@ -149,11 +149,12 @@ typedef struct {
     const char* path;
     int holds_first_pass; /* the first pass waits for it */
     int32_t buffer;       /* the wait's descriptor while fs-manager holds it, -1 otherwise */
+    int answered;         /* fs-manager answered the wait, or it could not be made */
 } appreg_mount_t;
 static appreg_mount_t g_mounts[] = {
-    {"/user", 1, -1},
+    {"/user", 1, -1, 0},
 #if WASMOS_EXAMPLES_VOLUME
-    {"/examples", 0, -1},
+    {"/examples", 0, -1, 0},
 #endif
 };
 #define APPREG_MOUNT_COUNT ((uint32_t)(sizeof(g_mounts) / sizeof(g_mounts[0])))
@@ -631,6 +632,7 @@ static void pass_scan(void) {
 }
 
 static void pass_start(void) {
+    printf("[appreg] pass begins\n");
     /* Running before the scan starts: it may end, and call pass_end, before
      * app_scan_start returns. */
     g_pass_running = 1;
@@ -1263,6 +1265,20 @@ static void on_change(void* user, const wasmos_ipc_message_t* msg) {
 
 /* ---- mounted volumes ------------------------------------------------------------ */
 
+/* Start the first pass, logging why: "holds answered" once every wait that
+ * holds it is answered, or, when APPREG_MOUNT_GRACE_TICKS ran out first, one
+ * "after the mount grace, unanswered=<path>" line per holding wait still
+ * outstanding. */
+static void first_pass_start(int grace) {
+    if (!grace)
+        printf("[appreg] first pass: holds answered\n");
+    for (uint32_t i = 0; grace && i < APPREG_MOUNT_COUNT; ++i) {
+        if (g_mounts[i].holds_first_pass && !g_mounts[i].answered)
+            printf("[appreg] first pass after the mount grace, unanswered=%s\n", g_mounts[i].path);
+    }
+    pass_start();
+}
+
 /* A volume of g_mounts is mounted (or cannot be waited for): the first pass
  * starts once every wait that holds it is answered, and a pass that began
  * without the volume is followed by one more. */
@@ -1270,17 +1286,19 @@ static void on_mounted(void* user, const wasmos_ipc_message_t* msg) {
     appreg_mount_t* mount = (appreg_mount_t*)user;
     (void)wasmos_xfer_buffer_release(mount->buffer);
     mount->buffer = -1;
+    mount->answered = 1;
     if (mount->holds_first_pass && g_mounts_waiting > 0u)
         g_mounts_waiting--;
     if (msg->type != FSMGR_IPC_MOUNT_WAIT_RESP) {
         printf("[appreg] cannot wait for %s: %d\n", mount->path, (int)msg->arg0);
         if (g_first_pass_at != 0 && g_mounts_waiting == 0u)
-            pass_start(); /* nothing more to wait for */
+            first_pass_start(0); /* nothing more to wait for */
         return;
     }
+    printf("[appreg] mount wait answered: %s\n", mount->path);
     if (g_first_pass_at != 0) {
         if (g_mounts_waiting == 0u)
-            pass_start();
+            first_pass_start(0);
     } else if (g_pass_running) {
         g_pass_again = 1;
     } else {
@@ -1436,11 +1454,12 @@ int32_t initialize(void) {
             if (g_mounts[i].holds_first_pass)
                 g_mounts_waiting++;
         } else {
+            g_mounts[i].answered = 1;
             printf("[appreg] cannot wait for %s: %d\n", g_mounts[i].path, (int)wait_rc);
         }
     }
     if (g_mounts_waiting == 0u)
-        pass_start();
+        first_pass_start(0);
     poll_update();
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);
@@ -1454,11 +1473,8 @@ int32_t initialize(void) {
             poll_update();
         }
         if (g_first_pass_at != 0) {
-            if (now - g_first_pass_at >= 0) {
-                printf("[appreg] first pass after the mount grace: a volume it waits for is "
-                       "not mounted\n");
-                pass_start();
-            }
+            if (now - g_first_pass_at >= 0)
+                first_pass_start(1);
         } else if (g_pass_running) {
             app_scan_tick(g_scan, now, APPREG_STALL_TICKS);
             verify_tick(now);

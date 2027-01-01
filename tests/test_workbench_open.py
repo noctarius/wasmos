@@ -52,6 +52,9 @@ class WorkbenchOpenTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed(workbench=True)
         await_desktop_apps(cls.session)
         # OPENERS answers NOT_READY until the registry's first pass has ended.
         if not cls.session.expect_from(0, SCANNED, timeout_s=120):

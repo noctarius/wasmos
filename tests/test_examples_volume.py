@@ -14,6 +14,7 @@ segments of PATH naming directories that do not exist.
 """
 
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -46,10 +47,14 @@ EXAMPLES_UNIT = int(EXAMPLES_VIRTIO_BLK_ADDR.split(".")[0], 16) << 3
 # scripts/system/BUILD.py).
 ROLES = ("hello", "apps", "probes", "lib")
 HELLO_LINE = b"Hello from C on WASMOS!"
-# fs-fat's registration of the /user volume, and the app registry's line for a
-# first pass its mount grace started (src/services/appreg/appreg.c).
-USER_MOUNTED = b"[fat] fs.backend registered mount=/user"
-GRACE_EXPIRED = b"[appreg] first pass after the mount grace"
+# The app registry's lines for why its first pass started: every wait that
+# holds it answered, or the mount grace ran out with these waits outstanding
+# (src/services/appreg/appreg.c, first_pass_start).
+HOLDS_ANSWERED = b"[appreg] first pass: holds answered"
+FIRST_PASS = re.compile(rb"\[appreg\] first pass(?::| after)[^\r\n]*")
+GRACE_UNANSWERED = re.compile(
+    rb"\[appreg\] first pass after the mount grace, unanswered=(\S+)"
+)
 
 
 def _files(tree: str) -> dict:
@@ -266,23 +271,31 @@ class ExamplesVolumeMissingTest(unittest.TestCase):
         )
 
     def test_the_registry_does_not_wait_for_the_examples_volume(self):
-        """The app registry's first pass waits for /user, not for /examples: a
-        machine without examples.img never mounts it, and a pass held for it
-        would start only when the mount grace ran out. A grace that expires
-        AFTER /user mounted can only have been waiting for /examples."""
+        """The app registry's first pass is held by /user's mount wait, not by
+        /examples': a machine without examples.img never mounts it. The first
+        pass starts once its holds are answered -- impossible if /examples
+        held it -- or, when /user is slow, after the mount grace with
+        /examples not among the waits outstanding."""
         assert self.session is not None
+        self.assertTrue(
+            self.session.expect(FIRST_PASS, timeout_s=60),
+            "the app registry's first pass never started\n--- tail ---\n"
+            + self.session.tail(),
+        )
+        line = FIRST_PASS.search(bytes(self.session.buf)).group(0)
+        unanswered = GRACE_UNANSWERED.findall(bytes(self.session.buf))
+        self.assertTrue(
+            line.startswith(HOLDS_ANSWERED) or unanswered,
+            f"unexpected first-pass line {line!r}",
+        )
+        self.assertNotIn(
+            b"/examples",
+            unanswered,
+            "the registry's first pass waited out its grace for /examples",
+        )
         self.assertTrue(
             self.session.expect(b"[appreg] applications: ", timeout_s=60),
             "the app registry never listed\n--- tail ---\n" + self.session.tail(),
-        )
-        buf = bytes(self.session.buf)
-        user = buf.find(USER_MOUNTED)
-        self.assertGreaterEqual(user, 0, "/user never mounted")
-        self.assertNotIn(
-            GRACE_EXPIRED,
-            buf[user:],
-            "the registry's first pass waited out its mount grace after /user "
-            "mounted: it was held for /examples",
         )
 
     def test_a_hello_is_no_command(self):

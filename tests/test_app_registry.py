@@ -75,6 +75,9 @@ class AppRegistryTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        # The fixtures are on /examples, which the registry's first pass does not
+        # wait for.
+        cls.session.require_examples_listed()
 
     @classmethod
     def tearDownClass(cls):

@@ -2946,6 +2946,61 @@ static void test_deadline_close_acked(void) {
     CHECK(closed.calls == 1, "the deadline never fires");
 }
 
+/* Every deadline wasmos_sys_chan_client_next_deadline names is one the poll
+ * at that tick acts on, so a caller that parks until it and polls never finds
+ * it named again: a loop bounded by it cannot spin. The case walks a close
+ * that expires with an ATTACHED request still admitted -- the one state in
+ * which a CLOSED channel stays on the client's list -- whose own deadline
+ * lies past the close's: that request ends only at the service's hangup, and
+ * no deadline is named for it. */
+static void test_named_deadlines_are_acted_on(void) {
+    sim_reset();
+    party_t* c = client_new();
+    party_t* s = service_new(PROTO);
+    wasmos_sys_chan_t chan;
+    st_t st = {0, 1};
+    CHECK(open_chan(c, &chan, s, PROTO, 0, &st) == 0, "open");
+    uint32_t x = 0, xs = 0;
+    void* xb = 0;
+    k_acquire(&c->kp, 4096, &x, &xb, &xs);
+    CHECK(wasmos_sys_chan_attach_buffer(&chan, x, 4096, WASMOS_SYS_CHAN_WRITE) == 0, "attach");
+    tsvc_of(s)->req_mode = REQ_HOLD;
+    rec_t t;
+    memset(&t, 0, sizeof(t));
+    wasmos_sys_chan_target_t t1 = {x, 0, 0, 1024, WASMOS_SYS_CHAN_WRITE, 0};
+    CHECK(wasmos_sys_chan_submit_to_cb(&chan, 0, 1, "t", 1, &t1, 500, 0, rec_cb, &t) == 0,
+          "an ATTACHED request with a deadline");
+    pump();
+    st_t closed = {0, 1};
+    CHECK(wasmos_sys_chan_close_cb(&chan, 100, st_cb, &closed) == 0, "close");
+    pump();
+    int named = 0;
+    uint32_t tick = 0;
+    for (int step = 0; step < 8 && wasmos_sys_chan_client_next_deadline(&c->cl, &tick); ++step) {
+        named++;
+        if ((int32_t)(tick - g_sim.ticks) > 0) {
+            advance(tick - g_sim.ticks);
+        }
+        party_turn(c);
+        uint32_t again = 0;
+        CHECK(!wasmos_sys_chan_client_next_deadline(&c->cl, &again) ||
+                  (int32_t)(again - g_sim.ticks) > 0,
+              "the poll at a named deadline acts on it");
+    }
+    CHECK(named == 1, "only the close's deadline is named");
+    CHECK(closed.calls == 1 && closed.status == WASMOS_TIMEOUT, "the close expired");
+    CHECK(chan.state == WASMOS_SYS_CHAN_CLOSED && c->cl.chans == &chan,
+          "the CLOSED channel waits on the list for the hangup");
+    advance(ms_ticks(1000));
+    party_turn(c);
+    CHECK(wasmos_sys_chan_client_next_deadline(&c->cl, &tick) == 0,
+          "the request's deadline is not named");
+    CHECK(t.calls == 0, "the request waits for the hangup");
+    kill_party(s);
+    pump();
+    CHECK(t.calls == 1 && c->cl.chans == 0, "the hangup ends it and unlinks the channel");
+}
+
 /* A poll pass reads the clock once, however many channels the client holds,
  * and that one reading expires every channel's due requests. fs-manager holds
  * channels to every backend and polls each turn of its loop. */
@@ -3089,6 +3144,7 @@ int main(void) {
     test_deadline_open();
     test_deadline_close();
     test_deadline_close_acked();
+    test_named_deadlines_are_acted_on();
     test_a_poll_reads_the_clock_once_for_every_channel();
     test_no_deadline_reads_no_clock();
     sim_reset();

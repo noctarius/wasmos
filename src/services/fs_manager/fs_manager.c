@@ -3070,25 +3070,15 @@ static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fs
         return;
     }
 
-    /* The driver's arguments, built in the order the drivers document: `id=`,
-     * `mount=`, then `ro=1`. This is the unit spec's `-- args` text, which the
+    /* The driver's arguments (fsmgr_backend_args): `ro=1` first, then `id=`
+     * and `mount=`. This is the unit spec's `-- args` text, which the
      * supervisor makes the driver's argument list: `mount=<path>` is quoted
      * where the path needs it, so it stays one argument. */
     char args[sizeof(g_pending_mount.args)];
-    char mount_arg[sizeof(g_pending_mount.args)];
-    uint32_t args_len = 0u;
-    args[0] = '\0';
-    if (source_id) {
-        str_copy(args, sizeof(args), "id=");
-        wasmos_sys_str_append(args, sizeof(args), source_id);
-        args_len = (uint32_t)strlen(args);
-    }
-    str_copy(mount_arg, sizeof(mount_arg), "mount=");
-    wasmos_sys_str_append(mount_arg, sizeof(mount_arg), mount);
-    const int32_t mount_len = wasmos_args_quote_append(args, sizeof(args), args_len, mount_arg);
-    if (mount_len < 0 || (read_only && wasmos_args_quote_append(
-                                           args, sizeof(args), (uint32_t)mount_len, "ro=1") < 0)) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_PATH_TOO_LONG);
+    const int32_t args_len =
+        fsmgr_backend_args(source_id, mount, read_only, args, (uint32_t)sizeof(args));
+    if (args_len < 0) {
+        send_fs_error(source, request_id, args_len);
         return;
     }
 

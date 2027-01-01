@@ -451,7 +451,7 @@ TESTS = [
     # macOS allocator) aborts on a second free of it.
     (SAN, 'test_fs_manager_pending_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_pending.c'), R('src/services/fs_manager/fs_manager_sink.c')]),
     (RUN, 'test_fs_manager_pending_asan', []),
-    (CC, 'test_fs_manager_units', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_units.c'), R('src/services/fs_manager/fs_manager_units.c')]),
+    (CC, 'test_fs_manager_units', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), R('tests/unit/test_fs_manager_units.c'), R('src/services/fs_manager/fs_manager_units.c'), R('src/libc/src/args.c')]),
     (RUN, 'test_fs_manager_units', []),
     # Where fs-manager's answers go (fs_manager_sink.h) and when it takes a
     # channel client's record (fs_manager_dispatch.h), each alone.

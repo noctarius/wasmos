@@ -175,11 +175,14 @@ static _Noreturn void fat_stall(void) {
 
 /* --- startup arguments --- */
 
-/* Startup-argument blob this driver reads. Large enough for
- * `id=<canonical id> mount=<path> ro=1`, whose id alone may be
- * BLOCK_DESCRIPTOR_ID_MAX bytes; the process manager truncates at
- * WASMOS_STARTUP_ARGS_MAX, so nothing longer can arrive anyway. */
-#define FAT_STARTUP_ARGS_MAX 192
+/* Startup-argument text this driver reads: `[ro=1] id=<canonical id>
+ * mount=<path>`, in the order fs-manager builds it (fsmgr_backend_args). The
+ * buffer is the size libc keeps of an argument list (WASMOS_STARTUP_ARGS_MAX),
+ * so wasmos_startup_args never cuts the text here. libc itself drops an
+ * argument its own cut divides, without a report; `ro=1` comes first, so such
+ * a cut loses `mount=`, and bring-up refuses a list without one
+ * (fat_parse_requested_mount) rather than mounting writable. */
+#define FAT_STARTUP_ARGS_MAX WASMOS_STARTUP_ARGS_MAX
 
 /* The VFS path this volume mounts at, from `mount=`.
  *

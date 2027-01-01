@@ -102,9 +102,11 @@ class NetDriverBurstTest(unittest.TestCase):
         cls.pcap_dir.cleanup()
 
     def test_tx_burst_reaches_the_wire_whole(self):
-        self.session.send(f"spawn /wasmos/examples/net_smoke burst-tx {BURST_FRAMES}")
+        start = self.session.send_command(
+            f"spawn /wasmos/examples/net_smoke burst-tx {BURST_FRAMES}", timeout_s=30
+        )
         self.assertTrue(
-            self.session.expect(TX_DRAINED, timeout_s=60),
+            self.session.expect_from(start, TX_DRAINED, timeout_s=60),
             "net-stack did not take the burst out of the socket's TX ring",
         )
         seen = []
@@ -127,9 +129,13 @@ class NetDriverBurstTest(unittest.TestCase):
         )
 
     def test_rx_burst_reaches_the_socket_whole(self):
-        self.session.send(f"spawn /wasmos/examples/net_smoke burst-rx {GUEST_UDP_PORT}")
+        start = self.session.send_command(
+            f"spawn /wasmos/examples/net_smoke burst-rx {GUEST_UDP_PORT}", timeout_s=30
+        )
         self.assertTrue(
-            self.session.expect(b"[net-smoke] burst-rx ready", timeout_s=60),
+            self.session.expect_from(
+                start, b"[net-smoke] burst-rx ready", timeout_s=60
+            ),
             "net_smoke did not open its packet socket",
         )
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -144,8 +150,8 @@ class NetDriverBurstTest(unittest.TestCase):
             while got is None and time.time() < deadline:
                 time.sleep(1.0)
                 sock.sendto(b"END", ("127.0.0.1", HOST_UDP_PORT))
-                if self.session.expect(RX_GOT, timeout_s=1):
-                    got = int(RX_GOT.search(self.session.buf).group(1))
+                if self.session.expect_from(start, RX_GOT, timeout_s=1):
+                    got = int(RX_GOT.search(self.session.buf, start).group(1))
         finally:
             sock.close()
         self.assertIsNotNone(got, "net_smoke never saw the end marker")

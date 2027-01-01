@@ -86,13 +86,14 @@ int32_t hostcall_dma_unmap_borrow(int32_t borrow_id);
  * Reserve the physical backing of a driver-owned DMA region for context_id
  * (docs/architecture/12-dma-transfers.md "Driver-Owned DMA Regions"): `pages`
  * contiguous frames below 2 GiB, so the legacy virtqueue PFN register and the
- * signed 32-bit device-address contract hold. Requires POLICY_ACTION_DMA_BUFFER,
+ * signed 32-bit device-address contract hold, zero-filled, so no driver reads
+ * what the frames last held. Requires POLICY_ACTION_DMA_BUFFER,
  * a range inside one of the context's approved DMA windows, and room in its
  * declared page budget.
  *
  * Every region allocator -- WARP's `region_alloc`, the native driver API's
  * dma_region_alloc -- calls this and then maps the frames its own
- * way. A granted reservation is already charged against the budget, so
+ * way, without clearing them again. A granted reservation is already charged against the budget, so
  * reservations outstanding at once on several CPUs never exceed it together;
  * when the mapping fails the caller owes dma_region_unreserve.
  *

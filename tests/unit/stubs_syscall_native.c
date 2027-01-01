@@ -88,6 +88,7 @@ int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t
                              uint64_t pages, uint64_t phys_base, int owned, uint32_t flags,
                              mem_region_type_t type, uint64_t* out_base) {
     (void)window_size;
+    (void)phys_base;
     (void)flags;
     (void)type;
     sn_core(context_id);
@@ -95,14 +96,6 @@ int32_t mm_user_region_place(uint32_t context_id, uint64_t window_base, uint64_t
     g_sn.region_window = window_base;
     g_sn.region_pages = pages;
     g_sn.region_owned = owned;
-    const uint8_t* frames = (const uint8_t*)phys_to_virt(phys_base);
-    g_sn.placed_frames_were_zero = 1;
-    for (uint64_t i = 0; i < pages * 0x1000u; ++i) {
-        if (frames[i] != 0u) {
-            g_sn.placed_frames_were_zero = 0;
-            break;
-        }
-    }
     if (g_sn.region_rc != 0) {
         return g_sn.region_rc;
     }

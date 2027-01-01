@@ -878,7 +878,8 @@ This is implemented as the `region_alloc` hostcall
 in the native driver API (`src/kernel/native_driver.c`). Both take their
 frames from `dma_region_reserve` (`src/kernel/hostcall_dma.c`), which owns the
 gate -- frames below 2 GiB, `CAP_DMA_BUFFER`, an approved window, the page
-budget -- and differ only in how they map the frames. Its refusals are
+budget -- and zero-fills a granted run, so every runtime's driver starts from
+zeros; the allocators differ only in how they map the frames. Its refusals are
 `INVALID` (no pages, more than `DMA_REGION_MAX_PAGES`, or a `cache_policy` other
 than write-back), `DENY` (no capability), `UNAVAILABLE` (no frames), and `RANGE`
 (outside the window or over budget). WARP performs a real

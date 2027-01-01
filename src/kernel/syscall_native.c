@@ -433,7 +433,6 @@ int64_t sys_native_dma_region_alloc(process_t* caller, uint32_t pages, uint64_t*
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
-    memset(ptr_cast(void, phys_to_virt(phys)), 0, (size_t)pages * PAGE_SIZE);
     /* The region owns the frames, so they are freed with the process's address
      * space; the DMA budget is per context and goes with the context.
      * The reap path quiesces the PCI function the context drives before the

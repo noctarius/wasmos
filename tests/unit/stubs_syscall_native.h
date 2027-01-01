@@ -90,7 +90,6 @@ typedef struct {
     unsigned region_reserves;
     uint32_t region_flags; /* the flags of the last reserve */
     unsigned region_removes;
-    int placed_frames_were_zero; /* the frames handed to place read all-zero */
     unsigned dma_unreserves;
 } sn_stub_state_t;
 

@@ -322,7 +322,8 @@ int irq_configure(uint32_t irq_line, uint32_t flags) {
 /* Second-stage interrupt-controller setup, run once the ACPI tables from
  * boot_info are reachable. In IOAPIC mode this parses the MADT and programs the
  * redirection entries (all initially masked); in every other mode it is a no-op
- * and boot_info is unused. boot_info is borrowed; without a usable RSDP the I/O APIC defaults apply (ioapic_init). */
+ * and boot_info is unused. boot_info is borrowed; without a usable RSDP the
+ * I/O APIC defaults apply (ioapic_init). */
 void irq_late_init(const boot_info_t* boot_info) {
 #if WASMOS_IRQ_MODE == 2
     ioapic_init(boot_info);

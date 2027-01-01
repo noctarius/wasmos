@@ -1,3 +1,7 @@
+/* TODO(#1348): the exported functions of this file return a bare -1 on
+ * failure (`rg -n 'return -1;' src/kernel/process.c`), so a caller across a
+ * subsystem boundary cannot tell one failure from another; each such site
+ * needs a packed code from abi/errors.yaml. */
 #include "process.h"
 #include "klog.h"
 #include "memory.h"
@@ -3135,9 +3139,6 @@ static int process_schedule_once_impl(void) {
         cpu_local()->in_scheduler = 0;
         context_switch_high(&cpu_local()->sched_ctx, run_ctx);
     }
-    /* TODO(#1348): process.c still has bare -1 returns (57 `return -1;` sites,
-     * `rg -n 'return -1;' src/kernel/process.c`) that may cross a subsystem
-     * boundary and need packed codes from abi/errors.yaml. */
     /* Diagnostic counters (g_sched_switch_count, the CPU's dispatch_count, the
      * thread's dispatch_count, and ticks_total in process_tick) are written
      * here and read from other CPUs (sched_info, sysfs, ps, the panic dump):

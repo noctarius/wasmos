@@ -589,7 +589,15 @@ spanning two adjacent windows is refused.
 `capability_dma_max_bytes(context_id)` — returns the context's DMA byte limit, or
 0 without a profile or `CAP_DMA_BUFFER`; 0 permits nothing. It bounds each borrow
 mapping, and it is the total budget for driver-owned regions, which
-`capability_dma_charge` and `capability_dma_refund` account.
+`capability_dma_charge` and `capability_dma_refund` account. A
+`dma_map_borrow` longer than it is refused with `WASMOS_ERR_DMA_RANGE`
+(`hostcall_dma.c`), so a `dma.buffer` budget must cover the largest single
+transfer the driver maps, not a page or two. A filesystem that has its block
+driver transfer straight into a client's buffer treats a refused direct read
+as a refusal of that destination, not of the blocks, and stages the rest of
+the request through its own buffer (fs-wfs, `wfs_read.c`); failing the
+request instead surfaces in the client as an unrelated error, such as a
+missing file.
 
 ---
 

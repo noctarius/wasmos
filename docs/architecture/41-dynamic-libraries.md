@@ -184,6 +184,10 @@ named error (Errors).
    such a module is refused with `WASMOS_ERR_DL_DATA_SEGMENT` (#1054). A
    fixed-layout main module's segments are absolute: it owns the memory and is
    instantiated before any window exists.
+   A module that is not the main module must import the memory and the table
+   and define neither; a library that imports no memory is refused with
+   `WASMOS_ERR_DL_UNSUPPORTED` as outside the profile (`dylink.c`), so a test
+   library needs a data segment or a memory reference to import it.
 2. **Imported mutable globals are bound by value.** `GOT.mem.*` and
    `GOT.func.*` are written once by the loader before any code of the module
    runs and never change afterwards: binding is eager, there is no lazy GOT.
@@ -608,7 +612,12 @@ transfer-buffer, block-buffer, DMA or `phys_map` window placed or detached,
 frame, in each member slot and its ring-3 window, before the replaced frame is
 freed (`warp_linmem_members_follow`, serialised with member growth and release
 by `g_member_alias_lock`). An alias left on a frame the main slot gave up
-reaches that frame after the allocator hands it out again (#694). An alias
+reaches that frame after the allocator hands it out again (#694). Each alias
+page holds a reference on its frame: `linmem_slot_alias_set` takes one on the
+new frame and returns the old frame with its reference still held, and the
+caller drops the old frame's ring-3 mapping before releasing that reference
+with `linmem_slot_alias_put` (`linmem_slots.h`), so a frame stays allocated
+while any view still maps it. An alias
 grants the access of the main-slot page it aliases, in the member's kernel
 alias and in its ring-3 window: a page under a read-only window is read-only to
 every instance, whether the instance's view reached it before or after the

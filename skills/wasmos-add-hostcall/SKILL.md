@@ -83,6 +83,11 @@ is the intended outcome, not a regression to work around.
       - { name: len,      kind: scalar }         # a plain value
 ```
 
+`returns: value` carries a datum and nothing else: every 32-bit result is a
+legal datum, so an error cannot ride in it when the datum is unconstrained (a
+32-bit port read may legitimately be `0xFFFFFFFF`). Such a call is
+`returns: status` with the datum in an `out` parameter.
+
 Param `kind`:
 - `scalar` — a plain value.
 - `handle` — an id (endpoint, buffer_id, pid, …).
@@ -152,6 +157,20 @@ edit. You only touch libc/libsys if you want a higher-level *wrapper* around the
 raw import (e.g. packing a struct, a `(ptr, len)` convenience, ret/errno mapping).
 If so, add it in the libc header and keep the per-runtime libsys variants in sync
 (repo rule) — but the import declaration itself is not hand-written anymore.
+
+A host call the guest declares as a `//go:wasmimport` takes an
+`unsafe.Pointer` (the linear-memory offset) for a buffer the host only writes,
+marked `//go:noescape` (`src/libc/go/wasmos.go`, `ipc_recv_messages`). A
+`uintptr` parameter makes TinyGo treat the buffer as escaping and heap-allocate
+it, and that heap never frees (`heap.go`).
+
+A host test that compiles a libui inline calling the new host call needs a
+weak stub of it in `tests/unit/libui_host_stubs.c`, or the link fails on Linux.
+
+A package whose module imports a host call the running kernel does not provide
+is refused at spawn (`wasmos_app_check_imports`,
+`docs/architecture/13-runtime-and-packaging.md`). Before an in-tree app adds a
+WASI-style import, confirm it is in `abi/hostcalls.yaml`.
 
 ## Step 5: Build and boot
 

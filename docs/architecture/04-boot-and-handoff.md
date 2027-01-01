@@ -325,6 +325,14 @@ entry = module 0, etc.).
 
 The bootstrap image format is minimal and append-only.
 
+The initfs carries what must run before `/wasmos` is mounted -- the boot
+chain, the bus services, the drivers and filesystems that mount `/boot` and
+`/wasmos`, the device-manager rules -- and boot-time test fixtures
+(`scripts/initfs.<arch>.toml`). `sysinit` and every service `sysinit.rc`
+starts live on the system volume: `init` spawns sysinit by path once `/wasmos`
+is mounted (`INIT_SYSINIT_PATH`, `src/kernel/kernel_init_runtime.c`), so a new
+service is installed on the system volume, not added to the initfs.
+
 **Header (`wasmos_initfs_header_t`, packed):**
 
 | Field         | Type       | Value / meaning                          |

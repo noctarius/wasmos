@@ -218,6 +218,22 @@ wasmos-clang --print-target-triple
 wasmos-clang --print-manifest       # the manifest this invocation would use
 ```
 
+### C guest traps
+
+- **The shadow stack defaults to 4 KiB** (`[link] stack_size`). A local array of
+  4 KiB or more overflows it; the stack wraps below zero to an address near 4 GiB
+  and WARP reports "Could not extend linear memory", because
+  `Runtime::handleExtensionRequest` refuses any request past `UINT32_MAX`. The
+  message names the symptom, not the cause: a large buffer in a small module
+  belongs in a `static`, or `stack_size` is raised in the manifest.
+- **`__builtin_wasm_memory_grow` returns `size_t`**, which is unsigned on wasm32,
+  so a `< 0` test never fires. A failed grow returns `(size_t)-1`; compare
+  against that (`src/libc/src/stdlib.c`, `HEAP_MEMORY_GROW`).
+- **A module with a library in its link set calls `memcpy` through the
+  library.** A `memcpy` in a per-pixel or per-word inner loop is a
+  cross-module call each time, which dominates a pixel loop; assemble the word
+  by hand, or copy whole rows.
+
 An output name without `.wasm` produces a `.wap`; `--emit-wasm` or an explicit
 `.wasm` output stops at the module. The `.wasm` is never hidden — the WebAssembly
 pipeline stays independently testable.
@@ -317,6 +333,11 @@ Ordering"); the memory stays unshared, and an AS module is linked without a
 maximum, so the channel allowance other languages add to `max_memory` does not
 apply.
 
+`asc` resolves `abort` to the `abort(void)` that `libc.wlp` exports, which has
+a different signature; `wasmos-asc` binds it to a trapping handler with `--use
+abort=dylink/wasmosAbort` (`scripts/sdk/wasmos-asc`). `asc` runs inside the stage
+directory, so a `--use` path is the staged file name, not the source path.
+
 An AS guest's `main` takes the args array — `export function main(args:
 Array<string>): i32` — and omitting the parameter does not compile.
 
@@ -392,6 +413,11 @@ into one directory and built as `./dir` from its parent.
 
 `wasm-opt` must be resolvable: TinyGo drives Binaryen itself. The driver passes it
 explicitly rather than relying on the child process's `PATH`.
+
+A bodyless Go function bound to a C function is declared with `//export`,
+never `//go:linkname`: TinyGo gives a `linkname` declaration an extra context
+parameter that no C definition has, so the signatures disagree at link
+(`src/libc/go/coroutine.go`).
 
 A Go module exports more than a C one (`fminimum`, `fmaximumf`, …, from TinyGo's
 math runtime). They are inert.
@@ -536,7 +562,10 @@ compile the runtime sources of `src/libsys/wasm`, `src/shared/coroutines` and
 `ipc_future_wasm.c`, `service_runtime_wasm.c`, `svc_watch.c`,
 `sysfs_owner.c`) itself: `libc.wlp` calls its own copy, and a second one
 keeps state `libc.wlp` never sees. `wasmos-clang`, `wasmos-zig` and
-`wasmos-rustc` refuse such a source when it is handed to them.
+`wasmos-rustc` refuse such a source when it is handed to them. The drivers
+match the source by its place in the tree (`*/shared/coroutines/coroutines_wasm.c`,
+`*/libsys/wasm/ipc_future_wasm.c`, ...), not by basename: a module's own file
+that merely shares a basename with a runtime source is its own and links.
 
 ### Migrating from libsys.a and libsys.wlp
 

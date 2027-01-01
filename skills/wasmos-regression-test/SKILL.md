@@ -16,6 +16,9 @@ that the code passes its own author's expectations; it never demonstrated it can
 fail, so it may assert nothing. A test that goes red first, for the reason the
 bug describes, is the only kind that pins the behavior.
 
+Traps that have cost a wrong conclusion (test design, host suites, Zig/Go
+suites) are in `TRAPS.md` beside this file; read it before writing the test.
+
 ## The four rules
 
 1. **Behavioral, never source-text.** A test asserts runtime behavior, output,

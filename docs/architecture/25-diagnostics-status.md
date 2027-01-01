@@ -7,8 +7,6 @@ This document describes the WASMOS diagnostic infrastructure: the serial output
 pipeline, kernel logging, the trace macro system, the keyboard input ring,
 exception reporting, debug hooks, and the Python-over-QEMU integration test framework.
 
-Implementation status snapshots belong in `docs/STATUS.md`, not here.
-
 ---
 
 ### Serial Output Pipeline

@@ -151,7 +151,6 @@ wasmos/
 ├── userfs/                 Content of user.img, mounted at /user
 ├── docs/                   Architecture documentation
 │   ├── ARCHITECTURE.md     Index and entry point
-│   ├── STATUS.md           Implementation snapshot
 │   ├── TASKS.md            Former task list, mapped to issue numbers
 │   └── architecture/       Per-topic doc files
 ├── skills/                 Task playbooks for contributors and agents

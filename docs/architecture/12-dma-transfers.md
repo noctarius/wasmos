@@ -107,6 +107,11 @@ transferable, not reborrowable).
   `pfa_alloc_pages_zeroed` with no physical ceiling. A buffer that lands outside
   the mapper's approved windows fails the map with `RANGE`, and one above
   `0x7FFFFFFF` with `ADDR_TOO_LARGE`.
+- **No pool.** Every `acquire` takes a fresh, physically contiguous run of the
+  page-rounded size from the frame allocator (`object_alloc_backing`), and
+  `release` returns it. `NO_BACKING` therefore means the allocator has no
+  contiguous run that large -- fragmentation or leaked frames -- and the
+  largest requests fail first; there is no pool to exhaust or enlarge.
 - **A fresh buffer reads as zeros.** `acquire` zeroes a TRANSFER object's
   frames once, before the id is returned, so every byte reads as zero until
   someone writes it; no borrow, map or copy clears anything. A FRAMEBUFFER
@@ -281,6 +286,18 @@ request's source -- granted it with at least `flags`, and a packed
 call of that name on `xfer_buffer_check_lent`). It maps the buffer with that
 borrow id. Without the check, any client could name a buffer another client
 lent the service and have the service write into it on its behalf.
+
+The process manager, which runs in ring 0 and writes into client buffers
+through their kernel alias, does both steps in `pm_lent_region_pin`
+(`process_manager_spawn.c`): `xfer_buffer_check_lent` (the requesting client
+lent this buffer to PM with the rights the write needs), then
+`xfer_buffer_cpu_pin` (a frame reference held until `pm_lent_region_unpin`, so a
+release or the client's exit meanwhile cannot recycle the frames under the
+copy). `describe` is not that check: it accepts any borrower, which makes PM a
+confused deputy for whichever client names another's buffer. Memory PM copies
+FROM follows the same rule: a process slot's owned package frames are pinned
+(`pfa_pin_pages`) under the lock that finds the slot, and the parse and copy
+run after the lock is dropped (`pm_handle_app_asset`).
 
 An owner window's authority is the object's ownership in one ownership epoch:
 every transfer starts a new one, so a window mapped before ownership went away
@@ -568,6 +585,13 @@ typedef struct __attribute__((packed)) {
 
 #define WASMOS_SPAWN_CAPS_V2_SIZE(region_count, window_count, irq_count) /* header + tails */
 ```
+
+The tails are packed at their USED counts: each array starts directly after
+the last used element of the one before it, and the reader locates them from
+the header's counts. `pm_caps_from_v2` refuses a payload whose size is not
+exactly `WASMOS_SPAWN_CAPS_V2_SIZE` of those counts, and a writer that copies a
+fixed-capacity array (`pm_spawn_caps_t`'s) in place of its used prefix puts
+every later array at the wrong offset.
 
 #### `pm_spawn_caps_t` (`process_manager_internal.h`)
 

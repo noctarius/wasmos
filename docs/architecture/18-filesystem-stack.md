@@ -706,6 +706,30 @@ so the restarted driver's own module is read through it meanwhile.
   and the FAT boot sector read and validated, answers `fs_manager`'s identity
   pull, and then signals readiness.
 
+**Resumable steps** (`fat_co.h`). An op is a stackless coroutine: each
+yielding macro records a resume label and places it BEFORE the call that
+submits the I/O, so a resumed step calls `fat_block_write`,
+`fat_block_flush` or `fat_block_read_direct` a second time. Each submit
+function therefore latches its submission (`write_pending`, `flush_pending`,
+`direct_pending`) and answers `FAT_R_DONE` on the entry after it completes; a
+submit function without that latch submits again on every resume and the op
+never finishes. `fat_need_sector` needs no latch because its sector cache
+answers the repeat.
+
+**Quiesce.** `WASMOS_IPC_SHUTDOWN_REQ` queues a quiesce op behind every request
+already accepted (`fat_accept_shutdown`), so the flush covers all of them. A
+halt or reboot is accepted only from the process manager's endpoint and an
+unmount only from the mount owner (Backend Trust); from anyone else it is
+answered at once and does nothing. The quiesce ops are held outside the client
+pool, one per kind, so a pool full of client requests cannot refuse the one
+request the shutdown sequence has no failure reply for.
+
+**Name case.** Lookups compare names case-insensitively, as FAT does. A name
+fs_fat creates that fits 8.3 is stored uppercase with no long name and no NT
+case bits, so a listing returns it in capitals (TODO(#498)). A client that
+matches names from a `READDIR` of a FAT volume — a `.wap` suffix, a key file's
+hex name — compares them case-insensitively.
+
 ---
 
 ### `fs_wfs` Backend

@@ -56,6 +56,22 @@ has a range, and a value has a meaning only on the endpoint it is sent to:
 
 ### Implemented Drivers
 
+Every driver that routes an interrupt line owes an `irq_ack` for every IRQ
+event delivered to it, whether or not its own device raised it. The kernel
+masks a line on dispatch and reopens it only when every sharer has acked
+([x86 CPU Architecture](05-x86-cpu-architecture.md), "IRQ Line Table"), so a
+driver that acks only when it finds work of its own, or only inside the wait
+for one request's completion, holds its sharers' interrupts masked until the
+ack deadline. Such a driver receives its IRQ events on a dedicated endpoint,
+so a wait for a completion never consumes a client's request, and acks on
+each pass of its main loop that took an event. A driver that services no
+interrupt keeps its device from raising one: a virtio driver polling a queue
+sets `VRING_AVAIL_F_NO_INTERRUPT` on it after every layout
+(`vring_disable_interrupts`, `wasmos/vring.h`) and reads the ISR on its poll to
+de-assert a line the device raised anyway, since an unacknowledged
+level-triggered interrupt on a shared line re-fires for the driver that routed
+it.
+
 #### `ata` — ATA Block Driver
 
 - **Kind:** WASM driver; `FLAG_DRIVER|FLAG_STORAGE_BOOTSTRAP`
@@ -1455,7 +1471,9 @@ today.
 
 **The sequence is bounded and best-effort.** Each participant has a deadline
 (`WASMOS_PM_SHUTDOWN_DEADLINE_MS`, 8 s); one that does not answer is passed over and
-the machine still halts. This is safe because of the flag it exists to set: an
+the machine still halts. The deadline therefore bounds each obligation below: a
+participant passed over while still writing loses power mid-write, so an
+obligation is sized to finish well inside it. This is safe because of the flag it exists to set: an
 unflushed WFS volume mounts read-only on the next boot rather than serving
 inconsistent metadata, so a missed shutdown costs writability, never integrity.
 Best-effort shutdown is possible *because* crash safety does not depend on it.
@@ -1464,9 +1482,12 @@ Best-effort shutdown is possible *because* crash safety does not depend on it.
 PM's own endpoint and only its dispatch loop drains them, so the sequence is a
 state machine stepped once per dispatch (`process_manager_shutdown.c`); blocking
 inside a step would deadlock against the reply it blocks for. The host call arms
-the request and yields until the PM powers the machine off, giving up and
-powering it off itself if the sequence stops making progress -- halt always
-halts.
+the request and PARKS until the PM powers the machine off, in slices on a
+private endpoint it never publishes (`kernel_system_shutdown`,
+`ipc_endpoint_wait_for`), giving up and powering it off itself if the sequence
+makes no progress for two deadlines -- halt always halts. It parks rather than
+yielding because a yielding caller stays runnable: on a single CPU the
+scheduler then has no reason to run the PM, and the sequence never starts.
 
 **The console is written out before the power goes.** Once a vt owns the
 console, kernel output reaches the console UART only when the vt drains its console ring,

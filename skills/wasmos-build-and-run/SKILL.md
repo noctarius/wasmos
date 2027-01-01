@@ -159,3 +159,35 @@ A kernel change boots both architectures; state which you ran.
   invoked directly reads tool paths from `<dir>/buildgen-tools.json`
   (`QUALITY_BUILD_DIR`, default `out/default`); without the built plugin it
   warns and runs a weaker lint, a warning that is easy to miss.
+- `fmt-check` reads the working tree: a formatter run can leave uncommitted
+  changes that the check then passes. Check `git status` before committing.
+- CI-only failures that a macOS tree cannot show: glibc hides `strcasecmp`
+  under `-std=c11`, and `c_char` is `u8` on aarch64 Linux (Rust FFI).
+- aarch64 HVF has real weak memory ordering and TCG does not: an SMP
+  ordering bug can pass every TCG run. Gate aarch64 SMP work on HVF.
+- A new boot service shifts TCG timing and exposes latent races. Reproduce a
+  CI-only aarch64 failure with `WASMOS_QEMU_ACCEL=tcg
+  WASMOS_TEST_TIMEOUT_SCALE=3`; isolate one service with
+  `./configure <dir> --set WASMOS_SVC_<X>=n`.
+- Boot-critical changes (loader, sysinit order, class discovery) are verified
+  on a true clean build through the real target; a partial rebuild or manual
+  staging into `esp/` can hide a missing install.
+- Ninja "premature end of file": delete `<dir>/.ninja_deps` and
+  `<dir>/.ninja_log` once; the next run rebuilds them.
+- A package that moved leaves its old copy in `<dir>/esp` and the test boots
+  the stale one: `rm -rf <dir>/esp <dir>/esp.stamp`, rebuild, then test.
+- Running one Python QEMU test directly needs the run target's whole
+  environment (`WASMOS_ARCH`, `WASMOS_QEMU`, firmware, ESP, kernel, images,
+  SMP, memory). Take it from `ninja -C <dir> -t commands run-qemu-cli-test`.
+  `WASMOS_KERNEL` alone boots the wrong firmware on aarch64: the firmware is
+  `edk2-aarch64-code.fd`, while `buildgen-tools.json`'s `ovmf-code` is the x86
+  one.
+- aarch64's `-boot menu=on,splash-time=0` (`scripts/buildgen/toolchains.py`)
+  removes edk2's 5 s boot-manager wait; an aarch64 QEMU command built by hand
+  without it boots 5 s slower and can miss a tight deadline.
+- Removing a Kconfig symbol: `build_config_enabled("SYM")` is False for a
+  symbol that no longer exists, so every test gated by `requires_option` on it
+  skips silently. `rg` `tests/` for the symbol in the same change.
+- A pure file move is verified by hashing `esp/` and the initfs before and
+  after: they must match. `kernel.elf` differs only in DWARF; build both sides
+  from the same directory path for any artifact that embeds paths.

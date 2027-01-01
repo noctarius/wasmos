@@ -764,6 +764,12 @@ latch names an empty endpoint; the wait consumes such a latch and scans again
 rather than reporting it, and returns `IPC_EMPTY` after a wake that finds
 nothing queued.
 
+A wait therefore ends only for a queued message, a raised doorbell, or its
+deadline. Work a service queues for itself -- a retry, a deferred step, a
+request parked until a dependency appears -- becomes due with no message, so
+it bounds the wait as a timer of the loop or the wait's timeout; a service
+that parks untimed with such work pending depends on a wake that never comes.
+
 **WASM host functions (`wasmos/api.h`):**
 
 ```c
@@ -789,6 +795,13 @@ endpoint wakes it), the receive is not. It returns the count received, 0 when
 `endpoint` was empty after the wake (another endpoint of the set is ready and
 keeps its messages), or `WASMOS_TIMEOUT` (`abi/hostcalls.yaml`). The libsys
 event loop parks with it.
+
+Any other negative return -- a failed wait, or `endpoint` destroyed after it
+joined the set -- says nothing about the set's other endpoints. A caller that
+rotates the endpoint it names follows such a return with non-blocking takes
+from every endpoint of the set, passing over the failed one; naming the same
+endpoint again fails again at once and the other endpoints' messages are never
+taken (`loop_park`, `src/shared/libsys/event_loop.c`).
 
 **Single-endpoint blocking receive:**
 
@@ -968,6 +981,14 @@ endpoint is full when the answer is ready still receives it once it drains.
 `WASMOS_IPC_SHUTDOWN_DONE` is not a request and is not answered, and a message
 of a type the PM does not serve is dropped unanswered (a stray reply bounced
 back would ping-pong with a peer that does the same).
+
+A request handler returns 0 once it has answered or kept the reservation, or a
+packed code, which the run loop sends as `PROC_IPC_ERROR` / `SVC_IPC_ERROR`
+(`arg0` = request type, `arg1` = code; `process_manager.cpp`). A handler that
+sends its own refusal returns 0: a non-zero return adds the run loop's error
+as a second answer to the same `request_id`, with a different argument layout,
+which the client can take for the reply to a later request reusing the id
+(`pm_service_register_refuse`).
 
 #### Opcode Table
 
@@ -1349,6 +1370,13 @@ registers from a `svc_register_desc_t` in a transfer buffer; `SVC_IPC_REGISTER_R
 and `SVC_IPC_LOOKUP_REQ` (`0x220`/`0x221`) carry the name packed in the four
 argument words, so they reach names of up to 16 characters only.
 
+`SVC_IPC_REGISTER_REQ` registers the endpoint it is sent from, which is also
+where the reply goes. A service that sends it from a reply or control endpoint
+registers that endpoint, and its clients' requests land where the service's
+loop does not serve them. The descriptor form names the served endpoint
+(`service_endpoint`) apart from the reply endpoint, which must belong to the
+same context.
+
 A request that names a transfer buffer -- a descriptor, a class name, or the
 area a class lookup fills -- names one the caller owns, or holds a borrow on
 with the right the access needs. The PM copies out of it and into it with the
@@ -1417,6 +1445,18 @@ updates the endpoint without an event.
 Multiple providers may share one class — `virtio-net` registers `class="net.ifc"`
 with its instance index; another NIC driver takes another instance, with no
 client change.  Consumers resolve the class, not the driver.
+
+The concrete name is bound by the same request, before the class, and is owned
+as well: a name held by another live context is refused
+`WASMOS_ERR_PROC_PM_SVC_NAME_TAKEN` and no class entry is made. Each of several
+provider processes of one class therefore derives BOTH a distinct instance and
+a distinct concrete name from something unique to what it serves: a
+filesystem backend takes both from its mount path
+(`wasmos_class_instance_fingerprint`, `wasmos_svc_name_from_mount`;
+`wasmos_driver_abi.h`), since a
+unit number repeats when two partitions share a disk. A fixed name or instance
+lets the first process register and refuses every other, which a test with a
+single instance does not show.
 
 This lives in the PM/kernel — a `(class, instance) → endpoint + metadata` table
 beside the name table — for three reasons that rule out a standalone
@@ -1701,12 +1741,18 @@ call cycles cannot deadlock and a service always keeps serving.
 The IPC-future bridge itself is now implemented — `src/libsys/native/ipc_future_native.c`
 and `src/libsys/wasm/ipc_future_wasm.c` — and is already adopted by the
 net-stack (its `virtio.net` service lookup and initial `NETDRV_IPC_LINK_GET`
-run as native coroutines awaiting future resolution; see `docs/STATUS.md` and
+run as native coroutines awaiting future resolution; see
 [Coroutines, Futures, Promises](32-coroutines-futures-promises.md) §50/§51).
 The pending work is not the bridge but the migration: removing synchronous
 request/reply from the remaining call sites. Until that migration completes,
 avoid synchronous service→service calls inside a handler for another service's
 request.
+
+At those remaining sites, `wasmos_ipc_call` (`src/libc/include/wasmos/ipc.h`)
+blocks on its source endpoint and consumes and discards every message there
+but the reply, which it matches by `request_id` and sender. Its source
+endpoint is therefore a private reply endpoint, never a service endpoint: on
+one, the call drops the requests that arrive while it waits.
 
 ---
 
@@ -1724,7 +1770,13 @@ request.
    `message->source`.
 
 4. **Reply authenticity checked at `IPC_CALL`.** The syscall layer verifies
-   the reply source endpoint is owned by the expected context.
+   the reply source endpoint is owned by the expected context. Endpoint
+   ownership authenticates who holds a SOURCE endpoint, not who has authority
+   over a service: a peer that must act only for the service's authority (a
+   filesystem backend accepting an unmount only from the context `fs_manager`
+   answered BACKEND_INFO as) records that context itself
+   ([Filesystem Stack](18-filesystem-stack.md), "Backend Trust") and compares
+   the message's source owner with it.
 
 5. **Capability grants are declared at spawn.** No hardware capability can be
    acquired through IPC after process spawn.

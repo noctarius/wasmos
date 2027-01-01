@@ -15,8 +15,9 @@ primitives, debugging, GitHub issues.
 ## Always Do
 - Read `README.md` and `docs/ARCHITECTURE.md` at the start of a new task.
 - Docs: `docs/ARCHITECTURE.md` is a stable index (structure, links,
-  guardrails); implementation snapshots go in `docs/STATUS.md`; `README.md` is
+  guardrails); `docs/architecture/*` describe current behavior; `README.md` is
   user-facing and changes only for significant features, never per-iteration.
+  There is no status log: history is `git log`, open work is GitHub issues.
 - Keep `libc` and its language wrappers in sync in the same change set. The
   wasm `libsys` runtime (`src/libsys/wasm`) is part of libc (`libc.a`,
   `libc.wlp`); keep it and native `libsys` (`src/libsys/native`) in sync too.
@@ -79,6 +80,31 @@ primitives, debugging, GitHub issues.
   next statement. Rewrite stale comments; a stale comment is a defect.
 - Deferred work is a `TODO:`/`FIXME:` phrased as the missing behavior and its
   consequence.
+
+## Working Efficiently
+Every turn re-reads the whole context, so cost is turns × context size. The
+first two items are hard rules; the rest is judgment guided by that cost.
+- NEVER wait in a `sleep`/`until`/`while` polling loop. Run long work (builds,
+  test batteries, `gh run watch`, bench runs over ssh) with `run_in_background`,
+  or wait for a condition with `Monitor`; the harness reports when it ends.
+- Batch: send independent reads, searches and `git`/`gh` queries as parallel
+  tool calls in ONE turn. Read a whole function or section in one call, not
+  consecutive `sed -n` windows.
+- One fresh subagent per phase (implement, review, review-fix, CI-fix); it
+  hands back at a point named in its brief and is not resumed for the next one.
+- Pick the subagent model by the work, the cheapest that does it well:
+  `haiku` for lookups, fetches and mechanical search; `sonnet` for reading,
+  sorting, docs, review-fix of small findings, CI/bench runs and routine code;
+  `opus` for non-trivial implementation, concurrency, kernel and debugging
+  work. `fable` only when the user asks for it.
+- Delegate phases, not lookups. A subagent pays its own base context on every
+  turn but keeps its file reads and tool output out of the caller's context.
+  It pays off for self-contained work of more than a few steps (build and test
+  loops, reading many files, an implementation phase), and more so the larger
+  the caller's context already is. Quick lookups, decisions, and work that
+  needs what the caller already holds are cheaper inline.
+- A session grows like an agent does: when a task is done and the context is
+  large, say so and suggest a new session instead of starting the next task.
 
 ## Build and Test
 - `./configure out/default configs/<name>_defconfig`, then

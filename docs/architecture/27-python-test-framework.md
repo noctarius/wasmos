@@ -217,6 +217,23 @@ Output reading raises `GuestPanicked` once a complete panic dump has arrived
 (unless `panic_is_fatal=False`) and `GuestRestarted` when the firmware banner
 reappears after a prompt.
 
+Three properties of that buffer bound what a test can conclude:
+
+- `GuestPanicked` is raised from the output pump, after the chunk carrying the
+  closing `END KERNEL PANIC` line is appended to `buf` and before `expect`
+  scans it. A test that catches it to inspect the marker reads `session.buf`,
+  not the return value of an `expect`.
+- `GuestRestarted` is armed only after the first prompt. A reset leaves `buf`
+  holding the pre-reset output, so a later `expect` can match stale text. A
+  triple fault prints no panic (the panic handler is what faulted); the only
+  evidence is the firmware banner.
+- `buf` holds serial bytes only. Stall-dump lines go to the harness's stdout,
+  so `b"[stall-dump]" in session.buf` is always False; read
+  `session._stall_dumps > 0`. `boot_diagnosis()` finds the last panic block from
+  its opening `KERNEL PANIC` banner (a search for the bare phrase lands on the
+  closing `END KERNEL PANIC` line) and ignores the `[diag]` and `[nmi]` lines
+  the stall dump itself induces.
+
 #### Expect and mark pattern
 
 Use `mark()` + `expect_from()` to assert ordering of serial events:
@@ -292,6 +309,11 @@ pause between keystrokes (default 0).
 | `click(button)`                                     | Press then release                                                      |
 | `double_click(button, delay_s=0.05)`                | Two clicks with an inter-click pause                                    |
 | `scroll(clicks)`                                    | Positive = wheel-down, negative = wheel-up                              |
+
+`mouse_button_down`/`click` send QMP button names. `GuestPointer.press(button)`
+and raw `monitor.hmp("mouse_button <mask>")` use the HMP bit mask: 1 = left,
+2 = RIGHT, 4 = middle (QEMU's help text lists the last two the other way
+round); `mouse_button 0` releases.
 
 #### Placing the pointer (GuestPointer)
 
@@ -391,7 +413,10 @@ with open(path, "rb") as f:
 **Constraint**: `screendump` captures the VGA framebuffer.  In `-nographic`
 mode QEMU disables the display; the dump will be blank or return an HMP error.
 A session needs `nographic=False` (plus a `display` backend or a virtual
-framebuffer) for screenshots to contain meaningful content.
+framebuffer) for screenshots to contain meaningful content. A headless test
+sets `nographic=False`, `display="none"` (the display device exists, with no
+host window) and `enable_monitor=True`; `tests/test_unicode_keyboard.py` is the
+reference.
 
 ---
 

@@ -416,6 +416,11 @@ handler: no mask, no ack, no deadline, no dispatch budget. A vector that fires
 while unallocated is dropped rather than delivered to a recycled endpoint id;
 `msi_release_context()` runs at process teardown next to `irq_release_context()`.
 
+`msi_init()` resets the vector table to all-free and runs once, on the BSP, from
+interrupt-controller setup (`irq_x86_64.c`). An AP takes no part in it: it loads
+the shared IDT, whose MSI gates already exist, in `x86_ap_cpu_init`, and a
+second `msi_init` would free vectors drivers hold.
+
 #### MMIO Access for Bus Drivers
 
 An MSI-X table lives in a device BAR, so binding an entry is a memory write.

@@ -2508,6 +2508,15 @@ L0  Kernel primitives  ── threads · futex · sched_event · ipc_send · ipc
   still queued at reuse is stranded or receives the next group's result; the
   runtime does not refuse that reuse (#989).
 
+  A caller-owned record starts zeroed (`= {0}`, or static storage), because
+  the runtime reads its state before it writes it: `wasmos_async_start`
+  refuses a coroutine whose state is neither `NEW` (0) nor `DEAD`, and
+  `wasmos_future_then`/`_then_flat` refuse a continuation whose `active` is
+  set (`coroutines_startable`, `src/shared/coroutines/coroutines_core.h`;
+  `wasmos_future_then`, `coroutines_core.c`). An uninitialised stack record
+  holds garbage there, so the call returns `NULL` depending on what the stack
+  held before.
+
   An await binds the future to the runtime whose loop is resuming the caller. A
   run loop started from inside a coroutine restores the outer runtime when its
   resume returns, so the outer coroutine can still await, yield and exit; an
@@ -2772,7 +2781,13 @@ counterpart. It has the same caller-owned `Future`, `Promise`,
 as the native core, but it never attempts to capture a C/WASM call stack.
 
 A task supplies `wasmos_wasm_task_resume_fn` and records its own program
-counter in caller-owned state. When `wasmos_future_await()` returns
+counter in caller-owned state. A task written as a resumable macro step (`fat_co.h` in
+fs-fat) places its resume label BEFORE the statement that awaits or submits, so
+a resumed task executes that statement again. Every function such a statement
+calls must therefore be idempotent across the resume: it latches its
+submission and reports completion on the second entry, otherwise each resume
+submits again and the task never finishes (fs-fat,
+[Filesystem Stack](18-filesystem-stack.md), "Resumable steps"). When `wasmos_future_await()` returns
 `WASMOS_WASM_AWAIT_PENDING`, the task is parked and its resume function must
 return `WASMOS_WASM_TASK_YIELDED`; after settlement the scheduler invokes it
 again. A task returns zero with an output value to resolve its completion

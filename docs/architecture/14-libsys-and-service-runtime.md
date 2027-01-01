@@ -91,6 +91,15 @@ typedef struct {
 } wasmos_sys_event_loop_t;
 ```
 
+The record is caller-owned and its layout is ABI: `src/libc/rust/coroutine.rs`
+and `src/libc/zig/coroutine.zig` declare its fields in the same order, and
+`src/libc/go/coroutine.go` holds it as an opaque blob of its size, while the
+loop that reads it is the C source in libc. A field therefore never moves:
+new fields are appended, and every binding grows at the end with it.
+`tests/unit/test_wasm_event_loop_layout.c` pins the wasm32 offsets and
+`tests/unit/test_go_abi_sizes.c` the size, since a moved field compiles
+cleanly on both sides and is read from its old place.
+
 #### Initialization
 
 `wasmos_sys_event_loop_init(loop, receiver_endpoint, request_id_base)`:
@@ -131,6 +140,14 @@ and Go (`EventLoop.AddEndpoint`) bind it.
 
 `wasmos_sys_event_set_default(loop, on_message, user)`:
 - Sets a catch-all handler for message types with no registered handler.
+
+A message that matches no intent and no handler goes to the default handler,
+and without one it is dropped with no trace: a new opcode reaches a service
+only once it is registered on the loop that receives it. A service's default
+handler logs what it gets (type and source), so a lost message is visible. It
+never answers one with an error reply: the stray may itself be a reply or an
+error from a peer whose default handler answers the same way, and the two
+then bounce error replies between them for as long as both run.
 
 #### Intent Tracking
 
@@ -307,11 +324,20 @@ AssemblyScript module links no libc, so this is its one fs channel.
 `wasmos_sys_notify_ready(proc_endpoint, source_endpoint)`:
 - Sends `PROC_IPC_NOTIFY_READY (0x20C)` to the process manager and blocks until it
   is acknowledged. The ack arrives on a private endpoint created on first use, so
-  `source_endpoint` is unused.
+  `source_endpoint` is unused. The wait matches by request id and discards
+  anything else it receives, so on the service endpoint it would drop a
+  client's first request that races in after registration; the private
+  endpoint receives nothing but the ack.
 - `wasmos_sys_notify_ready_nowait(proc_endpoint)` does not wait. It is for a
   long-lived service that the process manager's own reads depend on, such as a
   filesystem backend: waiting there can close a cycle. A one-shot service that
   exits after READY needs the waiting form.
+- The kernel marks a WARP guest READY by itself at its first blocking
+  single-endpoint receive (`ipc_select_one`, `ipc_recv_messages`;
+  `src/kernel/warp/link_ipc.cpp`), unless its package requires an explicit
+  READY. A wait on a select set -- the event loop's park -- does not, so an
+  app or service driven by an event loop, or any unit a supervisor waits on,
+  sends READY itself.
 - READY means the service's endpoint is live and accepts requests. It is sent
   as early as that is true, before any dependency is resolved; it is never a
   milestone of the system or of the service's peers. A supervisor waits for it
@@ -381,6 +407,14 @@ AssemblyScript module links no libc, so this is its one fs channel.
 `wasmos_sys_ipc_unpack_name16(arg0, arg1, arg2, arg3, out, out_len)`:
 - Reverses the above packing.
 
+Bounded copies into a fixed buffer use libc's `str_copy_bytes` and
+`str_copy` (`src/libc/include/string.h`; the kernel has the same pair in
+`src/kernel/include/string.h`, kept identical). `str_copy_bytes` is
+all-or-nothing: a source that does not fit (`src_len >= dst_len`) is refused
+and `dst` is left untouched, which is the form for a name, key or path whose
+truncation would name something else. `str_copy` truncates and always
+terminates. A component does not carry a private copy loop of either.
+
 `libsys_string.h` holds NULL-tolerant string helpers:
 - `wasmos_sys_strlen`, `wasmos_sys_strcmp`, `wasmos_sys_strcasecmp`,
   `wasmos_sys_streq`: a NULL operand counts as the empty string.
@@ -414,7 +448,9 @@ device_manager:
 ```
 
 Each loop has its own endpoint, handlers, and request-id base. A service with
-several loops owns the outer wait and drains each loop after waking; a service
+several loops owns the outer wait and drains each loop after waking. It never
+calls `poll` on one loop and then on another: `poll` parks while its own loop
+is empty, so the second loop's messages wait behind the first loop's park. A service
 whose endpoints can share one set of handlers adds them to a single loop instead
 (Several Endpoints).
 

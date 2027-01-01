@@ -568,11 +568,18 @@ static uint64_t object_alloc_backing(uint32_t kind, uint32_t size_bytes) {
     return 0u;
 }
 
-static void object_free_backing(const object_slot_t* slot) {
-    if (slot->kind == BUFFER_KIND_TRANSFER && slot->phys_base != 0u) {
-        uint64_t pages = ((uint64_t)slot->size_bytes + XFER_PAGE_SIZE - 1u) / XFER_PAGE_SIZE;
-        pfa_free_pages(slot->phys_base, pages);
+/* Returns backing object_alloc_backing handed out for an object of `kind` and
+ * `size_bytes`: a TRANSFER object's frames go back to the allocator, a
+ * FRAMEBUFFER object's firmware framebuffer is left alone. */
+static void backing_free(uint32_t kind, uint64_t phys_base, uint32_t size_bytes) {
+    if (kind == BUFFER_KIND_TRANSFER && phys_base != 0u) {
+        uint64_t pages = ((uint64_t)size_bytes + XFER_PAGE_SIZE - 1u) / XFER_PAGE_SIZE;
+        pfa_free_pages(phys_base, pages);
     }
+}
+
+static void object_free_backing(const object_slot_t* slot) {
+    backing_free(slot->kind, slot->phys_base, slot->size_bytes);
 }
 
 /* Range [offset, offset+length) fully inside [0, size). */
@@ -644,8 +651,9 @@ static int xfer_buffer_acquire_locked(uint32_t kind, uint32_t owner_context_id,
     }
     slot = object_alloc();
     if (!slot) {
-        /* TODO(#1064): the TRANSFER backing allocated above is not freed here,
-         * so an object-list allocation failure leaks the whole object's frames. */
+        /* No slot records the object, so nothing else would ever return its
+         * backing. */
+        backing_free(kind, phys_base, size);
         return WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
     slot->active = 1u;

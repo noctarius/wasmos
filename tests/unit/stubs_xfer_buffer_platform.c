@@ -2,11 +2,12 @@
  * the xfer-buffer object registry needs: the physical frame allocator and the
  * framebuffer geometry.
  *
- * pfa_alloc_pages is a bump allocator that never reuses a range and never
- * fails. Every object therefore gets a distinct, page-aligned backing address
- * for as long as the process runs, which is what the identity/distinctness
- * checks in the suite rely on; the allocator-exhaustion and address-reuse paths
- * are out of reach here.
+ * pfa_alloc_pages is a bump allocator that never reuses a range and refuses
+ * only a zero page count and requests past a suite's limit
+ * (g_stub_pfa_grants). Every object therefore gets a
+ * distinct, page-aligned backing address for as long as the process runs,
+ * which is what the identity/distinctness checks in the suite rely on; the
+ * address-reuse path is out of reach here.
  *
  * Every page the bump allocator handed out carries a reference count with the
  * real allocator's rules (physmem.h): an allocation sets it to 1, a pin adds
@@ -65,19 +66,30 @@ uint32_t stub_pfa_refcount(uint64_t phys) {
     return slot ? *slot : 0u;
 }
 
+/* Allocations pfa_alloc_pages still grants, or -1 for no limit (the default).
+ * A suite that needs an out-of-memory path sets it: each granted allocation
+ * counts it down, and at 0 every request is refused. */
+int64_t g_stub_pfa_grants = -1;
+
+/* Base of the last run pfa_alloc_pages handed out, 0 before the first. */
+uint64_t g_stub_pfa_last_base;
+
 /* Returns the base of a fresh run of `pages` 4 KiB pages, each holding one
- * reference, or 0 for pages == 0 -- the same failure value the real allocator
- * uses when it cannot satisfy a request. That zero-page case is the ONLY failure
- * reachable here: there is no free pool to exhaust, so a caller's out-of-memory
- * path stays uncovered. The range is not zeroed and its contents are undefined;
+ * reference, or 0 -- the failure value the real allocator uses -- for
+ * pages == 0 and once g_stub_pfa_grants has run out. There is no free pool to
+ * exhaust otherwise. The range is not zeroed and its contents are undefined;
  * nothing maps it, so the address is an identity token rather than memory a
  * test may dereference. A host allocation failure aborts the suite. */
 uint64_t pfa_alloc_pages(uint64_t pages) {
     uint64_t base = g_next_phys;
 
-    if (pages == 0) {
+    if (pages == 0 || g_stub_pfa_grants == 0) {
         return 0;
     }
+    if (g_stub_pfa_grants > 0) {
+        g_stub_pfa_grants--;
+    }
+    g_stub_pfa_last_base = base;
     uint64_t first = g_refcount_pages;
     uint32_t* grown = malloc((size_t)(first + pages) * sizeof(uint32_t));
     if (!grown) {

@@ -15,7 +15,8 @@
  *
  * Symbols exported to code: __bootstrap_start/__bootstrap_end bound the
  * bootstrap; __kernel_start/__kernel_end bound the higher-half image (the
- * boot stack included); __bss_start/__bss_end delimit what _start_high zeroes;
+ * boot stack included); __kernel_start/__kernel_text_end bound its code
+ * (.text); __bss_start/__bss_end delimit what _start_high zeroes;
  * __stack_top is the initial kernel stack pointer, which grows down into the
  * 64 KiB reserved below it. */
 ENTRY(_start)
@@ -43,6 +44,7 @@ SECTIONS {
     .text : AT(ADDR(.text) - KERNEL_HIGHER_HALF_BASE) {
         *(.text*)
     }
+    __kernel_text_end = .;
 
     . = ALIGN(0x1000);
     .rodata : AT(ADDR(.rodata) - KERNEL_HIGHER_HALF_BASE) {

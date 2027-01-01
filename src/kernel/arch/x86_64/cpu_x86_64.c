@@ -539,7 +539,7 @@ static __attribute__((noreturn)) void x86_exception_panic_common(uint64_t vector
 
     /* Stop the world, dump every CPU, and halt. a=vector; b=cr2 for a page
      * fault, else the faulting rip. */
-    kpanic_capture_origin(rip, rsp, rbp, rflags, cs);
+    kpanic_capture_origin(rip, rsp, rbp, 0, rflags, cs);
     kpanic("cpu_exception", vector, has_cr2 ? cr2 : rip);
 }
 
@@ -1034,6 +1034,7 @@ void x86_nmi_handler(uint64_t* regs) {
         (void)kpanic_diag_answer(regs[NMI_REG_RIP],
                                  regs[NMI_REG_RSP],
                                  regs[NMI_REG_RBP],
+                                 0,
                                  regs[NMI_REG_RFLAGS],
                                  regs[NMI_REG_CS]);
         if (diag_cpus_signal_take(self, serviced) || serviced) {
@@ -1043,6 +1044,7 @@ void x86_nmi_handler(uint64_t* regs) {
     kpanic_nmi(regs[NMI_REG_RIP],
                regs[NMI_REG_RSP],
                regs[NMI_REG_RBP],
+               0,
                regs[NMI_REG_RFLAGS],
                regs[NMI_REG_CS]);
 }

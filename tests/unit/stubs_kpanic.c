@@ -65,10 +65,12 @@ __attribute__((weak, format(printf, 1, 2))) void serial_printf(const char* fmt, 
 /* Discards the interrupted CPU context a caller would record before panicking.
  * There is no per-CPU panic slot to fill on the host and nothing reads one back,
  * so the register values a target dump would show are unavailable to a test. */
-void kpanic_capture_origin(uint64_t rip, uint64_t rsp, uint64_t rbp, uint64_t rflags, uint64_t cs) {
+void kpanic_capture_origin(uint64_t rip, uint64_t rsp, uint64_t rbp, uint64_t lr, uint64_t rflags,
+                           uint64_t cs) {
     (void)rip;
     (void)rsp;
     (void)rbp;
+    (void)lr;
     (void)rflags;
     (void)cs;
 }

@@ -372,11 +372,14 @@ pid, tid and a frame-pointer backtrace of at most 16 frames into its own slot
 (`kpanic_diag_answer`) and returns; it never forwards. The backtrace, and the
 panic dump's per-CPU one, come from `backtrace_interrupted` (`backtrace.h`):
 when the interrupted function's frame record is not linked (its prologue, a
-shrink-wrapped early exit, its epilogue or a tail call's jump), fp is still the
-caller's, and on x86_64 the missing return address is read from the stack first
-(`[sp]`, or `[sp + 8]` right after `push %rbp`), accepted only when a call
-instruction ends at it. On aarch64 that return address is in LR, which the
-interrupted state does not carry (#1310). The receiver waits a
+shrink-wrapped early exit, its epilogue, a tail call's jump, or a leaf function
+that links none), fp is still the caller's, and the missing return address is
+taken first. On x86_64 it is read from the stack (`[sp]`, or `[sp + 8]` right
+after `push %rbp`), accepted only when a call instruction ends at it. On aarch64
+it is LR (x30), which the FIQ and IRQ handlers pass with the interrupted state,
+accepted only when a `bl`/`blr` ends at it, that call lies in a different
+function from pc (kallsyms), and the record at fp does not already hold it. The
+receiver waits a
 bounded time (`DIAG_CPUS_WAIT_SPINS`) and prints one block, then the thread
 table:
 

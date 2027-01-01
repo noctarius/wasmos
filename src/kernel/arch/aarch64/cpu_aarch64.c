@@ -196,18 +196,19 @@ static void aarch64_fiq(irq_frame_t* frame) {
     }
     if (intid == GIC_SGI_STOP) {
         gic_fiq_eoi(intid);
-        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        kpanic_nmi(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (intid == GIC_SGI_DIAG) {
         gic_fiq_eoi(intid);
-        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        (void)kpanic_diag_answer(frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (aarch64_diag_doorbell_is(intid)) {
         aarch64_diag_doorbell_drain();
         gic_fiq_eoi(intid);
-        kpanic_diag_request("diag doorbell", frame->elr, frame->sp, frame->x[29], frame->spsr, 0);
+        kpanic_diag_request(
+            "diag doorbell", frame->elr, frame->sp, frame->x[29], frame->x[30], frame->spsr, 0);
         return;
     }
     if (frame->spsr & SPSR_I) {
@@ -447,5 +448,8 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
                 (unsigned long long)esr,
                 (unsigned long long)far);
     arch_irq_frame_log(frame);
+    /* TODO(#1316): the faulting frame is not recorded (kpanic_capture_origin),
+     * so this CPU's panic-dump entry and backtrace start at kpanic's call site
+     * instead of the faulting instruction. */
     kpanic("aarch64_unhandled_exception", esr, frame->elr);
 }

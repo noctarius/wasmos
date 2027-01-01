@@ -461,6 +461,13 @@ static void s_the_ram_gate_reads_every_descriptor(void) {
           "RAM named by the last descriptor is RAM");
     CHECK(pfa_range_overlaps_ram(0x100000000ull + 2u * PAGE, 0x1000) == 0,
           "device MMIO is not RAM");
+    /* The free list reads the whole map too: the last descriptor's RAM is
+     * allocatable. */
+    uint64_t frame = pfa_alloc_pages_above(1, tail);
+    CHECK(frame == tail, "RAM named by the last descriptor is on the free list");
+    if (frame != 0) {
+        pfa_free_pages(frame, 1);
+    }
     reset();
 }
 

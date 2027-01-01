@@ -801,6 +801,33 @@ static void test_acquire_variable_size(test_stats_t* stats) {
     }
 }
 
+extern uint64_t g_stub_zeroed_pages;
+
+/* A TRANSFER acquire takes its backing zeroed, every page of the page-rounded
+ * size, so a fresh buffer reads as zeros. A FRAMEBUFFER acquire points at the
+ * firmware framebuffer, which it must never clear.
+ * Regression: #174 */
+static void test_acquire_zeroes_transfer_backing(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    uint64_t zeroed = g_stub_zeroed_pages;
+    int ok = xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 350u, 4097u, &owner) == 0;
+    check(stats, ok, "#174 transfer acquire succeeds");
+    check(stats,
+          g_stub_zeroed_pages - zeroed == 2u,
+          "#174 transfer acquire zeroes both pages of its backing");
+    if (ok) {
+        check(stats, xfer_buffer_release_owned(&owner) == 0, "#174 transfer acquire cleanup");
+    }
+
+    zeroed = g_stub_zeroed_pages;
+    ok = xfer_buffer_acquire(BUFFER_KIND_FRAMEBUFFER, 351u, 4096u, &owner) == 0;
+    check(stats, ok, "#174 framebuffer acquire succeeds");
+    check(stats, g_stub_zeroed_pages == zeroed, "#174 framebuffer acquire clears nothing");
+    if (ok) {
+        check(stats, xfer_buffer_release_owned(&owner) == 0, "#174 framebuffer acquire cleanup");
+    }
+}
+
 static void test_acquire_capacity_semantics(test_stats_t* stats) {
     xfer_buffer_owner_t owner = {0};
     xfer_buffer_owner_t framebuffer_owner = {0};
@@ -2892,6 +2919,7 @@ int main(void) {
 
     test_acquire_validation(&stats);
     test_acquire_variable_size(&stats);
+    test_acquire_zeroes_transfer_backing(&stats);
     test_acquire_capacity_semantics(&stats);
     test_object_phys(&stats);
     test_describe(&stats);

@@ -1008,6 +1008,12 @@ TESTS = [
     (RUN, 'test_native_ipc_future', []),
     (CC, 'test_native_svc_watch', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_svc_watch.c'), R('tests/unit/stubs_native_libsys.c'), *CORO_NATIVE, R('src/shared/libsys/svc_watch.c'), R('src/libsys/native/zig/libsys_native.c'), R('src/shared/libsys/event_loop.c'), HOST_ASM]),
     (RUN, 'test_native_svc_watch', []),
+    # The kernel's aarch64 memset/memcpy/memmove are aarch64 assembly: they run
+    # only on an arm64 host.
+    *([
+        (CC, 'test_arch_string_aarch64', [*C11, '-iquote', R('src/kernel/include'), R('tests/unit/test_arch_string_aarch64.c')]),
+        (RUN, 'test_arch_string_aarch64', []),
+    ] if _ARCH in ("arm64", "aarch64") else []),
 ]
 # fmt: on
 

@@ -96,6 +96,22 @@ uint64_t pfa_alloc_pages(uint64_t pages) {
     return base;
 }
 
+/* Pages handed out through pfa_alloc_pages_zeroed, summed over the run; a suite
+ * reads it to tell whether an entry point asked for zeroed frames, and how
+ * many. */
+uint64_t g_stub_zeroed_pages;
+
+/* pfa_alloc_pages for a caller that needs the frames zeroed. Nothing maps the
+ * stub's addresses, so the zeroing itself is not performed here; the request is
+ * counted in g_stub_zeroed_pages (the real zeroing is test_physmem's). */
+uint64_t pfa_alloc_pages_zeroed(uint64_t pages) {
+    uint64_t base = pfa_alloc_pages(pages);
+    if (base != 0) {
+        g_stub_zeroed_pages += pages;
+    }
+    return base;
+}
+
 /* Drops one reference on each page; a page at 0 is free. A page already at 0 is
  * a double free: counted in g_stub_pfa_violations and left at 0. An address the
  * bump allocator never handed out passes through, like a frame outside the real

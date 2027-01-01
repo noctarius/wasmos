@@ -103,9 +103,16 @@ transferable, not reborrowable).
   into frames the allocator handed out again. The pages held this way after
   their owner let go are counted (`xfer_buffer_dma_orphaned_pages`); exposing
   the count is #1051.
-- **No placement guarantee.** An object's frames come from `pfa_alloc_pages` with no
-  physical ceiling. A buffer that lands outside the mapper's approved windows
-  fails the map with `RANGE`, and one above `0x7FFFFFFF` with `ADDR_TOO_LARGE`.
+- **No placement guarantee.** A TRANSFER object's frames come from
+  `pfa_alloc_pages_zeroed` with no physical ceiling. A buffer that lands outside
+  the mapper's approved windows fails the map with `RANGE`, and one above
+  `0x7FFFFFFF` with `ADDR_TOO_LARGE`.
+- **A fresh buffer reads as zeros.** `acquire` zeroes a TRANSFER object's
+  frames once, before the id is returned, so every byte reads as zero until
+  someone writes it; no borrow, map or copy clears anything. A FRAMEBUFFER
+  object is the firmware framebuffer and is never cleared. An `acquire` that
+  fails keeps nothing: frames it took for an object it could not record go
+  back to the allocator.
 - **Least privilege / deny by default (DMA).** Each DMA grant is bounded by
   direction flags, a maximum byte count, and an approved physical-address window
   list; no DMA without `CAP_DMA_BUFFER` and a matching window.

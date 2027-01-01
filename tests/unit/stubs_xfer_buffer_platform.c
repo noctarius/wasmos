@@ -2,8 +2,9 @@
  * the xfer-buffer object registry needs: the physical frame allocator and the
  * framebuffer geometry.
  *
- * pfa_alloc_pages is a bump allocator that never reuses a range and fails only
- * when a suite limits it (g_stub_pfa_grants). Every object therefore gets a
+ * pfa_alloc_pages is a bump allocator that never reuses a range and refuses
+ * only a zero page count and requests past a suite's limit
+ * (g_stub_pfa_grants). Every object therefore gets a
  * distinct, page-aligned backing address for as long as the process runs,
  * which is what the identity/distinctness checks in the suite rely on; the
  * address-reuse path is out of reach here.

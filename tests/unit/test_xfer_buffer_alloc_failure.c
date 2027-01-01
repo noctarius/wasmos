@@ -18,6 +18,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "test_shuffle.h"
+
 #include "container_alloc.h"
 #include "wasmos_driver_abi.h"
 #include "xfer_buffer.h"
@@ -76,11 +78,19 @@ static void s_a_failed_slot_allocation_returns_the_backing(void) {
           "the backing frames are back with the allocator");
 }
 
+/* One case: the registry it needs, never having held an object, exists once
+ * per process. */
+static const wasmos_test_void_case_t k_cases[] = {
+    {"a_failed_slot_allocation_returns_the_backing",
+     s_a_failed_slot_allocation_returns_the_backing},
+};
+
 int main(void) {
     printf("test_xfer_buffer_alloc_failure\n");
-    s_a_failed_slot_allocation_returns_the_backing();
+    uint64_t seed = wasmos_test_run_all_void(k_cases, (int)(sizeof(k_cases) / sizeof(k_cases[0])));
     printf("  %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures) {
+        wasmos_test_report_seed(seed);
         printf("test_xfer_buffer_alloc_failure: FAIL\n");
         return 1;
     }

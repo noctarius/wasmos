@@ -1249,7 +1249,11 @@ def run_targets(b, esp_stamp, images):
         ),
     ]
     # The shadow tree builds and boots with exactly this tree's toolchain and
-    # firmware, including paths given to this tree's configure.
+    # firmware, including paths given to this tree's configure. configure
+    # keeps a directory's tool overrides across runs and an omitted option
+    # removes none (update_overrides), so the shadow tree's record is cleared
+    # first: a tool this tree no longer has (a cargo of an older
+    # RUST_LIBRARY_TOOLCHAIN, which configure refuses) is not kept there.
     inherited = shadow_tool_options(tools)
     for target, subdir, check, extra in shadows:
         tree = out / subdir
@@ -1257,6 +1261,7 @@ def run_targets(b, esp_stamp, images):
         b.run_target(
             target,
             [
+                ["rm", "-f", tree / "buildgen-overrides.json"],
                 configure
                 + [tree, root / "configs/wasmos_defconfig", "--reseed", "--no-ide-link"]
                 + ["--fragment", "ring3-smoke"]

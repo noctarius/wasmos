@@ -204,6 +204,7 @@ typedef struct {
     uint8_t cfg_dns[NET_IFCFG_MAX_DNS][4];
     uint8_t cfg_dns_count;
     uint8_t attach_pending;
+    uint8_t attach_answered; /* the driver answered; the main loop completes the attach */
     uint8_t attach_retire;
     wasmos_native_coroutine_t attach_coroutine;
     wasmos_sys_native_ipc_future_t attach_future;
@@ -1514,20 +1515,35 @@ static void net_stack_attach_coroutine(void* arg) {
     }
     reply = (nd_ipc_message_t*)value;
     (void)reply;
-    slot->attach_pending = 0u;
-    slot->attach_failed = 0u;
-    /* The driver wrote its half of the descriptor before it answered. */
-    slot->driver_doorbell = slot->attach_desc->driver_doorbell;
-    slot->attached = 1u;
-    slot->rx_broken = 0u;
-    net_stack_finish_bind(slot, slot->attach_desc->link_up != 0u);
-    if (!slot->netif_ready) {
-        /* No netif to deliver to; the bring-up retry attaches again. */
-        slot->attached = 0u;
-        return;
+    /* The attach stays pending until net_stack_complete_attaches finishes it
+     * on the main loop's stack: binding the netif and the first ring drain run
+     * lwIP's input and output paths (a frame buffer, tcp_input, a SYN-ACK
+     * written to the tx ring), deeper than attach_stack. */
+    slot->attach_answered = 1u;
+}
+
+/* Finish every attach the driver answered (net_stack_attach_coroutine). The
+ * driver wrote its half of the descriptor before it answered. Frames it
+ * published before then are taken by the ring service that follows on the
+ * same turn. */
+static void net_stack_complete_attaches(void) {
+    for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
+        net_interface_slot_t* slot = &g_interfaces[i];
+        if (!slot->in_use || slot->attach_retire || !slot->attach_answered) {
+            continue;
+        }
+        slot->attach_answered = 0u;
+        slot->attach_pending = 0u;
+        slot->attach_failed = 0u;
+        slot->driver_doorbell = slot->attach_desc->driver_doorbell;
+        slot->attached = 1u;
+        slot->rx_broken = 0u;
+        net_stack_finish_bind(slot, slot->attach_desc->link_up != 0u);
+        if (!slot->netif_ready) {
+            /* No netif to deliver to; the bring-up retry attaches again. */
+            slot->attached = 0u;
+        }
     }
-    /* Frames the driver published before the answer was read. */
-    net_stack_drain_rx_ring(slot);
 }
 
 static void net_stack_class_lookup_reply(void* user, const nd_ipc_message_t* reply) {
@@ -1650,6 +1666,11 @@ static void net_stack_detach_interface(net_interface_slot_t* slot) {
     net_stack_tx_pending_clear(slot);
     slot->attached = 0u;
     slot->attach_failed = 0u;
+    if (slot->attach_answered) {
+        /* The coroutine has returned; nothing else clears the pending attach. */
+        slot->attach_answered = 0u;
+        slot->attach_pending = 0u;
+    }
     slot->driver_doorbell = 0u;
     slot->buffers_lent = 0u;
     slot->endpoint = 0u;
@@ -2973,9 +2994,8 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
             break;
         }
         /* Every other socket closes at once. A record ring (UDP, packet) is
-         * drained in one pass: its drain is bounded by no send buffer.
-         * TODO(#1125): records beyond the driver's free TX slots are dropped
-         * by that pass rather than sent once a slot frees. A stream
+         * drained in one pass, which stops while frames wait for driver tx
+         * ring room; the records still in the ring then go with it. A stream
          * socket still connecting has sent nothing, a listener has no data
          * ring in use, and one lwIP holds a refused segment for is reset by
          * the close (tcp_close_shutdown), which drops what was drained. */
@@ -3106,9 +3126,9 @@ static int net_stack_bringup_retry_owed(void) {
  * nothing else bounds the wait: lwIP's next timer (sys_timeouts_sleeptime),
  * the fs channel's next deadline, the hrng lookup backoff, the DHCP no-lease
  * log and the retry of a failed bring-up step. Replies, client requests and
- * doorbells arrive on the select set and end the wait early; a driver rx ring
- * that holds frames by the pre-park check (wasmos_ringbuf_park_ready) makes
- * the wait due at once. */
+ * doorbells arrive on the select set and end the wait early; an attach answer
+ * the main loop has yet to complete, or a driver rx ring that holds frames by
+ * the pre-park check (wasmos_ringbuf_park_ready), makes the wait due at once. */
 static int net_stack_idle_wait_ms(uint32_t* out_ms) {
     uint32_t lwip_ms = sys_timeouts_sleeptime();
     uint32_t now = 0u;
@@ -3121,6 +3141,9 @@ static int net_stack_idle_wait_ms(uint32_t* out_ms) {
     }
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
         net_interface_slot_t* interface = &g_interfaces[i];
+        if (interface->in_use && interface->attach_answered && !interface->attach_retire) {
+            return 0;
+        }
         if (interface->in_use && interface->attached && !interface->rx_broken &&
             !wasmos_ringbuf_park_ready(&interface->rx_ring)) {
             return 0;
@@ -3329,6 +3352,7 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
         /* Taken before the rings are serviced, so a ring that lands while they
          * are keeps the select set ready. */
         (void)g_api->ipc_notification_take(g_api->sched_current_pid(), g_netdrv_doorbell);
+        net_stack_complete_attaches();
         net_stack_service_driver_rings();
         net_stack_take_tx_doorbell();
         net_stack_fs_poll(&g_fs);

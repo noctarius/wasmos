@@ -68,14 +68,14 @@ class XferWindowRevokeReuseTest(unittest.TestCase):
         """The holder's next window avoids the revoked one, which reads zeros."""
         assert self.session is not None
         mark = self.session.mark()
-        self.session.send("spawn /wasmos/examples/xfer_revoke_reuse holder")
+        self.session.send("spawn /examples/probes/xfer_revoke_reuse holder")
         if not self.session.expect_from(mark, _HOLDER_EP, timeout_s=60):
             self.fail(
                 "the holder never printed its endpoint.\n--- tail ---\n"
                 f"{self.session.tail()}\n"
             )
         ep = _HOLDER_EP.search(self.session.buf[mark:]).group(1).decode()
-        self.session.send(f"spawn /wasmos/examples/xfer_revoke_reuse lender {ep}")
+        self.session.send(f"spawn /examples/probes/xfer_revoke_reuse lender {ep}")
         self._expect(
             mark, b"[xfer-revoke-reuse] holder done", "the holder never finished"
         )

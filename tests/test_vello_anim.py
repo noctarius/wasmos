@@ -121,7 +121,7 @@ def colour_positions(pixels: bytes, rgb: bytes) -> set:
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
-@requires_package("system/lib/libvector.wlp", "examples/vello_anim.wap")
+@requires_package("system/lib/libvector.wlp", "/examples/probes/vello_anim.wap")
 class VelloAnimationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -135,8 +135,8 @@ class VelloAnimationTest(unittest.TestCase):
         cls.session.require_prompt(timeout_s=200)
         # A demo window opening after ours would cover it.
         await_desktop_apps(cls.session)
-        start = cls.session.send_command("cd /wasmos/examples", timeout_s=30)
-        cls.session.expect_from(start, b"/wasmos/examples wamos>", timeout_s=30)
+        start = cls.session.send_command("cd /examples/probes", timeout_s=30)
+        cls.session.expect_from(start, b"/examples/probes wamos>", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

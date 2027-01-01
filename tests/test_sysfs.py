@@ -61,9 +61,9 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-PROBE = "/wasmos/examples/sysfs_probe.wap"
+PROBE = "/examples/probes/sysfs_probe.wap"
 UNIT = "sysfs-probe"
-DEV_PROBE = "/wasmos/examples/dev_probe.wap"
+DEV_PROBE = "/examples/probes/dev_probe.wap"
 # The unit dev_probe reads the probe's echo stream as.
 READER = "echo-reader"
 # The unit dev_probe opens /dev/tty as: a service, with no terminal.
@@ -84,7 +84,9 @@ VIRTIO_VENDOR = b"0x1af4"
 
 
 @requires_package(
-    "system/drivers/fs_sysfs.wap", "examples/sysfs_probe.wap", "examples/dev_probe.wap"
+    "system/drivers/fs_sysfs.wap",
+    "/examples/probes/sysfs_probe.wap",
+    "/examples/probes/dev_probe.wap",
 )
 class SysfsTest(unittest.TestCase):
     @classmethod

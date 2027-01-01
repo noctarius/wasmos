@@ -147,7 +147,7 @@ class WarpAotLoadTest(unittest.TestCase):
         return self.session.syslog_tail(1 << 20)
 
     def test_a_fat_package_runs_from_its_own_architecture(self) -> None:
-        log = self._spawn_probe("/wasmos/examples/aotfat")
+        log = self._spawn_probe("/examples/probes/aotfat")
         self.assertIn(
             AOT_USED + "aot-fat",
             log,
@@ -157,7 +157,7 @@ class WarpAotLoadTest(unittest.TestCase):
         self.assertNotIn(AOT_FAILED + "aot-fat", log)
 
     def test_a_package_without_this_architecture_runs_from_bytecode(self) -> None:
-        log = self._spawn_probe("/wasmos/examples/aotforgn")
+        log = self._spawn_probe("/examples/probes/aotforgn")
         self.assertIn(
             NO_AOT_HERE + "aot-foreign",
             log,
@@ -166,7 +166,7 @@ class WarpAotLoadTest(unittest.TestCase):
         self.assertNotIn(AOT_USED + "aot-foreign", log)
 
     def test_an_unsigned_package_runs_from_bytecode(self) -> None:
-        log = self._spawn_probe("/wasmos/examples/aotunsig")
+        log = self._spawn_probe("/examples/probes/aotunsig")
         self.assertIn(
             UNTRUSTED + "aot-unsigned",
             log,
@@ -181,7 +181,7 @@ class WarpAotLoadTest(unittest.TestCase):
     # as trusted native code. A signed package whose AOT record names another
     # table runs from its bytecode.
     def test_a_binary_for_another_hostcall_table_runs_from_bytecode(self) -> None:
-        log = self._spawn_probe("/wasmos/examples/aotstale")
+        log = self._spawn_probe("/examples/probes/aotstale")
         self.assertIn(
             STALE_ABI + "aot-stale",
             log,
@@ -195,7 +195,7 @@ class WarpAotLoadTest(unittest.TestCase):
         kernel was not given) still started, merely unprivileged. It is now
         refused before the process is created."""
         start = self.session.send_command(
-            "spawn /wasmos/examples/aotuntru", timeout_s=30
+            "spawn /examples/probes/aotuntru", timeout_s=30
         )
         self.assertTrue(
             self.session.expect_from(start, b"wamos> ", timeout_s=30),

@@ -21,7 +21,7 @@ from qemu_test_framework import (
     requires_arch,
 )
 
-PROBE = "/wasmos/examples/sv_probe.wap"
+PROBE = "/examples/probes/sv_probe.wap"
 # The exit status of a process whose entry trapped: the packed
 # app_entry.TRAPPED (abi/errors.yaml), -((domain << 16) | code).
 APP_ENTRY_TRAPPED = -((43 << 16) | 4)

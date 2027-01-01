@@ -61,9 +61,9 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
-PROBE = "/wasmos/examples/fsc_probe"
-PROBE_WAP = "/wasmos/examples/fsc_probe.wap"
-SYSFS_PROBE = "/wasmos/examples/sysfs_probe.wap"
+PROBE = "/examples/probes/fsc_probe"
+PROBE_WAP = "/examples/probes/fsc_probe.wap"
+SYSFS_PROBE = "/examples/probes/sysfs_probe.wap"
 SYSFS_UNIT = "sysfs-probe"
 USER_COPY = "/user/fscb.wap"
 STOP = "/home/user/fscstop"
@@ -94,7 +94,7 @@ PROTO_STEPS = [
 ]
 
 
-@requires_package("examples/fsc_probe.wap", "examples/sysfs_probe.wap")
+@requires_package("/examples/probes/fsc_probe.wap", "/examples/probes/sysfs_probe.wap")
 class FsChannelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -294,7 +294,7 @@ class FsChannelTest(unittest.TestCase):
         # time: of UNMOUNTs sent at once, one that arrives while the probe's
         # earlier one resolves is refused MOUNT_PENDING, and every other finds
         # no mount at the path.
-        out = self._run(f"{PROBE} resolveflood /wasmos/examples 16 32", timeout_s=120)
+        out = self._run(f"{PROBE} resolveflood /examples/probes 16 32", timeout_s=120)
         line = re.search(
             rb"\[fsc\] resolveflood rounds=(\d+) pending=(\d+) nobackend=(\d+) "
             rb"other=(\d+)\r?\n",
@@ -312,11 +312,11 @@ class FsChannelTest(unittest.TestCase):
         self._ipc_refused(forge=True, expected=b"DENIED")
 
     def _stat_latency(self) -> tuple:
-        """Spawn the probe by path and time STAT_RUNS STATs of /wasmos/examples:
+        """Spawn the probe by path and time STAT_RUNS STATs of /examples/probes:
         (the command's wall-clock seconds, the probe's total_ms)."""
         began = time.monotonic()
         out = self._run(
-            f"{PROBE} statlatency /wasmos/examples {STAT_RUNS}", timeout_s=120
+            f"{PROBE} statlatency /examples/probes {STAT_RUNS}", timeout_s=120
         )
         wall = time.monotonic() - began
         line = re.search(

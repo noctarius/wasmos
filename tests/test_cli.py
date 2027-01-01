@@ -29,9 +29,9 @@ LSIPC_LINE = re.compile(
 )
 # WASMOS_ERR_FS_NOT_FOUND: domain fs (4), code 5 (abi/errors.yaml), packed.
 FS_NOT_FOUND = -((4 << 16) | 5)
-CLI_SCRIPT = "/wasmos/examples/cli_script_smoke.rc"
-CLI_SOURCE_SCRIPT = "/wasmos/examples/cli_source_smoke.rc"
-CLI_TTY_WAIT_SCRIPT = "script /wasmos/examples/cli_tty_wait.rc"
+CLI_SCRIPT = "/examples/probes/cli_script_smoke.rc"
+CLI_SOURCE_SCRIPT = "/examples/probes/cli_source_smoke.rc"
+CLI_TTY_WAIT_SCRIPT = "script /examples/probes/cli_tty_wait.rc"
 
 
 class CliIntegrationTests(unittest.TestCase):
@@ -353,7 +353,7 @@ class CliIntegrationTests(unittest.TestCase):
         """
         self._assert_no_shell_blocked_in_a_receive(self._run("lsipc"))
 
-    @requires_package("examples/svc_exit.wap")
+    @requires_package("/examples/probes/svc_exit.wap")
     def test_script_commands_run_through_the_shell_loop(self):
         """Regression: #673
 
@@ -435,12 +435,13 @@ class CliIntegrationTests(unittest.TestCase):
     @requires_option("WASMOS_BOOT_SELFTESTS")
     def test_path_lookup_for_exec(self):
         self._cmd_expect("cd /", b"/ wamos>")
-        self._cmd_expect("export PATH=/wasmos/examples", b"wamos> ")
+        self._cmd_expect("export PATH=/examples/probes", b"wamos> ")
         self._cmd_expect("init_smoke", b"init-smoke: init start")
         self._cmd_expect("export PATH=", b"wamos> ")
         self._cmd_expect("init_smoke", b"no such command found: init_smoke")
         self._cmd_expect(
-            "export PATH=/wasmos/apps:/wasmos/examples:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils",
+            "export PATH=/wasmos/apps:/wasmos/system/services:/wasmos/system/drivers:/wasmos/system/utils:"
+            "/examples/hello:/examples/apps:/examples/probes",
             b"wamos> ",
         )
 

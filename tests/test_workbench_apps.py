@@ -28,7 +28,7 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, requires_package
 
-PROBE_LINE = b"Tests\tLaunch Probe\t/wasmos/examples/launch_probe.wap"
+PROBE_LINE = b"Tests\tLaunch Probe\t/examples/apps/launch_probe.wap"
 PROMPT = b"wamos> "
 REGISTRY_LISTING = re.compile(
     rb"\[workbench\] applications: \d+ \(registry generation \d+\)"
@@ -66,7 +66,7 @@ class WorkbenchAppsTest(unittest.TestCase):
         out = bytes(self.session.buf)[start:]
         return out[: out.find(PROMPT)]
 
-    @requires_package("examples/launch_probe.wap")
+    @requires_package("/examples/apps/launch_probe.wap")
     def test_listed_only_with_a_launcher(self):
         out = self.run_apps("")
         self.assertIn(PROBE_LINE, out, f"launch_probe is not listed:\n{out!r}")
@@ -74,7 +74,7 @@ class WorkbenchAppsTest(unittest.TestCase):
             b"hello_c.wap", out, "a package without an app manifest is listed"
         )
 
-    @requires_package("examples/launch_probe.wap")
+    @requires_package("/examples/apps/launch_probe.wap")
     def test_an_entry_starts_with_its_launcher_arguments(self):
         mark = self.session.mark()
         out = self.run_apps("run Launch Probe")
@@ -128,7 +128,7 @@ class WorkbenchAppsTest(unittest.TestCase):
         self.assertRegex(out, rb"started Launch Probe \(pid \d+\)", f"output: {out!r}")
         return time.monotonic() - t0
 
-    @requires_package("examples/launch_probe.wap", "system/services/appreg.wap")
+    @requires_package("/examples/apps/launch_probe.wap", "system/services/appreg.wap")
     def test_z_a_launch_does_not_wait_behind_a_scan_the_registry_made_redundant(self):
         """Regression: #1192 -- the workbench's own scan of the search path is
         the fallback for a time without the app registry's listing. A launch

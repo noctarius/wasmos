@@ -13,8 +13,8 @@ longer verifies so (docs/architecture/09-process-and-ipc.md, "Watched Spawn");
 the workbench then asks the registry afresh and puts the question to the user
 with what it says now.
 
-The test boots its own system volume (QemuConfig.volume_prepare) in which
-/wasmos/examples/launch_probe.wap (signed with the build's app key) has one byte
+The test boots its own examples volume (QemuConfig.examples_prepare) in which
+/examples/apps/launch_probe.wap (signed with the build's app key) has one byte
 of its module changed after the build (scripts/tamper_byte.py), as a package
 replaced on disk would be:
 
@@ -49,7 +49,7 @@ from qemu_test_framework import (
 )
 
 PROMPT = b"wamos> "
-PROBE = "/wasmos/examples/launch_probe.wap"
+PROBE = "/examples/apps/launch_probe.wap"
 LINE = re.compile(
     rb"^(\w+)\t([^\t\r\n]*)\t([^\t\r\n]*)\t(/[^\t\r\n]*)((?:\t\w+)*)\r?$", re.M
 )
@@ -63,14 +63,14 @@ WORKBENCH_CANCELLED = -((36 << 16) | 4)
     "system/services/appreg.wap",
     "system/services/workbench.wap",
     "system/utils/pkg.wap",
-    "examples/launch_request.wap",
-    "examples/launch_probe.wap",
+    "/examples/probes/launch_request.wap",
+    "/examples/apps/launch_probe.wap",
 )
 class AppCatalogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         def tamper_probe(tree):
-            probe = os.path.join(tree, PROBE.removeprefix("/wasmos/"))
+            probe = os.path.join(tree, PROBE.removeprefix("/examples/"))
             subprocess.run(
                 [
                     sys.executable,
@@ -82,7 +82,7 @@ class AppCatalogTest(unittest.TestCase):
             )
             os.replace(probe + ".altered", probe)
 
-        cfg = replace(default_config(), volume_prepare=tamper_probe)
+        cfg = replace(default_config(), examples_prepare=tamper_probe)
         # The workbench's question is a window: the compositor needs a display.
         cfg.nographic = False
         cfg.display = "none"
@@ -131,7 +131,7 @@ class AppCatalogTest(unittest.TestCase):
 
     def test_2_a_launch_shown_verified_asks_again(self):
         start = self.session.send_command(
-            f"spawn /wasmos/examples/launch_request {PROBE}"
+            f"spawn /examples/probes/launch_request {PROBE}"
         )
         self.expect(
             start,

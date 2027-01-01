@@ -48,8 +48,8 @@ FB_MAP_FAILED = b"[gfx] framebuffer borrow failed"
 TABLE_REFUSAL = -1
 
 
-@requires_package("examples/r3probe.wap")
-@requires_package("examples/r0probe.wap")
+@requires_package("/examples/probes/r3probe.wap")
+@requires_package("/examples/probes/r0probe.wap")
 class FramebufferGateTest(unittest.TestCase):
     session = None
 
@@ -94,7 +94,7 @@ class FramebufferGateTest(unittest.TestCase):
         """Run `<tag>.wap fb-gate` in the foreground: what it printed, the
         code console_register_fb refused with, and the exit status."""
         self._require_framebuffer()
-        out = self._run(f"/wasmos/examples/{tag}.wap fb-gate")
+        out = self._run(f"/examples/probes/{tag}.wap fb-gate")
         status = STATUS.search(self._run("echo status=${?}."))
         self.assertIsNotNone(status, "no exit status")
         self.assertNotIn(
@@ -138,7 +138,7 @@ class FramebufferGateTest(unittest.TestCase):
     def test_c_ring0_probe_has_no_fault_modes(self):
         """The ring-0 build answers a fault mode with its usage: at ring 0 a
         bad access is the kernel's own fault. The shell answers afterwards."""
-        out = self._run("/wasmos/examples/r0probe.wap fault-null")
+        out = self._run("/examples/probes/r0probe.wap fault-null")
         status = STATUS.search(self._run("echo status=${?}."))
         self.assertIn(b"[r0probe] usage:", out, f"r0probe ran fault-null\n{out!r}")
         self.assertNotIn(b"fault-null", out.split(b"usage:")[-1])

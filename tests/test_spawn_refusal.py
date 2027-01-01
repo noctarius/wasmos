@@ -88,7 +88,7 @@ class SpawnRefusalTest(unittest.TestCase):
         probe, unsigned; signed with the build's app key the same probe
         starts."""
         before = len(self.session.buf)
-        match = self._refusal("--verified /wasmos/examples/reg_unsigned.wap")
+        match = self._refusal("--verified /examples/apps/reg_unsigned.wap")
         self.assertEqual(match.group(1), b"proc_spawn.NOT_VERIFIED")
         self.assertEqual(
             match.group(2).split(b" <- ")[0].partition(b"@")[0],
@@ -102,7 +102,7 @@ class SpawnRefusalTest(unittest.TestCase):
             "the refused package ran",
         )
         start = self.session.send_command(
-            "spawn_refusal --verified /wasmos/examples/launch_probe.wap", timeout_s=20
+            "spawn_refusal --verified /examples/apps/launch_probe.wap", timeout_s=20
         )
         self.assertTrue(
             self.session.expect_from(start, b"[test] launch_probe argv=", timeout_s=30),

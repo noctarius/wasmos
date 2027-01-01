@@ -71,7 +71,7 @@ class XferMapChurnTest(unittest.TestCase):
 
     def _run_churn(self, args):
         mark = self.session.mark()
-        self.session.send(f"spawn /wasmos/examples/xfer_map_churn{args}")
+        self.session.send(f"spawn /examples/probes/xfer_map_churn{args}")
         self.assertTrue(
             self.session.expect_from(mark, SPAN, timeout_s=90),
             f"the probe never reported\n--- tail ---\n{self.session.tail()}\n",

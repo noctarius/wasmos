@@ -314,8 +314,10 @@ class VolumeManagerTest(unittest.TestCase):
             "the block inventory",
         )
         self.assertTrue(
-            self.session.expect(b"[fs-wfs] mounted", timeout_s=90),
-            "fs_wfs was spawned by the volume rule but did not mount",
+            self.session.expect(
+                b"[fs-wfs] fs.backend registered mount=/wfs", timeout_s=90
+            ),
+            "fs_wfs was spawned by the volume rule but did not mount /wfs",
         )
         # Registration is the half that fails when the driver is handed the wrong
         # identity: fs.backend packs (kind, unit), so a volume rule that passed on

@@ -51,7 +51,7 @@ class SpawnLargeModuleTest(unittest.TestCase):
 
     def test_a_package_larger_than_a_transfer_buffer_runs(self) -> None:
         start = self.session.send_command(
-            "spawn /wasmos/examples/bigprobe", timeout_s=60
+            "spawn /examples/probes/bigprobe", timeout_s=60
         )
         self.assertTrue(
             self.session.expect_from(start, PROBE_OK, timeout_s=60),

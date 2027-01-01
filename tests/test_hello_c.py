@@ -41,7 +41,7 @@ class HelloCTest(unittest.TestCase):
             )
 
     def test_exec_hello_c(self):
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "hello_c",
             [

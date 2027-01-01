@@ -76,7 +76,7 @@ class NetStackTcpEchoE2ETest(unittest.TestCase):
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
         self._start_echo()
-        self.session.send("spawn /wasmos/examples/net_tcp_echo")
+        self.session.send("spawn /examples/probes/net_tcp_echo")
         self.assertTrue(
             self.session.expect(b"[net-tcp-echo] connected", timeout_s=60),
             "TCP handshake did not complete through net-stack and SLIRP",

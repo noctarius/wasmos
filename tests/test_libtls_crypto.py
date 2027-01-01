@@ -216,7 +216,7 @@ class LibtlsCryptoTest(unittest.TestCase):
         cls.session = QemuSession(cls.cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -287,7 +287,7 @@ class LibtlsLanguagesTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):
@@ -351,7 +351,7 @@ class LibtlsNoEntropyTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt()
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls):

@@ -65,7 +65,7 @@ class TruncSatTest(unittest.TestCase):
         try:
             session.require_prompt()
             start = session.send_command(
-                "spawn /wasmos/examples/trunc_sat", timeout_s=60
+                "spawn /examples/probes/trunc_sat", timeout_s=60
             )
             self.assertTrue(
                 session.expect_from(start, b"[trunc-sat] done", timeout_s=90),

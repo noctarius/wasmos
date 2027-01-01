@@ -121,7 +121,7 @@ class NetStackUdpEchoE2ETest(unittest.TestCase):
             self.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90)
         )
         self._start_echo()
-        self.session.send("spawn /wasmos/examples/net_udp_echo")
+        self.session.send("spawn /examples/probes/net_udp_echo")
         self.assertTrue(
             self.datagram_seen.wait(timeout=60),
             f"the guest's datagram did not reach the host.\n{self.session.tail()}",

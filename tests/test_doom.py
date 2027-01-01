@@ -116,6 +116,7 @@ def _games_config(games_image: str):
     return cfg
 
 
+@requires_package("/examples/apps/doom.wap")
 @requires_package("system/drivers/virtio_blk.wap", on=("x86_64",))
 class DoomTest(unittest.TestCase):
     session = None
@@ -132,7 +133,7 @@ class DoomTest(unittest.TestCase):
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
         start = cls.session.send_command(
-            "spawn /wasmos/apps/doom -keylog", timeout_s=60
+            "spawn /examples/apps/doom -keylog", timeout_s=60
         )
         cls.started = start
 
@@ -264,7 +265,7 @@ class DoomTest(unittest.TestCase):
         the returned mark on."""
         mark = self.session.mark()
         self.session.send_command(
-            f"spawn /wasmos/apps/doom -keylog {args}".strip(), timeout_s=60
+            f"spawn /examples/apps/doom -keylog {args}".strip(), timeout_s=60
         )
         self._expect_from(
             mark, b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
@@ -521,7 +522,7 @@ class _DoomSound:
                 )
         self._prepare_music()
         start = self.session.send_command(
-            f"spawn /wasmos/apps/doom {self.DOOM_ARGS}".strip(), timeout_s=60
+            f"spawn /examples/apps/doom {self.DOOM_ARGS}".strip(), timeout_s=60
         )
         self.assertTrue(
             self.session.expect_from(start, DOOM_SOUND_RUNNING, timeout_s=600),

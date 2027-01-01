@@ -14,7 +14,7 @@ without it, and the keyring refuses its requests.
 
 hello_untrusted is hello_c signed with a key the kernel does not trust;
 priv_rsa_untrusted is priv_probe signed with an RSA key the keyring does not
-hold, whose public half the build installs as /wasmos/examples/rsa-untrusted.pem.
+hold, whose public half the build installs as /examples/probes/rsa-untrusted.pem.
 
 `trust list` shows both; `trust remove-key <id>` and `trust disallow <digest>`
 withdraw them again, named by the leading hex digits the listing shows.
@@ -127,21 +127,21 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         log = self._run("hello_untrusted", REFUSED_HELLO)
         self.assertNotIn(HELLO_OK, log)
         self._run(
-            "trust allow /wasmos/examples/hello_untrusted.wap",
-            b"trust: /wasmos/examples/hello_untrusted.wap may now start",
+            "trust allow /examples/probes/hello_untrusted.wap",
+            b"trust: /examples/probes/hello_untrusted.wap may now start",
         )
         self._run("hello_untrusted", ALLOWED_HELLO, HELLO_OK)
         # The digest is recorded for the next boot, with the package it names.
         self._run(
             "cat /wasmos/system/keys/allow.lst",
-            b" /wasmos/examples/hello_untrusted.wap",
+            b" /examples/probes/hello_untrusted.wap",
         )
 
     def test_a_key_added_at_run_time_makes_its_packages_a_publishers(self):
         self._run("priv_rsa_untrusted", REFUSED_PROBE)
         log = self._run(
-            "trust add-key /wasmos/examples/rsa-untrusted.pem",
-            b"trust: /wasmos/examples/rsa-untrusted.pem is trusted: the packages it signs now start",
+            "trust add-key /examples/probes/rsa-untrusted.pem",
+            b"trust: /examples/probes/rsa-untrusted.pem is trusted: the packages it signs now start",
         )
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
@@ -165,7 +165,7 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         # Another case may have added the key already; adding it again is
         # answered without a log line, so its file is taken from the listing.
         before, _allowed = self._listing()
-        self._run("trust add-key /wasmos/examples/rsa-untrusted.pem", b"is trusted")
+        self._run("trust add-key /examples/probes/rsa-untrusted.pem", b"is trusted")
         keys, _allowed = self._listing()
         added = [f for f in keys if f not in BUILD_KEY_FILES]
         self.assertEqual(
@@ -182,9 +182,9 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self.assertNotIn(b"-----BEGIN PUBLIC KEY-----", log)
 
     def test_a_withdrawn_package_is_refused_again(self):
-        self._run("trust allow /wasmos/examples/hello_untrusted.wap", b"may now start")
+        self._run("trust allow /examples/probes/hello_untrusted.wap", b"may now start")
         _keys, allowed = self._listing()
-        path = "/wasmos/examples/hello_untrusted.wap"
+        path = "/examples/probes/hello_untrusted.wap"
         self.assertIn(path, allowed)
         self._run(
             f"trust disallow {allowed[path][:8]}", b"is no longer allowed to start"
@@ -222,8 +222,8 @@ class TrustTest(_SessionMixin, unittest.TestCase):
 
     def test_a_sender_without_keyring_admin_changes_nothing(self):
         log = self._run(
-            "trust_noadmin allow /wasmos/apps/hello_c.wap",
-            b"allow /wasmos/apps/hello_c.wap failed, the keyring refused it",
+            "trust_noadmin allow /examples/hello/hello_c.wap",
+            b"allow /examples/hello/hello_c.wap failed, the keyring refused it",
         )
         self.assertIn(b"NOT_AUTHORIZED", log)
         self.assertNotIn(b"may now start", log)
@@ -258,9 +258,9 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
 
     def test_what_was_allowed_and_trusted_is_in_force_after_a_restart(self):
         self._boot()
-        self._run("trust allow /wasmos/examples/hello_untrusted.wap", b"may now start")
+        self._run("trust allow /examples/probes/hello_untrusted.wap", b"may now start")
         log = self._run(
-            "trust add-key /wasmos/examples/rsa-untrusted.pem", b"is trusted"
+            "trust add-key /examples/probes/rsa-untrusted.pem", b"is trusted"
         )
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(

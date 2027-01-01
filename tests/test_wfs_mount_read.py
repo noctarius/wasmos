@@ -29,7 +29,7 @@ from qemu_test_framework import QemuSession, default_config, requires_package
 HELLO_TEXT = b"hello from the WFS volume"
 # scripts/wfs/docs/big.txt, the volume's multi-block file.
 BIG_TXT = os.path.join(ROOT, "scripts", "wfs", "docs", "big.txt")
-PROBE = "/wasmos/examples/fsb_probe"
+PROBE = "/examples/probes/fsb_probe"
 
 
 class WfsMountReadTest(unittest.TestCase):
@@ -83,7 +83,7 @@ class WfsMountReadTest(unittest.TestCase):
                     + f"\n--- tail ---\n{self.session.tail()}\n"
                 )
 
-    @requires_package("examples/fsb_probe.wap")
+    @requires_package("/examples/probes/fsb_probe.wap")
     def test_readers_at_once_are_each_served_in_full(self):
         """Four processes read big.txt at the same time.
 

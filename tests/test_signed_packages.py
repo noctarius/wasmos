@@ -187,7 +187,7 @@ class SignedPackagesTest(unittest.TestCase):
 
     def _ring0_refused(self, image: str) -> None:
         syslog_start = len(self.session.syslog_tail(1 << 20))
-        command = f"/wasmos/examples/{image}.wap"
+        command = f"/examples/probes/{image}.wap"
         start = self.session.send_command(command, timeout_s=20)
         log = self._wait_for(start, syslog_start, RING0_REFUSED)
         tail = f"--- tail ---\n{self.session.tail()}\n"
@@ -205,13 +205,13 @@ class SignedPackagesTest(unittest.TestCase):
             APP_START_FAILED in log, f"`{command}` created a child.\n{tail}"
         )
 
-    @requires_package("examples/r0unsig.wap")
+    @requires_package("/examples/probes/r0unsig.wap")
     def test_an_unsigned_ring0_native_image_does_not_start(self):
         """Regression: #838 -- an unsigned package flagged NATIVE with
         native_abi 0, spawned by path, ran its image in ring 0 / EL1."""
         self._ring0_refused("r0unsig")
 
-    @requires_package("examples/r0pub.wap")
+    @requires_package("/examples/probes/r0pub.wap")
     def test_a_publisher_ring0_native_image_does_not_start(self):
         """Regression: #838 -- a publisher's signature is not the system
         key's: its ring-0 native image is refused too."""

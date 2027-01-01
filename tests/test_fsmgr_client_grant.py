@@ -25,7 +25,7 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
-PROBE = "/wasmos/examples/fsmgr_grant_probe"
+PROBE = "/examples/probes/fsmgr_grant_probe"
 # How long the lender keeps its marker before checking it: the attacks run in
 # between, each a module start, generous under TCG.
 LENDER_MS = 60000

@@ -32,23 +32,23 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import (
     QemuSession,
     default_config,
+    examples_tree_dir,
     requires_build_output,
     requires_package,
-    system_tree_dir,
 )
 
 # A language whose toolchain is missing builds no SDK smoke app
 # (wasmos_rules.lang_available), and then the app never reaches the system tree. Skip rather than
 # fail: the absence is a toolchain gap on the host, not a regression in the guest.
-SYSTEM_TREE = system_tree_dir()
-SDK_HELLO_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkhello.wap")
-SDK_ZIG_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkzig.wap")
-SDK_AS_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkas.wap")
-SDK_RUST_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkrust.wap")
-SDK_GO_WAP = os.path.join(SYSTEM_TREE, "apps", "sdkgo.wap")
+EXAMPLES_TREE = examples_tree_dir()
+SDK_HELLO_WAP = os.path.join(EXAMPLES_TREE, "hello", "sdkhello.wap")
+SDK_ZIG_WAP = os.path.join(EXAMPLES_TREE, "hello", "sdkzig.wap")
+SDK_AS_WAP = os.path.join(EXAMPLES_TREE, "hello", "sdkas.wap")
+SDK_RUST_WAP = os.path.join(EXAMPLES_TREE, "hello", "sdkrust.wap")
+SDK_GO_WAP = os.path.join(EXAMPLES_TREE, "hello", "sdkgo.wap")
 
 
-@requires_package("apps/sdkhello.wap")
+@requires_package("/examples/hello/sdkhello.wap")
 @requires_build_output(
     SDK_HELLO_WAP,
     reason="SDK smoke app not staged on the system volume (needs llvm-ar and the wasmos-sdk target)",
@@ -85,7 +85,7 @@ class SdkHelloTest(unittest.TestCase):
             )
 
     def test_exec_sdk_hello(self):
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "sdkhello",
             [
@@ -102,7 +102,7 @@ class SdkHelloTest(unittest.TestCase):
         The path is echoed back by the program, so a tokenizer that shifted the
         arguments down would print argc=1 and the default path instead.
         """
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "sdkhello /wasmos/system/net/interfaces",
             [
@@ -115,7 +115,7 @@ class SdkHelloTest(unittest.TestCase):
         """Regression: #537 -- the shell stripped the quotes and the guest split
         what was left at every space, so a path with a space reached the program
         as two arguments, neither of them the file."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             'sdkhello "/boot/no such file" x',
             [
@@ -124,7 +124,7 @@ class SdkHelloTest(unittest.TestCase):
             ],
         )
 
-    @requires_package("apps/sdkzig.wap")
+    @requires_package("/examples/hello/sdkzig.wap")
     @requires_build_output(
         SDK_ZIG_WAP,
         reason="SDK Zig smoke app not staged (needs zig and the wasmos-sdk target)",
@@ -136,7 +136,7 @@ class SdkHelloTest(unittest.TestCase):
         default puts the app's globals past the kernel's user-VA mirror region,
         where host calls that write to WASM memory fail SILENTLY. Running the
         module is the only way to know the driver got both right."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "sdkzig",
             [
@@ -147,7 +147,7 @@ class SdkHelloTest(unittest.TestCase):
             ],
         )
 
-    @requires_package("apps/sdkas.wap")
+    @requires_package("/examples/hello/sdkas.wap")
     @requires_build_output(
         SDK_AS_WAP,
         reason="SDK AssemblyScript smoke app not staged (needs asc and the wasmos-sdk target)",
@@ -158,10 +158,10 @@ class SdkHelloTest(unittest.TestCase):
         under the name runtime.ts imports, not the developer's filename. Whether
         that staging produced a module the runtime can instantiate is only
         answerable by running it."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect("sdkas", [b"Hello WASMOS from AssemblyScript via the SDK!"])
 
-    @requires_package("apps/sdkrust.wap")
+    @requires_package("/examples/hello/sdkrust.wap")
     @requires_build_output(
         SDK_RUST_WAP,
         reason="SDK Rust smoke app not staged (needs rustc and the wasmos-sdk target)",
@@ -179,7 +179,7 @@ class SdkHelloTest(unittest.TestCase):
         did not build. The answer and greeting it prints are the defines'
         values, compiled into the module; the greeting's spaces show each
         define reached clang as one argument."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect(
             "sdkrust",
             [
@@ -188,7 +188,7 @@ class SdkHelloTest(unittest.TestCase):
             ],
         )
 
-    @requires_package("apps/sdkgo.wap")
+    @requires_package("/examples/hello/sdkgo.wap")
     @requires_build_output(
         SDK_GO_WAP,
         reason="SDK Go smoke app not staged (needs tinygo, wasm-opt and the wasmos-sdk target)",
@@ -198,7 +198,7 @@ class SdkHelloTest(unittest.TestCase):
         relative to TINYGOROOT, so wasmos-tinygo generates that file per invocation
         after asking tinygo where its root is, with the C shims' paths computed
         against it. Nothing about that is checkable short of running the module."""
-        self._cmd_expect("cd /wasmos/apps", [b"/wasmos/apps wamos>"])
+        self._cmd_expect("cd /examples/hello", [b"/examples/hello wamos>"])
         self._cmd_expect("sdkgo", [b"Hello WASMOS from Go via the SDK!"])
 
 

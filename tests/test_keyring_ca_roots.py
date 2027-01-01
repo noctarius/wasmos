@@ -185,7 +185,7 @@ class _BundleSession:
         )
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)
-        cls.session.send_command("cd /wasmos/examples", timeout_s=30)
+        cls.session.send_command("cd /examples/probes", timeout_s=30)
 
     @classmethod
     def tearDownClass(cls) -> None:

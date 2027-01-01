@@ -155,6 +155,29 @@ class ExceptionDumpTest(unittest.TestCase):
         if guest_arch() != "aarch64":
             self.skipTest("an aarch64 exception class")
 
+    def test_an_overlong_value_is_not_run(self):
+        """A value longer than any supported one is refused, not cut to fit:
+        kenv_get truncates a value to its buffer, and "0600" cut to three
+        characters would be 60, which on aarch64 raises BRK."""
+        cfg = default_config()
+        cfg.smp_count = 1
+        cfg.kernel_options = ("debug.exception_test=0600",)
+        session = QemuSession(cfg, timeout_s=120, echo=False, panic_is_fatal=False)
+        session.start()
+        try:
+            ended = re.compile(rb"END KERNEL PANIC|" + NOT_RUN.pattern)
+            session.expect(ended, timeout_s=120)
+            log = session.buf + session.syslog_tail(1 << 20).encode()
+            tail = f"--- tail ---\n{session.tail(4096)}\n"
+            self.assertFalse(
+                b"KERNEL PANIC" in session.buf, f"the value raised.\n{tail}"
+            )
+            self.assertIsNotNone(
+                NOT_RUN.search(log), f"the value was not refused.\n{tail}"
+            )
+        finally:
+            session.close()
+
     def test_a_kernel_debug_trap_is_dumped_with_its_own_frame(self):
         self._x86_only()
         self._raise(1)

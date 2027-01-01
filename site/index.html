@@ -75,7 +75,7 @@
         </article>
         <article class="card">
           <h3>Zero-copy transfers</h3>
-          <p>Bulk data moves through transfer buffers: kernel objects the client owns and lends to a peer, which maps the same pages instead of copying them. DMA is a borrow of the same object.</p>
+          <p>Borrow-based, zero-copy transfer buffers and DMA. The client owns each buffer; a peer borrows it and maps the same pages instead of copying them, and a device DMAs through a borrow of the same object.</p>
         </article>
         <article class="card">
           <h3>Shared libraries, any language</h3>

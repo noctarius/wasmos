@@ -548,6 +548,10 @@ void pfa_init(const boot_info_t* boot_info) {
     g_acpi_range_count = 0;
     g_poison_live = 0;
     g_quarantined = 0;
+    g_refcount = g_refcount_static;
+    g_refcount_phys = 0;
+    g_tracked_pages = PFA_STATIC_TRACKED_PAGES;
+    memset(g_refcount_static, 0, sizeof(g_refcount_static));
     g_poisoned = g_poisoned_static;
     memset(g_poisoned_static, 0, sizeof(g_poisoned_static));
     if (!boot_info || !boot_info->memory_map || boot_info->memory_desc_size == 0) {

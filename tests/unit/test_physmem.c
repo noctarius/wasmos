@@ -126,9 +126,9 @@ static efi_desc_t g_map[2];
 static boot_info_t g_boot;
 static uint64_t g_frames[MAP_PAGES];
 
-/* Re-initialises the allocator over the single extent. Frames from a previous
- * case keep their refcount, which allocation overwrites; the cases compare
- * against the free byte count measured here, not against pfa_total_bytes. */
+/* Re-initialises the allocator over the single extent, every frame free; the
+ * cases compare against the free byte count measured here, not against
+ * pfa_total_bytes. */
 static uint64_t reset(void) {
     memset(&g_boot, 0, sizeof(g_boot));
     g_map[0].Type = 7; /* EfiConventionalMemory */
@@ -696,6 +696,51 @@ static void s_a_double_free_by_the_kernel_still_panics(void) {
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "kernel context panics");
 }
 
+/* pfa_init over a map whose RAM reaches past the static refcount array installs
+ * a larger one; a later pfa_init describes a new machine and starts from the
+ * static array again, with nothing held.
+ * Regression: #714 -- pfa_init reset the poison bitmap to the static one but
+ * kept the larger refcount array, its tracked-page count and the frame it
+ * starts at, so a frame of the old map still read as held, and
+ * pfa_tables_to_physmap re-pointed the allocator at the old array. */
+static void reinit_after_a_larger_map(void) {
+    memset(&g_boot, 0, sizeof(g_boot));
+    g_map[0].Type = 7;
+    g_map[0].PhysicalStart = MAP_BASE;
+    g_map[0].NumberOfPages = 64;
+    g_map[1].Type = 7;
+    g_map[1].PhysicalStart = 128ull * 1024 * 1024;
+    g_map[1].NumberOfPages = 4096;
+    g_boot.memory_map = g_map;
+    g_boot.memory_map_size = sizeof(g_map);
+    g_boot.memory_desc_size = sizeof(g_map[0]);
+    pfa_init(&g_boot);
+    uint64_t high = pfa_alloc_pages_above(1, 128ull * 1024 * 1024);
+    if (high == 0 || !pfa_page_in_use(high)) {
+        _exit(1);
+    }
+    (void)reset();
+    pfa_tables_to_physmap();
+    if (pfa_page_in_use(high)) {
+        _exit(2);
+    }
+    uint64_t low = pfa_alloc_pages(1);
+    if (low == 0 || !pfa_page_in_use(low)) {
+        _exit(3);
+    }
+    pfa_free_pages(low, 1);
+}
+
+static void s_a_second_pfa_init_forgets_the_first_maps_frames(void) {
+    int status = in_child(reinit_after_a_larger_map);
+    CHECK(!(WIFEXITED(status) && WEXITSTATUS(status) == 1),
+          "the first map's frame is held after allocation");
+    CHECK(!(WIFEXITED(status) && WEXITSTATUS(status) == 2),
+          "the first map's frame is not held after a second pfa_init");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "the second map serves and takes back a frame");
+}
+
 static const wasmos_test_void_case_t k_cases[] = {
     {"a_freed_frame_holds_the_poison_pattern", s_a_freed_frame_holds_the_poison_pattern},
     {"a_zeroed_allocation_reads_as_zeros", s_a_zeroed_allocation_reads_as_zeros},
@@ -732,6 +777,8 @@ static const wasmos_test_void_case_t k_cases[] = {
      s_a_window_too_small_for_the_boot_tables_panics},
     {"only_ranges_inside_firmware_acpi_memory_are_firmware_tables",
      s_only_ranges_inside_firmware_acpi_memory_are_firmware_tables},
+    {"a_second_pfa_init_forgets_the_first_maps_frames",
+     s_a_second_pfa_init_forgets_the_first_maps_frames},
 };
 
 int main(void) {

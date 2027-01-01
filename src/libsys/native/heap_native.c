@@ -1,8 +1,10 @@
-/* heap_native.c - slab allocator for native (ring-0) WASMOS services.
+/* heap_native.c - slab allocator for native WASMOS services.
  *
  * Small allocations use fixed size-class slabs; large allocations get their own
- * anonymous page mapping. Backed by the driver_api vm_map/vm_unmap hooks (kernel
- * pfa pages returned as higher-half pointers). Each native service links its own
+ * anonymous page mapping. Backed by the driver_api vm_map/vm_unmap hooks: in a
+ * ring-3 image these are system calls that map zero-filled anonymous pages in
+ * the process's native heap window (MM_USER_NATIVE_HEAP_BASE,
+ * docs/architecture/11-ring3-isolation-and-separation.md). Each native service links its own
  * copy, so the allocator state is per-service and single-threaded (net-stack's
  * reactor); add a lock before using it concurrently. Provides the standard
  * malloc/free/calloc/realloc so mbedTLS and other code can use them directly.
@@ -16,6 +18,7 @@
 #include <stdint.h>
 
 #include "wasmos_native_driver.h"
+#include "../../../abi/generated/c/wasmos_status.h" /* packed error codes (abi/errors.yaml) */
 
 #ifndef SIZE_MAX
 #define SIZE_MAX ((size_t)-1)
@@ -92,9 +95,11 @@ static void* heap_memset(void* destination, int value, size_t size) {
  * Overridable via a strong definition.
  * `reason` is a static NUL-terminated string and `pointer` the offending
  * address, logged only through the driver console. This weak version does not
- * return: it calls proc_exit(-1) and traps if that is unavailable. A strong
- * override that DOES return leaves the allocator's callers to bail out on their
- * own, which they do by returning NULL or nothing. */
+ * return: it ends the process with exit status WASMOS_ERR_LIBSYS_HEAP_CORRUPT,
+ * which the process manager and the supervisor record as the process's status,
+ * and traps if proc_exit is unavailable. A strong override that DOES return
+ * leaves the allocator's callers to bail out on their own, which they do by
+ * returning NULL or nothing. */
 __attribute__((weak)) void heap_corruption_detected(const char* reason, const void* pointer) {
     (void)pointer;
     if (g_heap_api != 0 && g_heap_api->console_write != 0) {
@@ -110,7 +115,7 @@ __attribute__((weak)) void heap_corruption_detected(const char* reason, const vo
         g_heap_api->console_write("\n", 1);
     }
     if (g_heap_api != 0 && g_heap_api->proc_exit != 0) {
-        g_heap_api->proc_exit(-1);
+        g_heap_api->proc_exit(WASMOS_ERR_LIBSYS_HEAP_CORRUPT);
     }
     /* proc_exit is unavailable or returned unexpectedly: fail hard. */
     __builtin_trap();

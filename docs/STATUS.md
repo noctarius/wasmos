@@ -15,7 +15,7 @@ linked feature documents for rationale and rollout plans.
   at a 12 ms timer cadence to avoid a request/reply busy loop.
 - When its coroutine runtime has no runnable work, net-stack now blocks on a
   select set covering its public, control, and driver-reply endpoints. The
-  service pump invokes this idle wait on the kernel-thread stack (never a
+  service pump invokes this idle wait on the process's main stack (never a
   suspended coroutine stack), with a bounded timeout so lwIP timers and RX
   polling continue to advance. The native-driver ABI exposes the corresponding
   select hooks; the kernel build explicitly depends on that ABI header so a
@@ -1665,10 +1665,11 @@ linked feature documents for rationale and rollout plans.
   font-service (#175 phase P2, `tests/test_font_service_ring3.py`) and
   gfx-compositor (#175 phase P3, `tests/test_gfx_compositor_ring3.py`) and the
   GPU drivers framebuffer, bochs and ramfb (#175 phase P5,
-  `tests/test_gpu_drivers_ring3.py`) are built this way; net-stack still runs
-  in ring 0. bochs changes modes with `io_region_write` on its manifest's
-  region 0, widened to `0x01CE`-`0x01D0` so the 16-bit data access at `0x01CF`
-  lies inside it.
+  `tests/test_gpu_drivers_ring3.py`) and net-stack with lwIP and its static
+  mbedTLS (#175 phase P4, `tests/test_net_stack_ring3.py`) are built this way;
+  only the test probe `examples/r0probe.wap` still runs in ring 0. bochs
+  changes modes with `io_region_write` on its manifest's region 0, widened to
+  `0x01CE`-`0x01D0` so the 16-bit data access at `0x01CF` lies inside it.
   `/sys/proc/<pid>/ring` reports a process's level (#669). The loader accepts
   lld's RELRO layout, a range that starts inside a page together with its
   segment (#818).
@@ -1702,6 +1703,25 @@ linked feature documents for rationale and rollout plans.
   TCG, three pairs: 22.3, 24.2, 31.1 ms (ring 0) vs 25.5, 27.0, 33.5 ms
   (ring 3), +8-15% within each pair. The loop makes no system call; the x86
   TCG difference is not explained yet.
+- net-stack, ring 0 vs ring 3 (#175 P4, 2027-01-01): the same tree with
+  only net-stack's package differing, ring-0 and ring-3 boots interleaved,
+  WARP SMP, 4 vCPUs, host timing from the command to its output line. A
+  16 MiB HTTP body fetched by `curl -o /dev/null` from the SLIRP gateway, a
+  verified HTTPS fetch and `net_tcp_echo`. Raspberry Pi 4 under KVM (GICv2,
+  four boots each, five runs per boot): medians 34.6 s (ring 0) and 34.9 s
+  (ring 3) for 16 MiB (0.48 MB/s), HTTPS ~0.20 s and echo ~0.17 s either
+  way. aarch64 under
+  HVF on an Apple Silicon host loaded by other sessions: medians 12.9 / 18.2 s
+  (ring 0) vs 16.8 / 15.1 s (ring 3) in two rounds, HTTPS and echo ~0.12 s
+  either way. aarch64 under TCG (2 MiB, three pairs): medians 7.1 s vs 8.7 s,
+  HTTPS and echo alike. QEMU `-d int` under TCG counts the system calls
+  net-stack makes at ring 3: ~26k while the system boots, ~55k for the 2 MiB
+  body (~27 per KiB), ~3.5k for the HTTPS fetch, and ~1,430/s while idle,
+  when it wakes every ~12 ms (its RX poll cadence) for ~17 calls. `getpid`
+  is 38% of them: the ring-3 table's `sched_current_pid` is a system call,
+  and its result only fills the context-id arguments the kernel ignores
+  (docs/architecture/11, "Native System Calls"); then `ipc_recv` 22%,
+  `sched_ticks` 16-19% (`sys_now`), `ipc_notification_take` 10-12%.
 - Boot cost baseline for the #175 migration, measured 2026-12-23 at
   `3b3334bfe6` (kernel's first line to the CLI prompt, `-smp 4`, 512 MiB, the
   `run-qemu-test` session; exceptions from `-d int`): aarch64 WARP under TCG

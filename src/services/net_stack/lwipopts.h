@@ -1,4 +1,4 @@
-/* lwipopts.h - lwIP configuration for the wasmos native ring-0 net-stack.
+/* lwipopts.h - lwIP configuration for the wasmos native ring-3 net-stack.
  *
  * Native NO_SYS service configuration for the virtio.net-backed Ethernet netif.
  *

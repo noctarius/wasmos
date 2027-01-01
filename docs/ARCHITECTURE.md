@@ -37,8 +37,10 @@ remain deterministic in strict ring3 runs.
 WARP runtime note: selecting the WARP backend implies the ring-3 execution
 model; non-ring3 WARP is no longer a supported configuration mode. Ring-3 is the
 standard execution model, not a configuration choice: do not add new non-ring3
-execution paths, ring0-only code paths, or mode toggles. Remaining ring-0 native
-services are to be moved onto the ring-3 native path, not extended in place.
+execution paths, ring0-only code paths, or mode toggles. No service or driver
+runs at ring 0: every native image is built for the ring-3 native path, and the
+ring-0 native loader remains only for the test probe `examples/r0probe.wap`
+until its removal (#175).
 Scheduler note: the thread-centric scheduler described in
 `architecture/29-threadable-scheduler.md` is the only scheduler model.
 The filename is retained for continuity, but it documents the current

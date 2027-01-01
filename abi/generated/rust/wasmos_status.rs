@@ -612,6 +612,7 @@ pub const WASMOS_ERR_LIBSYS_RING_CORRUPT: i32 = -0x002A000D; // the peer's index
 pub const WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE: i32 = -0x002A000E; // the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit
 pub const WASMOS_ERR_LIBSYS_RING_FULL: i32 = -0x002A000F; // the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains
 pub const WASMOS_ERR_LIBSYS_NO_SELECT_SET: i32 = -0x002A0010; // the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking
+pub const WASMOS_ERR_LIBSYS_HEAP_CORRUPT: i32 = -0x002A0011; // the native slab allocator (src/libsys/native/heap_native.c) found a block or slab header it did not write -- memory corruption or a double free -- and ended the process with this status; the process's heap cannot be trusted after it
 pub const WASMOS_ERR_APP_ENTRY_NOT_STARTED: i32 = -0x002B0001; // the instance is not running: it was never started, or it was stopped; no guest code ran
 pub const WASMOS_ERR_APP_ENTRY_NO_EXPORT: i32 = -0x002B0002; // the module exports no function of that name
 pub const WASMOS_ERR_APP_ENTRY_START_FUNCTION: i32 = -0x002B0003; // the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module
@@ -1371,6 +1372,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE => "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit",
         WASMOS_ERR_LIBSYS_RING_FULL => "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains",
         WASMOS_ERR_LIBSYS_NO_SELECT_SET => "the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking",
+        WASMOS_ERR_LIBSYS_HEAP_CORRUPT => "the native slab allocator (src/libsys/native/heap_native.c) found a block or slab header it did not write -- memory corruption or a double free -- and ended the process with this status; the process's heap cannot be trusted after it",
         WASMOS_ERR_APP_ENTRY_NOT_STARTED => "the instance is not running: it was never started, or it was stopped; no guest code ran",
         WASMOS_ERR_APP_ENTRY_NO_EXPORT => "the module exports no function of that name",
         WASMOS_ERR_APP_ENTRY_START_FUNCTION => "the module could not be readied for the call: its start function trapped, or its linear memory could not be mapped into its ring-3 address space; the kernel log names the module",

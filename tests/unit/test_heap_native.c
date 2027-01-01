@@ -27,8 +27,9 @@ static int g_corrupt = 0;
 
 /* Strong override of heap_native.c's weak hook: record instead of proc_exit. */
 /* Divergence worth knowing: the weak definition prints the reason, calls
- * proc_exit(-1) and traps if that returns, so in a real service the hook never
- * returns and the allocator makes no further progress. This one returns, so the
+ * proc_exit(WASMOS_ERR_LIBSYS_HEAP_CORRUPT) and traps if that returns, so in a
+ * real service the hook never returns and the allocator makes no further
+ * progress. This one returns, so the
  * allocator continues from a state it has already declared broken, and later
  * cases run on that heap. Cases that expect corruption zero g_corrupt before
  * the operation and again afterwards, since nothing else resets it. */
@@ -50,8 +51,8 @@ static void expect(int cond, const char* what) {
 
 /* Stand-ins for the driver API's anonymous page mapper, installed on the
  * wasmos_driver_api_t handed to wasmos_native_heap_init. The real vm_map
- * returns a page-aligned kernel higher-half region rounded up to whole pages,
- * and NULL when no pages are available; host malloc returns an
+ * returns a page-aligned region of zero-filled anonymous pages in the process's
+ * native heap window, rounded up to whole pages, and NULL when it cannot; host malloc returns an
  * arbitrarily-aligned block of exactly `size` bytes with no rounding and no
  * zeroing, and in practice never fails. The allocator's map-failure path
  * (hn_malloc returning NULL because a slab or large mapping could not be

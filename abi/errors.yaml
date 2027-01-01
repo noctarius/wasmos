@@ -828,6 +828,7 @@ domains:
       - { name: RING_RECORD_TOO_LARGE, description: "the record does not fit (wasmos/ringbuf.h): on read, it is longer than the caller's buffer, its length is reported and nothing is consumed; on write, it is longer than the ring's capacity and can never fit" }
       - { name: RING_FULL,            description: "the ring has no room for the record now (wasmos/ringbuf.h wasmos_ringbuf_write_record); room returns as the consumer drains" }
       - { name: NO_SELECT_SET,        description: "the event loop has no select set (wasmos_sys_event_loop_init could not create one), so a poll cannot park: a caller waiting on the loop would spin instead of blocking" }
+      - { name: HEAP_CORRUPT,         description: "the native slab allocator (src/libsys/native/heap_native.c) found a block or slab header it did not write -- memory corruption or a double free -- and ended the process with this status; the process's heap cannot be trusted after it" }
 
   app_entry:
     id: 43

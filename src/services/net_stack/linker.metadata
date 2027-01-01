@@ -7,14 +7,17 @@ kind = "service"
 native = true
 
 [resources]
-# stack_pages: mirror gfx_compositor (16 pages = 64 KiB) — the entry does no
-# deep recursion in this milestone.
+# stack_pages: the process's main stack at ring 3, 16 pages = 64 KiB, in the
+# native stack window (native_driver_load_ring3). It carries the start file,
+# async_initialize, the service pump and the idle hook's blocking waits; lwIP,
+# mbedTLS and the request handlers run on coroutine stacks in the image's data
+# (g_service_root_stack and the other coroutine stacks in net_stack.c).
 stack_pages = 16
-# heap_pages: sized to comfortably cover lwIP's static memory footprint from
-# lwipopts.h. MEM_SIZE is 64 KiB; the PBUF_POOL (PBUF_POOL_SIZE = 128 buffers,
-# each ~1.5 KiB incl. headers) is on the order of ~200 KiB; plus the UDP/TCP PCB
-# and TCP_SEG pools. That is already > 256 KiB, so we round up generously to
-# 512 pages (2 MiB) to leave headroom for the netif/ICMP step without a reflow.
+# heap_pages: the loader does not read it for a native image (only a WASM
+# image's linear memory is sized from it), so the value has no effect here.
+# lwIP's heap and pools are static in the image's zero-filled writable segment
+# (lwipopts.h), and mbedTLS allocates from vm_map anonymous memory
+# (heap_native.c).
 heap_pages = 512
 
 [deps]

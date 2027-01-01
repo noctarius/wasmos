@@ -78,8 +78,10 @@ checked-in file fails CI. Commit the regenerated `abi/generated/**` and
 `abi/errors.lock` with the IDL. The lock records every number already assigned;
 the generator refuses (exit 1, naming each code) an IDL that renumbers or drops
 one, which is what an insertion or reordering does. Fix the IDL, never the lock.
-Optionally re-verify the generated files compile with their toolchains (`clang`,
-`rustc`, `zig ast-check`, `go vet`, `asc`).
+Optionally re-verify the generated files compile with their toolchains (`clang
+-Werror`, `rustc -D warnings`, `go vet`, `asc`). `zig ast-check` only parses;
+Zig analyzes lazily, so type-check with `zig build-obj -target wasm32-freestanding`
+(never `zig run`, which targets the host).
 
 ## Step 3: Use it
 
@@ -104,3 +106,18 @@ lower)` appends a frame; `unwrap`/`root`/`is`/`as` inspect the chain (max depth
   test.
 - Never hand-edit `abi/generated/**`; never return a bare `-1` for a distinct
   failure — use a named transport value or a packed `(domain, code)`.
+- **Two PRs that append a domain collide on the next free `id`.** Git merges the
+  two hunks cleanly yet both claim the same id; re-read the registry and
+  re-run `gen_abi_errors.py --check` after rebasing onto a main that moved
+  `abi/errors.yaml`.
+- **The YAML descriptions are not the only prose.** `abi/hostcalls.yaml` and
+  `abi/opcodes.yaml` `doc:` fields name the codes a call or opcode returns; update
+  them with the code, since they are emitted into every language's stubs.
+- **Before changing what a function returns, grep its consumers for an exact
+  `== -1`.** Every consumer of a packed-error return tests `< 0`; a caller
+  comparing `== -1` silently stops matching once the value becomes a named code.
+- **Verify a reply-code argument by parsing the call, not by grepping `-1`.** The
+  reply code is the positional argument (5th of `ipc_send`, 4th of the vt
+  reply / `chardev_reply` helpers). A variable defaulted far from the send, or a
+  named constant whose value is `-1`, escapes a literal grep, and non-C services
+  (Zig, TypeScript) need their own scan.

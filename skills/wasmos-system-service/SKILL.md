@@ -208,6 +208,9 @@ Confirm the service's ready log and endpoint registration; exercise its IPC from
 client. Remove debug markers before committing.
 
 ## Guardrails
+- Shadow-stack and `[link]` memory traps (a 4 KiB local overflows as "Could not
+  extend linear memory"; `max_memory` must exceed `initial_memory`):
+  `skills/wasmos-wasm-driver/TRAPS.md`.
 - Never busy-spin; block on a select set / `ipc_wait`, or yield a coroutine.
 - Keep `libc`/`libsys` and their per-runtime wrappers in sync (repo rule).
 - Never modify `libs/warp`.

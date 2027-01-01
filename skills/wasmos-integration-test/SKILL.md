@@ -292,6 +292,10 @@ WASMOS_TEST_BATTERY=<its battery> ninja -C out/<dir> run-qemu-cli-test
 ninja -C out/<dir> run-qemu-test   # boot gate, always
 ```
 
+Trap list: read `TRAPS.md` in this directory before writing or debugging a test
+that touches storage, mounts, graphics, audio, networking, the host-tools
+battery, or CI triage.
+
 ## Known flaky tests
 
 A test that fails intermittently for a tracked reason is marked with its issue:

@@ -77,15 +77,15 @@ class VirtioNetE2ETest(unittest.TestCase):
 @requires_package("system/drivers/virtio_net.wap")
 class VirtioNetLateArpReplyTest(unittest.TestCase):
     """Regression: #473. The boot ARP probe's reply reaches the driver only
-    after net-stack has subscribed to RX.
+    after net-stack has attached to it.
 
     A QEMU filter-buffer on the netdev's transmit queue (frames the netdev sends
     to the guest) holds every inbound frame: its release interval is longer
     than the test, so nothing reaches the guest until the test turns the filter
     off, which flushes what it holds. The test turns it off once net-stack has
-    brought eth0 up -- net-stack sends its first NETDRV_IPC_RX_POLL, and so
-    subscribes, as soon as the interface is up -- so the driver drains the
-    gateway's reply with a subscriber already registered. The driver still
+    brought eth0 up -- which it does only once its NETDRV_IPC_ATTACH_REQ is
+    answered -- so the driver drains the gateway's reply into an attached
+    stack's rx ring. The driver still
     reports the device interrupt and the first received frame, and the frame is
     the ARP reply.
 

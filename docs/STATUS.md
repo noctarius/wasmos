@@ -10,9 +10,13 @@ linked feature documents for rationale and rollout plans.
 
 - `make_initfs` explicitly depends on the packed `net_stack.wap`, so net-stack
   changes rebuild the initfs payload that boot actually executes.
-- `net-stack` uses a dedicated virtio-net reply endpoint. RX delivery polls
-  the driver on its RX_FRAME_NOTIFY and while a reply says frames remain; no
-  poll runs on a timer (#1327).
+- `net-stack` and `virtio-net` move frames through two shared-memory rings per
+  interface that net-stack owns and lends the driver, with an edge-triggered
+  doorbell each way and backpressure instead of drops on a full ring (#1328,
+  doc 22, "Driver Frame Transport"). A 64-frame burst arrives whole in both
+  directions (`test_net_driver_burst.py`), where the per-frame protocol it
+  replaces (`LINK_GET`, `TX_FRAME`, `RX_POLL`, `RX_FRAME_NOTIFY`) passed 4 out
+  (four TX slots, #1125) and 8 in (the driver's 8-deep RX queue).
 - When its coroutine runtime has no runnable work, net-stack blocks on a
   select set covering its public, control, and driver-reply endpoints. The
   service pump invokes this idle wait on the process's main stack (never a
@@ -4168,8 +4172,9 @@ linked feature documents for rationale and rollout plans.
   taken), on inbound data, or after 30 s without progress; the CLOSE reply is
   immediate. `test_net_stack_tcp_server_e2e` closes right after a write, and
   right after filling a 16 KiB TX ring (several send buffers), and checks that
-  the peer receives every byte and then the FIN. UDP and packet TX drains drop
-  records beyond the driver's four free TX slots (#1125). The SLIRP TCP echo
+  the peer receives every byte and then the FIN. UDP and packet TX drains stop
+  while frames wait for driver ring room and resume when it frees (#1125). The
+  SLIRP TCP echo
   test covers connect + stream + echo. Server-side TCP is wired too:
   `NET_IPC_LISTEN` turns a bound stream socket into a listening pcb, and
   `NET_IPC_ACCEPT` posts a client-owned ring pair as an accept slot; the lwIP

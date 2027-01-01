@@ -713,6 +713,14 @@ enum {
     NET_PACKET_FRAME_MAX = 2048,
 };
 
+/* The attachment of a network stack to a NIC driver's frame transport
+ * (NETDRV_IPC_ATTACH_REQ, docs/architecture/22, "Driver Frame Transport").
+ */
+enum {
+    /* Version of netdrv_attach_descriptor_v1_t. */
+    NETDRV_ATTACH_DESCRIPTOR_VERSION = 1,
+};
+
 /* Framing of one datagram record inside a UDP socket ring: this header,
  * immediately followed by payload_bytes of payload.
  */

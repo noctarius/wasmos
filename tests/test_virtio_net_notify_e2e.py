@@ -21,7 +21,7 @@ class VirtioNetNotifyE2ETest(unittest.TestCase):
     rather than the driver directly.
 
     It exercises the whole receive path at once: the device interrupt, the
-    driver's per-consumer RX queues, net-stack's frame fan-out to packet
+    driver's frame rings to net-stack, net-stack's frame fan-out to packet
     sockets, and the socket ring doorbell. Requires the default virtio-net NIC
     (do not run with WASMOS_QEMU_NIC_MODEL=none).
     """
@@ -63,7 +63,7 @@ class VirtioNetNotifyE2ETest(unittest.TestCase):
         self.assertTrue(
             self.session.expect(NOTIFY_RX_RE, timeout_s=30),
             "no frame pushed to the packet socket (IRQ re-delivery, the driver's "
-            "per-consumer queues, or net-stack's fan-out is broken)",
+            "frame rings, or net-stack's fan-out is broken)",
         )
         match = NOTIFY_RX_RE.search(self.session.buf)
         assert match is not None

@@ -1,6 +1,8 @@
 /* virtio_net.c - Minimal VirtIO network WASM driver.
- * Provides adapter-neutral netdrv IPC for link/status queries while keeping
- * transport details private to this backend.
+ * Serves the adapter-neutral netdrv protocol: one network stack attaches
+ * (NETDRV_IPC_ATTACH_REQ) and frames then move between the device's virtqueues
+ * and the stack's two frame rings (docs/architecture/22, "Driver Frame
+ * Transport"), with link changes pushed as NETDRV_IPC_LINK_NOTIFY.
  *
  * The device is driven over the virtio 1.x PCI transport (virtio_modern.h): its
  * registers are device memory in BAR 4, granted as region 0 by the manifest's
@@ -10,6 +12,7 @@
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
+#include "wasmos/ringbuf.h"
 #include "wasmos/startup.h"
 #include "wasmos/virtio_modern.h"
 #include "wasmos/vring.h"
@@ -63,6 +66,10 @@
 #define VIRTIO_NET_MAX_QUEUE 256u   /* max supported queue size (desc map) */
 #define VIRTIO_NET_MAX_FRAME 1514u  /* Ethernet frame w/o FCS */
 #define NET_RX_POLL_INTERVAL_MS 10  /* timer-driven RX drain cadence (INTx workaround) */
+/* Ring room one received frame needs: its record's length prefix and the
+ * largest frame. A used buffer is taken from the device only when the stack's
+ * rx ring has this much room, so a full ring leaves frames in the device. */
+#define VIRTIO_NET_RX_RECORD_MAX (4u + VIRTIO_NET_MAX_FRAME)
 
 /* Kernel delivers a routed hardware IRQ as an IPC message of this type, with
  * arg0/request_id = irq line and source = IPC_ENDPOINT_NONE (see
@@ -114,10 +121,9 @@ static virtio_net_device_t g_dev;
  * end -- bus mastering off, INTx disabled -- until pci-bus answers
  * PCI_IPC_INTX_ENABLE_REQ. The request goes out from g_endpoint before the
  * service registers, and its answer is consumed by the request loop. Until then
- * a TX_FRAME is refused with WASMOS_ERR_NET_NOT_READY, which net-stack drops
- * like any frame it cannot send. A request that cannot be sent, or that pci-bus
- * refuses, ends the driver: the function cannot be armed, and the supervisor's
- * restart is the retry. */
+ * frames stay in the stack's tx ring. A request that cannot be sent, or that
+ * pci-bus refuses, ends the driver: the function cannot be armed, and the
+ * supervisor's restart is the retry. */
 #define NET_INTX_ENABLE_REQ_ID 0x7B30
 static uint8_t g_function_armed = 1u;
 static netdrv_stats_t g_stats;
@@ -151,35 +157,32 @@ static uint32_t g_tx_buf_top;
 static uint16_t g_tx_desc_buf[VIRTIO_NET_MAX_QUEUE];
 static uint32_t g_tx_completed; /* completed transmits reaped from the used ring */
 
-/* Received-frame delivery. Each consumer that has subscribed (via RX_POLL) gets
- * its OWN queue, and a drained frame is copied into every one of them; RX_POLL
- * then serves the calling consumer from its own queue and posts
- * RX_FRAME_NOTIFY to each subscriber. Before any subscriber exists (e.g. the
- * boot ARP self-probe reply) frames are dropped.
- *
- * Per-consumer queues rather than one shared ring, because consumers here are
- * independent: net-stack polls on a timer as well as on notification, and a
- * single ring let whichever consumer asked first take a frame another was
- * waiting for -- and a single subscriber slot let the same poll silently
- * reassign the notification channel out from under a second consumer, which is
- * why an app subscribing alongside net-stack never received a push. Depth is
- * halved so two queues cost what one used to. */
-#define VIRTIO_NET_RXQ_DEPTH 8u
-#define VIRTIO_NET_RX_SUBS_MAX 2u
+/* The attached network stack (NETDRV_IPC_ATTACH_REQ; docs/architecture/22,
+ * "Driver Frame Transport"). The stack owns both rings and lent them; this
+ * driver holds a READ|WRITE window on each for the attachment's life and owns
+ * no shared buffer. `rx` is this driver's producer handle on the wire-to-stack
+ * ring, `tx` its consumer handle on the stack-to-wire ring. The attachment ends
+ * when the stack's process ends (its hangup, requested at attach) or when the
+ * same process attaches again; the stack's release of the rings revokes the
+ * windows by itself, and until the hangup arrives a revoked window reads as a
+ * corrupt ring, which moves nothing. */
 typedef struct {
-    uint16_t len;
-    uint8_t data[VIRTIO_NET_MAX_FRAME];
-} net_rx_slot_t;
-typedef struct {
-    int32_t endpoint; /* -1 when the slot is free */
-    uint32_t head;
-    uint32_t tail;
-    uint32_t count;
-    net_rx_slot_t slots[VIRTIO_NET_RXQ_DEPTH];
-} net_rx_sub_t;
-static net_rx_sub_t g_rx_subs[VIRTIO_NET_RX_SUBS_MAX];
-static uint8_t g_rx_subs_initialised;
-static int32_t g_link_sub_endpoint = -1;
+    uint8_t active;
+    int32_t stack_endpoint; /* the attach's sender: LINK_NOTIFY goes here */
+    int32_t stack_context;  /* its process */
+    int32_t stack_doorbell; /* the stack's notification endpoint, granted to us */
+    int32_t rx_borrow;
+    int32_t tx_borrow;
+    wasmos_ringbuf_t rx;
+    wasmos_ringbuf_t tx;
+    uint8_t tx_broken; /* the tx ring held bytes no correct producer publishes */
+} net_attachment_t;
+static net_attachment_t g_att;
+/* This driver's doorbell: a notification endpoint in its select set, granted to
+ * the attached stack, which rings it after publishing frames onto a tx ring
+ * this driver had read to the end and after freeing rx room this driver armed a
+ * wait for. */
+static uint32_t g_doorbell;
 
 static int is_virtio_net_device(uint16_t vendor_id, uint16_t device_id) {
     if (vendor_id != VIRTIO_PCI_VENDOR_ID) {
@@ -371,92 +374,6 @@ static int rx_arm(void) {
     return (int)VIRTIO_NET_RX_BUF_COUNT;
 }
 
-static void rx_subs_init(void) {
-    if (g_rx_subs_initialised) {
-        return;
-    }
-    for (uint32_t i = 0; i < VIRTIO_NET_RX_SUBS_MAX; ++i) {
-        g_rx_subs[i].endpoint = -1;
-        g_rx_subs[i].head = 0;
-        g_rx_subs[i].tail = 0;
-        g_rx_subs[i].count = 0;
-    }
-    g_rx_subs_initialised = 1u;
-}
-
-/* The subscriber record for `endpoint`, claiming a free slot on first use.
- * Returns 0 when every slot is taken by a different consumer; the caller still
- * gets its RX_POLL answered, it just receives no pushes. */
-static net_rx_sub_t* rx_sub_for(int32_t endpoint) {
-    rx_subs_init();
-    for (uint32_t i = 0; i < VIRTIO_NET_RX_SUBS_MAX; ++i) {
-        if (g_rx_subs[i].endpoint == endpoint) {
-            return &g_rx_subs[i];
-        }
-    }
-    for (uint32_t i = 0; i < VIRTIO_NET_RX_SUBS_MAX; ++i) {
-        if (g_rx_subs[i].endpoint < 0) {
-            g_rx_subs[i].endpoint = endpoint;
-            g_rx_subs[i].head = 0;
-            g_rx_subs[i].tail = 0;
-            g_rx_subs[i].count = 0;
-            return &g_rx_subs[i];
-        }
-    }
-    return 0;
-}
-
-static int rx_subs_any(void) {
-    rx_subs_init();
-    for (uint32_t i = 0; i < VIRTIO_NET_RX_SUBS_MAX; ++i) {
-        if (g_rx_subs[i].endpoint >= 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* Copy a received frame into every subscriber's queue. A full queue drops for
- * that consumer alone, so a stalled reader cannot blind the others. */
-static void rx_queue_push(const uint8_t* frame, uint16_t len) {
-    rx_subs_init();
-    if (len > VIRTIO_NET_MAX_FRAME) {
-        len = VIRTIO_NET_MAX_FRAME;
-    }
-    for (uint32_t i = 0; i < VIRTIO_NET_RX_SUBS_MAX; ++i) {
-        net_rx_sub_t* sub = &g_rx_subs[i];
-        if (sub->endpoint < 0) {
-            continue;
-        }
-        if (sub->count >= VIRTIO_NET_RXQ_DEPTH) {
-            g_stats.rx_drops++;
-            continue;
-        }
-        net_rx_slot_t* slot = &sub->slots[sub->tail];
-        slot->len = len;
-        __builtin_memcpy(slot->data, frame, len);
-        sub->tail = (sub->tail + 1u) % VIRTIO_NET_RXQ_DEPTH;
-        sub->count++;
-    }
-}
-
-/* Pop the oldest frame queued for one subscriber into out (up to max bytes).
- * Returns its length, or 0 if that subscriber has nothing queued. */
-static uint16_t rx_queue_pop(net_rx_sub_t* sub, uint8_t* out, uint32_t max) {
-    if (!sub || sub->count == 0u) {
-        return 0;
-    }
-    net_rx_slot_t* slot = &sub->slots[sub->head];
-    uint16_t len = slot->len;
-    if (len > max) {
-        len = (uint16_t)max;
-    }
-    __builtin_memcpy(out, slot->data, len);
-    sub->head = (sub->head + 1u) % VIRTIO_NET_RXQ_DEPTH;
-    sub->count--;
-    return len;
-}
-
 /* Allocate the TX packet pool and initialise the free-buffer stack. */
 static int tx_arm(void) {
     int32_t pages =
@@ -500,9 +417,10 @@ static int32_t tx_take_buf(void) {
 }
 
 /* Post TX buffer b (already holding hdr+payload of total_len) as a device-
- * readable descriptor and kick. On ring-full, returns the buffer to the free
- * stack and returns -1. */
-static int tx_post(uint16_t b, uint32_t total_len) {
+ * readable descriptor, kicking the device when `kick` is set; a batch kicks
+ * once after its last post. On ring-full, returns the buffer to the free stack
+ * and returns -1. */
+static int tx_post(uint16_t b, uint32_t total_len, int kick) {
     int32_t d = vring_alloc_desc(&g_txq.vq,
                                  g_tx_pool_phys + (uint64_t)b * VIRTIO_NET_TX_BUF_SIZE,
                                  total_len,
@@ -513,32 +431,11 @@ static int tx_post(uint16_t b, uint32_t total_len) {
     }
     g_tx_desc_buf[d] = (uint16_t)b;
     vring_publish(&g_txq.vq, (uint16_t)d);
-    vring_kick(&g_txq.vq);
+    if (kick) {
+        vring_kick(&g_txq.vq);
+    }
     g_stats.tx_packets++;
     return 0;
-}
-
-/* Transmit one Ethernet frame from the client's granted buffer. WASMOS_ERR_NET_*. */
-static int tx_send(int32_t buffer_id, int32_t frame_len) {
-    if (frame_len <= 0 || frame_len > (int32_t)VIRTIO_NET_MAX_FRAME) {
-        return WASMOS_ERR_NET_INVALID;
-    }
-    int32_t b = tx_take_buf();
-    if (b < 0) {
-        return WASMOS_ERR_NET_QUEUE_FULL;
-    }
-    uint8_t* buf = g_tx_pool + (uint64_t)b * VIRTIO_NET_TX_BUF_SIZE;
-    for (uint32_t i = 0; i < VIRTIO_NET_HDR_LEN; ++i) {
-        buf[i] = 0;
-    }
-    if (wasmos_sys_buffer_read(buffer_id, buf + VIRTIO_NET_HDR_LEN, frame_len, 0) != 0) {
-        g_tx_buf_free[g_tx_buf_top++] = (uint16_t)b; /* return the buffer */
-        return WASMOS_ERR_NET_IO_ERROR;
-    }
-    if (tx_post((uint16_t)b, VIRTIO_NET_HDR_LEN + (uint32_t)frame_len) != 0) {
-        return WASMOS_ERR_NET_QUEUE_FULL;
-    }
-    return WASMOS_ERR_NONE;
 }
 
 /* Transmit a driver-local frame (used by the ARP self-probe). Returns 0 or -1. */
@@ -552,34 +449,7 @@ static int tx_post_local(const uint8_t* frame, uint32_t frame_len) {
         buf[i] = 0;
     }
     __builtin_memcpy(buf + VIRTIO_NET_HDR_LEN, frame, frame_len);
-    return tx_post((uint16_t)b, VIRTIO_NET_HDR_LEN + frame_len);
-}
-
-/* Drain one completed RX frame into a local buffer (self-probe path). Returns
- * the frame length (> 0) or 0 if none pending; recycles the descriptor. */
-static int rx_poll_local(uint8_t* out, uint32_t max) {
-    uint32_t used_len = 0;
-    int32_t id = vring_get_used(&g_rxq.vq, &used_len);
-    if (id < 0) {
-        return 0;
-    }
-    int frame_len = 0;
-    uint64_t addr = g_rxq.vq.desc[id].addr;
-    uint32_t bidx = (uint32_t)((addr - g_rx_pool_phys) / VIRTIO_NET_RX_BUF_SIZE);
-    if (bidx < VIRTIO_NET_RX_BUF_COUNT && used_len > VIRTIO_NET_HDR_LEN &&
-        used_len <= VIRTIO_NET_RX_BUF_SIZE) {
-        uint32_t flen = used_len - VIRTIO_NET_HDR_LEN;
-        if (flen > max) {
-            flen = max;
-        }
-        uint8_t* buf = g_rx_pool + (uint64_t)bidx * VIRTIO_NET_RX_BUF_SIZE;
-        __builtin_memcpy(out, buf + VIRTIO_NET_HDR_LEN, flen);
-        g_stats.rx_packets++;
-        frame_len = (int)flen;
-    }
-    vring_publish(&g_rxq.vq, (uint16_t)id);
-    vring_kick(&g_rxq.vq);
-    return frame_len;
+    return tx_post((uint16_t)b, VIRTIO_NET_HDR_LEN + frame_len, 1);
 }
 
 /* Connectivity probe: broadcast an ARP request for the SLIRP gateway (10.0.2.2)
@@ -685,46 +555,141 @@ static void net_rx_report_irq(void) {
     net_rx_report_emit();
 }
 
-/* Drain completed RX frames out of the vring and enqueue each for every
- * subscriber; with none subscribed yet (the boot probe's reply, typically) a
- * frame is dropped. Returns the number enqueued. Shared by the interrupt
- * handlers (push), RX_POLL (pull) and the INTx timed drain. */
-static int net_drain_rx(void) {
-    uint8_t frame[VIRTIO_NET_MAX_FRAME];
-    int enqueued = 0;
-    int n;
-    while ((n = rx_poll_local(frame, sizeof frame)) > 0) {
-        net_rx_report_frame(frame, n);
-        if (rx_subs_any()) {
-            rx_queue_push(frame, (uint16_t)n);
-            enqueued++;
-        }
-    }
-    return enqueued;
-}
-
-/* Tell the RX subscriber, if there is one, how many frames are queued for it.
- * Fire-and-forget: one notify per drained batch, not per frame. */
-static void net_notify_subscriber(void) {
-    rx_subs_init();
-    for (uint32_t i = 0; i < VIRTIO_NET_RX_SUBS_MAX; ++i) {
-        const net_rx_sub_t* sub = &g_rx_subs[i];
-        if (sub->endpoint < 0 || sub->count == 0u) {
-            continue;
-        }
-        (void)wasmos_ipc_send(
-            sub->endpoint, g_endpoint, NETDRV_IPC_RX_FRAME_NOTIFY, 0, (int32_t)sub->count, 0, 0, 0);
+/* Ring the attached stack's doorbell. A refused ring (the stack is ending)
+ * changes nothing: its hangup detaches the rings. */
+static void net_ring_stack(void) {
+    if (g_att.active && g_att.stack_doorbell >= 0) {
+        (void)wasmos_ipc_notify(g_att.stack_doorbell);
     }
 }
 
-/* Reap completed TX, drain the RX used-ring, and notify a subscriber if any
- * frames were queued. Shared by the device IRQ handler and the timer-driven RX
- * poll (see the main loop). */
-static void net_service_rx(void) {
+/* Move received frames from the RX virtqueue into the stack's rx ring, one
+ * record per frame, and re-post each buffer to the device. A buffer is taken
+ * from the device only when the ring has room for the largest frame; a full
+ * ring arms a wait for room, which the stack answers by ringing this driver's
+ * doorbell, and the frames wait in the device meanwhile. Without an attached
+ * stack (the boot ARP probe's reply, typically) a frame is dropped. The batch
+ * is published once, and the stack's doorbell rung only when it had read the
+ * ring to the end (wasmos_ringbuf_publish_wake). */
+static void net_drain_rx(void) {
+    uint32_t since = g_att.rx.my_write;
+    int reposted = 0;
+    while (vring_has_used(&g_rxq.vq)) {
+        if (g_att.active) {
+            int32_t room = wasmos_ringbuf_space(&g_att.rx, 1u);
+            if (room < (int32_t)VIRTIO_NET_RX_RECORD_MAX &&
+                wasmos_ringbuf_arm_space(&g_att.rx) < VIRTIO_NET_RX_RECORD_MAX) {
+                break;
+            }
+        }
+        uint32_t used_len = 0;
+        int32_t id = vring_get_used(&g_rxq.vq, &used_len);
+        if (id < 0) {
+            continue; /* a corrupt used element, skipped by the vring core */
+        }
+        uint64_t addr = g_rxq.vq.desc[id].addr;
+        uint32_t bidx = (uint32_t)((addr - g_rx_pool_phys) / VIRTIO_NET_RX_BUF_SIZE);
+        if (bidx < VIRTIO_NET_RX_BUF_COUNT && used_len > VIRTIO_NET_HDR_LEN &&
+            used_len <= VIRTIO_NET_RX_BUF_SIZE) {
+            uint32_t len = used_len - VIRTIO_NET_HDR_LEN;
+            const uint8_t* frame =
+                g_rx_pool + (uint64_t)bidx * VIRTIO_NET_RX_BUF_SIZE + VIRTIO_NET_HDR_LEN;
+            if (len > VIRTIO_NET_MAX_FRAME) {
+                len = VIRTIO_NET_MAX_FRAME;
+            }
+            g_stats.rx_packets++;
+            net_rx_report_frame(frame, (int)len);
+            if (g_att.active && wasmos_ringbuf_write_record_deferred(&g_att.rx, frame, len) < 0) {
+                g_stats.rx_drops++; /* a corrupt ring: nothing moves through it */
+            }
+        }
+        vring_publish(&g_rxq.vq, (uint16_t)id);
+        reposted = 1;
+    }
+    if (reposted) {
+        vring_kick(&g_rxq.vq);
+    }
+    if (g_att.active && wasmos_ringbuf_publish_wake(&g_att.rx, since)) {
+        net_ring_stack();
+    }
+}
+
+/* Move frames from the stack's tx ring into free TX buffers and post them to
+ * the device, kicking once for the batch. The records stay in the ring while
+ * every TX buffer is in flight; a completion interrupt (or the INTx timed
+ * drain) runs this again. Answers a wait for room the stack armed. A record
+ * longer than a frame is skipped and counted in tx_drops. */
+static void net_drain_tx(void) {
+    int posted = 0;
+    int took = 0;
+    if (!g_att.active || !g_function_armed) {
+        return;
+    }
+    for (;;) {
+        uint32_t len = 0;
+        int32_t b = tx_take_buf();
+        if (b < 0) {
+            break;
+        }
+        uint8_t* buf = g_tx_pool + (uint64_t)b * VIRTIO_NET_TX_BUF_SIZE;
+        int32_t got = wasmos_ringbuf_read_record(
+            &g_att.tx, buf + VIRTIO_NET_HDR_LEN, VIRTIO_NET_MAX_FRAME, &len);
+        if (got <= 0) {
+            g_tx_buf_free[g_tx_buf_top++] = (uint16_t)b;
+            if (got == WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE) {
+                (void)wasmos_ringbuf_skip(&g_att.tx, len + 4u);
+                g_stats.tx_drops++;
+                took = 1;
+                continue;
+            }
+            if (got == 0) {
+                took = 1;
+                continue; /* an empty record carries no frame */
+            }
+            if (got == WASMOS_ERR_LIBSYS_RING_CORRUPT) {
+                g_att.tx_broken = 1u;
+            }
+            break;
+        }
+        took = 1;
+        for (uint32_t i = 0; i < VIRTIO_NET_HDR_LEN; ++i) {
+            buf[i] = 0;
+        }
+        if (tx_post((uint16_t)b, VIRTIO_NET_HDR_LEN + (uint32_t)got, 0) != 0) {
+            g_stats.tx_drops++;
+            break;
+        }
+        posted = 1;
+    }
+    if (posted) {
+        vring_kick(&g_txq.vq);
+    }
+    if (took && wasmos_ringbuf_space_waiter(&g_att.tx)) {
+        net_ring_stack();
+    }
+}
+
+/* Reap completed TX, then move frames both ways. Shared by the interrupt
+ * handlers, the doorbell and the INTx timed drain (see the main loop). */
+static void net_service_rings(void) {
     tx_reap();
-    if (net_drain_rx()) {
-        net_notify_subscriber();
+    net_drain_tx();
+    net_drain_rx();
+}
+
+/* 1 when the loop may park: no stack attached, every TX buffer in flight (a
+ * completion wakes the loop), a tx ring that turned out corrupt (it moves
+ * nothing until the stack attaches again), or the tx ring found empty by the
+ * pre-park check that pairs with the stack's wasmos_ringbuf_publish_wake. */
+static int net_may_park(void) {
+    if (!g_att.active || !g_function_armed || g_att.tx_broken) {
+        return 1;
     }
+    tx_reap();
+    if (g_tx_buf_top == 0u) {
+        return 1;
+    }
+    return wasmos_ringbuf_park_ready(&g_att.tx);
 }
 
 /* Device interrupt handler (WASMOS_IPC_IRQ_EVENT_TYPE for this device's line). Reading
@@ -747,7 +712,7 @@ static void net_handle_irq(void) {
      * device's on the shared line, or this device's configuration change (bit
      * 1, published by the main loop's link poll). */
     uint8_t isr = virtio_modern_isr(&g_dev.vm);
-    net_service_rx();
+    net_service_rings();
     if ((isr & VIRTIO_NET_ISR_QUEUE) != 0u) {
         net_rx_report_irq();
     }
@@ -768,7 +733,7 @@ static void net_publish_link_change(void);
 static void net_handle_msi(int32_t entry) {
     (void)entry;
     net_publish_link_change();
-    net_service_rx();
+    net_service_rings();
     net_rx_report_irq();
 }
 
@@ -951,26 +916,127 @@ static void send_error(int32_t dest, int32_t request_id, int32_t code) {
     (void)wasmos_ipc_send(dest, g_endpoint, NETDRV_IPC_ERROR, request_id, code, 0, 0, 0);
 }
 
-static void handle_link_get(int32_t source, int32_t request_id, int32_t buffer_id) {
-    int32_t link_up;
+/* End the attachment: detach both ring windows. The borrows stay the stack's
+ * to withdraw, and its grant of this driver's doorbell lapses with its
+ * process. */
+static void net_detach(void) {
+    if (!g_att.active) {
+        return;
+    }
+    (void)wasmos_xfer_buffer_unmap_borrow(g_att.rx_borrow);
+    (void)wasmos_xfer_buffer_unmap_borrow(g_att.tx_borrow);
+    __builtin_memset(&g_att, 0, sizeof(g_att));
+    g_att.stack_endpoint = -1;
+    g_att.stack_doorbell = -1;
+    (void)printf("[virtio-net] stack detached\n");
+}
+
+/* Map one ring the stack lent: the borrow the stack's process granted on
+ * `buffer_id`, at least `bytes` long, as a READ|WRITE window holding an
+ * initialised ring. Returns 0 with the borrow in *out_borrow, or a negative
+ * packed code; a window mapped before a failure is unmapped. */
+static int32_t net_map_ring(int32_t context, uint32_t buffer_id, uint32_t bytes,
+                            wasmos_ringbuf_t* ring, int32_t* out_borrow) {
+    const int32_t rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    int32_t borrow = wasmos_xfer_buffer_lent_borrow((int32_t)buffer_id, context, rights);
+    if (borrow <= 0) {
+        return borrow < 0 ? borrow : WASMOS_ERR_NET_INVALID;
+    }
+    /* The object is whole pages; the ring is the first `bytes` of it. */
+    int32_t size = wasmos_xfer_buffer_borrow_size(borrow);
+    if (size < 0) {
+        return size;
+    }
+    if ((uint32_t)size < bytes) {
+        return WASMOS_ERR_NET_INVALID;
+    }
+    int32_t off = wasmos_xfer_buffer_map_borrow(borrow, rights);
+    if (off < 0) {
+        return off;
+    }
+    if (wasmos_ringbuf_attach(ring, ptr_cast(uint8_t, (uint32_t)off), bytes) != 0) {
+        (void)wasmos_xfer_buffer_unmap_borrow(borrow);
+        return WASMOS_ERR_NET_INVALID;
+    }
+    *out_borrow = borrow;
+    return 0;
+}
+
+/* NETDRV_IPC_ATTACH_REQ: arg0 = the stack's descriptor buffer, arg1 = the
+ * descriptor's offset in it, arg2 = its size (abi/opcodes.yaml). Maps both
+ * rings, takes the stack's doorbell, grants this driver's, asks for the
+ * stack's hangup, and writes the driver's half of the descriptor back. */
+static void handle_attach(const wasmos_ipc_message_t* msg) {
+    int32_t source = msg->source;
+    int32_t request_id = msg->request_id;
+    int32_t buffer_id = msg->arg0;
+    int32_t offset = msg->arg1;
+    netdrv_attach_descriptor_v1_t desc;
+    net_attachment_t next;
+    int32_t rc;
+
     if (!g_dev.present || !g_dev.ready) {
         send_error(source, request_id, WASMOS_ERR_NET_NOT_READY);
         return;
     }
-    if (wasmos_sys_buffer_write(buffer_id, g_dev.mac, 6, 0) != 0) {
-        send_error(source, request_id, WASMOS_ERR_NET_IO_ERROR);
+    int32_t context = wasmos_ipc_endpoint_owner(source);
+    if (context <= 0 || msg->arg2 != (int32_t)sizeof(desc) ||
+        wasmos_sys_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0 ||
+        desc.version != NETDRV_ATTACH_DESCRIPTOR_VERSION || desc.bytes != sizeof(desc)) {
+        send_error(source, request_id, WASMOS_ERR_NET_INVALID);
         return;
     }
-    link_up = ((g_dev.status_word & VIRTIO_NET_S_LINK_UP) != 0u) ? 1 : 0;
-    g_link_sub_endpoint = source;
-    (void)wasmos_ipc_send(source,
-                          g_endpoint,
-                          NETDRV_IPC_RESP,
-                          request_id,
-                          link_up,
-                          (int32_t)g_dev.status_word,
-                          (int32_t)VIRTIO_NET_MTU_BASELINE,
-                          0);
+    /* One stack at a time. Another process's attach is refused while the
+     * attached stack's process lives; the same process's replaces it. */
+    if (g_att.active && g_att.stack_context != context &&
+        wasmos_ipc_endpoint_owner(g_att.stack_endpoint) == g_att.stack_context) {
+        send_error(source, request_id, WASMOS_ERR_NET_ADDR_IN_USE);
+        return;
+    }
+    net_detach();
+
+    __builtin_memset(&next, 0, sizeof(next));
+    rc = net_map_ring(context, desc.rx_buffer_id, desc.rx_bytes, &next.rx, &next.rx_borrow);
+    if (rc == 0) {
+        rc = net_map_ring(context, desc.tx_buffer_id, desc.tx_bytes, &next.tx, &next.tx_borrow);
+        if (rc != 0) {
+            (void)wasmos_xfer_buffer_unmap_borrow(next.rx_borrow);
+        }
+    }
+    if (rc == 0) {
+        rc = wasmos_ipc_notify_grant((int32_t)g_doorbell, source);
+        if (rc == 0) {
+            rc = wasmos_ipc_peer_await(g_endpoint, source);
+        }
+        if (rc != 0) {
+            (void)wasmos_xfer_buffer_unmap_borrow(next.rx_borrow);
+            (void)wasmos_xfer_buffer_unmap_borrow(next.tx_borrow);
+        }
+    }
+    if (rc != 0) {
+        send_error(source, request_id, rc);
+        return;
+    }
+    desc.driver_doorbell = g_doorbell;
+    desc.link_up = ((g_dev.status_word & VIRTIO_NET_S_LINK_UP) != 0u) ? 1u : 0u;
+    desc.status_word = g_dev.status_word;
+    desc.mtu = VIRTIO_NET_MTU_BASELINE;
+    __builtin_memcpy(desc.mac, g_dev.mac, sizeof(desc.mac));
+    rc = wasmos_sys_buffer_write(buffer_id, &desc, (int32_t)sizeof(desc), offset);
+    if (rc != 0) {
+        (void)wasmos_xfer_buffer_unmap_borrow(next.rx_borrow);
+        (void)wasmos_xfer_buffer_unmap_borrow(next.tx_borrow);
+        send_error(source, request_id, rc);
+        return;
+    }
+    next.active = 1u;
+    next.stack_endpoint = source;
+    next.stack_context = context;
+    next.stack_doorbell = (int32_t)desc.stack_doorbell;
+    g_att = next;
+    (void)printf("[virtio-net] stack attached\n");
+    (void)wasmos_ipc_send(
+        source, g_endpoint, NETDRV_IPC_RESP, request_id, WASMOS_ERR_NONE, 0, 0, 0);
 }
 
 static void net_publish_link_change(void) {
@@ -983,8 +1049,8 @@ static void net_publish_link_change(void) {
         return;
     }
     g_dev.status_word = status_word;
-    if (g_link_sub_endpoint >= 0) {
-        (void)wasmos_ipc_send(g_link_sub_endpoint,
+    if (g_att.active) {
+        (void)wasmos_ipc_send(g_att.stack_endpoint,
                               g_endpoint,
                               NETDRV_IPC_LINK_NOTIFY,
                               0,
@@ -1002,52 +1068,6 @@ static void handle_stats_get(int32_t source, int32_t request_id, int32_t buffer_
     }
     if (wasmos_sys_buffer_write(buffer_id, &g_stats, (int32_t)sizeof(g_stats), 0) != 0) {
         send_error(source, request_id, WASMOS_ERR_NET_IO_ERROR);
-        return;
-    }
-    (void)wasmos_ipc_send(
-        source, g_endpoint, NETDRV_IPC_RESP, request_id, WASMOS_ERR_NONE, 0, 0, 0);
-}
-
-/* NETDRV_IPC_RX_POLL: register the caller as the RX_FRAME_NOTIFY subscriber and
- * deliver the next queued frame (if any) into its borrowed buffer. Replies RESP
- * with arg0 = frame length (0 = queue empty) and arg1 = frames still queued. */
-static void handle_rx_poll(int32_t source, int32_t request_id, int32_t buffer_id) {
-    if (!g_dev.present || !g_dev.ready) {
-        send_error(source, request_id, WASMOS_ERR_NET_NOT_READY);
-        return;
-    }
-    net_rx_sub_t* sub = rx_sub_for(source); /* subscribe on first poll */
-    (void)net_drain_rx();                   /* pull path: also collect anything in the vring */
-
-    uint8_t frame[VIRTIO_NET_MAX_FRAME];
-    uint16_t len = rx_queue_pop(sub, frame, sizeof frame);
-    if (len > 0u) {
-        if (wasmos_sys_buffer_write(buffer_id, frame, (int32_t)len, 0) != 0) {
-            send_error(source, request_id, WASMOS_ERR_NET_IO_ERROR);
-            return;
-        }
-    }
-    (void)wasmos_ipc_send(source,
-                          g_endpoint,
-                          NETDRV_IPC_RESP,
-                          request_id,
-                          (int32_t)len,
-                          (int32_t)(sub ? sub->count : 0u),
-                          0,
-                          0);
-}
-
-/* NETDRV_IPC_TX_FRAME: transmit the frame in the caller's borrowed buffer.
- * arg0 carries the frame length. Replies RESP(WASMOS_ERR_NONE) once queued. */
-static void handle_tx_frame(int32_t source, int32_t request_id, int32_t frame_len,
-                            int32_t buffer_id) {
-    if (!g_dev.present || !g_dev.ready || !g_function_armed) {
-        send_error(source, request_id, WASMOS_ERR_NET_NOT_READY);
-        return;
-    }
-    int rc = tx_send(buffer_id, frame_len);
-    if (rc != WASMOS_ERR_NONE) {
-        send_error(source, request_id, rc);
         return;
     }
     (void)wasmos_ipc_send(
@@ -1173,9 +1193,17 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         net_probe_send();
     }
 
-    /* Finish all local setup before publishing the endpoint. Clients may send
-     * LINK_GET as soon as registration completes, so no startup operation may
-     * run between publication and the handler loop that drains it. */
+    /* Finish all local setup before publishing the endpoint. A stack may send
+     * NETDRV_IPC_ATTACH_REQ as soon as registration completes, so no startup
+     * operation may run between publication and the handler loop that drains
+     * it. */
+    __builtin_memset(&g_att, 0, sizeof(g_att));
+    g_att.stack_endpoint = -1;
+    g_att.stack_doorbell = -1;
+    if (wasmos_ipc_notification_create(&g_doorbell) != 0) {
+        (void)printf("[virtio-net] doorbell create failed\n");
+        return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
+    }
     /* The class instance is the PCI function, so a restarted driver registers
      * the instance its predecessor held and net-stack rebinds that interface to
      * it; two NICs never claim the same instance. */
@@ -1192,23 +1220,25 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * re-delivers per notification, so the loop is a plain blocking wait. Under
      * INTx it cannot be: QEMU's legacy path re-fires reliably only for the first
      * assertion (see net_handle_irq), so continuous RX falls back to draining
-     * the ring on a bounded timeout — a timer, not a spin. */
+     * the ring on a bounded timeout — a timer, not a spin. The doorbell is in
+     * the set as well: the stack rings it for frames to send and for rx room. */
     int32_t sel = wasmos_ipc_select_create();
-    if (sel < 0 || wasmos_ipc_select_add(sel, g_endpoint) != 0) {
+    if (sel < 0 || wasmos_ipc_select_add(sel, g_endpoint) != 0 ||
+        wasmos_ipc_select_add(sel, (int32_t)g_doorbell) != 0) {
         (void)printf("[virtio-net] select setup failed\n");
         return WASMOS_ERR_DRIVER_SELECT_SETUP;
     }
 
     for (;;) {
         wasmos_ipc_message_t msg;
+        /* The doorbell is taken before the rings are serviced below, so a ring
+         * that lands while they are keeps the select set ready. */
+        (void)wasmos_ipc_notification_take((int32_t)g_doorbell);
         /* Handler loop: drain and dispatch EVERY pending message each iteration,
          * unconditionally. wasmos_ipc_select_wait_timeout only reports
          * edge-signalled readiness (a single latched ready_ep), so a request
          * that arrived without an edge — or while RX was being serviced — must be
-         * picked up here rather than stranded until some future signal. Draining
-         * only on the "ready" branch deadlocks: a client blocked on a LINK_GET/TX
-         * reply never gets it, because its request sits undrained on the timeout
-         * branch. */
+         * picked up here rather than stranded until some future signal. */
         while (wasmos_ipc_try_recv_message(g_endpoint, &msg) > 0) {
             /* Hardware IRQ arrives as WASMOS_IPC_IRQ_EVENT_TYPE with source=NONE (< 0),
              * so handle it before the source check that guards request traffic. */
@@ -1218,6 +1248,16 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             }
             if (msg.type == WASMOS_IPC_MSI_EVENT_TYPE) {
                 net_handle_msi(msg.arg0);
+                continue;
+            }
+            /* The attached stack's process ended (requested at attach): its
+             * rings are already revoked.
+             * TODO(#1330): no test ends net-stack and attaches a successor:
+             * net-stack is not a supervised unit, so nothing restarts it. */
+            if (msg.type == WASMOS_IPC_HANGUP) {
+                if (g_att.active && (int32_t)msg.arg0 == g_att.stack_endpoint) {
+                    net_detach();
+                }
                 continue;
             }
             if (msg.source < 0) {
@@ -1230,29 +1270,29 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             if (armed > 0) {
                 continue;
             }
-            /* FIXME(owner-push): net protocol must carry the client buffer_id/grant;
-             * threading msg.arg0 (msg.arg1 for TX, whose arg0 is frame_len) as a
-             * placeholder buffer_id until the wire protocol is defined. */
-            if (msg.type == NETDRV_IPC_LINK_GET) {
-                handle_link_get(msg.source, msg.request_id, msg.arg0);
+            /* STATS_GET's arg0 is the id of a buffer the client lent WRITE. */
+            if (msg.type == NETDRV_IPC_ATTACH_REQ) {
+                handle_attach(&msg);
             } else if (msg.type == NETDRV_IPC_STATS_GET) {
                 handle_stats_get(msg.source, msg.request_id, msg.arg0);
-            } else if (msg.type == NETDRV_IPC_RX_POLL) {
-                handle_rx_poll(msg.source, msg.request_id, msg.arg0);
-            } else if (msg.type == NETDRV_IPC_TX_FRAME) {
-                handle_tx_frame(msg.source, msg.request_id, msg.arg0, msg.arg1);
             } else {
                 send_error(msg.source, msg.request_id, WASMOS_ERR_NET_INVALID);
             }
         }
         net_publish_link_change();
+        /* Every wake services both rings, whatever woke the loop: the
+         * doorbell, a completion, or a message. */
+        net_service_rings();
+        if (!net_may_park()) {
+            continue;
+        }
         if (g_dev.msix_enabled) {
             /* The vector fires for every completion, so block outright. */
             (void)wasmos_ipc_select_wait(sel);
         } else {
-            /* Idle: poll the RX ring + reap TX (INTx re-delivery workaround),
-             * then block until the next message or the poll deadline. */
-            net_service_rx();
+            /* Idle: block until the next message, doorbell or the poll deadline,
+             * after which the rings are serviced again (INTx re-delivery
+             * workaround). */
             if (!wasmos_sys_wait_parked(
                     wasmos_ipc_select_wait_timeout(sel, NET_RX_POLL_INTERVAL_MS))) {
                 /* A failed wait returns immediately, so this poll loop stops

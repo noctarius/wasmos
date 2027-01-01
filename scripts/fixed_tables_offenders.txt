@@ -100,7 +100,6 @@ src/drivers/input/virtio_input/virtio_input.c args [128] #1300
 src/drivers/input/virtio_input/virtio_input.c g_desc_buf [VIRTIO_INPUT_MAX_QUEUE] #1300
 src/drivers/input/virtio_input/virtio_input_events.h subscribers [VIN_MAX_SUBSCRIBERS] #1300
 src/drivers/net/virtio_net/virtio_net.c args [128] #1300
-src/drivers/net/virtio_net/virtio_net.c g_rx_subs [VIRTIO_NET_RX_SUBS_MAX] #1300
 src/drivers/net/virtio_net/virtio_net.c g_tx_buf_free [VIRTIO_NET_TX_BUF_COUNT] #1300
 src/drivers/net/virtio_net/virtio_net.c g_tx_desc_buf [VIRTIO_NET_MAX_QUEUE] #1300
 src/drivers/sound/ac97/ac97.zig g_name_buf [24] #1300
@@ -521,15 +520,15 @@ src/services/midi/cmem.zig bytes [16] #1300
 src/services/midi/midi_service.zig g_pcm [512*2] #1300
 src/services/midi/midi_service.zig name [16] #1300
 src/services/net_stack/net_stack.c buf [80] #1300
+src/services/net_stack/net_stack.c attach_stack [4096] #1300
 src/services/net_stack/net_stack.c cfg_dns [4] #1300
 src/services/net_stack/net_stack.c cfg_dns [NET_IFCFG_MAX_DNS] #1300
-src/services/net_stack/net_stack.c endpoints [5] #1300
+src/services/net_stack/net_stack.c endpoints [6] #1300
 src/services/net_stack/net_stack.c g_dns_pending [NET_STACK_DNS_PENDING_MAX] #1300
 src/services/net_stack/net_stack.c g_interfaces [NET_STACK_MAX_INTERFACES] #1300
 src/services/net_stack/net_stack.c g_service_root_stack [8192] #1300
 src/services/net_stack/net_stack.c hostname [NET_STACK_DNS_HOSTNAME_MAX] #1300
 src/services/net_stack/net_stack.c line [64] #1300
-src/services/net_stack/net_stack.c link_get_stack [4096] #1300
 src/services/net_stack/net_stack.c words [NET_IFCFG_MAX_DNS] #1300
 src/services/net_stack/net_stack_ifcfg.c m [4] #1300
 src/services/net_stack/net_stack_ifcfg.c mask [4] #1300

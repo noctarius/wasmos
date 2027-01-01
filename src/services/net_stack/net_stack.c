@@ -107,6 +107,12 @@ static net_socket_pool_t g_socket_pool;
 static uint32_t g_endpoint = 0u;
 static uint32_t g_control_endpoint = 0u;
 static uint32_t g_netdrv_reply_endpoint = 0u;
+/* The driver doorbell: a notification endpoint this service owns, in its
+ * select set, granted to every driver it attaches. A driver rings it after
+ * publishing frames onto an rx ring this service had read to the end, and
+ * after freeing tx room this service armed a wait for; the main loop takes it
+ * on every turn and services every attached interface's rings. */
+static uint32_t g_netdrv_doorbell = 0u;
 /* The TX doorbell: a notification endpoint this service owns, in its select
  * set. Every client is granted a ring of it on NET_IPC_SOCKET_OPEN and
  * NET_IPC_ACCEPT (the reply's arg1) and rings it after each write to a TX
@@ -123,50 +129,70 @@ static uint32_t g_netdrv_endpoint = 0u;
 typedef enum {
     NET_IFC_DISCOVERED = 0,
     NET_IFC_BUFFERS_GRANTED,
-    NET_IFC_LINK_QUERIED,
+    NET_IFC_ATTACHING,
     NET_IFC_NETIF_UP
 } net_ifc_state_t;
 /* Interface slots.  A ninth `net.ifc` provider is ignored rather than queued. */
 #define NET_STACK_MAX_INTERFACES 8u
-/* Per-interface TX slots held in flight towards the driver.  A frame that finds
- * no free slot is DROPPED (reported to lwIP as ERR_MEM), which under a burst is
- * visible as packet loss rather than as backpressure.
- * FIXME: the driver framing is still one IPC per frame; migrating it to the
- * ringbuf transport, or queueing deferred TX here, removes the drop. */
-#define NET_STACK_TX_QUEUE_DEPTH 4u
-typedef struct {
-    uint32_t buffer_id;
-    int32_t borrow_id; /* the grant to the bound driver, or -1 */
-    uint8_t* buffer;
-    uint8_t pending;
-} net_tx_slot_t;
+/* Data capacity of each driver frame ring (docs/architecture/22, "Driver
+ * Frame Transport"), in bytes. A ring holds what arrives while its consumer is
+ * not running: at the 100 Mbit/s the transport is built for (12,500 bytes per
+ * millisecond) over the 5 ms a consumer on a loaded host can take to wake --
+ * one driver round trip measured 2.7 ms on a Raspberry Pi 4 under KVM (#1328)
+ * -- that is 62,500 bytes. The capacity is twice that, rounded up to a power
+ * of two, so a whole 64 KiB TCP window of full-size frames arriving back to
+ * back fits with the ring's consumer asleep. A full ring holds the producer
+ * back; it never drops. */
+#define NET_STACK_DRIVER_RING_RATE_BYTES_PER_MS 12500u
+#define NET_STACK_DRIVER_RING_WAKE_MS 5u
+#define NET_STACK_DRIVER_RING_CAPACITY (128u * 1024u)
+_Static_assert(NET_STACK_DRIVER_RING_CAPACITY >=
+                   2u * NET_STACK_DRIVER_RING_RATE_BYTES_PER_MS * NET_STACK_DRIVER_RING_WAKE_MS,
+               "a driver ring must hold twice what arrives while its consumer wakes");
+/* A frame lwIP or a packet socket handed over while the interface's tx ring
+ * was full, queued in order with a reference on its pbuf. */
+typedef struct net_tx_pending {
+    struct net_tx_pending* next;
+    struct pbuf* p;
+} net_tx_pending_t;
 /* An interface outlives its driver. When the provider of an installed netif
  * ends (class REMOVE), the slot is DETACHED: the netif keeps its addresses and
  * every socket on it, its link is down, and its buffers stay this process's --
  * the kernel revoked the dead driver's borrows of them. The class ADD of the
  * same instance attaches the slot to the successor, which is lent the buffers
- * anew and asked for its link (net_stack_try_bind_interface). A frame sent
- * while detached finds no route and is lost like any other. */
+ * anew (net_stack_try_bind_interface). A frame sent while detached finds no
+ * route and is lost like any other.
+ *
+ * The driver frame transport is this process's: the attach descriptor and both
+ * rings are acquired once for the interface's life, and each attach
+ * initialises the rings afresh, lends all three READ|WRITE to the driver and
+ * grants it g_netdrv_doorbell (docs/architecture/22, "Driver Frame
+ * Transport"). `rx_ring` is the consumer handle on the wire-to-stack ring,
+ * `tx_ring` the producer handle on the stack-to-wire ring. */
 typedef struct {
     uint8_t in_use;
     uint8_t link_up;
     uint8_t detached;
-    uint8_t buffers_lent; /* rx and tx buffers are borrowed to `endpoint` */
-    int32_t rx_borrow_id; /* the rx buffer's grant to the bound driver, or -1 */
+    uint8_t buffers_lent; /* the descriptor and both rings are borrowed to `endpoint` */
+    uint8_t attached;     /* the driver answered the attach: frames move */
     uint32_t endpoint;
     uint32_t instance;
     net_ifc_state_t state;
     struct netif netif;
-    uint32_t rx_buffer_id;
-    uint8_t* rx_buffer;
-    net_tx_slot_t tx_slots[NET_STACK_TX_QUEUE_DEPTH];
-    /* An RX_POLL is in flight; its reply clears it. */
-    uint8_t rx_pending;
-    /* An RX_POLL is owed: the first, which subscribes this process to the
-     * driver's RX_FRAME_NOTIFY, or one the driver's endpoint refused. It is
-     * sent on the first main-loop turn at or after rx_poll_retry_tick. */
-    uint8_t rx_poll_owed;
-    uint32_t rx_poll_retry_tick;
+    uint32_t attach_buffer_id;
+    netdrv_attach_descriptor_v1_t* attach_desc;
+    uint32_t rx_ring_id;
+    uint8_t* rx_ring_base;
+    uint32_t tx_ring_id;
+    uint8_t* tx_ring_base;
+    wasmos_ringbuf_t rx_ring;
+    wasmos_ringbuf_t tx_ring;
+    uint32_t driver_doorbell; /* the driver's notification endpoint, granted to us */
+    uint8_t rx_broken;        /* the rx ring held bytes no correct producer publishes */
+    uint8_t attach_failed;    /* the last attach was refused: retry at attach_retry_tick */
+    uint32_t attach_retry_tick;
+    net_tx_pending_t* tx_pending_head;
+    net_tx_pending_t* tx_pending_tail;
     uint8_t netif_ready;
     uint8_t netif_installed;
     uint8_t addr_ready;
@@ -177,11 +203,11 @@ typedef struct {
      * they override any the DHCP client installed from option 6. */
     uint8_t cfg_dns[NET_IFCFG_MAX_DNS][4];
     uint8_t cfg_dns_count;
-    uint8_t link_get_pending;
-    uint8_t link_get_retire;
-    wasmos_native_coroutine_t link_get_coroutine;
-    wasmos_sys_native_ipc_future_t link_get_future;
-    uint8_t link_get_stack[4096] __attribute__((aligned(16)));
+    uint8_t attach_pending;
+    uint8_t attach_retire;
+    wasmos_native_coroutine_t attach_coroutine;
+    wasmos_sys_native_ipc_future_t attach_future;
+    uint8_t attach_stack[4096] __attribute__((aligned(16)));
 } net_interface_slot_t;
 static net_interface_slot_t g_interfaces[NET_STACK_MAX_INTERFACES];
 static net_interface_slot_t* g_active_ifc = NULL;
@@ -237,11 +263,11 @@ static wasmos_sys_native_event_loop_t g_netdrv_loop;
  * unexpected reply is attributable to net-stack in a trace; being fixed rather
  * than counted is what lets a reply be matched without keeping state. */
 #define NET_STACK_REGISTER_REQUEST_ID 0x4E530001u
-#define NET_STACK_RX_POLL_REQUEST_ID 0x4E530003u
-#define NET_STACK_TX_REQUEST_BASE 0x4E535000u
+/* The first request id of the netdrv event loop's own counter (the attaches). */
+#define NET_STACK_NETDRV_REQUEST_BASE 0x4E535000u
 /* Largest Ethernet frame moved between the driver and the stack, in bytes: a
- * 1500-byte MTU plus headers, rounded up to a power of two.  Also sizes the
- * per-frame xfer buffers. */
+ * 1500-byte MTU plus headers, rounded up to a power of two. A longer record in
+ * the rx ring is skipped. */
 /* The packet-socket ABI fixes this; see NET_PACKET_FRAME_MAX. */
 #define NET_STACK_FRAME_BYTES NET_PACKET_FRAME_MAX
 /* Largest UDP payload accepted or delivered in one datagram ring record:
@@ -292,7 +318,8 @@ static uint8_t g_ca_missing_logged = 0u;
 static err_t net_stack_linkoutput(struct netif* netif, struct pbuf* p);
 static err_t net_stack_tx_frame_raw(net_interface_slot_t* interface, const uint8_t* frame,
                                     uint32_t len);
-static void net_stack_start_rx_poll(net_interface_slot_t* interface);
+static void net_stack_resume_datagram_tx(void);
+static int net_stack_tx_backlogged(void);
 static void net_stack_begin_registration(void);
 static void net_stack_try_bind_interfaces(void);
 static void net_stack_try_bind_interface(net_interface_slot_t* slot);
@@ -318,8 +345,8 @@ wasmos_driver_api_t* net_stack_api(void) {
 static net_interface_slot_t* net_stack_interface_slot(uint32_t endpoint, uint32_t instance,
                                                       uint8_t create) {
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
-        if (g_interfaces[i].in_use && !g_interfaces[i].link_get_retire &&
-            !g_interfaces[i].detached && g_interfaces[i].endpoint == endpoint)
+        if (g_interfaces[i].in_use && !g_interfaces[i].attach_retire && !g_interfaces[i].detached &&
+            g_interfaces[i].endpoint == endpoint)
             return &g_interfaces[i];
     }
     if (!create)
@@ -462,7 +489,9 @@ static void net_stack_udp_recv(void* arg, struct udp_pcb* pcb, struct pbuf* p,
  * that is up; a packet socket carries no interface selector yet.
  *
  * A record larger than a frame is dropped rather than truncated, so a bad client
- * write cannot wedge the ring or put a malformed frame on the wire. */
+ * write cannot wedge the ring or put a malformed frame on the wire. While frames
+ * wait for driver ring room (net_stack_tx_backlogged) the drain stops with the
+ * records in the ring; the flush that ends the wait resumes it. */
 static void net_stack_drain_packet_tx(net_socket_t* socket) {
     uint8_t frame[NET_STACK_FRAME_BYTES];
     net_interface_slot_t* interface = NULL;
@@ -473,7 +502,7 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
         return;
     }
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
-        if (g_interfaces[i].in_use && g_interfaces[i].endpoint != 0u) {
+        if (g_interfaces[i].in_use && g_interfaces[i].attached) {
             interface = &g_interfaces[i];
             break;
         }
@@ -481,7 +510,7 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
     if (interface == NULL) {
         return;
     }
-    for (;;) {
+    while (!net_stack_tx_backlogged()) {
         /* Stops at an empty or corrupt ring; drops over-frame records itself. */
         got = net_socket_tx_next_record(socket, frame, sizeof(frame));
         if (got < 0) {
@@ -492,16 +521,13 @@ static void net_stack_drain_packet_tx(net_socket_t* socket) {
             wasmos_ringbuf_set_flags(&socket->tx_ring, WASMOS_RINGBUF_FLAG_OVERFLOW_DROPPED);
             continue;
         }
-        /* TODO(#1125): a frame that finds no free driver TX slot is dropped
-         * unflagged instead of waiting in the ring for one. */
         (void)net_stack_tx_frame_raw(interface, frame, (uint32_t)got);
     }
 }
 
-/* Send every whole datagram record a UDP socket wrote into its TX ring.
- * TODO(#1125): a record that finds no free driver TX slot is dropped (and
- * flagged) instead of waiting in the ring for one, and so is every record
- * after it in the same pass. */
+/* Send every whole datagram record a UDP socket wrote into its TX ring. While
+ * frames wait for driver ring room (net_stack_tx_backlogged) the drain stops
+ * with the records in the ring; the flush that ends the wait resumes it. */
 static void net_stack_drain_udp_tx(net_socket_t* socket) {
     uint8_t datagram[sizeof(net_udp_datagram_record_v1_t) + NET_STACK_UDP_DATAGRAM_BYTES];
     int32_t got;
@@ -510,7 +536,7 @@ static void net_stack_drain_udp_tx(net_socket_t* socket) {
         (socket->state != NET_SOCKET_BOUND && socket->state != NET_SOCKET_CONNECTED)) {
         return;
     }
-    for (;;) {
+    while (!net_stack_tx_backlogged()) {
         /* Stops at an empty or corrupt ring; drops over-MTU records itself, so
          * one bad client write cannot wedge the socket's ring forever. */
         got = net_socket_tx_next_record(socket, datagram, sizeof(datagram));
@@ -998,67 +1024,153 @@ static err_t net_stack_netif_init(struct netif* netif) {
     return ERR_OK;
 }
 
-/* Hand one complete frame to the interface's driver, claiming a free TX slot to
- * stage it in. Returns ERR_MEM when every slot is still awaiting its completion,
- * which is the caller's signal to retry rather than drop.
- *
- * Shared by the lwIP link output and the packet-socket drain: both have a whole
- * ethernet frame and differ only in where the bytes came from. */
-static err_t net_stack_tx_frame_raw(net_interface_slot_t* interface, const uint8_t* frame,
-                                    uint32_t len) {
-    nd_ipc_message_t request;
-    uint32_t request_id;
-    net_tx_slot_t* slot = NULL;
-
-    if (interface == NULL || frame == NULL || len == 0u || len > NET_STACK_FRAME_BYTES ||
-        interface->endpoint == 0u) {
-        return ERR_BUF;
-    }
-    for (uint32_t i = 0u; i < NET_STACK_TX_QUEUE_DEPTH; ++i) {
-        if (!interface->tx_slots[i].pending && interface->tx_slots[i].buffer != NULL) {
-            slot = &interface->tx_slots[i];
-            break;
+/* Write one whole frame into the interface's tx ring and, when the driver had
+ * read the ring to the end, ring its doorbell. Returns 1 when the frame is in
+ * the ring, 0 when the ring has no room for it -- a wait for room is armed,
+ * which the driver answers by ringing g_netdrv_doorbell -- and -1 when the
+ * ring is corrupt and takes nothing. */
+static int net_stack_tx_ring_put(net_interface_slot_t* interface, const uint8_t* frame,
+                                 uint32_t len) {
+    uint32_t since = interface->tx_ring.my_write;
+    int32_t rc = wasmos_ringbuf_write_record_deferred(&interface->tx_ring, frame, len);
+    if (rc == WASMOS_ERR_LIBSYS_RING_FULL) {
+        if (wasmos_ringbuf_arm_space(&interface->tx_ring) < len + 4u) {
+            return 0;
         }
+        rc = wasmos_ringbuf_write_record_deferred(&interface->tx_ring, frame, len);
     }
-    if (slot == NULL) {
+    if (rc < 0) {
+        return rc == WASMOS_ERR_LIBSYS_RING_FULL ? 0 : -1;
+    }
+    if (wasmos_ringbuf_publish_wake(&interface->tx_ring, since)) {
+        (void)g_api->ipc_notify(g_api->sched_current_pid(), interface->driver_doorbell);
+    }
+    return 1;
+}
+
+/* Queue `p` behind the frames already waiting for tx ring room, holding a
+ * reference on it until it is written. ERR_MEM when no list node can be
+ * allocated, which drops the frame. */
+static err_t net_stack_tx_pend(net_interface_slot_t* interface, struct pbuf* p) {
+    net_tx_pending_t* node = (net_tx_pending_t*)malloc(sizeof(*node));
+    if (node == NULL) {
         return ERR_MEM;
     }
-    for (uint32_t i = 0u; i < len; ++i) {
-        slot->buffer[i] = frame[i];
+    pbuf_ref(p);
+    node->next = NULL;
+    node->p = p;
+    if (interface->tx_pending_tail != NULL) {
+        interface->tx_pending_tail->next = node;
+    } else {
+        interface->tx_pending_head = node;
     }
-    request_id = NET_STACK_TX_REQUEST_BASE + (uint32_t)(slot - interface->tx_slots);
-    request.type = NETDRV_IPC_TX_FRAME;
-    request.source = g_netdrv_reply_endpoint;
-    request.destination = interface->endpoint;
-    request.request_id = request_id;
-    request.arg0 = len;
-    request.arg1 = slot->buffer_id;
-    request.arg2 = 0u;
-    request.arg3 = 0u;
-    if (g_api->ipc_send(g_api->sched_current_pid(), interface->endpoint, &request) != 0) {
-        return ERR_IF;
-    }
-    slot->pending = 1u;
+    interface->tx_pending_tail = node;
     return ERR_OK;
 }
 
-static err_t net_stack_linkoutput(struct netif* netif, struct pbuf* p) {
-    net_interface_slot_t* interface = net_stack_interface_from_netif(netif);
+/* Drop every frame waiting for tx ring room, releasing its pbuf. */
+static void net_stack_tx_pending_clear(net_interface_slot_t* interface) {
+    while (interface->tx_pending_head != NULL) {
+        net_tx_pending_t* node = interface->tx_pending_head;
+        interface->tx_pending_head = node->next;
+        pbuf_free(node->p);
+        free(node);
+    }
+    interface->tx_pending_tail = NULL;
+}
+
+/* Send one whole frame through the interface's driver: into the tx ring, or,
+ * while frames wait for room or the ring is full, onto the pending list
+ * behind them, so frames leave in the order they were sent and none is
+ * dropped for room (docs/architecture/22, "Driver Frame Transport"). `p`
+ * holds the frame; it stays the caller's. ERR_IF without an attached driver,
+ * ERR_BUF for a frame longer than NET_STACK_FRAME_BYTES or a corrupt ring,
+ * ERR_MEM when the frame cannot be queued. */
+static err_t net_stack_tx_frame(net_interface_slot_t* interface, struct pbuf* p) {
     uint8_t frame[NET_STACK_FRAME_BYTES];
-    uint16_t copied = 0u;
-    struct pbuf* q;
-    if (p == NULL || p->tot_len > NET_STACK_FRAME_BYTES || interface == NULL) {
+    int put;
+    if (interface == NULL || !interface->attached) {
+        return ERR_IF;
+    }
+    if (p == NULL || p->tot_len == 0u || p->tot_len > NET_STACK_FRAME_BYTES) {
         return ERR_BUF;
     }
-    for (q = p; q != NULL; q = q->next) {
-        uint8_t* src = (uint8_t*)q->payload;
-        uint16_t i;
-        for (i = 0u; i < q->len; ++i) {
-            frame[copied + i] = src[i];
-        }
-        copied = (uint16_t)(copied + q->len);
+    if (interface->tx_pending_head != NULL) {
+        return net_stack_tx_pend(interface, p);
     }
-    return net_stack_tx_frame_raw(interface, frame, copied);
+    if (pbuf_copy_partial(p, frame, p->tot_len, 0u) != p->tot_len) {
+        return ERR_BUF;
+    }
+    put = net_stack_tx_ring_put(interface, frame, p->tot_len);
+    if (put > 0) {
+        return ERR_OK;
+    }
+    if (put < 0) {
+        return ERR_BUF;
+    }
+    return net_stack_tx_pend(interface, p);
+}
+
+/* Write the pending frames into the tx ring, oldest first, until it is full
+ * again. Returns 1 when the list is empty afterwards. */
+static int net_stack_tx_pending_flush(net_interface_slot_t* interface) {
+    uint8_t frame[NET_STACK_FRAME_BYTES];
+    while (interface->tx_pending_head != NULL) {
+        net_tx_pending_t* node = interface->tx_pending_head;
+        uint16_t len = node->p->tot_len;
+        if (pbuf_copy_partial(node->p, frame, len, 0u) == len &&
+            net_stack_tx_ring_put(interface, frame, len) == 0) {
+            return 0;
+        }
+        /* Written, or a frame the ring cannot take at all: either way it
+         * leaves the list. */
+        interface->tx_pending_head = node->next;
+        if (interface->tx_pending_head == NULL) {
+            interface->tx_pending_tail = NULL;
+        }
+        pbuf_free(node->p);
+        free(node);
+    }
+    return 1;
+}
+
+/* Whether any interface holds frames waiting for tx ring room. The UDP and
+ * packet-socket drains stop while one does, leaving records in the client's
+ * ring, so a client that writes faster than the wire cannot grow the pending
+ * list without bound; the flush that empties it resumes them. */
+static int net_stack_tx_backlogged(void) {
+    for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
+        if (g_interfaces[i].in_use && g_interfaces[i].tx_pending_head != NULL) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A whole frame from a packet socket's TX ring, through the same path as lwIP's
+ * frames. */
+static err_t net_stack_tx_frame_raw(net_interface_slot_t* interface, const uint8_t* frame,
+                                    uint32_t len) {
+    struct pbuf* p;
+    err_t err;
+    if (len == 0u || len > NET_STACK_FRAME_BYTES) {
+        return ERR_BUF;
+    }
+    p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_RAM);
+    if (p == NULL) {
+        return ERR_MEM;
+    }
+    if (pbuf_take(p, frame, (u16_t)len) != ERR_OK) {
+        pbuf_free(p);
+        return ERR_BUF;
+    }
+    err = net_stack_tx_frame(interface, p);
+    pbuf_free(p);
+    return err;
+}
+
+static err_t net_stack_linkoutput(struct netif* netif, struct pbuf* p) {
+    return net_stack_tx_frame(net_stack_interface_from_netif(netif), p);
 }
 
 /* Copy one received frame into every open packet socket's RX ring and ring its
@@ -1082,7 +1194,8 @@ static void net_stack_deliver_packet_sockets(const uint8_t* frame, uint32_t len)
     }
 }
 
-static void net_stack_deliver_rx(net_interface_slot_t* interface, uint32_t len) {
+static void net_stack_deliver_rx(net_interface_slot_t* interface, const uint8_t* frame,
+                                 uint32_t len) {
     struct pbuf* p;
     if (interface == NULL || len == 0u || len > NET_STACK_FRAME_BYTES) {
         return;
@@ -1091,12 +1204,11 @@ static void net_stack_deliver_rx(net_interface_slot_t* interface, uint32_t len) 
     if (p == NULL) {
         return;
     }
-    if (pbuf_take(p, interface->rx_buffer, (u16_t)len) != ERR_OK) {
+    if (pbuf_take(p, frame, (u16_t)len) != ERR_OK) {
         pbuf_free(p);
         return;
     }
-    if (len >= 14u && interface->rx_buffer[12] == 0x08u && interface->rx_buffer[13] == 0x06u &&
-        g_api->console_write != NULL) {
+    if (len >= 14u && frame[12] == 0x08u && frame[13] == 0x06u && g_api->console_write != NULL) {
         static const char msg[] = "[net-stack] arp rx\n";
         g_api->console_write(msg, (int)(sizeof(msg) - 1));
     }
@@ -1105,38 +1217,62 @@ static void net_stack_deliver_rx(net_interface_slot_t* interface, uint32_t len) 
      * handles the frame (ARP above all) frees it, so reading it afterwards would
      * be a use-after-free. Delivery is per socket, so one client that stops
      * reading cannot stall another or the stack itself. */
-    net_stack_deliver_packet_sockets(interface->rx_buffer, len);
+    net_stack_deliver_packet_sockets(frame, len);
     (void)ethernet_input(p, &interface->netif);
 }
 
-/* Ask the driver for the next queued frame (NETDRV_IPC_RX_POLL). The first poll
- * subscribes this process to the driver's RX_FRAME_NOTIFY, which the driver
- * sends after every batch it drains from the device (doc 22, "RX Processing
- * Loop"); from then on a poll follows a notification, or a reply that says
- * frames remain, and nothing polls on a timer. A poll the driver's endpoint
- * refuses is owed and sent again after NET_STACK_RETRY_TICKS. */
-static void net_stack_start_rx_poll(net_interface_slot_t* interface) {
-    nd_ipc_message_t request;
-    if (interface == NULL || interface->rx_pending || interface->endpoint == 0u ||
-        interface->rx_buffer_id == 0u) {
-        return;
+/* Take every frame the driver published on the interface's rx ring into lwIP,
+ * until the ring is empty by the pre-park check that pairs with the driver's
+ * wasmos_ringbuf_publish_wake, then answer a wait for room the driver armed
+ * by ringing its doorbell. A record longer than NET_STACK_FRAME_BYTES is
+ * skipped. A corrupt ring moves nothing and is marked rx_broken, so the idle
+ * wait stops counting it as holding frames until the next attach. */
+static void net_stack_drain_rx_ring(net_interface_slot_t* interface) {
+    uint8_t frame[NET_STACK_FRAME_BYTES];
+    int took = 0;
+    for (;;) {
+        uint32_t len = 0u;
+        int32_t got = wasmos_ringbuf_read_record(&interface->rx_ring, frame, sizeof(frame), &len);
+        if (got == WASMOS_ERR_LIBSYS_RING_RECORD_TOO_LARGE) {
+            (void)wasmos_ringbuf_skip(&interface->rx_ring, len + 4u);
+            took = 1;
+            continue;
+        }
+        if (got == WASMOS_ERR_LIBSYS_RING_EMPTY) {
+            if (!wasmos_ringbuf_park_ready(&interface->rx_ring)) {
+                continue;
+            }
+            break;
+        }
+        if (got < 0) {
+            interface->rx_broken = 1u;
+            break;
+        }
+        took = 1;
+        net_stack_deliver_rx(interface, frame, (uint32_t)got);
     }
-    request.type = NETDRV_IPC_RX_POLL;
-    request.source = g_netdrv_reply_endpoint;
-    request.destination = interface->endpoint;
-    request.request_id = NET_STACK_RX_POLL_REQUEST_ID;
-    request.arg0 = interface->rx_buffer_id;
-    request.arg1 = 0u;
-    request.arg2 = 0u;
-    request.arg3 = 0u;
-    if (g_api->ipc_send(g_api->sched_current_pid(), interface->endpoint, &request) == 0) {
-        interface->rx_pending = 1u;
-        interface->rx_poll_owed = 0u;
-        return;
+    if (took && wasmos_ringbuf_space_waiter(&interface->rx_ring)) {
+        (void)g_api->ipc_notify(g_api->sched_current_pid(), interface->driver_doorbell);
     }
-    interface->rx_poll_owed = 1u;
-    interface->rx_poll_retry_tick =
-        (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + NET_STACK_RETRY_TICKS;
+}
+
+/* Service every attached interface's rings: take what the driver published,
+ * and write frames that waited for tx room. When the last pending frame of
+ * every interface is written, the UDP and packet-socket drains that stopped
+ * for the backlog run again. */
+static void net_stack_service_driver_rings(void) {
+    int was_backlogged = net_stack_tx_backlogged();
+    for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
+        net_interface_slot_t* interface = &g_interfaces[i];
+        if (!interface->in_use || !interface->attached) {
+            continue;
+        }
+        net_stack_drain_rx_ring(interface);
+        (void)net_stack_tx_pending_flush(interface);
+    }
+    if (was_backlogged && !net_stack_tx_backlogged()) {
+        net_stack_resume_datagram_tx();
+    }
 }
 
 static void net_stack_finish_bind(net_interface_slot_t* interface, uint8_t link_up) {
@@ -1163,7 +1299,7 @@ static void net_stack_finish_bind(net_interface_slot_t* interface, uint8_t link_
             return;
         }
         for (uint32_t i = 0u; i < ETH_HWADDR_LEN; ++i) {
-            interface->netif.hwaddr[i] = interface->rx_buffer[i];
+            interface->netif.hwaddr[i] = interface->attach_desc->mac[i];
         }
         if (g_active_ifc == interface)
             netif_set_default(&interface->netif);
@@ -1178,10 +1314,6 @@ static void net_stack_finish_bind(net_interface_slot_t* interface, uint8_t link_
     interface->netif_ready = 1u;
     interface->state = NET_IFC_NETIF_UP;
     interface->link_up = link_up;
-    /* Subscribe to the (new) driver's frame notifications: the main loop sends
-     * the owed first poll on its next turn. */
-    interface->rx_poll_owed = 1u;
-    interface->rx_poll_retry_tick = g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u;
     /* Read the interface config only when the interface comes up; the "ready"
      * banner and gateway ARP are emitted from the status callback once an
      * address is actually assigned (static apply or DHCP bind). */
@@ -1351,10 +1483,10 @@ static void net_stack_fs_hangup(void* user, const nd_ipc_message_t* msg) {
     net_stack_fs_on_hangup(&g_fs, msg);
 }
 
-/* LINK_GET's answer resolves the future on NETDRV_IPC_RESP; a NETDRV_IPC_ERROR
- * rejects it with the driver's code, and any other answer with
- * WASMOS_ERR_NET_IO_ERROR. */
-static int32_t net_stack_link_get_reply_status(void* user, const nd_ipc_message_t* reply) {
+/* NETDRV_IPC_ATTACH_REQ's answer resolves the future on NETDRV_IPC_RESP; a
+ * NETDRV_IPC_ERROR rejects it with the driver's code, and any other answer
+ * with WASMOS_ERR_NET_IO_ERROR. */
+static int32_t net_stack_attach_reply_status(void* user, const nd_ipc_message_t* reply) {
     (void)user;
     if (reply != NULL && reply->type == NETDRV_IPC_RESP) {
         return 0;
@@ -1365,19 +1497,37 @@ static int32_t net_stack_link_get_reply_status(void* user, const nd_ipc_message_
     return WASMOS_ERR_NET_IO_ERROR;
 }
 
-static void net_stack_link_get_coroutine(void* arg) {
+static void net_stack_attach_coroutine(void* arg) {
     net_interface_slot_t* slot = (net_interface_slot_t*)arg;
     uintptr_t value = 0u;
     nd_ipc_message_t* reply;
-    if (slot == NULL || wasmos_future_await(&slot->link_get_future.future, &value) != 0 ||
-        value == 0u) {
-        if (slot != NULL)
-            slot->link_get_pending = 0u;
+    if (slot == NULL) {
+        return;
+    }
+    if (wasmos_future_await(&slot->attach_future.future, &value) != 0 || value == 0u) {
+        /* Refused, or cancelled by a detach (which clears the retry). */
+        slot->attach_pending = 0u;
+        slot->attach_failed = 1u;
+        slot->attach_retry_tick =
+            (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) + NET_STACK_RETRY_TICKS;
         return;
     }
     reply = (nd_ipc_message_t*)value;
-    slot->link_get_pending = 0u;
-    net_stack_finish_bind(slot, reply->arg0 != 0u);
+    (void)reply;
+    slot->attach_pending = 0u;
+    slot->attach_failed = 0u;
+    /* The driver wrote its half of the descriptor before it answered. */
+    slot->driver_doorbell = slot->attach_desc->driver_doorbell;
+    slot->attached = 1u;
+    slot->rx_broken = 0u;
+    net_stack_finish_bind(slot, slot->attach_desc->link_up != 0u);
+    if (!slot->netif_ready) {
+        /* No netif to deliver to; the bring-up retry attaches again. */
+        slot->attached = 0u;
+        return;
+    }
+    /* Frames the driver published before the answer was read. */
+    net_stack_drain_rx_ring(slot);
 }
 
 static void net_stack_class_lookup_reply(void* user, const nd_ipc_message_t* reply) {
@@ -1464,25 +1614,43 @@ static void net_stack_try_discover_interfaces(void) {
 static void net_stack_reap_interfaces(void) {
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
         net_interface_slot_t* slot = &g_interfaces[i];
-        if (slot->in_use && slot->link_get_retire &&
-            slot->link_get_coroutine.state == WASMOS_NATIVE_COROUTINE_DEAD) {
+        if (slot->in_use && slot->attach_retire &&
+            slot->attach_coroutine.state == WASMOS_NATIVE_COROUTINE_DEAD) {
             __builtin_memset(slot, 0, sizeof(*slot));
         }
     }
 }
 
+/* Release the interface's attach descriptor and rings; the release revokes
+ * the driver's borrows of them. */
+static void net_stack_release_transport(net_interface_slot_t* slot) {
+    if (slot->attach_buffer_id != 0u)
+        (void)g_api->xfer_buffer_release(slot->attach_buffer_id);
+    if (slot->rx_ring_id != 0u)
+        (void)g_api->xfer_buffer_release(slot->rx_ring_id);
+    if (slot->tx_ring_id != 0u)
+        (void)g_api->xfer_buffer_release(slot->tx_ring_id);
+    slot->attach_buffer_id = 0u;
+    slot->attach_desc = NULL;
+    slot->rx_ring_id = 0u;
+    slot->rx_ring_base = NULL;
+    slot->tx_ring_id = 0u;
+    slot->tx_ring_base = NULL;
+    slot->buffers_lent = 0u;
+}
+
 /* Detach an installed interface from its ended provider (see
- * net_interface_slot_t). Its buffers are kept for the successor. */
+ * net_interface_slot_t). Its buffers are kept for the successor; the frames
+ * waiting for tx ring room are dropped with the link. */
 static void net_stack_detach_interface(net_interface_slot_t* slot) {
     netif_set_link_down(&slot->netif);
     slot->netif_ready = 0u;
     slot->link_up = 0u;
-    wasmos_sys_native_ipc_future_cancel(&slot->link_get_future, -1);
-    slot->rx_pending = 0u;
-    slot->rx_poll_owed = 0u;
-    for (uint32_t i = 0u; i < NET_STACK_TX_QUEUE_DEPTH; ++i) {
-        slot->tx_slots[i].pending = 0u;
-    }
+    wasmos_sys_native_ipc_future_cancel(&slot->attach_future, -1);
+    net_stack_tx_pending_clear(slot);
+    slot->attached = 0u;
+    slot->attach_failed = 0u;
+    slot->driver_doorbell = 0u;
     slot->buffers_lent = 0u;
     slot->endpoint = 0u;
     slot->detached = 1u;
@@ -1509,20 +1677,10 @@ static void net_stack_unbind_interface(uint32_t endpoint) {
     if (slot->netif_ready)
         netif_set_down(&slot->netif);
     slot->netif_ready = 0u;
-    wasmos_sys_native_ipc_future_cancel(&slot->link_get_future, -1);
-    slot->rx_pending = 0u;
-    slot->rx_poll_owed = 0u;
-    if (slot->rx_buffer_id != 0u)
-        (void)g_api->xfer_buffer_release(slot->rx_buffer_id);
-    slot->rx_buffer_id = 0u;
-    slot->rx_buffer = NULL;
-    for (uint32_t i = 0u; i < NET_STACK_TX_QUEUE_DEPTH; ++i) {
-        if (slot->tx_slots[i].buffer_id != 0u)
-            (void)g_api->xfer_buffer_release(slot->tx_slots[i].buffer_id);
-        slot->tx_slots[i].buffer_id = 0u;
-        slot->tx_slots[i].buffer = NULL;
-        slot->tx_slots[i].pending = 0u;
-    }
+    wasmos_sys_native_ipc_future_cancel(&slot->attach_future, -1);
+    net_stack_tx_pending_clear(slot);
+    slot->attached = 0u;
+    net_stack_release_transport(slot);
     slot->state = NET_IFC_DISCOVERED;
     if (was_active) {
         /* Force a fresh active-interface config read on replacement. */
@@ -1530,11 +1688,11 @@ static void net_stack_unbind_interface(uint32_t endpoint) {
         g_netdrv_endpoint = 0u;
         g_active_ifc = NULL;
     }
-    if (slot->link_get_coroutine.state == WASMOS_NATIVE_COROUTINE_NEW ||
-        slot->link_get_coroutine.state == WASMOS_NATIVE_COROUTINE_DEAD) {
+    if (slot->attach_coroutine.state == WASMOS_NATIVE_COROUTINE_NEW ||
+        slot->attach_coroutine.state == WASMOS_NATIVE_COROUTINE_DEAD) {
         __builtin_memset(slot, 0, sizeof(*slot));
     } else {
-        slot->link_get_retire = 1u;
+        slot->attach_retire = 1u;
     }
 }
 
@@ -1668,85 +1826,115 @@ static void net_stack_try_bind_interface(net_interface_slot_t* slot) {
     if (slot != NULL && slot->netif_ready) {
         return;
     }
-    if (slot == NULL || slot->endpoint == 0u || slot->link_get_pending) {
+    if (slot == NULL || slot->endpoint == 0u || slot->attach_pending) {
+        return;
+    }
+    /* A refused attach is tried again NET_STACK_RETRY_TICKS later, never on
+     * the next turn: a driver that keeps refusing must not make a busy loop. */
+    if (slot->attach_failed && g_api->sched_ticks != NULL &&
+        (int32_t)(g_api->sched_ticks() - slot->attach_retry_tick) < 0) {
         return;
     }
     /* Cancellation wakes the awaiting coroutine on the next runtime turn.
      * Do not reinitialize its caller-owned future/stack until that turn has
      * retired the old operation. */
-    if (slot->link_get_coroutine.state != WASMOS_NATIVE_COROUTINE_NEW &&
-        slot->link_get_coroutine.state != WASMOS_NATIVE_COROUTINE_DEAD) {
+    if (slot->attach_coroutine.state != WASMOS_NATIVE_COROUTINE_NEW &&
+        slot->attach_coroutine.state != WASMOS_NATIVE_COROUTINE_DEAD) {
         return;
     }
-    /* The buffers are acquired once and kept for the interface's life; each
-     * provider instance is lent them, since the kernel revokes a dead one's
-     * borrows (docs/architecture/12-dma-transfers.md). */
-    if (slot->rx_buffer == NULL) {
-        slot->rx_buffer = (uint8_t*)g_api->xfer_buffer_acquire(
-            ND_BUFFER_KIND_XFER, NET_STACK_FRAME_BYTES, &slot->rx_buffer_id);
-        if (slot->rx_buffer == NULL) {
+    /* The descriptor and the rings are acquired once and kept for the
+     * interface's life; each provider instance is lent them, since the kernel
+     * revokes a dead one's borrows (docs/architecture/12-dma-transfers.md). */
+    const uint32_t ring_bytes = wasmos_ringbuf_bytes_for(NET_STACK_DRIVER_RING_CAPACITY);
+    if (slot->attach_desc == NULL) {
+        slot->attach_desc = (netdrv_attach_descriptor_v1_t*)g_api->xfer_buffer_acquire(
+            ND_BUFFER_KIND_XFER, sizeof(netdrv_attach_descriptor_v1_t), &slot->attach_buffer_id);
+        if (slot->attach_desc == NULL) {
             return;
         }
     }
-    for (uint32_t i = 0u; i < NET_STACK_TX_QUEUE_DEPTH; ++i) {
-        if (slot->tx_slots[i].buffer == NULL) {
-            slot->tx_slots[i].buffer = (uint8_t*)g_api->xfer_buffer_acquire(
-                ND_BUFFER_KIND_XFER, NET_STACK_FRAME_BYTES, &slot->tx_slots[i].buffer_id);
-            if (slot->tx_slots[i].buffer == NULL) {
-                return;
-            }
+    if (slot->rx_ring_base == NULL) {
+        slot->rx_ring_base = (uint8_t*)g_api->xfer_buffer_acquire(
+            ND_BUFFER_KIND_XFER, ring_bytes, &slot->rx_ring_id);
+        if (slot->rx_ring_base == NULL) {
+            return;
+        }
+    }
+    if (slot->tx_ring_base == NULL) {
+        slot->tx_ring_base = (uint8_t*)g_api->xfer_buffer_acquire(
+            ND_BUFFER_KIND_XFER, ring_bytes, &slot->tx_ring_id);
+        if (slot->tx_ring_base == NULL) {
+            return;
         }
     }
     /* All or none: a lend that fails part way withdraws the grants it made, so
      * the next attempt starts from no grant rather than meeting
-     * ALREADY_BORROWED on the buffers lent before the failure. */
+     * ALREADY_BORROWED on the buffers lent before the failure. The rings start
+     * empty for each driver: nothing a predecessor left half-read carries
+     * over. */
     if (!slot->buffers_lent) {
-        uint32_t lent_tx = 0u;
-        slot->rx_borrow_id = g_api->xfer_buffer_borrow(
-            slot->endpoint, slot->rx_buffer_id, ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE);
-        while (slot->rx_borrow_id >= 0 && lent_tx < NET_STACK_TX_QUEUE_DEPTH) {
-            net_tx_slot_t* tx = &slot->tx_slots[lent_tx];
-            tx->borrow_id = g_api->xfer_buffer_borrow(
-                slot->endpoint, tx->buffer_id, ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE);
-            if (tx->borrow_id < 0)
-                break;
-            lent_tx++;
+        const uint32_t rights = ND_BUFFER_BORROW_READ | ND_BUFFER_BORROW_WRITE;
+        int32_t attach_grant;
+        int32_t rx_grant = -1;
+        int32_t tx_grant = -1;
+        if (wasmos_ringbuf_init(
+                &slot->rx_ring, slot->rx_ring_base, ring_bytes, NET_STACK_DRIVER_RING_CAPACITY) !=
+                0 ||
+            wasmos_ringbuf_init(
+                &slot->tx_ring, slot->tx_ring_base, ring_bytes, NET_STACK_DRIVER_RING_CAPACITY) !=
+                0) {
+            return;
         }
-        if (slot->rx_borrow_id < 0 || lent_tx < NET_STACK_TX_QUEUE_DEPTH) {
-            for (uint32_t i = 0u; i < lent_tx; ++i) {
-                (void)g_api->xfer_buffer_unborrow((uint32_t)slot->tx_slots[i].borrow_id);
-            }
-            if (slot->rx_borrow_id >= 0)
-                (void)g_api->xfer_buffer_unborrow((uint32_t)slot->rx_borrow_id);
+        attach_grant = g_api->xfer_buffer_borrow(slot->endpoint, slot->attach_buffer_id, rights);
+        if (attach_grant >= 0)
+            rx_grant = g_api->xfer_buffer_borrow(slot->endpoint, slot->rx_ring_id, rights);
+        if (rx_grant >= 0)
+            tx_grant = g_api->xfer_buffer_borrow(slot->endpoint, slot->tx_ring_id, rights);
+        if (tx_grant < 0 || g_api->ipc_notify_grant(g_api->sched_current_pid(),
+                                                    g_netdrv_doorbell,
+                                                    slot->endpoint) != 0) {
+            if (tx_grant >= 0)
+                (void)g_api->xfer_buffer_unborrow((uint32_t)tx_grant);
+            if (rx_grant >= 0)
+                (void)g_api->xfer_buffer_unborrow((uint32_t)rx_grant);
+            if (attach_grant >= 0)
+                (void)g_api->xfer_buffer_unborrow((uint32_t)attach_grant);
             return;
         }
         slot->buffers_lent = 1u;
         slot->state = NET_IFC_BUFFERS_GRANTED;
     }
-    wasmos_sys_native_ipc_future_init(
-        &slot->link_get_future, net_stack_link_get_reply_status, NULL);
+    __builtin_memset(slot->attach_desc, 0, sizeof(*slot->attach_desc));
+    slot->attach_desc->version = NETDRV_ATTACH_DESCRIPTOR_VERSION;
+    slot->attach_desc->bytes = (uint16_t)sizeof(*slot->attach_desc);
+    slot->attach_desc->rx_buffer_id = slot->rx_ring_id;
+    slot->attach_desc->rx_bytes = ring_bytes;
+    slot->attach_desc->tx_buffer_id = slot->tx_ring_id;
+    slot->attach_desc->tx_bytes = ring_bytes;
+    slot->attach_desc->stack_doorbell = g_netdrv_doorbell;
+    wasmos_sys_native_ipc_future_init(&slot->attach_future, net_stack_attach_reply_status, NULL);
     if (!wasmos_sys_native_ipc_future_send(&g_netdrv_loop,
-                                           &slot->link_get_future,
+                                           &slot->attach_future,
                                            slot->endpoint,
                                            g_netdrv_reply_endpoint,
-                                           NETDRV_IPC_LINK_GET,
-                                           slot->rx_buffer_id,
+                                           NETDRV_IPC_ATTACH_REQ,
+                                           slot->attach_buffer_id,
                                            0u,
-                                           0u,
+                                           sizeof(*slot->attach_desc),
                                            0u,
                                            NULL)) {
         return;
     }
-    slot->link_get_pending = 1u;
-    slot->state = NET_IFC_LINK_QUERIED;
+    slot->attach_pending = 1u;
+    slot->state = NET_IFC_ATTACHING;
     if (!g_control_runtime || !wasmos_async_start(g_control_runtime,
-                                                  &slot->link_get_coroutine,
-                                                  slot->link_get_stack,
-                                                  sizeof(slot->link_get_stack),
-                                                  net_stack_link_get_coroutine,
+                                                  &slot->attach_coroutine,
+                                                  slot->attach_stack,
+                                                  sizeof(slot->attach_stack),
+                                                  net_stack_attach_coroutine,
                                                   slot)) {
-        wasmos_sys_native_ipc_future_cancel(&slot->link_get_future, -1);
-        slot->link_get_pending = 0u;
+        wasmos_sys_native_ipc_future_cancel(&slot->attach_future, -1);
+        slot->attach_pending = 0u;
     }
 }
 
@@ -1755,7 +1943,7 @@ static void net_stack_try_bind_interface(net_interface_slot_t* slot) {
  * what a detached interface is matched to its driver's successor by. */
 static void net_stack_try_bind_interfaces(void) {
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
-        if (g_interfaces[i].in_use && !g_interfaces[i].link_get_retire) {
+        if (g_interfaces[i].in_use && !g_interfaces[i].attach_retire) {
             net_stack_try_bind_interface(&g_interfaces[i]);
         }
     }
@@ -2119,6 +2307,19 @@ static void net_stack_drain_socket_tx(net_socket_t* socket) {
         net_stack_drain_udp_tx(socket);
     } else if (socket->type == NET_SOCKET_STREAM) {
         net_stack_drain_tcp_tx(socket);
+    }
+}
+
+/* Drains every UDP and packet socket whose TX ring holds records: the drains
+ * that stopped while frames waited for driver ring room. */
+static void net_stack_resume_datagram_tx(void) {
+    for (uint32_t i = 0u; i < NET_SOCKET_MAX; ++i) {
+        net_socket_t* socket = &g_socket_pool.sockets[i];
+        if (socket->state != NET_SOCKET_FREE && socket->state != NET_SOCKET_LINGER &&
+            (socket->family == NET_SOCKET_AF_PACKET || socket->type == NET_SOCKET_DGRAM) &&
+            !wasmos_ringbuf_is_empty(&socket->tx_ring)) {
+            net_stack_drain_socket_tx(socket);
+        }
     }
 }
 
@@ -2619,40 +2820,11 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
         return;
     }
 
-    /* Driver replies and notification hints share this endpoint with socket
-     * traffic. Keep them asynchronous: a blocking receive here could consume
-     * and lose a socket request queued behind a netdrv reply. */
+    /* A driver's LINK_NOTIFY reaches this dispatch through the netdrv event
+     * loop. Driver traffic stays asynchronous: a blocking receive here could
+     * consume and lose a socket request queued behind it. */
     interface = net_stack_interface_from_endpoint(request->source);
     if (interface != NULL) {
-        if (request->type == NETDRV_IPC_RX_FRAME_NOTIFY) {
-            net_stack_start_rx_poll(interface);
-            return;
-        }
-        if (request->request_id == NET_STACK_RX_POLL_REQUEST_ID) {
-            interface->rx_pending = 0u;
-            if (request->type != NETDRV_IPC_RESP) {
-                /* A refused poll may leave frames queued that no further
-                 * notification announces: poll again after the retry delay. */
-                interface->rx_poll_owed = 1u;
-                interface->rx_poll_retry_tick =
-                    (g_api->sched_ticks != NULL ? g_api->sched_ticks() : 0u) +
-                    NET_STACK_RETRY_TICKS;
-            } else {
-                net_stack_deliver_rx(interface, request->arg0);
-                /* Drain frames that the driver already queued without waiting
-                 * for another notification. An empty queue waits for the next
-                 * RX_FRAME_NOTIFY, so no request/reply loop spins. */
-                if (request->arg1 != 0u)
-                    net_stack_start_rx_poll(interface);
-            }
-            return;
-        }
-        if (request->request_id >= NET_STACK_TX_REQUEST_BASE) {
-            uint32_t slot = request->request_id - NET_STACK_TX_REQUEST_BASE;
-            if (slot < NET_STACK_TX_QUEUE_DEPTH)
-                interface->tx_slots[slot].pending = 0u;
-            return;
-        }
         if (request->type == NETDRV_IPC_LINK_NOTIFY) {
             /* A link change updates the existing lwIP netif in place; it must
              * never re-add, re-register, or rebind the interface. The console
@@ -2883,9 +3055,10 @@ static void net_stack_dispatch(const nd_ipc_message_t* request) {
     }
 }
 
-/* The reply endpoint has one correlated LINK_GET request plus recurring driver
- * notifications. Event-loop intent matching consumes the former before this
- * handler runs; registered notification and default paths retain the latter. */
+/* The reply endpoint carries each interface's correlated NETDRV_IPC_ATTACH_REQ
+ * answer plus the drivers' LINK_NOTIFYs. Event-loop intent matching consumes
+ * the former before this handler runs; registered notification and default
+ * paths retain the latter. */
 static void net_stack_netdrv_event(void* user, const nd_ipc_message_t* request) {
     (void)user;
     net_stack_dispatch(request);
@@ -2918,8 +3091,8 @@ static int net_stack_bringup_retry_owed(void) {
     }
     for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
         const net_interface_slot_t* slot = &g_interfaces[i];
-        if (slot->in_use && !slot->link_get_retire && !slot->netif_ready && slot->endpoint != 0u &&
-            !slot->link_get_pending) {
+        if (slot->in_use && !slot->attach_retire && !slot->netif_ready && slot->endpoint != 0u &&
+            !slot->attach_pending && !slot->attach_failed) {
             return 1;
         }
     }
@@ -2931,10 +3104,11 @@ static int net_stack_bringup_retry_owed(void) {
  * 0 when a deadline is already due and the main loop must run again at once.
  * Every timed piece of work the main loop does has its deadline here, and
  * nothing else bounds the wait: lwIP's next timer (sys_timeouts_sleeptime),
- * the fs channel's next deadline, an owed RX poll, the hrng lookup backoff,
- * the DHCP no-lease log and the retry of a failed bring-up step. Frames,
- * replies, client requests and doorbells arrive on the select set and end the
- * wait early. */
+ * the fs channel's next deadline, the hrng lookup backoff, the DHCP no-lease
+ * log and the retry of a failed bring-up step. Replies, client requests and
+ * doorbells arrive on the select set and end the wait early; a driver rx ring
+ * that holds frames by the pre-park check (wasmos_ringbuf_park_ready) makes
+ * the wait due at once. */
 static int net_stack_idle_wait_ms(uint32_t* out_ms) {
     uint32_t lwip_ms = sys_timeouts_sleeptime();
     uint32_t now = 0u;
@@ -2944,6 +3118,13 @@ static int net_stack_idle_wait_ms(uint32_t* out_ms) {
     uint32_t ms = lwip_ms == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? 0u : lwip_ms;
     if (lwip_ms == 0u) {
         return 0;
+    }
+    for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
+        net_interface_slot_t* interface = &g_interfaces[i];
+        if (interface->in_use && interface->attached && !interface->rx_broken &&
+            !wasmos_ringbuf_park_ready(&interface->rx_ring)) {
+            return 0;
+        }
     }
     if (g_api->sched_ticks != NULL) {
         now = g_api->sched_ticks();
@@ -2961,8 +3142,9 @@ static int net_stack_idle_wait_ms(uint32_t* out_ms) {
             if (!interface->in_use) {
                 continue;
             }
-            if (interface->netif_ready && interface->rx_poll_owed && !interface->rx_pending) {
-                net_stack_deadline(interface->rx_poll_retry_tick, now, &have, &earliest);
+            if (interface->attach_failed && !interface->attach_pending && !interface->netif_ready &&
+                interface->endpoint != 0u) {
+                net_stack_deadline(interface->attach_retry_tick, now, &have, &earliest);
             }
             if (interface->dhcp_active && !interface->addr_ready &&
                 !interface->dhcp_timeout_logged) {
@@ -3052,7 +3234,8 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
     if (g_netdrv_reply_endpoint == 0xFFFFFFFFu) {
         return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     }
-    if (driver_api->ipc_notification_create(&g_tx_doorbell) != 0) {
+    if (driver_api->ipc_notification_create(&g_tx_doorbell) != 0 ||
+        driver_api->ipc_notification_create(&g_netdrv_doorbell) != 0) {
         return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     }
     g_proc_endpoint = spawn_info.proc_endpoint;
@@ -3064,13 +3247,9 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
     }
     wasmos_sys_native_event_loop_init(
         &g_control_loop, driver_api, g_control_endpoint, NET_STACK_REGISTER_REQUEST_ID);
-    wasmos_sys_native_event_loop_init(&g_netdrv_loop,
-                                      driver_api,
-                                      g_netdrv_reply_endpoint,
-                                      NET_STACK_TX_REQUEST_BASE + NET_STACK_TX_QUEUE_DEPTH);
+    wasmos_sys_native_event_loop_init(
+        &g_netdrv_loop, driver_api, g_netdrv_reply_endpoint, NET_STACK_NETDRV_REQUEST_BASE);
     if (wasmos_sys_native_event_register(
-            &g_netdrv_loop, NETDRV_IPC_RX_FRAME_NOTIFY, net_stack_netdrv_event, NULL) != 0 ||
-        wasmos_sys_native_event_register(
             &g_netdrv_loop, NETDRV_IPC_LINK_NOTIFY, net_stack_netdrv_event, NULL) != 0 ||
         wasmos_sys_native_event_set_default(&g_netdrv_loop, net_stack_netdrv_event, NULL) != 0) {
         return WASMOS_ERR_DRIVER_EVENT_LOOP;
@@ -3104,18 +3283,19 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
         driver_api->console_write(msg, (int)(sizeof(msg) - 1));
     }
 
-    /* Watch the three endpoints net-stack listens on, the TX doorbell and the
-     * fs channel's doorbell so the idle path can block on the set rather than
-     * yield-spinning; the set reports a doorbell ready until the main loop
-     * takes it. A failure here is non-fatal: the loop falls back to
-     * cooperative yielding. */
+    /* Watch the three endpoints net-stack listens on, the TX doorbell, the
+     * driver doorbell and the fs channel's doorbell so the idle path can block
+     * on the set rather than yield-spinning; the set reports a doorbell ready
+     * until the main loop takes it. A failure here is non-fatal: the loop
+     * falls back to cooperative yielding. */
     if (driver_api->ipc_select_listen != NULL) {
-        const uint32_t endpoints[5] = {g_endpoint,
+        const uint32_t endpoints[6] = {g_endpoint,
                                        g_control_endpoint,
                                        g_netdrv_reply_endpoint,
                                        g_tx_doorbell,
+                                       g_netdrv_doorbell,
                                        g_fs.client.doorbell};
-        const uint32_t count = g_fs.client_ready ? 5u : 4u;
+        const uint32_t count = g_fs.client_ready ? 6u : 5u;
         if (driver_api->ipc_select_listen(
                 driver_api->sched_current_pid(), endpoints, count, &g_select_id) == ND_IPC_OK) {
             g_select_ready = 1u;
@@ -3146,6 +3326,10 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
         if (wasmos_sys_native_event_loop_poll(&g_netdrv_loop, 8u) < 0) {
             return WASMOS_ERR_DRIVER_EVENT_LOOP;
         }
+        /* Taken before the rings are serviced, so a ring that lands while they
+         * are keeps the select set ready. */
+        (void)g_api->ipc_notification_take(g_api->sched_current_pid(), g_netdrv_doorbell);
+        net_stack_service_driver_rings();
         net_stack_take_tx_doorbell();
         net_stack_fs_poll(&g_fs);
         net_stack_begin_registration();
@@ -3167,15 +3351,6 @@ int32_t wasmos_async_main(wasmos_driver_api_t* driver_api,
                     static const char msg[] = "[net-stack] dhcp: no lease\n";
                     driver_api->console_write(msg, (int)(sizeof(msg) - 1));
                 }
-            }
-        }
-        for (uint32_t i = 0u; i < NET_STACK_MAX_INTERFACES; ++i) {
-            net_interface_slot_t* interface = &g_interfaces[i];
-            if (interface->in_use && interface->netif_ready && interface->rx_poll_owed &&
-                !interface->rx_pending &&
-                (g_api->sched_ticks == NULL ||
-                 (int32_t)(g_api->sched_ticks() - interface->rx_poll_retry_tick) >= 0)) {
-                net_stack_start_rx_poll(interface);
             }
         }
         (void)drained;

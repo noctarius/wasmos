@@ -55,8 +55,8 @@ Out of scope:
   packet-pool memory; `virtio-net` uses the transport-neutral `vring` core
   shared by the other virtio drivers.
 - `virtio-net` initializes RX/TX queues, binds MSI-X vectors, performs an ARP
-  smoke exchange through QEMU SLIRP, and offers pull plus notification-hinted
-  RX delivery.
+  smoke exchange through QEMU SLIRP, and moves frames through the two rings of
+  the stack attached to it ("Driver Frame Transport").
 - `net-stack` is a native lwIP service. It enumerates and subscribes to the
   `net.ifc` class -- its only discovery path, since both carry the provider's
   class instance -- reads its MAC/link state, and installs the interface
@@ -64,18 +64,17 @@ Out of scope:
   `/wasmos/system/net/interfaces` (`iface eth0 inet dhcp` or `static`), which the
   build generates from the Kconfig "Networking" menu; the static defaults are
   the SLIRP values `10.0.2.15/24`, gateway `10.0.2.2`, DNS `10.0.2.3`. Its
-  linkoutput flattens pbuf chains into a driver-granted transfer buffer; RX
-  polling/notifications feed `ethernet_input`, and its main loop runs
+  linkoutput writes each frame into the interface's tx ring, the frames of the
+  rx ring feed `ethernet_input`, and its main loop runs
   `sys_check_timeouts()`. Socket payload callbacks and TCP handshake delivery
   go through lwIP `altcp` (`src/services/net_stack/net_stack.c`).
 - The bootstrap device-manager rule starts `net-stack` at boot. Its service
   registration, `net.ifc` discovery/subscription, and `hrng` lookup are
   asynchronous requests resolved by its control endpoint. The dedicated
   net-driver reply endpoint is a native event loop: each bounded interface slot
-  owns its `NETDRV_IPC_LINK_GET` future, coroutine, stack, lwIP netif, and
-  driver RX/TX transfer-buffer state, so independent link requests suspend and
-  frame paths progress independently. RX/link notifications and RX/TX
-  state-machine replies remain registered-handler/default-dispatch paths.
+  owns its `NETDRV_IPC_ATTACH_REQ` future, coroutine, stack, lwIP netif, and
+  frame rings, so independent attaches suspend and frame paths progress
+  independently. Link notifications remain a registered-handler path.
   `NET_IPC_IFADDR_*`, `NET_IPC_IF_SET_STATE`, and `NET_IPC_DHCP_SET` select an
   interface by index and maintain address/DHCP lifecycle in that interface's
   slot. The boot interface-config file applies to the default interface
@@ -327,13 +326,15 @@ N = 256, the driver pins 70 pages, within the 80-page budget its manifest's
 `dma.buffer` capability declares.
 
 RX: `rx_arm` posts up to 64 device-writable buffers after DRIVER_OK and kicks
-the queue. `net_drain_rx` copies each completed frame out and re-posts the
-buffer.
+the queue. `net_drain_rx` copies each completed frame into the attached
+stack's rx ring and re-posts the buffer, while the ring has room for one more
+frame ("Driver Frame Transport").
 
 TX: free buffers sit on a stack (`g_tx_buf_free`, `g_tx_buf_top`), and
 `g_tx_desc_buf` maps a descriptor back to its buffer. `tx_reap` returns the
 buffers of completed descriptors to the stack; it runs before each buffer is
-taken and on the TX interrupt.
+taken and on the TX interrupt. `net_drain_tx` copies each tx ring record into
+a free buffer and kicks once per batch.
 
 ---
 
@@ -356,64 +357,109 @@ ordinary index loads and stores does not order them for the device.
 
 ---
 
-### RX Processing Loop
+### Driver Frame Transport
 
-Runs on the RX vector, or on the INTx fallback on the interrupt and on the
-timed drain (`net_service_rx`):
+Frames cross the net-stack ↔ driver boundary through two shared-memory rings
+per interface, never one IPC message per frame. It is the socket data plane's
+shape one layer down ("Socket Data Plane"): `wasmos/ringbuf.h` SPSC rings with
+one length-prefixed record per whole Ethernet frame (no FCS, no virtio
+header), and a doorbell each way.
 
-```
-net_drain_rx():
-  while the RX used ring has an entry:
-    strip the 12-byte header, bound the length
-    copy the frame into the queue of every subscriber     (rx_queue_push)
-    re-post the buffer
-  kick the RX queue if anything was re-posted
+**Ownership.** net-stack is the driver's client, so it owns every shared
+buffer ([DMA Transfers](12-dma-transfers.md), "The object / owner / borrow
+model"): an attach descriptor and the two rings, acquired once per interface
+and lent READ|WRITE to each driver instance it attaches. The **rx ring**
+carries frames from the wire to net-stack (the driver produces), the **tx
+ring** from net-stack to the wire (net-stack produces). Each party owns one
+doorbell, a notification endpoint it grants the other
+([Process Model and IPC](09-process-and-ipc.md), "Notify Grants: Peer
+Doorbells"): net-stack's one `g_netdrv_doorbell` serves every interface, and
+each driver has its own. The driver owns no shared buffer.
 
-net_notify_subscriber():
-  send NETDRV_IPC_RX_FRAME_NOTIFY to each subscriber with queued frames,
-  arg0 = frames queued for it
-```
+**Attach.** `NETDRV_IPC_ATTACH_REQ` carries a `netdrv_attach_descriptor_v1_t`
+in net-stack's descriptor buffer (`arg0` = buffer, `arg1` = offset, `arg2` =
+size; `src/drivers/include/wasmos_driver_abi.h`). net-stack initialises both
+rings, lends the three buffers, grants the driver its doorbell and names it in
+the descriptor. The driver maps each ring through the borrow net-stack's
+process granted (`xfer_buffer_lent_borrow` with the sender's context, then
+`xfer_buffer_map_borrow`), checks the object holds the size the descriptor
+states and the ring header is valid, grants net-stack its own doorbell, asks
+for net-stack's hangup (`ipc_peer_await`), and writes its doorbell, the MAC,
+the link state and the MTU back into the descriptor before it answers
+`NETDRV_IPC_RESP`. The sender becomes the `NETDRV_IPC_LINK_NOTIFY`
+subscriber. net-stack awaits the answer through the native IPC-to-future
+adapter in a per-interface coroutine; a refused attach is tried again after
+`NET_STACK_RETRY_TICKS`.
 
-Frames drained before any consumer has subscribed are dropped. The driver's
-`[virtio-net] irq rx=` marker names the first frame received (in practice the
-reply to the boot ARP probe) and is printed once that frame has been drained
-and a device interrupt (any of the driver's MSI-X vectors, or an INTx event
-whose ISR has the queue bit) has been dispatched with that frame in hand,
-whether or not a consumer has subscribed: a consumer's `RX_POLL` may drain the
-frame before the interrupt that announced it is handled. An interrupt
-dispatched before any frame was received does not count; one from another
-source dispatched after it does, because an MSI event's `arg0` does not
-identify the vector that fired (#1098), and an MSI event services every
-source for the same reason. Under INTx the marker depends on an interrupt
-after the frame, which QEMU's I/O APIC may not re-deliver (see "Interrupt
-Delivery"); no test asserts it with `vectors=0`.
+**Doorbells, both directions, on the edge.** A producer publishes a batch with
+`wasmos_ringbuf_publish_wake` and rings the consumer's doorbell only when the
+consumer had read everything published before the batch, the only case in
+which it can be parked; a burst costs one wakeup. A consumer takes its doorbell
+on every wake, then drains the ring until a read finds it empty and
+`wasmos_ringbuf_park_ready` confirms it, then parks. The two are sequentially
+consistent store/load pairs, so either the consumer sees the batch or the
+producer sees the consumer at the end and rings (`ringbuf.h`, "waking a parked
+consumer"). Every wake of either party services both rings of every
+attachment, whatever woke it.
 
-A consumer subscribes with its first `NETDRV_IPC_RX_POLL`. There are
-`VIRTIO_NET_RX_SUBS_MAX` = 2 subscribers with `VIRTIO_NET_RXQ_DEPTH` = 8 frames
-each; a frame that finds a subscriber's queue full is dropped for that
-subscriber and counted in `rx_drops`. The notification is a hint and carries no
-payload: the consumer pulls each frame with `NETDRV_IPC_RX_POLL`, whose reply
-says how many frames are still queued.
+**Backpressure, never a drop for room.**
 
----
+- *rx ring full:* the driver takes a used buffer from the device only when the
+  ring has room for the largest record (`VIRTIO_NET_RX_RECORD_MAX`). Without it,
+  it arms a wait for room (`wasmos_ringbuf_arm_space`) and leaves the frames in
+  the device's used ring; net-stack, after a drain that freed room, answers the
+  wait by ringing the driver's doorbell.
+- *tx ring full:* net-stack arms a wait for room and keeps the frame on the
+  interface's pending list, holding a reference on its pbuf; later frames queue
+  behind it, so frames leave in order. The driver answers the wait after it
+  consumes records; the main loop then flushes the list. While any interface
+  holds pending frames, the UDP and packet-socket drains stop with the records
+  in the client's ring, and the flush that empties the list resumes them, so a
+  client that writes faster than the wire cannot grow the list without bound.
+  lwIP bounds its own TCP output.
+- *driver TX buffers all in flight:* the records stay in the tx ring; the TX
+  completion interrupt (or, under INTx, the timed drain) drains again.
 
-### TX Path (handling NETDRV_IPC_TX_FRAME)
+A record longer than a frame is skipped (the driver counts it in `tx_drops`);
+a corrupt ring moves nothing.
 
-`handle_tx_frame` takes the frame length (`arg0`) and the ID of a transfer
-buffer the client granted (`arg1`):
+**Ring size.** `NET_STACK_DRIVER_RING_CAPACITY` is 128 KiB per ring: at
+100 Mbit/s (12,500 bytes/ms) a consumer that takes 5 ms to wake (one driver
+round trip measured 2.7 ms on a Raspberry Pi 4 under KVM, #1328) sees
+62,500 bytes arrive, and the capacity is twice that rounded up to a power of
+two, so a whole 64 KiB TCP window of full-size frames fits with the consumer
+asleep.
 
-```
-length <= 0 or > 1514           → NETDRV_IPC_ERROR, WASMOS_ERR_NET_INVALID
-device or TX pool not ready     → NETDRV_IPC_ERROR, WASMOS_ERR_NET_NOT_READY
-reap completions, take a buffer
-  none free                     → NETDRV_IPC_ERROR, WASMOS_ERR_NET_QUEUE_FULL
-zero the header, copy the frame out of the client's transfer buffer
-  copy refused                  → NETDRV_IPC_ERROR, WASMOS_ERR_NET_IO_ERROR
-add one device-readable descriptor, publish, kick
-reply NETDRV_IPC_RESP, arg0 = 0
-```
+**Lifecycle.**
 
-The reply means the frame is queued, not that it was transmitted.
+- *Driver ends:* net-stack detaches the interface (class REMOVE, see "Driver
+  Restart" below). The kernel revoked the dead driver's borrows; the pending
+  list is dropped with the link. The successor is attached with freshly
+  initialised rings.
+- *net-stack ends:* its buffers go with it, which revokes the driver's
+  windows; a revoked window reads as a corrupt ring and moves nothing. The
+  hangup the driver asked for ends the attachment (`[virtio-net] stack
+  detached`), and frames drained from the device are dropped until a
+  successor attaches.
+- *A second attach:* from the attached stack's process it replaces the
+  attachment; from another process it is refused with
+  `WASMOS_ERR_NET_ADDR_IN_USE` while the attached process lives.
+
+Frames the device delivers before any stack has attached (the boot ARP
+probe's reply, typically) are dropped. The driver's `[virtio-net] irq rx=`
+marker names the first frame received and is printed once that frame has been
+drained and a device interrupt (any of the driver's MSI-X vectors, or an INTx
+event whose ISR has the queue bit) has been dispatched with that frame in
+hand, whether or not a stack is attached. An interrupt dispatched before any
+frame was received does not count; one from another source dispatched after
+it does, because an MSI event's `arg0` does not identify the vector that
+fired (#1098), and an MSI event services every source for the same reason.
+Under INTx the marker depends on an interrupt after the frame, which QEMU's
+I/O APIC may not re-deliver (see "Interrupt Delivery"); no test asserts it
+with `vectors=0`.
+
+`tests/test_net_driver_burst.py` sends a 64-frame burst each way through a
+packet socket and requires every frame to arrive.
 
 ---
 
@@ -445,14 +491,13 @@ apps ──NET_IPC_* sockets──▶ net-stack ──netdrv IPC──▶ virtio
   Each slot (`net_interface_slot_t`) owns stable lwIP `netif` storage plus the
   provider endpoint, class instance, carrier state, and binding lifecycle;
   this avoids a global singleton netif while preserving freestanding bounds.
-  A slot has four TX buffers toward its driver (`NET_STACK_TX_QUEUE_DEPTH`),
-  one frame each; a frame that finds none free is dropped and reported to lwIP
-  as `ERR_MEM`.
+  A slot owns its driver frame transport: the attach descriptor, the two
+  rings and the pending list ("Driver Frame Transport").
 - **Two event streams, two sources.** *Existence* events (a `net.ifc` provider
   registered / unregistered / died) come from the kernel registry's class
   subscription. *Domain* events (link up/down, media change) come from each
-  bound driver over its own protocol (`NETDRV_IPC_LINK_NOTIFY`, alongside
-  `NETDRV_IPC_LINK_GET`) — the registry stays networking-ignorant.
+  bound driver over its own protocol (`NETDRV_IPC_LINK_NOTIFY`, to the stack
+  that attached) — the registry stays networking-ignorant.
 - **The class instance is the NIC's identity.** A driver registers the
   instance its device determines -- virtio-net the PCI function's bdf -- not
   one it allocates, so a restarted driver registers the instance its
@@ -463,7 +508,8 @@ apps ──NET_IPC_* sockets──▶ net-stack ──netdrv IPC──▶ virtio
   down, and the buffers net-stack lends the driver stay net-stack's (the
   kernel revoked the dead driver's borrows of them). The class ADD of the same
   instance attaches the interface to the successor: net-stack lends it the
-  buffers, asks for its link with `NETDRV_IPC_LINK_GET`, and brings the link up
+  descriptor and freshly initialised rings, attaches with
+  `NETDRV_IPC_ATTACH_REQ`, and brings the link up
   (`[net-stack] eth0 rebound to a new driver instance`). A frame sent while
   the interface is detached finds no route and is lost, which TCP retransmits
   and UDP tolerates; nothing is configured again
@@ -530,7 +576,8 @@ of relative rate.
     ring → doorbell `net-stack → app` (`NET_IPC_TX_SPACE_NOTIFY`).
   - RX ring: net-stack is producer → doorbell `net-stack → app` (the app
     wakeup). The implementation does not meet the edge rule here: net-stack
-    rings after every delivered datagram or segment.
+    rings after every delivered datagram or segment (#952). The driver frame
+    rings do ("Driver Frame Transport").
   Because each producer respects the consumer's read index and only writes free
   space, push has **no overwrite hazard** — the ring indices *are* the flow
   control (TCP window backpressure / UDP drop fall out of "ring full").
@@ -733,12 +780,11 @@ All networking opcodes occupy the 0xA00–0xBFF range. They are declared in
 ```c
 enum {
     /* virtio-net driver: 0xA00–0xAFF */
-    NETDRV_IPC_LINK_GET          = 0xA00, /* arg0=buffer_id for the MAC; resp: link, status, MTU */
-    NETDRV_IPC_TX_FRAME          = 0xA01, /* arg0=frame_len arg1=buffer_id holding the frame */
-    NETDRV_IPC_RX_POLL           = 0xA02, /* arg0=buffer_id for the frame; resp: arg0=frame_len (0=empty) arg1=frames still queued */
+    /* 0xA00–0xA02, 0xA04 reserved: LINK_GET, TX_FRAME, RX_POLL and
+       RX_FRAME_NOTIFY, retired with the per-frame protocol */
     NETDRV_IPC_STATS_GET         = 0xA03, /* arg0=buffer_id for netdrv_stats_t */
-    NETDRV_IPC_RX_FRAME_NOTIFY   = 0xA04, /* push driver→stack: arg0=frames queued; no payload */
     NETDRV_IPC_LINK_NOTIFY       = 0xA05, /* push driver→stack: arg0=link_up arg1=status word arg2=MTU */
+    NETDRV_IPC_ATTACH_REQ        = 0xA06, /* arg0=descriptor buffer_id arg1=offset arg2=size; resp: arg0=0 */
     NETDRV_IPC_RESP              = 0xA80,
     NETDRV_IPC_ERROR             = 0xAFF,
 
@@ -813,19 +859,24 @@ opened the socket; another sender gets `WASMOS_ERR_NET_DENIED`.
 > replaces them: payload moves through the per-socket rings. The opcodes stay
 > reserved.
 
-#### NETDRV_IPC_LINK_GET
+#### NETDRV_IPC_ATTACH_REQ
 ```
 Request:
-  arg0 = buffer_id of a transfer buffer granted for writing
+  arg0 = buffer_id of the stack's descriptor buffer, lent READ|WRITE
+  arg1 = byte offset of the netdrv_attach_descriptor_v1_t in it
+  arg2 = sizeof(netdrv_attach_descriptor_v1_t)
 Response (NETDRV_IPC_RESP):
-  arg0 = link_state  (0=down, 1=up)
-  arg1 = status_word (raw device status field, for diagnostics)
-  arg2 = mtu         (1500)
-  arg3 = 0
-  xfer buf[0..5] = MAC address (6 bytes, network byte order)
+  arg0 = 0; the descriptor's out fields hold the driver's doorbell, link
+         state, status word, MTU (1500) and MAC
+Error (NETDRV_IPC_ERROR, arg0):
+  WASMOS_ERR_NET_NOT_READY    device not initialised
+  WASMOS_ERR_NET_INVALID      bad descriptor, a ring smaller than stated or
+                              without a valid header
+  WASMOS_ERR_NET_ADDR_IN_USE  another live process is attached
+  a WASMOS_ERR_XFER_BUFFER_* or transport code from a borrow, map or grant
 ```
-The caller also becomes the recipient of `NETDRV_IPC_LINK_NOTIFY`. The driver
-holds one such subscriber; the latest `LINK_GET` wins.
+The sender becomes the recipient of `NETDRV_IPC_LINK_NOTIFY`. See "Driver
+Frame Transport".
 
 #### NETDRV_IPC_STATS_GET
 ```
@@ -1016,9 +1067,9 @@ A socket ID is the index into the table. Transitions:
   the close on its own pcb. The close first drains what the TX ring holds
   into the transport, because net-stack serves its request queue before it
   takes the TX doorbell, so a write announced just before the close is still
-  pending. A record ring (UDP, packet socket) is drained in one pass, bounded
-  by no send buffer; records beyond the driver's free TX slots are dropped,
-  as in any drain (#1125)
+  pending. A record ring (UDP, packet socket) is drained until the ring is
+  empty or frames wait for driver ring room; records still in the ring then
+  go with it
 
 The reply to `NET_IPC_CLOSE` is sent at once in every case.
 
@@ -1113,18 +1164,17 @@ no RTOS integration). The netif glue:
 
 ```
 net_stack_linkoutput(netif, pbuf)          /* lwIP → driver */
-  flatten the pbuf chain into one frame
-  net_stack_tx_frame_raw(slot, frame, len)
-    take a free TX slot, or return ERR_MEM
-    copy the frame into its transfer buffer
-    send NETDRV_IPC_TX_FRAME arg0=len arg1=buffer_id
-    /* the driver's reply frees the slot */
+  net_stack_tx_frame(slot, pbuf)
+    frames pending → queue behind them (pbuf_ref)
+    flatten the pbuf chain into one tx ring record
+    ring full → arm the wait for room, queue the pbuf
+    publish; ring the driver's doorbell if it had read to the end
 
-NETDRV_IPC_RESP to an RX_POLL              /* driver → lwIP */
-  net_stack_deliver_rx(slot, len)
+net_stack_drain_rx_ring(slot)              /* driver → lwIP, every wake */
+  read each record until the ring is empty and park-ready
     copy the frame to every open packet socket
     pbuf_alloc, copy, ethernet_input
-  poll again while frames remain
+  answer the driver's wait for room
 ```
 
 `lwipopts.h` key settings (abridged):
@@ -1169,8 +1219,10 @@ Default static configuration for QEMU user-mode networking (Kconfig
 
 - Virtqueue rings and packet pools: `region_alloc` regions owned by the driver
   for its lifetime. No borrow and no `dma_sync_borrow` is involved.
-- Frames cross the driver↔net-stack boundary by copy, through transfer buffers
-  net-stack owns and lends the driver.
+- Frames cross the driver↔net-stack boundary by copy, through the two frame
+  rings net-stack owns and lends the driver ("Driver Frame Transport"): the
+  driver copies between its packet pools and the rings, net-stack between the
+  rings and pbufs.
 
 A per-frame borrow that removes the RX copy is a proposal; see
 [Deferred / Future Work](#deferred--future-work).
@@ -1189,7 +1241,8 @@ Responsibilities:
   ISR read-and-clear in the ISR structure, after asking pci-bus to arm the
   function for its pin (`PCI_IPC_INTX_ENABLE_REQ`; transmits wait for the
   answer)
-- publish link/MAC info and packet ingress/egress IPC endpoints
+- serve one attached stack: move frames between the virtqueues and its rings,
+  push link changes
 - register as `virtio.net` in the `net.ifc` class, with the PCI function as
   the class instance
 
@@ -1203,10 +1256,10 @@ Responsibilities:
 - own protocol state machines and packet classification (via lwIP)
 - maintain ARP, IPv4 config (static or DHCP), ICMP, UDP, TCP, and DNS state
 - expose socket-style IPC to clients
-- mediate packet flow to/from `virtio-net` via `NETDRV_IPC_TX_FRAME`,
-  `NETDRV_IPC_RX_FRAME_NOTIFY`, and `NETDRV_IPC_RX_POLL`
+- mediate packet flow to/from `virtio-net` through each interface's frame
+  rings
 - discover its interfaces through the `net.ifc` class, and await each driver's
-  `NETDRV_IPC_LINK_GET` reply through the native IPC-to-future adapter in a
+  `NETDRV_IPC_ATTACH_REQ` reply through the native IPC-to-future adapter in a
   per-interface coroutine
 - proposed: multiple addresses per interface, and isolated stack instances with
   explicit instance selection
@@ -1225,8 +1278,8 @@ unaudited (subtree) lwIP and mbedTLS: each call it makes through
 `wasmos_driver_api_t` is a system call the kernel checks against the net-stack
 process, and a fault in it ends net-stack rather than the kernel, see
 [Native Service Isolation](11-ring3-isolation-and-separation.md#native-service-isolation).
-The transfer buffers it owns (the frame slots it lends the net driver, its
-lookup records) and the client buffers it is lent (socket rings and request
+The transfer buffers it owns (the attach descriptors and frame rings it lends
+the net drivers, its lookup records) and the client buffers it is lent (socket rings and request
 descriptors, `xfer_buffer_map_borrowed`) are mapped into its device window.
 lwIP's heap and its memp and pbuf pools are static (`MEM_LIBC_MALLOC` and
 `MEMP_MEM_MALLOC` 0, `MEM_SIZE` 64 KiB in `lwipopts.h`) and lie in the
@@ -1257,19 +1310,22 @@ initialize():
   look up pci-bus, init device (see the initialization sequence)
   INTx fallback: ask pci-bus to arm the pin, route the IRQ
   send one ARP probe to the SLIRP gateway
-  register 'virtio.net' in class 'net.ifc', instance = bdf
+  create the doorbell; register 'virtio.net' in class 'net.ifc', instance = bdf
   notify_ready()
   loop:
+    take the doorbell
     drain every pending message from g_endpoint:
       WASMOS_IPC_MSI_EVENT_TYPE → net_handle_msi (link status + both rings)
       WASMOS_IPC_IRQ_EVENT_TYPE → net_handle_irq()
-      NETDRV_IPC_LINK_GET       → handle_link_get
-      NETDRV_IPC_TX_FRAME       → handle_tx_frame
-      NETDRV_IPC_RX_POLL        → handle_rx_poll
+      WASMOS_IPC_HANGUP         → the attached stack ended: detach
+      NETDRV_IPC_ATTACH_REQ     → handle_attach
       NETDRV_IPC_STATS_GET      → handle_stats_get
       default                   → NETDRV_IPC_ERROR
-    wait on the select set (blocking under MSI-X, 10 ms bounded under INTx,
-    draining the RX ring on expiry)
+    publish a link change
+    service both rings: reap TX, tx ring → device, device → rx ring
+    tx ring not park-ready while TX buffers are free → loop again
+    wait on the select set (endpoint + doorbell; blocking under MSI-X,
+    10 ms bounded under INTx)
 ```
 
 The driver does not look up net-stack; net-stack finds it through the class.
@@ -1305,23 +1361,26 @@ Both are read back, and a refused assignment fails the setup.
 ```
 wasmos_async_main():               /* root coroutine; ELF entry async_initialize */
   check the native ABI stamp, init the heap and lwIP
-  create the public, control, and driver-reply endpoints
+  create the public, control, and driver-reply endpoints, the TX doorbell
+  and the driver doorbell
   notify_ready()                   /* before registration: device-manager
                                       starts bootstrap services synchronously */
   set up the fs loaders and their channel's client core
                                    /* net_stack_fs_init; hangups via the
                                       control loop */
-  watch the three endpoints, the TX doorbell and the fs channel's doorbell
-    with one select set
+  watch the three endpoints, the TX doorbell, the driver doorbell and the fs
+    channel's doorbell with one select set
   loop:
     drain every pending message from the public endpoint
     poll the control and driver-reply event loops (budget 8 each)
+    take the driver doorbell; service every attached interface's rings
+    take the TX doorbell; drain the socket TX rings it announced
     poll the fs channel's client core      /* net_stack_fs_poll */
     advance: registration as 'net.stack', entropy seeding, interface
              discovery and binding, interface config, CA trust store
              (net_stack_fs_advance: READ_PATH requests on the fs channel)
     sys_check_timeouts()           /* lwIP timers: ARP, TCP retransmit, etc. */
-    log a DHCP timeout; send owed RX polls
+    log a DHCP timeout
     yield to the service pump
 ```
 
@@ -1330,21 +1389,17 @@ coroutine is ready, until the earliest deadline of the work the main loop
 does on a timer, and with none pending without a deadline
 (`net_stack_idle_wait_ms`): lwIP's next timer (`sys_timeouts_sleeptime()`),
 the fs channel's next deadline, the hrng lookup backoff, the DHCP no-lease
-log, an owed RX poll, and the retry of a bring-up step whose last attempt
-failed (`NET_STACK_RETRY_TICKS`, 20 ms). lwIP's timers run without a separate
+log, and the retry of a bring-up step whose last attempt failed
+(`NET_STACK_RETRY_TICKS`, 20 ms). An rx ring that holds frames by its
+pre-park check makes the wait due at once. lwIP's timers run without a separate
 timer service; idle, they wake net-stack a few times a second (the DHCP fine
 timer every 500 ms, ARP, DNS and reassembly every second;
 `tests/test_net_stack_idle_wakeups.py` bounds the rate through
 `/sys/proc/<pid>/dispatches`).
 
-Received frames need no timer. The first `NETDRV_IPC_RX_POLL`, sent when an
-interface comes up or is attached to a restarted driver, subscribes net-stack
-to the driver's `NETDRV_IPC_RX_FRAME_NOTIFY`; after that a poll follows a
-notification, or a reply whose `arg1` says frames remain. A notification the
-driver cannot queue is never the last word: the endpoint it found full holds
-earlier notifications, which wake net-stack. A poll the driver's endpoint
-refuses, or answers with an error, is owed and sent again after
-`NET_STACK_RETRY_TICKS`.
+Received frames need no timer: the driver rings `g_netdrv_doorbell` when it
+publishes onto an rx ring net-stack had read to the end ("Driver Frame
+Transport").
 
 The interface-config and CA trust-store loaders, with their fs channel, the
 fs-manager lookup and their retry bounds, are `net_stack_fs.c` (contract in
@@ -1450,8 +1505,6 @@ Done gate:
 Hardening and performance (phase 5):
 - Negative-path tests: queue full, malformed frames, stack restart.
 - Validation of retransmit and close-path behavior under loss.
-- Backpressure instead of a drop when all four TX slots of an interface are in
-  flight.
 - Counters/diagnostics (`netstat`-style endpoint).
 - Refill of the TLS entropy pool from the `hrng` service.
 - DMA-backed fast path: forward an RX borrow handle to the stack, release the
@@ -1475,7 +1528,12 @@ The `networking` battery in `tests/batteries.json` covers:
 - DNS, HTTP, and verified HTTPS
   (`test_net_stack_{dns,dns_resolve,curl,https,https_verify}_e2e.py`)
 
-Host unit tests cover the ring (`test_ringbuf.c`), the socket table
+The `net-stack` battery adds the idle wake rate
+(`test_net_stack_idle_wakeups.py`) and a 64-frame burst each way across the
+driver boundary (`test_net_driver_burst.py`).
+
+Host unit tests cover the ring, with its parked-consumer wakeup
+(`test_ringbuf.c`), the socket table
 (`test_net_socket.c`), and the interface-config parser (`test_net_ifcfg.c`).
 
 Not covered:
@@ -1492,6 +1550,7 @@ Not covered:
 - Risk: packet-side DMA introduces hard-to-debug faults.
   - Mitigation: copy-first correctness path; DMA only for driver-owned rings
     and pools.
-- Risk: transfer-buffer contention between concurrent TX frames.
-  - Mitigation: net-stack is the driver's only stack client and gives each
-    in-flight frame its own TX slot.
+- Risk: a burst outrunning the consumer on either side of the driver boundary.
+  - Mitigation: ring-full is backpressure, never a drop: frames wait in the
+    device, in net-stack's pending list or in the client's ring
+    ("Driver Frame Transport").

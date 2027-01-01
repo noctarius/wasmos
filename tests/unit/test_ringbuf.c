@@ -1287,6 +1287,182 @@ static int test_concurrent_space_wait(void) {
     return 0;
 }
 
+/* wasmos_ringbuf_publish_wake / _park_ready, one party at a time: a batch
+ * onto a ring the consumer has read to the end wakes it, a batch behind
+ * records it has not read yet does not, and the consumer's pre-park check
+ * tells a ring that filled meanwhile from an empty one. */
+static int test_publish_wake_edges(void) {
+    wasmos_ringbuf_t p, c;
+    uint8_t rec[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t out[8];
+    uint32_t len = 0u;
+    if (wasmos_ringbuf_init(&p, g_region, sizeof(g_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_region, sizeof(g_region)) != 0)
+        return __LINE__;
+    uint32_t since = p.my_write;
+    if (wasmos_ringbuf_publish_wake(&p, since) != 0)
+        return __LINE__; /* nothing new: no wake */
+    if (wasmos_ringbuf_write_record_deferred(&p, rec, sizeof(rec)) != (int32_t)sizeof(rec))
+        return __LINE__;
+    if (wasmos_ringbuf_park_ready(&c) != 1)
+        return __LINE__; /* deferred: not published yet */
+    if (wasmos_ringbuf_publish_wake(&p, since) != 1)
+        return __LINE__; /* the consumer read everything: wake it */
+    since = p.my_write;
+    if (wasmos_ringbuf_write_record_deferred(&p, rec, sizeof(rec)) != (int32_t)sizeof(rec))
+        return __LINE__;
+    if (wasmos_ringbuf_publish_wake(&p, since) != 0)
+        return __LINE__; /* the first batch is unread: the consumer is awake */
+    if (wasmos_ringbuf_park_ready(&c) != 0)
+        return __LINE__; /* records to read: do not park */
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &len) != (int32_t)sizeof(rec))
+        return __LINE__;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &len) != (int32_t)sizeof(rec))
+        return __LINE__;
+    if (wasmos_ringbuf_read_record(&c, out, sizeof(out), &len) != WASMOS_ERR_LIBSYS_RING_EMPTY)
+        return __LINE__;
+    if (wasmos_ringbuf_park_ready(&c) != 1)
+        return __LINE__;
+    since = p.my_write;
+    if (wasmos_ringbuf_write_record_deferred(&p, rec, sizeof(rec)) != (int32_t)sizeof(rec))
+        return __LINE__;
+    if (wasmos_ringbuf_publish_wake(&p, since) != 1)
+        return __LINE__; /* drained and parked: wake it */
+    /* A consumer index no correct consumer can hold reads as "wake". Every
+     * write refuses a ring whose `read` is corrupt, so the shadow is moved
+     * directly, as a write of one zero-length record would. */
+    __atomic_store_n(&c.hdr->read, since + 3u * CAP, __ATOMIC_RELAXED);
+    since = p.my_write;
+    p.my_write += 4u;
+    if (wasmos_ringbuf_publish_wake(&p, since) != 1)
+        return __LINE__;
+    return 0;
+}
+
+/* Two threads, the consumer parking for real: it drains the ring, asks
+ * wasmos_ringbuf_park_ready, and sleeps on a doorbell only when that finds the
+ * ring still empty. The producer publishes batches of records of varying size
+ * with wasmos_ringbuf_publish_wake and rings the doorbell only when it says
+ * so. A lost wakeup leaves the consumer asleep with records in the ring, and
+ * the timed sleep fails the case; every record must arrive, in order, with
+ * fewer doorbells than batches. */
+#define PW_RECORDS 200000u
+static uint8_t g_pw_region[WASMOS_RINGBUF_HDR_BYTES + CAP] __attribute__((aligned(64)));
+static pthread_mutex_t g_pw_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_pw_cond = PTHREAD_COND_INITIALIZER;
+static uint32_t g_pw_raised; /* the doorbell, under g_pw_lock: rings not yet taken */
+static uint32_t g_pw_rings;  /* rings in total */
+static uint32_t g_pw_batches;
+static volatile int g_pw_fail;
+
+static void* pw_producer(void* arg) {
+    wasmos_ringbuf_t* p = (wasmos_ringbuf_t*)arg;
+    uint8_t rec[13];
+    uint32_t seq = 0u;
+    while (seq < PW_RECORDS && !g_pw_fail) {
+        uint32_t since = p->my_write;
+        uint32_t batch = 1u + (seq % 5u);
+        uint32_t queued = 0u;
+        while (queued < batch && seq < PW_RECORDS) {
+            uint32_t n = 1u + (seq % sizeof(rec));
+            for (uint32_t i = 0; i < n; ++i)
+                rec[i] = (uint8_t)(seq + i);
+            int32_t rc = wasmos_ringbuf_write_record_deferred(p, rec, n);
+            if (rc == WASMOS_ERR_LIBSYS_RING_FULL)
+                break;
+            if (rc != (int32_t)n) {
+                g_pw_fail = 1;
+                return 0;
+            }
+            seq++;
+            queued++;
+        }
+        if (queued == 0u) {
+            sched_yield(); /* full: the consumer is awake and draining */
+            continue;
+        }
+        g_pw_batches++;
+        if (wasmos_ringbuf_publish_wake(p, since)) {
+            pthread_mutex_lock(&g_pw_lock);
+            g_pw_raised++;
+            g_pw_rings++;
+            pthread_cond_signal(&g_pw_cond);
+            pthread_mutex_unlock(&g_pw_lock);
+        }
+    }
+    return 0;
+}
+
+static void* pw_consumer(void* arg) {
+    wasmos_ringbuf_t* c = (wasmos_ringbuf_t*)arg;
+    uint8_t out[16];
+    uint32_t seq = 0u;
+    while (seq < PW_RECORDS && !g_pw_fail) {
+        /* Take the doorbell before draining, so a ring during the drain stays
+         * raised for the wait below. */
+        pthread_mutex_lock(&g_pw_lock);
+        g_pw_raised = 0u;
+        pthread_mutex_unlock(&g_pw_lock);
+        for (;;) {
+            uint32_t len = 0u;
+            int32_t rc = wasmos_ringbuf_read_record(c, out, sizeof(out), &len);
+            if (rc == WASMOS_ERR_LIBSYS_RING_EMPTY)
+                break;
+            uint32_t n = 1u + (seq % 13u);
+            if (rc != (int32_t)n) {
+                g_pw_fail = 1;
+                return 0;
+            }
+            for (uint32_t i = 0; i < n; ++i) {
+                if (out[i] != (uint8_t)(seq + i)) {
+                    g_pw_fail = 1;
+                    return 0;
+                }
+            }
+            seq++;
+        }
+        if (seq >= PW_RECORDS || !wasmos_ringbuf_park_ready(c))
+            continue;
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 10;
+        pthread_mutex_lock(&g_pw_lock);
+        while (g_pw_raised == 0u && !g_pw_fail) {
+            if (pthread_cond_timedwait(&g_pw_cond, &g_pw_lock, &deadline) != 0) {
+                g_pw_fail = 2; /* the wakeup never came */
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_pw_lock);
+    }
+    return 0;
+}
+
+static int test_concurrent_publish_wake(void) {
+    wasmos_ringbuf_t p, c;
+    if (wasmos_ringbuf_init(&p, g_pw_region, sizeof(g_pw_region), CAP) != 0)
+        return __LINE__;
+    if (wasmos_ringbuf_attach(&c, g_pw_region, sizeof(g_pw_region)) != 0)
+        return __LINE__;
+    g_pw_fail = 0;
+    g_pw_raised = 0u;
+    g_pw_rings = 0u;
+    g_pw_batches = 0u;
+    pthread_t tp, tc;
+    if (pthread_create(&tc, 0, pw_consumer, &c) != 0)
+        return __LINE__;
+    if (pthread_create(&tp, 0, pw_producer, &p) != 0)
+        return __LINE__;
+    pthread_join(tp, 0);
+    pthread_join(tc, 0);
+    if (g_pw_fail)
+        return __LINE__;
+    if (g_pw_rings == 0u || g_pw_rings > g_pw_batches)
+        return __LINE__;
+    return 0;
+}
+
 /* --- a peer that writes the other party's index (#1083) ---
  *
  * Each case plays the hostile peer by storing straight into the shared header,
@@ -1615,6 +1791,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_concurrent_records),
         WASMOS_TEST_CASE(test_space_wait_contract),
         WASMOS_TEST_CASE(test_concurrent_space_wait),
+        WASMOS_TEST_CASE(test_publish_wake_edges),
+        WASMOS_TEST_CASE(test_concurrent_publish_wake),
         WASMOS_TEST_CASE(test_peer_write_past_capacity),
         WASMOS_TEST_CASE(test_peer_write_rewound),
         WASMOS_TEST_CASE(test_empty_and_corrupt_differ),

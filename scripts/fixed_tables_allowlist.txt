@@ -165,13 +165,12 @@ src/drivers/include/wasmos_driver_abi.h spec [SUPERVISOR_SPEC_MAX+1] abi: abi/co
 src/drivers/include/wasmos_driver_abi.h type_guid [16] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
 src/drivers/include/wasmos_driver_abi.h uuid [VOLUME_DESCRIPTOR_UUID_MAX] spec: UEFI 2.10 §5.3.3 / RFC 4122, a 16-byte GUID
 src/drivers/include/wasmos_driver_abi.h windows [WASMOS_REGION_LIMIT] abi: src/drivers/include/wasmos_driver_abi.h WASMOS_REGION_LIMIT (spawn capability record)
+src/drivers/include/wasmos_driver_abi.h mac [6] spec: IEEE 802, a 6-byte MAC address
 src/drivers/include/wasmos_signed_file_format.h key_id [16] format: src/drivers/include/wasmos_signed_file_format.h, a 16-byte key id
 src/drivers/include/wasmos_wap_format.h magic [8] format: the 8-byte magic of the package/image format it reads
 src/drivers/input/virtio_input/virtio_input_events.c k_set1 [128] hw: IBM PC/AT scan code set 1, 128 codes
-src/drivers/net/virtio_net/virtio_net.c data [VIRTIO_NET_MAX_FRAME] spec: IEEE 802.3, a 1514-byte Ethernet frame without FCS
 src/drivers/net/virtio_net/virtio_net.c first [14] spec: IEEE 802.3, the 14-byte Ethernet header
 src/drivers/net/virtio_net/virtio_net.c frame [42] spec: RFC 826, a 42-byte ARP frame over Ethernet
-src/drivers/net/virtio_net/virtio_net.c frame [VIRTIO_NET_MAX_FRAME] spec: IEEE 802.3, a 1514-byte Ethernet frame without FCS
 src/drivers/net/virtio_net/virtio_net.c mac [6] spec: IEEE 802, a 6-byte MAC address
 src/drivers/net/virtio_net/virtio_net.c sender_ip [4] spec: RFC 791, a 4-byte IPv4 address
 src/drivers/net/virtio_net/virtio_net.c target_ip [4] spec: RFC 791, a 4-byte IPv4 address

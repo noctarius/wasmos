@@ -2703,8 +2703,8 @@ An `api` without `ipc_peer_await` or `sched_current_pid` cannot follow the
 server, so the send rejects with `WASMOS_ERR_LIBSYS_BAD_ARGS` and nothing is
 sent.
 The C and Zig wrappers expose the same caller-storage contract.
-The native net-stack uses this path for `NETDRV_IPC_LINK_GET`: a coroutine per
-interface awaits the driver's reply before the interface comes up.
+The native net-stack uses this path for `NETDRV_IPC_ATTACH_REQ`: a coroutine
+per interface awaits the driver's reply before the interface comes up.
 
 The native loop (`wasmos_sys_native_event_loop_t`) keeps the same doorbells,
 timers and hooks as the WASM loop of §51, each a caller-owned record

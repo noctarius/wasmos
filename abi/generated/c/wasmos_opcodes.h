@@ -1359,18 +1359,28 @@ enum {
     DEVMGR_QUERY_DONE = 0x981,
 };
 
-/* netdrv (0xA00..0xAFF) */
+/* netdrv (0xA03..0xAFF) */
 enum {
-    NETDRV_IPC_LINK_GET = 0xA00,
-    NETDRV_IPC_TX_FRAME = 0xA01,
-    NETDRV_IPC_RX_POLL = 0xA02,
     NETDRV_IPC_STATS_GET = 0xA03,
-    NETDRV_IPC_RX_FRAME_NOTIFY = 0xA04,
-    /* Pushed to the interface subscriber when carrier changes. arg0=link_up,
-     * arg1=driver status word, arg2=MTU. LINK_GET also establishes/refreshes
-     * the subscriber, so old clients need no separate subscribe request.
+    /* Pushed to the attached stack's reply endpoint when carrier changes.
+     * arg0=link_up, arg1=driver status word, arg2=MTU.
      */
     NETDRV_IPC_LINK_NOTIFY = 0xA05,
+    /* Attach a network stack to the driver's frame transport: arg0 = the
+     * id of a transfer buffer the stack owns and lends READ|WRITE, arg1 =
+     * the byte offset of a netdrv_attach_descriptor_v1_t in it, arg2 = its
+     * size. The descriptor names the two frame rings the stack owns and
+     * lends, and the stack's doorbell, which it grants the driver; the
+     * driver writes its own doorbell (granted to the stack), the MAC, the
+     * link state and the MTU into it and answers NETDRV_IPC_RESP, arg0 =
+     * 0. The sender's endpoint becomes the LINK_NOTIFY subscriber. A
+     * second attach from the attached stack's process replaces the
+     * attachment; one from another process while that one lives is
+     * refused with WASMOS_ERR_NET_ADDR_IN_USE. The attachment ends when
+     * the stack's process ends (docs/architecture/22, "Driver Frame
+     * Transport").
+     */
+    NETDRV_IPC_ATTACH_REQ = 0xA06,
     NETDRV_IPC_RESP = 0xA80,
     NETDRV_IPC_ERROR = 0xAFF,
 };
@@ -2825,12 +2835,9 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         }
     case WASMOS_OPCODE_SUBSYS_NETDRV:
         switch (type) {
-        case 0xA00: return "NETDRV_IPC_LINK_GET";
-        case 0xA01: return "NETDRV_IPC_TX_FRAME";
-        case 0xA02: return "NETDRV_IPC_RX_POLL";
         case 0xA03: return "NETDRV_IPC_STATS_GET";
-        case 0xA04: return "NETDRV_IPC_RX_FRAME_NOTIFY";
         case 0xA05: return "NETDRV_IPC_LINK_NOTIFY";
+        case 0xA06: return "NETDRV_IPC_ATTACH_REQ";
         case 0xA80: return "NETDRV_IPC_RESP";
         case 0xAFF: return "NETDRV_IPC_ERROR";
         default: return "UNKNOWN";

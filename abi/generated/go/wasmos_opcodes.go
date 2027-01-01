@@ -1226,16 +1226,25 @@ const DEVMGR_IPC_ERROR int32 = 0x9FF
 const DEVMGR_MOUNT_INFO int32 = 0x980
 const DEVMGR_QUERY_DONE int32 = 0x981
 
-// netdrv (0xA00..0xAFF)
-const NETDRV_IPC_LINK_GET int32 = 0xA00
-const NETDRV_IPC_TX_FRAME int32 = 0xA01
-const NETDRV_IPC_RX_POLL int32 = 0xA02
+// netdrv (0xA03..0xAFF)
 const NETDRV_IPC_STATS_GET int32 = 0xA03
-const NETDRV_IPC_RX_FRAME_NOTIFY int32 = 0xA04
-// Pushed to the interface subscriber when carrier changes. arg0=link_up,
-// arg1=driver status word, arg2=MTU. LINK_GET also establishes/refreshes
-// the subscriber, so old clients need no separate subscribe request.
+// Pushed to the attached stack's reply endpoint when carrier changes.
+// arg0=link_up, arg1=driver status word, arg2=MTU.
 const NETDRV_IPC_LINK_NOTIFY int32 = 0xA05
+// Attach a network stack to the driver's frame transport: arg0 = the
+// id of a transfer buffer the stack owns and lends READ|WRITE, arg1 =
+// the byte offset of a netdrv_attach_descriptor_v1_t in it, arg2 = its
+// size. The descriptor names the two frame rings the stack owns and
+// lends, and the stack's doorbell, which it grants the driver; the
+// driver writes its own doorbell (granted to the stack), the MAC, the
+// link state and the MTU into it and answers NETDRV_IPC_RESP, arg0 =
+// 0. The sender's endpoint becomes the LINK_NOTIFY subscriber. A
+// second attach from the attached stack's process replaces the
+// attachment; one from another process while that one lives is
+// refused with WASMOS_ERR_NET_ADDR_IN_USE. The attachment ends when
+// the stack's process ends (docs/architecture/22, "Driver Frame
+// Transport").
+const NETDRV_IPC_ATTACH_REQ int32 = 0xA06
 const NETDRV_IPC_RESP int32 = 0xA80
 const NETDRV_IPC_ERROR int32 = 0xAFF
 

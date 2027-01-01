@@ -1700,7 +1700,7 @@ call cycles cannot deadlock and a service always keeps serving.
 
 The IPC-future bridge itself is now implemented — `src/libsys/native/ipc_future_native.c`
 and `src/libsys/wasm/ipc_future_wasm.c` — and is already adopted by the
-net-stack (its `virtio.net` service lookup and initial `NETDRV_IPC_LINK_GET`
+net-stack (its `virtio.net` service lookup and its `NETDRV_IPC_ATTACH_REQ`
 run as native coroutines awaiting future resolution; see `docs/STATUS.md` and
 [Coroutines, Futures, Promises](32-coroutines-futures-promises.md) §50/§51).
 The pending work is not the bridge but the migration: removing synchronous

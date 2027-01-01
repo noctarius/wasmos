@@ -12,9 +12,10 @@ class NetStackLinkNotifyE2ETest(unittest.TestCase):
     """Verify net-stack survives a link down/up cycle without restarting.
 
     The boot-spawned net-stack binds virtio.net, brings its lwIP netif up, and
-    subscribes to driver link events (via LINK_GET). Toggling the emulated NIC
-    link through the QEMU monitor flips virtio-net's VIRTIO_NET_S_LINK_UP config
-    bit; the driver polls that change and forwards it as NETDRV_IPC_LINK_NOTIFY.
+    subscribes to driver link events with its NETDRV_IPC_ATTACH_REQ. Toggling
+    the emulated NIC link through the QEMU monitor flips virtio-net's
+    VIRTIO_NET_S_LINK_UP config bit; the driver polls that change and forwards
+    it as NETDRV_IPC_LINK_NOTIFY.
 
     This is a behavior-level check (not a source-text assertion): net-stack
     reports the netif transition on the console, and the same instance must

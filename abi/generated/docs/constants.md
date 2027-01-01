@@ -587,6 +587,15 @@ silently loses data the peer thinks it delivered.
 | `NET_SOCKET_SNI_MAX` | 256 | Capacity of the SNI / certificate-verification hostname in the open descriptor. A DNS name is at most 253 bytes; the extra room leaves space for the NUL mbedtls_ssl_set_hostname needs. |
 | `NET_PACKET_FRAME_MAX` | 2048 | Largest ethernet frame carried over a packet socket, in bytes. net-stack refuses a longer frame in either direction, and a client reading into anything smaller sees frames skipped. Generous next to the 1514-byte classic MTU so a jumbo-ish frame is not truncated. |
 
+## netdrv_attach
+
+The attachment of a network stack to a NIC driver's frame transport
+(NETDRV_IPC_ATTACH_REQ, docs/architecture/22, "Driver Frame Transport").
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `NETDRV_ATTACH_DESCRIPTOR_VERSION` | 1 | Version of netdrv_attach_descriptor_v1_t. |
+
 ## net_udp_datagram
 
 Framing of one datagram record inside a UDP socket ring: this header,

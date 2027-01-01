@@ -552,6 +552,36 @@ typedef struct {
     uint32_t tx_errors;
 } netdrv_stats_t;
 
+/* What a network stack hands a NIC driver to attach to its frame transport
+ * (NETDRV_IPC_ATTACH_REQ; docs/architecture/22, "Driver Frame Transport").
+ * The STACK is the client of the attachment: it owns this descriptor's buffer
+ * and both rings and lends all three READ|WRITE to the driver, which maps the
+ * rings for the attachment's life and writes only the fields marked out.
+ *
+ * Each ring is a wasmos/ringbuf.h region (*_bytes = header + capacity) the
+ * stack initialised; each record is one whole Ethernet frame without FCS. The
+ * rx ring carries frames from the wire to the stack (the driver produces), the
+ * tx ring from the stack to the wire (the driver consumes). Each party owns one
+ * doorbell, a notification endpoint it grants the other (docs/architecture/09,
+ * "Notify Grants: Peer Doorbells"), and rings the other's when a publish finds
+ * the consumer read to the end (wasmos_ringbuf_publish_wake) and when it frees
+ * room the producer armed a wait for (wasmos_ringbuf_space_waiter). */
+typedef struct __attribute__((packed)) {
+    uint16_t version;         /* in: NETDRV_ATTACH_DESCRIPTOR_VERSION */
+    uint16_t bytes;           /* in: sizeof(netdrv_attach_descriptor_v1_t) */
+    uint32_t rx_buffer_id;    /* in: wire -> stack ring */
+    uint32_t rx_bytes;        /* in: its region size */
+    uint32_t tx_buffer_id;    /* in: stack -> wire ring */
+    uint32_t tx_bytes;        /* in: its region size */
+    uint32_t stack_doorbell;  /* in: the stack's notification endpoint */
+    uint32_t driver_doorbell; /* out: the driver's notification endpoint */
+    uint32_t link_up;         /* out: 1 when the carrier is up */
+    uint32_t status_word;     /* out: the device's status word */
+    uint32_t mtu;             /* out: largest IP packet a frame carries */
+    uint8_t mac[6];           /* out: the interface's hardware address */
+    uint16_t reserved;        /* 0 */
+} netdrv_attach_descriptor_v1_t;
+
 /* Direction a DMA mapping permits, named from the DEVICE's point of view:
  * TO_DEVICE means the device reads driver memory, FROM_DEVICE means it writes
  * into it. A mapping must be requested for the direction it is actually used in,

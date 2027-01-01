@@ -479,6 +479,58 @@ static inline int32_t wasmos_ringbuf_space_waiter(wasmos_ringbuf_t* rb) {
     return 1;
 }
 
+/* --- waking a parked consumer ---
+ *
+ * A consumer that parks on a doorbell (a notification endpoint, docs/
+ * architecture/09, "Notify Grants") drains the ring until it is empty and then
+ * waits; the producer rings the doorbell only when the consumer may be parked,
+ * so a burst of records costs one wakeup, not one per record. The producer
+ * publishes a batch with wasmos_ringbuf_publish_wake, which says whether the
+ * consumer had already read everything published before the batch; only then
+ * can it be parked, and only then is the doorbell rung. The consumer, once a
+ * read finds the ring empty, calls wasmos_ringbuf_park_ready before it parks,
+ * and drains again when that finds a record.
+ *
+ * No wakeup is lost. The producer's publish is a sequentially consistent
+ * store of `write` followed by a sequentially consistent load of `read`; the
+ * consumer's check is a sequentially consistent store of `read` followed by a
+ * sequentially consistent load of `write`. In the single total order of those
+ * operations one side's store comes first: either the consumer's load sees the
+ * batch and it drains again, or the producer's load sees `read` at the end of
+ * the earlier records and it rings. The doorbell keeps a ring until the
+ * consumer takes it, so a ring that lands while the consumer still drains
+ * costs one spurious wake. A peer that corrupts the indices costs only its own
+ * wakeups. */
+
+/* PRODUCER: publish my_write, where `since` is the `write` index published
+ * before the records of this batch (my_write before the first of them). 1
+ * when the consumer had read up to `since` -- it may be parked, and the
+ * caller rings its doorbell -- else 0: the consumer has records of an earlier
+ * batch still to read and reads this batch in the same drain. A `read` that
+ * is not within a capacity behind `since` is reported as 1. Publishing
+ * nothing new (my_write == since) returns 0. */
+static inline int32_t wasmos_ringbuf_publish_wake(wasmos_ringbuf_t* rb, uint32_t since) {
+    if (rb->my_write == since)
+        return 0;
+    __atomic_store_n(&rb->hdr->write, rb->my_write, __ATOMIC_SEQ_CST);
+    uint32_t r = __atomic_load_n(&rb->hdr->read, __ATOMIC_SEQ_CST);
+    uint32_t behind = since - r;
+    return (behind == 0u || behind > rb->capacity) ? 1 : 0;
+}
+
+/* CONSUMER, after a read found the ring empty and before parking on the
+ * doorbell: publishes my_read once more, in the sequentially consistent order
+ * wasmos_ringbuf_publish_wake pairs with, and reloads `write`. 1 when the ring
+ * is still empty -- park; a producer that publishes from here on rings -- else
+ * 0: records arrived, drain again. A corrupt `write` reports 1: parking is
+ * all a consumer can do with a ring it cannot read. */
+static inline int32_t wasmos_ringbuf_park_ready(wasmos_ringbuf_t* rb) {
+    __atomic_store_n(&rb->hdr->read, rb->my_read, __ATOMIC_SEQ_CST);
+    uint32_t w = __atomic_load_n(&rb->hdr->write, __ATOMIC_SEQ_CST);
+    uint32_t n = w - rb->my_read;
+    return (n == 0u || n > rb->capacity) ? 1 : 0;
+}
+
 /* --- internal copy helpers (wraparound-aware) ---
  *
  * Not part of the API (the `__` marks them private). Each splits one logical

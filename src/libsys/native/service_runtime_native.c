@@ -46,8 +46,9 @@ int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,
             return WASMOS_ERR_DRIVER_EVENT_LOOP;
         }
         if (service->root.state != WASMOS_NATIVE_COROUTINE_DEAD) {
-            /* Runs on the kernel-thread stack: a service idle hook may safely
-             * block here, unlike inside the root coroutine. */
+            /* Runs on the thread's own stack, outside every coroutine: a
+             * service idle hook may block here, where it holds up no
+             * coroutine (wasmos_sys_native_service_idle_fn). */
             if (service->idle) {
                 service->idle(service->user);
             } else if (api->sched_yield) {

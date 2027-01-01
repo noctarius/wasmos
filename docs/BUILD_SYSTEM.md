@@ -256,6 +256,10 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 The mapping from symbols to compile flags lives in one place,
 `scripts/buildgen/toolchains.py`.
 
+kconfiglib resolves `rsource`d files relative to `$srctree`, not the working
+directory; `buildgen.py` sets it to the Kconfig's directory. Without it the
+file set differs between invocations and `build.ninja` regenerates on every run.
+
 ---
 
 ## 5. Layout
@@ -316,6 +320,12 @@ is a new entry there rather than an edit to every manifest. clang has no
 aarch64 UEFI triple; the Windows triple emits the same PE/COFF with AAPCS64. `b.toolchain(name, overrides={...})` evaluates the
 profiles as if some Kconfig symbols had other values; the kernel uses it to
 index the other runtime's glue.
+
+Assembly (`.S`) sources go through the C preprocessor, so a comment line
+beginning `# include` is parsed as `#include`. Zig scopes each `-I` by its
+position relative to `-M<name>=`: includes listed before a module's `-M` belong
+to that module, so reordering the argument list silently drops them
+(`scripts/buildgen/wasmos_rules.py`, the native Zig object rule).
 
 ---
 
@@ -417,6 +427,10 @@ stages headers, the `wasmos-*` drivers, libexec, `share/` (including the CMake
 toolchain file for out-of-tree app builds) and `wasmos-sdk.conf`
 (`ninja -C <dir> wasmos-sdk`). Every guest module depends on the staged SDK.
 `docs/toolchain.md` documents the SDK.
+A shared library that calls math functions (`libvg.wlp`: `sinf`, `sqrtf`) links
+the position-independent `pic/libm.a` (`sdk.libm_pic`, `src/libc/BUILD.py`) as
+an input of its link edge, because `libc.wlp` exports no math functions and an
+undefined `sinf` fails the link or stays an unresolved import.
 
 **Guest modules** (`guest()`): drivers, services, utilities and examples in C,
 Zig, AssemblyScript, Rust and Go. Rust and TinyGo embed the path their driver
@@ -538,6 +552,20 @@ the `wasm32` flags against the in-tree headers), C sources a Zig/Rust/Go driver
 compiles, each source of a multi-source unit test (with that test's flags),
 libsys entry shims, the SDK hello app, the WARP host test and the plugin.
 `skills/wasmos-ide-targets` covers auditing and fixing coverage.
+
+`lint` rewrites the database into a temporary one before running clang-tidy
+(`scripts/quality.sh`): it keeps each entry's `arguments` list (re-splitting a
+`command` string strips the quotes of `-D...="x"`), drops `-Werror` (the build's
+compile gate, not lint's), and forces the target the file builds for, wasm32 for
+first-party code built into both a host and an SDK library. `.clang-tidy`'s
+`HeaderFilterRegex` matches `/(src|tests|examples|scripts)/` unanchored, so a
+`libs/` header reached through such a path is diagnosed too (advisory; only
+`wasmos-standalone-block` fails the gate).
+
+`lint` compiles sources that `#embed` generated files, so a fresh tree builds
+those inputs first (`exports["lint.inputs"]`, filled by `guest(..., embeds=)`).
+`.github/workflows/ci.yml` builds the packer with its own compile line: a
+source the packer gains in `BUILD.py` must be added there too.
 
 ### Fixed-capacity tables
 

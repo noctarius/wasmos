@@ -459,6 +459,16 @@ Adding a mapping where none was present needs only the local
   request's sequence number and a target clears it only while it still holds
   the number it read, so an answer interrupted by the NMI handler, which
   answers the same request, cannot acknowledge the next one.
+  Because the poll answers a request without its NMI, that NMI can arrive
+  after the request is done, or after the next one was marked. The handler
+  (`tlb_shootdown_service`) counts signals sent against signals taken, and
+  the ones a catch-up counted before they arrived (`g_signals_ahead`) claim the
+  late NMIs as shootdown signals; unclaimed, each reaches the unexpected-NMI
+  path and its diagnosis dump. Late NMIs show under KVM, not under TCG on an
+  arm64 host, so a change to NMI or shootdown code is validated with the x86
+  batteries on a KVM host. A counted-ahead signal never expires, so one that
+  was merged into an earlier delivery swallows a later foreign NMI
+  (TODO(#969), `tlb_shootdown.c`).
   A CPU becomes a target (`tlb_shootdown_cpu_online`) once its NMI vector is
   live, before it runs anything that could cache a changing translation.
   During a panic the sender stops waiting.

@@ -212,6 +212,26 @@ After the full scan, sends `DEVMGR_PCI_SCAN_DONE (0x901)` to signal completion.
 The scanner locates the device manager's inventory endpoint by looking up the
 service `"devmgr.inv"` with 1024 retries (to handle startup ordering races).
 
+#### BAR Sizing and Address Decode
+
+A BAR is sized by writing all-ones and reading back the mask, which needs the
+function's decode of that space off for the duration (`pci_probe_bar_size`).
+Decode is enabled per address space -- command bit 0 for I/O, bit 1 for memory
+(PCI Local Bus 3.0 §6.2.2) -- so each probe turns off only the space it
+measures. The one window that is never probed is a memory BAR backing the live
+console: the kernel scans out of the UEFI GOP framebuffer, which is a memory
+BAR of the display function, and with its decode off CPU writes to the
+framebuffer are dropped, not delayed. `pci_bar_is_console` skips any memory
+BAR whose base lies at or below the framebuffer within 256 MiB; such a BAR is
+published with size 0.
+
+After sizing, `pci_enable_decode` turns on the decode of every space the
+function has a BAR for at an assigned (non-zero) address, and leaves decode
+the firmware already enabled as it is. Firmware need not leave it on -- edk2
+on aarch64 leaves memory decode off on functions it no longer drives -- and a
+driver granted a window onto a BAR that does not decode reads all-ones. A BAR
+at address 0 enables nothing: I/O decode at port 0 would claim legacy ports.
+
 #### Resident Phase: Configuration-Space Owner
 
 pci-bus does not exit after the scan. It registers the service name `"pci"`

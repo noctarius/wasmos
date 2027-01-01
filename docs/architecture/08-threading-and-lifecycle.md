@@ -539,7 +539,15 @@ Markers emitted to the serial log:
 
 1. **Thread slot is never scheduled after reclamation.** `THREAD_STATE_UNUSED`
    slots are never enqueued.  Reclamation (`thread_reap`) clears `tid`, sets
-   state to `UNUSED`.
+   state to `UNUSED`.  Before the slot goes back to the allocator,
+   `thread_reset_slot` (`thread.c`) unlinks it from any run queue still holding
+   it (`cpu_sched_remove_thread`) and drops an owed enqueue
+   (`sched_drop_owed_enqueue`): the next spawn's `sched_thread_init` self-links
+   `sched_node`, and a node still linked in the old queue then has two owners,
+   the band's counter underflows and its ready bit never clears.  The reset
+   leaves `sched_node` in the canonical detached form (`list_head_init`),
+   because `list_head_empty` reports a zero-filled node (`next == NULL`) as
+   LINKED; a slot that is really queued has `on_rq = 1` and a non-NULL `rq`.
 
 2. **Process slot is reclaimed only after all threads are zombie.**
    Process exit moves every member thread to ZOMBIE, and `process_reap_claim` refuses

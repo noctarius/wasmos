@@ -55,7 +55,12 @@ matter after it: the firmware's GOP on a virtio GPU is blit-only, so the loader
 allocates the scanout itself, and a loader built with `WASMOS_RTC_EFI` calls
 `SetVirtualAddressMap` with every UEFI runtime region in the kernel's EFI
 runtime span, which is what lets the kernel call the firmware's clock later
-(`efi_runtime_services` in `boot_info`; doc 04, Runtime Services Handover).
+(`efi_runtime_services` in `boot_info`; doc 04, Runtime Services Handover). It
+calls `SetVirtualAddressMap` only when every runtime region fits that span
+(`efi_runtime_region_reachable`, `src/boot/efi_runtime_map.h`): ending, without
+wrapping, at or below `KERNEL_EFI_RUNTIME_BYTES` (64 GiB, see Memory Layout).
+The kernel then maps each region there by its memory type before the first
+call (`efi_rtc_init`), so only the firmware's MMIO regions are Device memory.
 
 `entry.S` drops from EL2 to EL1 when entered at EL2, builds its bootstrap
 tables, enables the MMU and calls `kmain`. The kernel runs at EL1 and user space at
@@ -75,6 +80,13 @@ argument first. The ring-3 self-test suite (`WASMOS_RING3_SMOKE`,
 `run-qemu-ring3-test`) runs A64 counterparts of x86_64's smoke process and
 fault probes (`arch/aarch64/ring3_probes_aarch64.S`), which `terminate_el0`
 classifies by exception class.
+
+`SCTLR_EL1` is its RES1 bits plus M, C and I (`entry.S`): A, SA and SA0 are
+clear, so an unaligned Normal-memory access and an unaligned EL0 stack pointer
+do not fault. An unaligned exclusive (`LDXR`) does not fault deterministically
+under QEMU's TCG or HVF either, so the alignment probe branches to a misaligned
+PC (EC 0x22), the one alignment fault every implementation raises. A test of
+an EL0 fault therefore never relies on an unaligned data access.
 
 ### Memory Layout
 
@@ -112,6 +124,13 @@ geometry is shared (`src/kernel/include/arch/aarch64/vm_layout.h`):
   hands the console that VA as the first step after the TTBR1 switch
   (`map_boot_console`), so no log line or fault dump ever writes to the
   unmapped bootstrap address.
+- `entry.S` maps its bootstrap window as 1 GiB blocks; `paging_init` replaces
+  them with the image's 4 KiB pages and the spans above. The TTBR1 switch
+  changes block sizes under live translations, so it runs
+  `aarch64_switch_ttbr1` (`vectors.S`) through its TTBR0 identity alias with
+  IRQs masked, touching no TTBR1 address until the old entries are
+  invalidated: an access that hits a mix of old and new kernel-half entries of
+  different block sizes is a TLB conflict abort (ARM ARM D8.16.2).
 
 Page-table updates follow break-before-make, and TLB maintenance is broadcast
 (`TLBI ...IS`). Every root carries an 8-bit ASID (`TCR_EL1.AS = 0`, `A1 = 0`)

@@ -16,14 +16,11 @@ Architecture documents use the following labels immediately below their title:
 
 Implementation claims must name their source locations or validation path.
 Future work must remain under a `Future Work`, `Deferred Work`, `Rollout Plan`,
-or equivalent heading. Use `STATUS.md` for the concise current snapshot and
-GitHub issues for unfinished work.
+or equivalent heading. Use GitHub issues for unfinished work.
 
 IMPORTANT: Keep this file and `README.md` up to date with every prompt execution
 and code iteration, but do not use as a changelog.
 IMPORTANT: Create a git commit after each prompt iteration.
-
-Status snapshot has been moved to [STATUS.md](STATUS.md).
 
 Transfer-buffer terminology note: the architectural abstraction is a generic
 **transfer buffer**. It is used for file payloads, spawn payloads, broker
@@ -37,8 +34,10 @@ remain deterministic in strict ring3 runs.
 WARP runtime note: selecting the WARP backend implies the ring-3 execution
 model; non-ring3 WARP is no longer a supported configuration mode. Ring-3 is the
 standard execution model, not a configuration choice: do not add new non-ring3
-execution paths, ring0-only code paths, or mode toggles. Remaining ring-0 native
-services are to be moved onto the ring-3 native path, not extended in place.
+execution paths, ring0-only code paths, or mode toggles. No service or driver
+runs at ring 0: every native image is built for the ring-3 native path, and the
+ring-0 native loader remains only for the test probe `examples/r0probe.wap`
+until its removal (#175).
 Scheduler note: the thread-centric scheduler described in
 `architecture/29-threadable-scheduler.md` is the only scheduler model.
 The filename is retained for continuity, but it documents the current
@@ -94,7 +93,7 @@ in-kernel scheduler rather than an optional mode.
 - [Console I/O and Character Device](architecture/17-console-io-and-character-device.md)
 - [Filesystem Stack](architecture/18-filesystem-stack.md)
 - [sysfs: the System Introspection Filesystem](architecture/40-sysfs.md) - pseudo-filesystem at `/sys` (no devfs): sysfs holds the names, the services that own the data register their subtrees and render each value when it is opened; symbolic links between subtrees, `/dev` as a link to the `null`/`zero`/`urandom`/`tty` nodes, owner-chosen tokens, entitlement per subtree, no blocking on either side, sweep on owner death and replay on sysfs restart, and a write path reserved in the protocol; writable leaves and part of hotplug are proposed
-- [WFS Filesystem Format](WFS_WASMOS_FILE_SYSTEM.md) - the specification of the repository's own journaling, extent-based on-disk format: object records, extent trees, seeded metadata checksums, the write-ahead metadata journal and its replay, and the 32-bit host-call/IPC boundaries a 64-bit format meets in a wasm driver. What the driver implements today is in [Current Status](STATUS.md)
+- [WFS Filesystem Format](WFS_WASMOS_FILE_SYSTEM.md) - the specification of the repository's own journaling, extent-based on-disk format: object records, extent trees, seeded metadata checksums, the write-ahead metadata journal and its replay, and the 32-bit host-call/IPC boundaries a 64-bit format meets in a wasm driver.
 - [Virtual Terminal — I/O Multiplexer](architecture/19-virtual-terminal.md) - keyboard/serial input routing, slot mux, klog-to-vt-1; pseudo slots, whose screen is a master process such as the graphical terminal
 - [Graphics, Framebuffer, and Compositor](architecture/20-graphics-framebuffer-and-compositor.md)
 - [Virtual Input Testing via Virtio-Serial](architecture/21-virtual-input-testing-via-virtio-serial.md)
@@ -132,9 +131,8 @@ in-kernel scheduler rather than an optional mode.
 ## Update Rules
 - Update the relevant feature document(s) in `docs/architecture/` when behavior
   changes.
-- Record implementation/baseline snapshot updates in `docs/STATUS.md` instead of
-  this index.
-- Keep cross-document references consistent across `README.md`, `docs/STATUS.md`,
+- Keep implementation detail in the feature documents, not in this index.
+- Keep cross-document references consistent across `README.md`, the
   architecture docs, and the GitHub issues they cite.
 - Prefer appending concrete implementation notes over vague roadmap text.
 

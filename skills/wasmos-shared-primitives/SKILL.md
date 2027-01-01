@@ -141,10 +141,29 @@ fs-manager that waits on a spawn is waiting on itself. That shipped twice in one
 change — once as a mount request that deadlocked instantly, once as a subscribe
 during bring-up that hung the boot before fs-manager finished starting.
 
+Synchronous calls also hide inside helpers that do not carry `call` in their
+name: the blocking `net.h` helpers (`wasmos_net_tcp_connect`, resolve, `if_hwaddr`,
+`packet_open`), the file-request layers of the Go, Zig, Rust and AssemblyScript
+bindings, and the native libsys resolve. A blocking net client never composes
+with a UI endpoint; use the non-blocking `*_begin` + `wasmos_net_tcp_advance`
+path from the app's loop. `advance()` drains the socket's `reply_ep` itself, so
+that endpoint must not also be pumped by a `wasmos_sys_event_loop_t`
+(`event_loop_poll` drains it too, and whichever runs first takes the other's
+messages).
+
 No lint gate enforces this: existing code still calls synchronously, so a check
 would flag the tree rather than the change. Review enforces it. The existing
 call sites are a tracked removal in #139; convert the ones in files you touch
 and add none.
+
+## Done callbacks
+
+- A list walk that invokes done callbacks must restart from the head after each
+  callback: a callback may send, complete, or unlink other entries, so a saved
+  `next` pointer can be stale.
+- A done callback that starts the next job must move its own result out of the
+  shared record first; starting the job reuses that record (a job's `finish()`
+  that started the next one overwrote the path it was about to report).
 
 ## Checklist before the first call
 

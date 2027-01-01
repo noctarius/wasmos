@@ -222,6 +222,8 @@ Confirm the driver's ready log and exercise its IPC from a client. Remove debug
 markers before committing.
 
 ## Guardrails
+- Memory/stack sizing, Zig driver shape and device bring-up traps:
+  `skills/wasmos-wasm-driver/TRAPS.md` (read before sizing `[link]` or writing a Zig driver).
 - Keep `libc`/`libsys` and their per-runtime wrappers in sync (repo rule).
 - Never modify `libs/warp`.
 - Never busy-spin; block on a select set at idle.

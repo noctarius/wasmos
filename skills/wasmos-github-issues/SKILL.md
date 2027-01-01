@@ -34,5 +34,18 @@ former task list to issue numbers and is not appended to.
 
 ## Closing
 
-Close an issue from the fixing PR (`Fixes #123`) and record the resulting
-baseline in `docs/STATUS.md`.
+Close an issue from the fixing PR (`Fixes #123`).
+
+GitHub closes an issue on merge for any closing keyword in the commit or PR
+body, including prose such as "left to X (Closes #N)". Work a PR only defers
+is referenced as `Part of #N`.
+
+## Traps
+
+- A 502 from issue creation does not mean no issue was created: list recent
+  issues before retrying.
+- GitHub starts no `pull_request` workflows while the PR conflicts with main
+  (the checks read "never started"); rebase first.
+- After pushing review fixes, confirm the PR head is the pushed commit
+  (`gh api repos/<owner>/<repo>/pulls/<n> --jq .head.sha`); a missed push event
+  leaves CI running against the old head.

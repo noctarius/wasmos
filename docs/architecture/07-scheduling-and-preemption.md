@@ -413,10 +413,10 @@ Thread join and process wait do not use an event: they park the thread through
 
 **Blocking a thread** (`sched_event_wait(ev, timeout_ms)`; the caller holds
 `ev->lock`):
+- Arms the deadline when `timeout_ms` is non-zero
 - Sets `thread->blocking_transition = 1`
-- Marks the thread BLOCKED with reason `THREAD_BLOCK_EVENT`, appends
-  `thread->event_node` to `ev->wait_list`, and arms the deadline when
-  `timeout_ms` is non-zero
+- Appends `thread->event_node` to `ev->wait_list` and marks the thread BLOCKED
+  with reason `THREAD_BLOCK_EVENT`
 - Releases `ev->lock` and calls `process_yield(PROCESS_RUN_BLOCKED)`
 - The dispatcher clears `blocking_transition` once the context is saved
 
@@ -433,7 +433,15 @@ claim and performs the enqueue (`sched_wake_claim_enqueue`,
 `sched_block_complete_claim` in `thread.h`).
 
 **Timeouts** are checked by `sched_timeout_check()` at each scheduler entry; an
-expired waiter is detached and woken with `SCHED_PEND_TIMEOUT`.
+expired waiter is detached and woken with `SCHED_PEND_TIMEOUT`. The scan fires
+only BLOCKED threads. A RUNNING or READY thread holding a deadline has armed it
+and not yet finished blocking -- `sched_event_wait` arms the deadline before it
+marks the thread BLOCKED, so a scan on another CPU can land in between -- and
+its deadline is kept and counted in the next-deadline bound, never cleared:
+clearing it would leave the thread parked with no deadline. Every path that ends
+a timed wait (a normal wake, a fire, the resume tail of `sched_event_block`)
+clears the deadline itself. A dead or initialising slot's deadline is cleared,
+since nothing will resume it (`sched_event.c`).
 
 The `single-registration invariant`: a thread's `event_node` may only be in one
 `wait_list` at a time.  Before adding to a new event, any existing membership

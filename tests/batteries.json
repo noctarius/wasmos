@@ -231,7 +231,7 @@
     },
     {
       "name": "net-stack",
-      "description": "The virtio-net driver and net-stack: link, addresses, ARP, DHCP, DNS configuration and driver restarts.",
+      "description": "The virtio-net driver and net-stack: link, addresses, ARP, DHCP, DNS configuration, driver restarts, and net-stack running at ring 3.",
       "needs_qemu": true,
       "files": [
         "test_net_stack_arp_e2e.py",
@@ -240,6 +240,7 @@
         "test_net_stack_driver_restart_e2e.py",
         "test_net_stack_ifaddr_e2e.py",
         "test_net_stack_link_notify_e2e.py",
+        "test_net_stack_ring3.py",
         "test_virtio_net_e2e.py",
         "test_virtio_net_notify_e2e.py"
       ]

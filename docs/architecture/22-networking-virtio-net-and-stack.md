@@ -499,6 +499,12 @@ every received frame is copied to every open packet socket. The client owns the
 Ethernet header and reads its source address with `NET_IPC_IF_HWADDR`
 (`examples/c/net_smoke`).
 
+`ringbuf.h` is deliberately distinct from the virtio vring
+(`wasmos/vring.h`): a vring is the descriptor ring virtio 1.2 §2.7 fixes, whose
+entries point at buffers elsewhere for a device to read or write, while a
+ringbuf carries its payload inside the ring between two software parties and
+defines its own header. Neither is expressed in terms of the other.
+
 **Rationale.** A persistent per-socket ring avoids per-datagram borrow/release
 churn, generalizes to TCP byte streaming without an ABI change, and keeps the
 app-facing contract stable across the UDP→TCP progression. The ring indices
@@ -1218,12 +1224,21 @@ Non-responsibilities:
 Isolation note: the `net-stack` ships as a **native `.wap` service** — a C
 binary embedding lwIP, linked against `libsys_native` and packed with
 `native = true`, loaded like `gfx_compositor`. This avoids compiling lwIP to
-WASM and reuses the native-service toolchain. It is built for the ring-0 native
-loader **(interim)**, which is a weak posture given it parses untrusted network
-input from an unaudited (subtree) lwIP. That is not net-stack-specific: the
-ring-3 native loader exists, and moving each native service onto it is the
-shared work tracked in #175, see
+WASM and reuses the native-service toolchain. It runs at ring 3 / EL0
+(`native(..., ring3=True)` in `src/services/net_stack/BUILD.py`, every object
+position-independent), since it parses untrusted network input with an
+unaudited (subtree) lwIP and mbedTLS: each call it makes through
+`wasmos_driver_api_t` is a system call the kernel checks against the net-stack
+process, and a fault in it ends net-stack rather than the kernel, see
 [Native Service Isolation](11-ring3-isolation-and-separation.md#native-service-isolation).
+The transfer buffers it owns (the frame slots it lends the net driver, its
+lookup records) and the client buffers it is lent (socket rings and request
+descriptors, `xfer_buffer_map_borrowed`) are mapped into its device window.
+lwIP's heap and its memp and pbuf pools are static (`MEM_LIBC_MALLOC` and
+`MEMP_MEM_MALLOC` 0, `MEM_SIZE` 64 KiB in `lwipopts.h`) and lie in the
+image's zero-filled writable segment; the slab heap mbedTLS allocates from
+(`heap_native.c`) is `vm_map` anonymous memory. It needs no capability beyond
+`ipc.basic`.
 
 #### 3. Client Apps/Services
 Responsibilities:
@@ -1287,7 +1302,9 @@ re-delivers per notification, so under MSI-X the loop is a plain blocking wait.
 
 Vectors are assigned through the common configuration: `config_msix_vector`
 after feature negotiation, and `queue_msix_vector` as each queue is enabled.
-Both are read back, and a refused assignment fails the setup.
+Both are read back, and a refused assignment fails the setup: the device
+reports a refusal only by reading back `VIRTIO_MSI_NO_VECTOR` (0xFFFF), with no
+status bit (`virtio_modern.h`).
 
 ---
 

@@ -76,6 +76,9 @@ Default flow for non-ring3/kernel bring-up debugging.
   `process_block_on_ipc`, `ipc_recv_for`. Check whether code is in a retry loop
   without a state transition or wake condition.
 
+- **Anything else** (SMP-only races, corruption forensics, livelocks, CI reds,
+  profiling host-call volume): read `TRAPS.md` in this skill.
+
 ## Marker logs
 
 - Prefix every temporary diagnostic with a short tag (`[dbg-spawn]`,

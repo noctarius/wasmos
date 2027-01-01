@@ -115,6 +115,7 @@ def main():
             b"[fault] user-pf pid=",
             b"reason=user_to_kernel",
             b"reason=write_violation",
+            b"reason=exec_violation",
             b"[test] ring3 fault isolate ok",
             b"[test] ring3 fault write reason ok",
             b"[test] ring3 fault exec reason ok",

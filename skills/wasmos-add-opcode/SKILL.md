@@ -137,6 +137,8 @@ that subsystem's range**. The convention is `REQ = base`, `RESP = base + 0x80`,
           Flush buffered writes for the open handle in arg0; RESP on success.
 ```
 
+- A `doc: |` block scalar cannot sit inside a flow mapping (`{ symbol: ..., doc: | }`);
+  write the entry as a block mapping, as above.
 - A **new subsystem** gets a new `name`, the next free `id` (dense `0..N-1`), a
   `range`, and its opcodes.
 - Opcode **values are endpoint-scoped**: the same value may already exist in a

@@ -110,6 +110,10 @@ after the process is gone. Restarting a service is what exposes the order
   `linker.metadata`. Native services enter at `initialize(...)`; WASM apps export
   `initialize` / `wasmos_main`. Startup values arrive via the spawn-info buffer, not
   entry args (`docs/architecture/09` / `13`).
+- `scripts/make_wasmos_app.c` accepts the sections `[package]`, `[resources]`,
+  `[deps]`, `[link]`, `[[capabilities]]` and `[[regions]]` (plus the app tables).
+  `[link]` is recognized and ignored (the SDK drivers read it); a section it does
+  not recognize would leave its keys attributed to the section above.
 - Build/run: `./configure out/<dir> configs/<name>_defconfig`, then
   `ninja -C out/<dir> <target>`; targets `bootloader`, `kernel`, `esp`,
   `run-qemu-test` (compile+boot+halt smoke), `run-kernel-unit-tests`. ESP

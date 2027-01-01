@@ -262,6 +262,14 @@ anything outside printable ASCII replaced and cut to a fixed length. A native
 image and a broker subsystem have no hook and are not checked; an import section
 that does not parse is left to the runtime, which refuses the module itself.
 
+WARP links its own `builtin` module before consulting any symbol table
+(`Frontend::parseImportSection`, `libs/warp/src/core/compiler/frontend/Frontend.cpp`), so
+WARP's hook (`wasm_driver_import_known`, `warp_driver.cpp`) accepts those
+names too, from a list that must match WARP's `builtinFunctionNames`; a
+builtin left out of it refuses every package that imports it. The check is by
+name only: WARP also matches a builtin's signature, and an import with the
+wrong one passes admission, stays unlinked and traps when called.
+
 Variable-length sections are bounds-checked with 32-bit overflow-safe
 arithmetic before any pointer access.
 
@@ -437,7 +445,9 @@ codes of the `package` error domain (`abi/errors.yaml`).
 
 The kernel and the process manager never decode a manifest: the process
 manager runs in ring 0, and a manifest may come from an unsigned package. It
-hands a running process's assets on verbatim (`PROC_IPC_APP_ASSET`, doc 09,
+keeps each process's package bytes for the process's whole life (a boot
+module, or frames it owns until the reap) and hands a running process's assets
+on verbatim (`PROC_IPC_APP_ASSET`, doc 09,
 "Package Assets"), and the reader decodes them.
 
 #### Capability and Region Records

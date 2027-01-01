@@ -453,6 +453,7 @@ GFX_EVENT_SPACES        = 9   // arg1=active space position, arg2=space count;
 Window geometry note:
 - `CREATE_WINDOW` and `RESIZE_WINDOW` widths/heights are content dimensions.
 - Compositor chrome is outside the client rect, so title-bar or border-size changes do not require app-side size adjustments.
+- A drag of the resize handle is applied by the compositor itself (`handle_mouse_resize`, `gfx_compositor.zig`), not through `GFX_IPC_RESIZE_WINDOW`: every pointer motion of the drag sets the new size and pushes a `GFX_EVENT_RESIZE`, uncoalesced, so a client receives a run of resizes during one drag (libui applies one that arrives mid-chain when its surface chain ends, "libui Toolkit").
 
 Pointer input note:
 - `GFX_EVENT_POINTER` remains the continuous hover/state stream (`x`, `y`, full button mask) used for cursor tracking and compatibility with existing widgets.

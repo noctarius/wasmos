@@ -440,8 +440,12 @@ int64_t sys_native_dma_region_alloc(process_t* caller, uint32_t pages, uint64_t*
      * TODO(#785): a function no spawn profile named is never quiesced, so a
      * driver spawned without a descriptor leaves a device that can still
      * write these frames after they are freed.
-     * TODO(#175): the mapping is device memory (MEM_REGION_DEVICE, not
-     * cached); a write-combining policy for scanout regions is not offered. */
+     * The mapping is Normal write-back, the physmap alias's own attributes:
+     * the flags carry no MEM_REGION_FLAG_DEVICE, and MEM_REGION_DEVICE only
+     * names the window's purpose. Write-back is correct because DMA is
+     * cache-coherent on every supported platform (hostcall_dma.h).
+     * TODO(#175): a write-combining policy for scanout regions is not
+     * offered. */
     rc = mm_user_region_place(caller->context_id,
                               MM_USER_NATIVE_DMA_BASE,
                               MM_USER_NATIVE_DMA_SIZE,

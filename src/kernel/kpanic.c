@@ -269,7 +269,7 @@ void diag_dump_threads(const char* reason) {
             (unsigned)cpu->in_context_switch,
             (unsigned)cpu->irq_disable_depth,
             (unsigned)cpu->preempt_disable_count,
-            (unsigned)cpu->dispatch_count);
+            (unsigned)__atomic_load_n(&cpu->dispatch_count, __ATOMIC_RELAXED));
     }
     uint32_t live = 0;
     uint32_t ready = 0;
@@ -341,8 +341,8 @@ void diag_dump_threads(const char* reason) {
             (unsigned)t->blocking_transition,
             (unsigned)(t->wait_event ? 1u : 0u),
             (unsigned)t->last_cpu,
-            (unsigned long long)t->ticks_total,
-            (unsigned long long)t->dispatch_count);
+            (unsigned long long)__atomic_load_n(&t->ticks_total, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&t->dispatch_count, __ATOMIC_RELAXED));
         /* Where the thread stopped. ctx is the context the scheduler saved when
          * it last switched away, so for a BLOCKED thread this is the blocking
          * call site and the frames above it -- the difference between "26

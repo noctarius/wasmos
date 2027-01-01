@@ -790,13 +790,13 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
                 reason == PF_REASON_WRITE_VIOLATION) {
                 serial_write("[test] ring3 fault write reason ok\n");
             }
+            /* The exec probe jumps into its own present, NX-mapped stack page
+             * (kernel_ring3_probe_runtime.c), so the only correct outcome is an
+             * instruction fetch from a present page. An UNMAPPED or
+             * USER_TO_KERNEL fault here means the stack bytes executed and
+             * control ran off elsewhere: NX is not enforced. */
             if (proc->name && strcmp(proc->name, "ring3-fault-exec") == 0 &&
-                (reason == PF_REASON_EXEC_VIOLATION || reason == PF_REASON_USER_TO_KERNEL ||
-                 reason == PF_REASON_UNMAPPED)) {
-                /* TODO: Tighten this back to EXEC_VIOLATION-only once all test
-                 * CPU models consistently surface NX instruction-fetch faults
-                 * (current QEMU/CPU paths can terminate this probe as
-                 * PF_REASON_UNMAPPED after control flow enters stack bytes). */
+                reason == PF_REASON_EXEC_VIOLATION) {
                 serial_write("[test] ring3 fault exec reason ok\n");
             }
             /* A genuine #SS is barely reachable from ring3 in flat long mode;

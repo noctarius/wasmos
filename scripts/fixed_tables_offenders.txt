@@ -18,13 +18,9 @@ src/drivers/block/ata/ata.c field [3] #1278
 src/drivers/block/ata/ata.c prd [ATA_PRD_MAX] #1278
 src/drivers/block/partition/partition_manager.zig desired [pt.MAX_PARTITIONS] #1278
 src/drivers/block/partition/partition_manager.zig g_changes [MAX_PARTITIONS] #1278
-src/drivers/block/partition/partition_manager.zig g_disks [MAX_DISKS] #1278
 src/drivers/block/partition/partition_manager.zig g_parts [MAX_PARTITIONS] #1278
-src/drivers/block/partition/partition_manager.zig g_pending [MAX_DISKS] #1278
-src/drivers/block/partition/partition_manager.zig g_rescans [MAX_DISKS] #1278
 src/drivers/block/partition/partition_manager.zig have [MAX_PARTITIONS] #1278
 src/drivers/block/partition/partition_manager.zig have_part [MAX_PARTITIONS] #1278
-src/drivers/block/partition/partition_manager.zig providers [MAX_DISKS] #1278
 src/drivers/block/partition/partition_table.zig entries [MAX_PARTITIONS] #1278
 src/drivers/block/partition/partition_table.zig partial [MAX_ENTRY_BYTES] #1278
 src/drivers/block/virtio_blk/virtio_blk.zig bufs [vring.MAX_CHAIN] #1278

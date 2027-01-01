@@ -17,46 +17,53 @@
 //! (tests/unit/test_partition_backends.zig). The partition manager and the
 //! volume manager both use it.
 
+const std = @import("std");
+
 pub const Note = enum {
     /// Newly recorded: the caller lends its buffers to this backend now.
     lend,
     /// Already lent to; nothing to do.
     known,
-    /// No room. The caller cannot lend, and its requests to this backend fail.
+    /// The table could not grow to record it: the allocator refused. The
+    /// caller cannot lend, and its requests to this backend fail.
     full,
 };
 
-pub fn Table(comptime capacity: usize) type {
-    return struct {
-        const Self = @This();
+/// One entry per live backend process, growing as backends arrive. Heap
+/// exhaustion is the only refusal (#1278): a client serving more disks than a
+/// fixed table held left every driver past it unlent, and each of its
+/// transfers failed (#1321).
+pub const Table = struct {
+    gpa: std.mem.Allocator,
+    endpoints: std.ArrayList(i32) = .empty,
 
-        endpoints: [capacity]i32 = @splat(-1),
-        count: usize = 0,
-
-        /// Record that `ep` serves a device this client talks to.
-        pub fn note(self: *Self, ep: i32) Note {
-            for (self.endpoints[0..self.count]) |seen| {
-                if (seen == ep) return .known;
-            }
-            if (self.count >= capacity) return .full;
-            self.endpoints[self.count] = ep;
-            self.count += 1;
-            return .lend;
+    /// Record that `ep` serves a device this client talks to.
+    pub fn note(self: *Table, ep: i32) Note {
+        for (self.endpoints.items) |seen| {
+            if (seen == ep) return .known;
         }
+        self.endpoints.append(self.gpa, ep) catch return .full;
+        return .lend;
+    }
 
-        /// Forget `ep`: the backend behind it ended or withdrew, and the next
-        /// `note` of it lends again. Forgetting an endpoint never recorded is a
-        /// no-op, so a repeated end -- a REMOVE and a hangup for the same
-        /// process -- is harmless.
-        pub fn forget(self: *Self, ep: i32) void {
-            var i: usize = 0;
-            while (i < self.count) : (i += 1) {
-                if (self.endpoints[i] != ep) continue;
-                self.count -= 1;
-                self.endpoints[i] = self.endpoints[self.count];
-                self.endpoints[self.count] = -1;
-                return;
-            }
+    /// Forget `ep`: the backend behind it ended or withdrew, and the next
+    /// `note` of it lends again. Forgetting an endpoint never recorded is a
+    /// no-op, so a repeated end -- a REMOVE and a hangup for the same
+    /// process -- is harmless.
+    pub fn forget(self: *Table, ep: i32) void {
+        for (self.endpoints.items, 0..) |seen, i| {
+            if (seen != ep) continue;
+            _ = self.endpoints.swapRemove(i);
+            return;
         }
-    };
-}
+    }
+
+    /// Backends currently recorded.
+    pub fn count(self: *const Table) usize {
+        return self.endpoints.items.len;
+    }
+
+    pub fn deinit(self: *Table) void {
+        self.endpoints.deinit(self.gpa);
+    }
+};

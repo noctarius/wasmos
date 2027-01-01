@@ -77,9 +77,6 @@ const mnt = @import("mounts.zig");
 const inf = @import("inflight.zig");
 const be = @import("backends.zig");
 
-/// Disks probed. Each costs a descriptor plus its partitions' records; the bound
-/// is this driver's own state, not a property of the system.
-const MAX_DISKS: usize = 4;
 /// Partitions published across all disks.
 const MAX_PARTITIONS: usize = 16;
 const SECTOR_BYTES: u32 = 512;
@@ -131,8 +128,12 @@ const Partition = struct {
     in_use: bool = false,
 };
 
-var g_disks: [MAX_DISKS]Disk = @splat(.{});
-var g_disk_count: usize = 0;
+/// Disks probed, indexed by the position each was recorded at. A disk is never
+/// removed, only marked gone while its driver is away, so an index names the
+/// same disk for the life of the process. Grows as disks arrive; heap
+/// exhaustion is the only refusal (#1278). Only `probeProvider` appends, so a
+/// pointer into it stays valid for as long as no probe runs.
+var g_disks: std.ArrayList(Disk) = .empty;
 var g_parts: [MAX_PARTITIONS]Partition = @splat(.{});
 var g_part_count: usize = 0;
 /// Every transfer forwarded and not yet answered, and the downstream request
@@ -229,7 +230,7 @@ var g_lookup_id: i32 = 0;
 /// probe, because a late-arriving disk may be served by a backend already lent
 /// to -- an ATA controller publishing its second drive, say -- and forgotten
 /// when it ends, because its successor is a new endpoint that needs its own.
-var g_backends: be.Table(MAX_DISKS) = .{};
+var g_backends: be.Table = .{ .gpa = std.heap.wasm_allocator };
 
 /// Disks that have registered under the `block` class but not yet been probed,
 /// and disks a RESCAN has asked to be read again.
@@ -251,9 +252,11 @@ const Arrival = struct {
     reply_to: i32 = -1,
     reply_id: i32 = 0,
 };
-/// One slot per disk this process can hold, which is the most that can ever be
-/// waiting: an arrival beyond MAX_DISKS could not be recorded even if probed.
-var g_pending: [MAX_DISKS]Arrival = @splat(.{});
+/// Free slots are reused before the queue grows, so it stays as long as the
+/// most arrivals ever waiting at once. Appended to from message handlers while
+/// the root task drains it, so it is walked by index and no pointer into it is
+/// held across work that can queue.
+var g_pending: std.ArrayList(Arrival) = .empty;
 
 /// A change a rescan must make to a partition ALREADY PUBLISHED, and how far it
 /// has got.
@@ -359,9 +362,11 @@ const Rescan = struct {
     diffed: bool = false,
     in_use: bool = false,
 };
-/// One per disk, which is the most that can be outstanding: a rescan of a disk
-/// already being rescanned is refused rather than queued.
-var g_rescans: [MAX_DISKS]Rescan = @splat(.{});
+/// At most one per disk: a rescan of a disk already being rescanned is refused
+/// rather than queued. Free slots are reused before the table grows; only
+/// `claimRescan` appends, and it runs on the root task before the rescan's
+/// own work starts.
+var g_rescans: std.ArrayList(Rescan) = .empty;
 
 /// The root task parks on this and a handler settles it. Returning `yielded`
 /// WITHOUT awaiting is not parking: the coroutine stays runnable, the runner
@@ -684,7 +689,7 @@ fn announcePartition(part: *Partition, slot: usize, devmgr: i32) void {
 /// rescan adding it, which then waits for its registration; null for a first
 /// probe, which nobody waits on.
 fn addPartition(disk_index: usize, entry: pt.Partition, scheme: pt.Scheme, rescan: ?usize) bool {
-    const disk = &g_disks[disk_index];
+    const disk = &g_disks.items[disk_index];
 
     // A window that leaves the disk describes nothing on it. Refused rather than
     // clamped: a table saying something impossible is a table to distrust, and
@@ -722,7 +727,7 @@ fn addPartition(disk_index: usize, entry: pt.Partition, scheme: pt.Scheme, resca
     // counts its changes: a registration that settles at once below must find
     // itself already scheduled.
     if (rescan) |index| {
-        if (g_rescans[index].in_use) g_rescans[index].scheduled += 1;
+        if (g_rescans.items[index].in_use) g_rescans.items[index].scheduled += 1;
     }
     publishPartition(part);
     return true;
@@ -815,7 +820,7 @@ const TableRead = union(enum) {
 /// carries a protective MBR that an MBR-first probe would read as one partition
 /// spanning the device.
 fn readTable(disk_index: usize) TableRead {
-    const disk = &g_disks[disk_index];
+    const disk = &g_disks.items[disk_index];
     g_table = .{};
 
     // GPT: the header lives at LBA 1.
@@ -855,7 +860,7 @@ fn readTable(disk_index: usize) TableRead {
 /// Read a disk's table and publish what it holds. The FIRST read of a disk,
 /// which has nothing published to reconcile against.
 fn probeDisk(disk_index: usize) void {
-    const disk = &g_disks[disk_index];
+    const disk = &g_disks.items[disk_index];
     switch (readTable(disk_index)) {
         .table => |scheme| {
             disk.scheme = scheme;
@@ -920,7 +925,7 @@ fn publishTable(disk_index: usize, table: *const pt.Table) void {
 /// table" would retire every partition of a live disk because one transfer
 /// failed.
 fn rescanDisk(disk_index: usize, rescan: usize) ?void {
-    const disk = &g_disks[disk_index];
+    const disk = &g_disks.items[disk_index];
 
     var desired: [pt.MAX_PARTITIONS]rc.Window = @splat(.{});
     var want: usize = 0;
@@ -996,7 +1001,7 @@ fn tableEntry(slot: u32) ?pt.Partition {
 /// from the disk and the slot, neither of which metadata moves.
 fn refreshMetadata(part_index: usize, entry: pt.Partition, scheme: pt.Scheme) void {
     const part = &g_parts[part_index];
-    const disk = &g_disks[part.disk];
+    const disk = &g_disks.items[part.disk];
     const desc = describeEntry(disk, entry, scheme) orelse return;
     if (sameDescriptor(&desc, &part.desc)) return;
     part.desc = desc;
@@ -1033,7 +1038,7 @@ fn sameDescriptor(a: *const driver.BlockDescriptor, b: *const driver.BlockDescri
 /// leaving the window alone.
 fn scheduleUpdate(part_index: usize, entry: pt.Partition, scheme: pt.Scheme, rescan: usize) void {
     const part = &g_parts[part_index];
-    const disk = &g_disks[part.disk];
+    const disk = &g_disks.items[part.disk];
     const desc = describeEntry(disk, entry, scheme) orelse return;
     if (!beginChange(part_index, .update, &desc, rescan)) noteIncomplete(rescan);
 }
@@ -1096,7 +1101,7 @@ fn beginChange(
     // rescan from being answered before the whole table has been walked, so a
     // change that settles immediately below is still accounted correctly.
     if (rescan) |index| {
-        if (g_rescans[index].in_use) g_rescans[index].scheduled += 1;
+        if (g_rescans.items[index].in_use) g_rescans.items[index].scheduled += 1;
     }
     pumpChanges();
     return true;
@@ -1523,7 +1528,7 @@ fn finishChange(slot: usize, refused: bool) void {
 /// Count one of a rescan's retirements or registrations as settled, and answer
 /// the rescan when it was the last one outstanding.
 fn settleRescan(index: usize, refused: bool) void {
-    const pending = &g_rescans[index];
+    const pending = &g_rescans.items[index];
     if (!pending.in_use) return;
     if (refused) pending.refused += 1;
     pending.settled += 1;
@@ -1536,7 +1541,7 @@ fn settleRescan(index: usize, refused: bool) void {
 /// Counted as scheduled AND settled, so it reaches the caller's count without
 /// the rescan waiting on a reply that will never come.
 fn noteIncomplete(index: usize) void {
-    const pending = &g_rescans[index];
+    const pending = &g_rescans.items[index];
     if (!pending.in_use) return;
     pending.scheduled += 1;
     pending.settled += 1;
@@ -1544,16 +1549,17 @@ fn noteIncomplete(index: usize) void {
 }
 
 fn claimRescan() ?usize {
-    for (&g_rescans, 0..) |*s, i| {
+    for (g_rescans.items, 0..) |*s, i| {
         if (!s.in_use) return i;
     }
-    return null;
+    g_rescans.append(std.heap.wasm_allocator, .{}) catch return null;
+    return g_rescans.items.len - 1;
 }
 
 /// Whether a rescan of `disk_index` is already running. A second one would
 /// diff against a table the first is still reconciling.
 fn rescanInFlight(disk_index: usize) bool {
-    for (&g_rescans) |*s| {
+    for (g_rescans.items) |*s| {
         if (s.in_use and s.disk == disk_index) return true;
     }
     return false;
@@ -1569,7 +1575,7 @@ fn partitionsOn(disk_index: usize) u32 {
 
 /// Answer a rescan and release its slot.
 fn completeRescan(index: usize) void {
-    const pending = &g_rescans[index];
+    const pending = &g_rescans.items[index];
     const count = partitionsOn(pending.disk);
     if (pending.reply_to >= 0) {
         _ = driver.send(
@@ -1584,7 +1590,7 @@ fn completeRescan(index: usize) void {
         );
     }
     var line = driver.Line{};
-    _ = line.str("[partition-manager] rescanned ").str(idSlice(&g_disks[pending.disk].canonical_id));
+    _ = line.str("[partition-manager] rescanned ").str(idSlice(&g_disks.items[pending.disk].canonical_id));
     _ = line.str(" partitions=").dec(count);
     if (pending.refused > 0) _ = line.str(" unreconciled=").dec(pending.refused);
     line.end();
@@ -1761,7 +1767,7 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
         if (req.sector_count > room) req.sector_count = @intCast(room);
     }
 
-    const disk = &g_disks[part.disk];
+    const disk = &g_disks.items[part.disk];
     const live = diskLive(part.disk);
     if (!live and !holdOpen(part.disk)) {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_GONE);
@@ -1905,7 +1911,7 @@ fn endTransfer(slot: *inf.Inflight, outcome: Outcome) void {
 /// packed code the client is to be answered with; on failure nothing is left
 /// lent or on the wire.
 fn forward(slot: *inf.Inflight) i32 {
-    const disk = &g_disks[slot.disk];
+    const disk = &g_disks.items[slot.disk];
     // The disk reads the descriptor out of the slot's chunk, which it may do
     // only once that chunk is lent to it.
     g_inflight.lendTo(slot, disk.endpoint) catch |err| return inflightCode(err);
@@ -1993,9 +1999,9 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
     const instance: u32 = @bitCast(msg.arg1);
     if (diskIndex(instance)) |index| {
         if (msg.arg0 == @as(i32, @intCast(abi.SVC_CLASS_EVENT_REMOVE))) {
-            if (msg.arg2 == g_disks[index].endpoint) diskGone(index);
+            if (msg.arg2 == g_disks.items[index].endpoint) diskGone(index);
         } else if (msg.arg0 == @as(i32, @intCast(abi.SVC_CLASS_EVENT_ADD)) and
-            msg.arg2 >= 0 and msg.arg2 != g_disks[index].endpoint)
+            msg.arg2 >= 0 and msg.arg2 != g_disks.items[index].endpoint)
         {
             diskRebind(index, msg.arg2);
         }
@@ -2015,7 +2021,7 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
 /// everything its endpoints left, and the rest find nothing.
 fn handleHangup(msg: *const co.IpcMessage) void {
     if (g_fsmgr >= 0 and msg.arg0 == g_fsmgr) fsmgrGone();
-    for (g_disks[0..g_disk_count], 0..) |*d, i| {
+    for (g_disks.items, 0..) |*d, i| {
         if (d.in_use and d.endpoint >= 0 and d.endpoint == msg.arg0) diskGone(i);
     }
     forgetBackend(msg.arg0);
@@ -2032,7 +2038,7 @@ fn handleHangup(msg: *const co.IpcMessage) void {
 /// marked gone at once, so nothing is sent to an endpoint id the next process
 /// may own.
 fn diskLive(index: usize) bool {
-    const disk = &g_disks[index];
+    const disk = &g_disks.items[index];
     if (disk.endpoint < 0) return false;
     if (driver.peerAwait(endpoint(), disk.endpoint) == status.WASMOS_NOENT) {
         diskGone(index);
@@ -2049,7 +2055,7 @@ fn diskLive(index: usize) bool {
 /// restarted driver's own module read from /wasmos is served meanwhile. The disk
 /// keeps its partitions and waits for `diskRebind`.
 fn diskGone(index: usize) void {
-    const disk = &g_disks[index];
+    const disk = &g_disks.items[index];
     const server = disk.endpoint;
     if (server < 0) return;
     disk.endpoint = -1;
@@ -2066,7 +2072,7 @@ fn diskGone(index: usize) void {
     armHoldTimer();
     // The backend may still serve another disk, so its grants are forgotten
     // only when none of ours is left on it; its end forgets them regardless.
-    for (g_disks[0..g_disk_count]) |*d| {
+    for (g_disks.items) |*d| {
         if (d.in_use and d.endpoint == server) return;
     }
     forgetBackend(server);
@@ -2090,7 +2096,7 @@ fn forgetBackend(ep: i32) void {
 fn servingSibling(ep: i32) ?i32 {
     const ctx = driver.endpointOwner(ep);
     if (ctx <= 0) return null;
-    for (g_disks[0..g_disk_count]) |*d| {
+    for (g_disks.items) |*d| {
         if (!d.in_use or d.endpoint < 0 or d.endpoint == ep) continue;
         if (driver.endpointOwner(d.endpoint) == ctx) return d.endpoint;
     }
@@ -2108,7 +2114,7 @@ fn servingSibling(ep: i32) ?i32 {
 fn diskRebind(index: usize, ep: i32) void {
     diskGone(index);
     grantBackend(ep);
-    const disk = &g_disks[index];
+    const disk = &g_disks.items[index];
     disk.endpoint = ep;
     disk.gone = false;
     disk.hold_logged = false;
@@ -2153,7 +2159,7 @@ fn windowClosed(disk: *const Disk) bool {
 /// held: true while its hold window is open. A window found closed takes the
 /// disk to be gone and fails what it held.
 fn holdOpen(index: usize) bool {
-    const disk = &g_disks[index];
+    const disk = &g_disks.items[index];
     if (disk.gone) return false;
     if (windowClosed(disk)) {
         disk.gone = true;
@@ -2177,7 +2183,7 @@ fn failHeld(index: usize) void {
 /// after every message, so traffic cannot keep a held transfer past its window.
 fn expireHolds() void {
     if (!g_inflight.anyHeld()) return;
-    for (g_disks[0..g_disk_count], 0..) |*d, i| {
+    for (g_disks.items, 0..) |*d, i| {
         if (!d.in_use or d.endpoint >= 0 or d.gone) continue;
         if (g_inflight.nextHeld(i) == null or !windowClosed(d)) continue;
         d.gone = true;
@@ -2198,7 +2204,7 @@ fn armHoldTimer() void {
 
 /// Report the first transfer held in an outage of the disk at `index`.
 fn noteHold(index: usize) void {
-    const disk = &g_disks[index];
+    const disk = &g_disks.items[index];
     if (disk.hold_logged) return;
     disk.hold_logged = true;
     var line = driver.Line{};
@@ -2329,10 +2335,6 @@ fn resolveDevmgr() void {
 /// whether it held partitions: a disk with no table is still ours, and is still
 /// counted, so a repeated arrival does not re-probe it.
 fn probeProvider(instance: u32, provider_endpoint: i32) bool {
-    if (g_disk_count >= MAX_DISKS) {
-        driver.log("[partition-manager] disk table full; a block provider went unprobed");
-        return false;
-    }
     grantBackend(provider_endpoint);
 
     var desc = driver.BlockDescriptor{};
@@ -2343,8 +2345,8 @@ fn probeProvider(instance: u32, provider_endpoint: i32) bool {
     // partition 0.
     if (desc.partition != 0) return false;
 
-    const index = g_disk_count;
-    g_disks[index] = .{
+    const index = g_disks.items.len;
+    g_disks.append(std.heap.wasm_allocator, .{
         .instance = instance,
         .endpoint = provider_endpoint,
         .sector_count = desc.lba_count,
@@ -2352,14 +2354,16 @@ fn probeProvider(instance: u32, provider_endpoint: i32) bool {
         .backend = desc.backend,
         .unit = desc.unit,
         .in_use = true,
+    }) catch {
+        driver.log("[partition-manager] disk table could not grow; a block provider went unprobed");
+        return false;
     };
-    g_disk_count += 1;
     probeDisk(index);
     return true;
 }
 
 fn diskKnown(instance: u32) bool {
-    for (g_disks[0..g_disk_count]) |d| {
+    for (g_disks.items) |d| {
         if (d.in_use and d.instance == instance) return true;
     }
     return false;
@@ -2369,7 +2373,7 @@ fn diskKnown(instance: u32) bool {
 /// this string, so a message carrying only the instance cannot be tied back to
 /// the device any other service names -- and every service names it by id.
 fn diskId(instance: u32) []const u8 {
-    for (g_disks[0..g_disk_count]) |*d| {
+    for (g_disks.items) |*d| {
         if (d.in_use and d.instance == instance) return idSlice(&d.canonical_id);
     }
     return "?";
@@ -2399,7 +2403,7 @@ fn queueArrival(instance: u32, provider_endpoint: i32, force: bool, reply_to: i3
         return;
     }
     if (!force and diskKnown(instance)) return;
-    for (&g_pending) |*a| {
+    for (g_pending.items) |*a| {
         // An arrival already queued for this disk covers a rescan of it too, but
         // only once it has been upgraded to one: a queued rescan must not be
         // downgraded by a plain arrival landing behind it, and a plain arrival
@@ -2415,29 +2419,35 @@ fn queueArrival(instance: u32, provider_endpoint: i32, force: bool, reply_to: i3
             return;
         }
     }
-    for (&g_pending) |*a| {
-        if (a.in_use) continue;
-        a.* = .{
-            .instance = instance,
-            .endpoint = provider_endpoint,
-            .in_use = true,
-            .force = force,
-            .reply_to = reply_to,
-            .reply_id = reply_id,
-        };
-        if (g_root_parked) {
-            g_root_parked = false;
-            _ = g_wake_promise.resolve(0);
+    const arrival: Arrival = .{
+        .instance = instance,
+        .endpoint = provider_endpoint,
+        .in_use = true,
+        .force = force,
+        .reply_to = reply_to,
+        .reply_id = reply_id,
+    };
+    queued: {
+        for (g_pending.items) |*a| {
+            if (a.in_use) continue;
+            a.* = arrival;
+            break :queued;
         }
-        return;
+        g_pending.append(std.heap.wasm_allocator, arrival) catch {
+            driver.log("[partition-manager] arrival queue could not grow; a block provider went unprobed");
+            if (reply_to >= 0) rescanError(reply_to, reply_id, status.WASMOS_ERR_BLOCK_DEV_QUEUE_FULL);
+            return;
+        };
     }
-    driver.log("[partition-manager] arrival queue full; a block provider went unprobed");
-    if (reply_to >= 0) rescanError(reply_to, reply_id, status.WASMOS_ERR_BLOCK_DEV_QUEUE_FULL);
+    if (g_root_parked) {
+        g_root_parked = false;
+        _ = g_wake_promise.resolve(0);
+    }
 }
 
 /// The disk table index holding `instance`, if it is a disk we probed.
 fn diskIndex(instance: u32) ?usize {
-    for (g_disks[0..g_disk_count], 0..) |*d, i| {
+    for (g_disks.items, 0..) |*d, i| {
         if (d.in_use and d.instance == instance) return i;
     }
     return null;
@@ -2461,7 +2471,9 @@ fn diskIndex(instance: u32) ?usize {
 /// state machine over IDENTIFY -> GPT header -> entry sectors -> MBR, not a
 /// rewrite of the parser.
 fn drainArrivals() void {
-    for (&g_pending) |*a| {
+    var next: usize = 0;
+    while (next < g_pending.items.len) : (next += 1) {
+        const a = &g_pending.items[next];
         if (!a.in_use) continue;
         const instance = a.instance;
         const provider_endpoint = a.endpoint;
@@ -2480,7 +2492,7 @@ fn drainArrivals() void {
         if (!probeProvider(instance, provider_endpoint)) continue;
         var line = driver.Line{};
         _ = line.str("[partition-manager] disk probed id=").str(diskId(instance));
-        _ = line.str(" disks=").dec(g_disk_count).str(" partitions=").dec(g_part_count);
+        _ = line.str(" disks=").dec(g_disks.items.len).str(" partitions=").dec(g_part_count);
         line.end();
     }
 }
@@ -2505,7 +2517,7 @@ fn runRescan(instance: u32, reply_to: i32, reply_id: i32) void {
     };
     // Claimed before the diff, because every retirement the diff schedules is
     // stamped with this index and answers back through it.
-    g_rescans[slot] = .{
+    g_rescans.items[slot] = .{
         .reply_to = reply_to,
         .reply_id = reply_id,
         .disk = disk_index,
@@ -2515,11 +2527,11 @@ fn runRescan(instance: u32, reply_to: i32, reply_id: i32) void {
         // The table could not be read, so nothing was reconciled and nothing
         // retired. Reported rather than treated as an empty table, which would
         // retire every partition of a disk that is merely unreachable.
-        g_rescans[slot] = .{};
+        g_rescans.items[slot] = .{};
         if (reply_to >= 0) rescanError(reply_to, reply_id, status.WASMOS_ERR_BLOCK_DEV_READ_FAILED);
         return;
     };
-    const pending = &g_rescans[slot];
+    const pending = &g_rescans.items[slot];
     if (!pending.in_use) return;
     pending.diffed = true;
     if (pending.settled >= pending.scheduled) completeRescan(slot);
@@ -2543,18 +2555,30 @@ fn discoverDisks() void {
         driver.log("[partition-manager] block class subscribe failed; disks arriving later go unprobed");
     }
 
-    var providers: [MAX_DISKS]driver.ClassEntry = undefined;
-    const total = driver.lookupClass(g_proc_endpoint, "block", providers[0..], nextRequestId()) orelse {
-        driver.log("[partition-manager] block class lookup failed; no disks probed");
-        return;
-    };
-    const found: usize = @intCast(total);
-    const seen: usize = if (found < providers.len) found else providers.len;
-    if (found > providers.len) {
-        var line = driver.Line{};
-        _ = line.str("[partition-manager] ").dec(found);
-        _ = line.str(" block providers present, probing the first ").dec(providers.len);
-        line.end();
+    // The lookup answers with the class's total as well as the entries that fit.
+    // The buffer starts at a guess covering a typical machine's disks and
+    // partitions; a total beyond it regrows the buffer to the total and puts the
+    // lookup again. Providers registering between the two come back as
+    // arrivals on the subscription above.
+    var providers: []driver.ClassEntry = std.heap.wasm_allocator.alloc(driver.ClassEntry, 16) catch &.{};
+    defer std.heap.wasm_allocator.free(providers);
+    var seen: usize = 0;
+    while (true) {
+        const total = driver.lookupClass(g_proc_endpoint, "block", providers, nextRequestId()) orelse {
+            driver.log("[partition-manager] block class lookup failed; no disks probed");
+            return;
+        };
+        const found: usize = @intCast(total);
+        if (found <= providers.len) {
+            seen = found;
+            break;
+        }
+        std.heap.wasm_allocator.free(providers);
+        providers = std.heap.wasm_allocator.alloc(driver.ClassEntry, found) catch {
+            providers = &.{};
+            driver.log("[partition-manager] block provider list could not grow; no disks probed");
+            return;
+        };
     }
 
     var i: usize = 0;
@@ -2628,7 +2652,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     discoverDisks();
 
     var line = driver.Line{};
-    _ = line.str("[partition-manager] ready disks=").dec(g_disk_count);
+    _ = line.str("[partition-manager] ready disks=").dec(g_disks.items.len);
     _ = line.str(" partitions=").dec(g_part_count);
     line.end();
 

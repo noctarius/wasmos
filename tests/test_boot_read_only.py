@@ -76,13 +76,16 @@ class _Session(unittest.TestCase):
 
 @requires_package("examples/fsc_probe.wap")
 class BootReadOnlyTest(_Session):
-    """The shipped configuration: /boot mounted read-only by the initfs rule."""
+    """The shipped configuration: /boot mounted read-only by the initfs rule,
+    through fs-manager; setUpClass waits for the mount, which the prompt does
+    not."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.session = QemuSession(default_config(), timeout_s=150)
         cls.session.start()
         cls.session.require_prompt()
+        cls.session.require_boot_mount()
 
     def test_boot_holds_only_the_bootstrap_set(self):
         """`ls /boot` lists the bootstrap files and the EFI directory, and no
@@ -97,11 +100,12 @@ class BootReadOnlyTest(_Session):
             self.assertNotIn(name, listing, f"/boot still holds {name!r}\n{listing!r}")
 
     def test_the_driver_reports_the_mount_read_only(self):
-        """fs-fat was spawned with `ro=1` and says so when it registers."""
+        """fs-fat was started with `ro=1` and says so when it registers."""
         assert self.session is not None
-        self.assertIn(
-            b"[fat] mount=/boot is read-only",
-            bytes(self.session.buf),
+        self.assertTrue(
+            self.session.expect_from(
+                0, b"[fat] mount=/boot is read-only", timeout_s=10
+            ),
             f"/boot did not mount read-only\n--- tail ---\n{self.session.tail()}\n",
         )
 

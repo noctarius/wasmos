@@ -37,6 +37,7 @@ class AtaRestartTest(unittest.TestCase):
         cls.session = QemuSession(default_config(), timeout_s=200)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
+        cls.session.require_boot_mount(timeout_s=120)
 
     @classmethod
     def tearDownClass(cls) -> None:

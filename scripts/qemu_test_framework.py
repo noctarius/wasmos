@@ -2845,6 +2845,32 @@ class QemuSession:
     BOOT_COMPLETE = "[supervisor] boot complete"
     BOOT_FAILED = re.compile(r"\[supervisor\] boot failed: [^\r\n]*")
 
+    # What fs-fat prints once fs-manager has placed /boot and the backend serves
+    # it (fs_fat.c, fat_on_registered).
+    BOOT_MOUNTED = b"[fat] fs.backend registered mount=/boot"
+
+    def require_boot_mount(
+        self, timeout_s: int = 60, close_on_failure: bool = True
+    ) -> None:
+        """Wait until /boot is served, or raise naming it.
+
+        /boot is a device-manager rule's mount placed by fs-manager, as /user is,
+        and neither the prompt nor the boot milestone waits for it
+        (docs/architecture/42-system-volumes-and-search-paths.md, "The
+        Bootstrap Set"). A test that reads /boot right after the prompt waits
+        here first, or it races the mount. Closes the session on failure by
+        default, as require_prompt does, since it is called from setUpClass.
+        """
+        if self.expect_from(0, self.BOOT_MOUNTED, timeout_s=timeout_s):
+            return
+        tail = self.tail()
+        if close_on_failure:
+            self.close()
+        raise RuntimeError(
+            f"/boot was never mounted: no {self.BOOT_MOUNTED.decode()!r} within "
+            f"{timeout_s} s\n--- tail ---\n{tail}\n"
+        )
+
     def await_boot_complete(self, timeout_s: Optional[float] = None) -> str:
         """Wait for the supervisor's boot milestone in the kernel log.
 

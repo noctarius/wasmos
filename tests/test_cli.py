@@ -41,6 +41,7 @@ class CliIntegrationTests(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
+        cls.session.require_boot_mount()
 
     @classmethod
     def tearDownClass(cls):

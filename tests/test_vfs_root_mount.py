@@ -57,6 +57,7 @@ class VfsSession:
         cls.session = QemuSession(cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
+        cls.session.require_boot_mount()
         if not cls._await_mount_table():
             tail = cls.session.tail()
             refusal = getattr(cls, "spawn_failure", None)

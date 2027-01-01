@@ -130,6 +130,7 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt()
+        cls.session.require_boot_mount()
         # Both WFS backends, /wfs on the harness's WFS disk and /vwfs on this
         # test's, each
         # registered once: the prompt can precede the virtio disk's driver and

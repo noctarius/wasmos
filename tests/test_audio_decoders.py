@@ -79,6 +79,7 @@ class DecoderPlaybackTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
         cls.session.require_prompt()
+        cls.session.require_boot_mount()
         # The prompt does not wait for the card: the driver registers on its
         # own schedule (see test_audio_playback). Kernel-log lines can be
         # missing from the serial console, so the syslog is consulted too.

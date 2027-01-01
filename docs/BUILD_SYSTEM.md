@@ -427,6 +427,10 @@ stages headers, the `wasmos-*` drivers, libexec, `share/` (including the CMake
 toolchain file for out-of-tree app builds) and `wasmos-sdk.conf`
 (`ninja -C <dir> wasmos-sdk`). Every guest module depends on the staged SDK.
 `docs/toolchain.md` documents the SDK.
+A shared library that calls math functions (`libvg.wlp`: `sinf`, `sqrtf`) links
+the position-independent `pic/libm.a` (`sdk.libm_pic`, `src/libc/BUILD.py`) as
+an input of its link edge, because `libc.wlp` exports no math functions and an
+undefined `sinf` fails the link or stays an unresolved import.
 
 **Guest modules** (`guest()`): drivers, services, utilities and examples in C,
 Zig, AssemblyScript, Rust and Go. Rust and TinyGo embed the path their driver

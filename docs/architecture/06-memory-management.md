@@ -515,6 +515,12 @@ mapping does not. This invariant makes that safe:
 > (`src/libc/src/stdlib.c`), so every page the guest ever received lies below
 > the formal size as it stood before any window placed above it.
 >
+> Every alias page holds its own reference on the frame it maps
+> (`linmem_slot_alias_set` takes it, `linmem_slot_alias_put` drops it): a frame
+> the main slot gave up stays allocated, and is not handed out again, until the
+> last alias of it is re-pointed or released, so a stale alias can never reach
+> reused memory.
+>
 > The **window arena** is the linear memory a placement extended the formal
 > size over (`linmem_window_arena.h`, recorded per process). No `memory.grow`
 > ever returns it, so a window unmapped there leaves a gap only windows use.

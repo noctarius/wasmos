@@ -83,6 +83,10 @@ and backends that this requires are allowed:
   and element segments recorded relative to one bound base, so one compiled
   binary (JIT or `warp_aot --link-set-member`) serves every load address;
   the binary records the member flag and both bases (WASMOS revision 4);
+  `GlobalDef` lives in raw compiler memory that is not constructed, so every
+  field this binding adds must be set at every site that fills a `GlobalDef`
+  (imported and defined globals alike); a field left unset surfaces
+  as a `Global out of range` failure at compile time;
 - the basedata padded to a 4 KiB multiple, so each instance's window onto the
   shared memory starts page-aligned, with the binary-module version carrying
   a WASMOS revision in its high half so binaries of another layout are

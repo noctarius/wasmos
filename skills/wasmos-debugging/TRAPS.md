@@ -90,6 +90,12 @@ playbook (markers, GDB, session hygiene).
   line. Symbolize RIP with `llvm-addr2line`: `spinlock_irq_restore` at its
   `popfq` means a permanently asserted line. Control arm: drop the suspect
   device from the QEMU command line.
+- An IRQ throttle or ack-deadline log line under SMP (`throttled`, doc 05
+  "IRQ Line Table") names the line, not the cause. A driver that never acks
+  because its thread is stranded by a scheduler race force-completes at the
+  deadline, the still-asserted line re-fires and the dispatch budget trips.
+  Check for a stranded or unscheduled thread (`non-ready` in the stall dump)
+  before changing the IRQ path.
 - Probe the aarch64 GIC MSI frame without booting: `-M virt,...,dumpdtb=f.dtb
   -accel hvf`, then `strings f.dtb`. The `msi=` machine option is absent in
   older QEMU (8.2, 10.0), so tests that need it skip.

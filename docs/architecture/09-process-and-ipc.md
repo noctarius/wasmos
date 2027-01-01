@@ -1770,7 +1770,13 @@ one, the call drops the requests that arrive while it waits.
    `message->source`.
 
 4. **Reply authenticity checked at `IPC_CALL`.** The syscall layer verifies
-   the reply source endpoint is owned by the expected context.
+   the reply source endpoint is owned by the expected context. Endpoint
+   ownership authenticates who holds a SOURCE endpoint, not who has authority
+   over a service: a peer that must act only for the service's authority (a
+   filesystem backend accepting an unmount only from the context `fs_manager`
+   answered BACKEND_INFO as) records that context itself
+   ([Filesystem Stack](18-filesystem-stack.md), "Backend Trust") and compares
+   the message's source owner with it.
 
 5. **Capability grants are declared at spawn.** No hardware capability can be
    acquired through IPC after process spawn.

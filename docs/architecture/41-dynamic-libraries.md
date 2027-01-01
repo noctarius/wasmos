@@ -184,6 +184,10 @@ named error (Errors).
    such a module is refused with `WASMOS_ERR_DL_DATA_SEGMENT` (#1054). A
    fixed-layout main module's segments are absolute: it owns the memory and is
    instantiated before any window exists.
+   A module that is not the main module must import the memory and the table
+   and define neither; a library that imports no memory is refused with
+   `WASMOS_ERR_DL_UNSUPPORTED` as outside the profile (`dylink.c`), so a test
+   library needs a data segment or a memory reference to import it.
 2. **Imported mutable globals are bound by value.** `GOT.mem.*` and
    `GOT.func.*` are written once by the loader before any code of the module
    runs and never change afterwards: binding is eager, there is no lazy GOT.

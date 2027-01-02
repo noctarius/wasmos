@@ -87,7 +87,10 @@ class LargeRamBootTest(unittest.TestCase):
     reason="the x86_64 physmap maps 2 MiB pages, about 4 KiB of tables per GiB",
 )
 class HugeRamCliTest(unittest.TestCase):
-    """A 300 GiB aarch64 guest boots to a working CLI."""
+    """A 300 GiB aarch64 guest boots to a working CLI. Its margin below 2 GiB
+    for DMA regions depends on the frame allocator's tables (#1360). Skipped
+    when the host refuses to allocate the guest RAM (a user address space
+    smaller than the guest, as with a 39-bit VA kernel)."""
 
     session: QemuSession | None = None
 

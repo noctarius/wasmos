@@ -455,6 +455,8 @@ static int pfa_upgrade_refcount(uint64_t* out_pages, uint64_t* out_alloc_pages) 
         *out_pages = needed_pages;
 
     /* pfa_init runs before paging_init: only the bootstrap window is aliased. */
+    /* TODO(#1360): the refcount and poison tables are allocated below
+     * KERNEL_BOOTSTRAP_WINDOW_BYTES, which large RAM outgrows. */
     uint64_t rc_phys = pfa_alloc_pages_below_nolock(rc_alloc_pages, KERNEL_BOOTSTRAP_WINDOW_BYTES);
     if (rc_phys == 0) {
         return -1;
@@ -490,6 +492,9 @@ static int pfa_upgrade_refcount(uint64_t* out_pages, uint64_t* out_alloc_pages) 
 static uint64_t pfa_upgrade_ranges(void) {
     uint64_t capacity = g_initial_total_pages / 2u + PFA_BOOT_RANGES;
     uint64_t table_pages = (capacity * sizeof(pfa_range_t) + PAGE_SIZE - 1) / PAGE_SIZE;
+    /* TODO(#1360): the table is allocated below KERNEL_BOOTSTRAP_WINDOW_BYTES,
+     * first fit from the bottom of RAM, so it does not fit there on x86_64
+     * from 25 GiB of RAM and it uses up the RAM below 2 GiB on aarch64. */
     uint64_t phys = pfa_alloc_pages_below_nolock(table_pages, KERNEL_BOOTSTRAP_WINDOW_BYTES);
     if (phys == 0) {
         return 0;
@@ -610,6 +615,9 @@ void pfa_init(const boot_info_t* boot_info) {
     for (uint64_t i = 0; i < count; ++i) {
         efi_memory_descriptor_t* desc = (efi_memory_descriptor_t*)cursor;
         if (is_usable(desc->Type)) {
+            /* TODO(#1359): frames at or above KERNEL_PHYSMAP_BYTES are added
+             * although the physmap does not map them, so the allocator can hand
+             * out a frame phys_to_virt cannot reach. */
             add_range(desc->PhysicalStart, desc->NumberOfPages);
         } else if (desc->Type == EFI_MEMORY_TYPE_ACPI_RECLAIM ||
                    desc->Type == EFI_MEMORY_TYPE_ACPI_NVS) {

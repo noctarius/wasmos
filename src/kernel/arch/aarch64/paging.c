@@ -31,6 +31,7 @@
  * output-address field, so a root's ASID never reaches the table address. */
 #include "paging.h"
 #include "klog.h"
+#include "kpanic.h"
 #include "memory.h"
 #include "physmap.h"
 #include "physmem.h"
@@ -465,17 +466,72 @@ static uintptr_t map_boot_console(uint64_t hi_l1) {
     return (uintptr_t)(KERNEL_DEVICE_MAP_VA + phys);
 }
 
-/* Maps the RAM run [base, base + bytes) into the physmap below the level-1
- * table at *opaque, as 4 KiB pages: Normal write-back, read/write, never
- * executable, global. Called only from paging_init, before the TTBR1 table
- * holding the physmap is loaded, so no TLB holds a physmap entry yet.
- * Returns 0, or -1 when a table frame could not be allocated.
- * TODO(#712): every table frame comes from below the bootstrap window, about
- * 2 MiB per GiB of RAM, so a guest with hundreds of GiB fails paging_init. */
+/* One pass of the physmap build (paging_init): the level-1 table of the
+ * physmap slot, and the physical span [floor, ceiling) of each RAM run that the
+ * pass maps. A failed physmap_map_range records in fail_base the start of the
+ * run it was mapping and in fail_phys the physical address it had reached. */
+typedef struct {
+    uint64_t l1;
+    uint64_t floor;
+    uint64_t ceiling;
+    uint64_t fail_base;
+    uint64_t fail_phys;
+} physmap_pass_t;
+
+/* The next-level physmap table below *entry, allocating it when the entry is
+ * invalid. The physmap's level-1 and level-2 entries are invalid or tables,
+ * never blocks. A new table's frame comes from [mapped_base, mapped_end), RAM
+ * the physmap already maps, when that span has a free frame, and otherwise
+ * from below the bootstrap window, which the physmap maps before any other RAM
+ * and entry.S's window maps until the TTBR1 switch; table_ptr reaches the
+ * frame through whichever is live. Returns 0 with *out_phys set, or -1 when no
+ * frame could be allocated. */
+static int physmap_table(volatile uint64_t* entry, uint64_t mapped_base, uint64_t mapped_end,
+                         uint64_t* out_phys) {
+    if (entry_is_table(*entry)) {
+        *out_phys = entry_phys(*entry);
+        return 0;
+    }
+    uint64_t phys = 0;
+    if (mapped_end > mapped_base) {
+        phys = pfa_alloc_pages_between(1, mapped_base, mapped_end);
+    }
+    if (!phys) {
+        phys = pfa_alloc_pages_below(1, KERNEL_BOOTSTRAP_WINDOW_BYTES);
+    }
+    if (!phys) {
+        return -1;
+    }
+    zero_table(phys);
+    table_publish(entry, phys | DESC_VALID | DESC_TABLE);
+    table_store_barrier();
+    *out_phys = phys;
+    return 0;
+}
+
+/* pfa_for_each_physmap_range callback: maps the part of the RAM run
+ * [base, base + bytes) inside the pass's [floor, ceiling) and below
+ * KERNEL_PHYSMAP_BYTES into the physmap below the pass's level-1 table, as
+ * 4 KiB pages: Normal write-back, read/write, never executable, global.
+ * Entries only go from invalid to valid, and a TLB never holds an entry that
+ * generates a Translation fault (ARM ARM, TLB maintenance requirements), so no
+ * TLB maintenance is needed whether or not the physmap is live. Each 2 MiB
+ * chunk's leaves are made visible to the table walker (table_store_barrier)
+ * before the next table is allocated, so a table frame taken from the part of
+ * the run mapped so far (physmap_table) is reachable when it is zeroed; the
+ * first tables of a run come from below the bootstrap window. Returns 0, or -1
+ * when a table frame could not be allocated, with the pass's fail_base and
+ * fail_phys set. */
 static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
-    uint64_t l1 = *(const uint64_t*)opaque;
+    physmap_pass_t* pass = (physmap_pass_t*)opaque;
     uint64_t start = (base + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);
     uint64_t end = (base + bytes) & ~(PAGE_SIZE_4K - 1u);
+    if (start < pass->floor) {
+        start = pass->floor;
+    }
+    if (end > pass->ceiling) {
+        end = pass->ceiling;
+    }
     if (end > KERNEL_PHYSMAP_BYTES) {
         klog_printf("[paging] physmap: RAM above %016llx not mapped\n",
                     (unsigned long long)KERNEL_PHYSMAP_BYTES);
@@ -487,10 +543,10 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
         uint64_t va = KERNEL_PHYSMAP_BASE + phys;
         uint64_t l2 = 0;
         uint64_t l3 = 0;
-        if (ensure_table(
-                &table_ptr(l1)[l1_index(va)], va & ~(LEVEL1_BLOCK - 1u), LEVEL1_BLOCK, &l2) != 0 ||
-            ensure_table(
-                &table_ptr(l2)[l2_index(va)], va & ~(LEVEL2_BLOCK - 1u), LEVEL2_BLOCK, &l3) != 0) {
+        if (physmap_table(&table_ptr(pass->l1)[l1_index(va)], start, phys, &l2) != 0 ||
+            physmap_table(&table_ptr(l2)[l2_index(va)], start, phys, &l3) != 0) {
+            pass->fail_base = start;
+            pass->fail_phys = phys;
             return -1;
         }
         volatile uint64_t* t3 = table_ptr(l3);
@@ -501,6 +557,7 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
         for (; phys < chunk_end; phys += PAGE_SIZE_4K) {
             t3[l3_index(KERNEL_PHYSMAP_BASE + phys)] = phys | attrs;
         }
+        table_store_barrier();
     }
     return 0;
 }
@@ -512,7 +569,8 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
  *     executable, .rodata read-only, .data, .bss and the boot stack
  *     read/write; none of it executable at EL0, only .text at EL1;
  *   - the physmap in TTBR1 slot KERNEL_PHYSMAP_TOP_INDEX, 4 KiB pages over
- *     every RAM run of boot_info's memory map (pfa_for_each_physmap_range);
+ *     every RAM run of boot_info's memory map (pfa_for_each_physmap_range),
+ *     below the bootstrap window at this point;
  *   - the kernel root, whose low slot is the identity map of
  *     [0, KERNEL_BOOT_IDENTITY_BYTES) as 1 GiB blocks, exactly as the
  *     bootstrap built it.
@@ -524,21 +582,33 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
  * its kernel_device_map address in the new tables before the switch
  * (map_boot_console) and handed its new VA as the first step after it, and
  * the frame allocator's tables move to the physmap next
- * (pfa_tables_to_physmap). Every table frame comes from below the bootstrap
- * window and is never freed. Returns 0, or -1 when the memory map
- * is missing or a frame could not be allocated. */
+ * (pfa_tables_to_physmap). Everything reached through the physmap until the
+ * next step lies below the bootstrap window: the frame allocator's tables,
+ * which pfa_init allocates there, and the tables of the physmap itself. The
+ * memory map is read through the identity map, and the loader places it below
+ * 4 GiB. The physmap then extends over the RAM at and above the window
+ * through itself, on the boot CPU before any other CPU runs and before
+ * anything else allocates, with its tables taken from that RAM as it is
+ * mapped (physmap_map_range); the one line it may log goes to the console,
+ * which needs no allocation. Table frames made before the switch come from
+ * below the bootstrap window, and no table frame is ever freed. Returns 0, or
+ * -1 when the memory map is missing or a frame could not be allocated before
+ * the switch. A frame that cannot be allocated after the switch panics
+ * ("physmap_extend_failed", a = the start of the run being mapped, b = the
+ * physical address reached): no way back to the bootstrap tables exists, and
+ * the allocator would hand out RAM the physmap does not map. */
 int paging_init(const boot_info_t* boot_info) {
     uint64_t root = 0;
     uint64_t low_l1 = 0;
     uint64_t hi_l0 = 0;
     uint64_t hi_l1 = 0;
-    uint64_t physmap_l1 = 0;
+    physmap_pass_t low_pass = {0, 0, KERNEL_BOOTSTRAP_WINDOW_BYTES, 0, 0};
     if (alloc_table(&root) != 0 || alloc_table(&low_l1) != 0 || alloc_table(&hi_l0) != 0 ||
-        alloc_table(&hi_l1) != 0 || alloc_table(&physmap_l1) != 0) {
+        alloc_table(&hi_l1) != 0 || alloc_table(&low_pass.l1) != 0) {
         klog_write("[paging] table alloc failed\n");
         return -1;
     }
-    if (pfa_for_each_physmap_range(boot_info, physmap_map_range, &physmap_l1) != 0) {
+    if (pfa_for_each_physmap_range(boot_info, physmap_map_range, &low_pass) != 0) {
         klog_write("[paging] physmap build failed\n");
         return -1;
     }
@@ -562,7 +632,7 @@ int paging_init(const boot_info_t* boot_info) {
     }
     table_ptr(root)[LOW_L0_INDEX] = low_l1 | DESC_VALID | DESC_TABLE;
     table_ptr(hi_l0)[KERNEL_L0_INDEX] = hi_l1 | DESC_VALID | DESC_TABLE;
-    table_ptr(hi_l0)[KERNEL_PHYSMAP_TOP_INDEX] = physmap_l1 | DESC_VALID | DESC_TABLE;
+    table_ptr(hi_l0)[KERNEL_PHYSMAP_TOP_INDEX] = low_pass.l1 | DESC_VALID | DESC_TABLE;
     table_store_barrier();
     __asm__ volatile("msr ttbr0_el1, %0\n"
                      "isb" ::"r"(root)
@@ -576,6 +646,11 @@ int paging_init(const boot_info_t* boot_info) {
     g_kernel_hi_l0 = hi_l0;
     g_kernel_root = root;
     pfa_tables_to_physmap();
+    physmap_pass_t high_pass = {low_pass.l1, KERNEL_BOOTSTRAP_WINDOW_BYTES, UINT64_MAX, 0, 0};
+    if (pfa_for_each_physmap_range(boot_info, physmap_map_range, &high_pass) != 0) {
+        klog_write("[paging] physmap build failed\n");
+        kpanic("physmap_extend_failed", high_pass.fail_base, high_pass.fail_phys);
+    }
     klog_printf("[paging] ttbr0=%016llx ttbr1=%016llx\n[paging] higher-half=%016llx\n"
                 "[paging] physmap=%016llx\n",
                 (unsigned long long)root,

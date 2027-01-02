@@ -2185,7 +2185,31 @@ class QemuSession:
 
         if monitor_socket:
             self.monitor = QemuMonitor(monitor_socket)
-            self.monitor.connect(timeout_s=15.0)
+            try:
+                self.monitor.connect(timeout_s=15.0)
+            except RuntimeError:
+                self._skip_if_guest_ram_refused()
+                raise
+
+    def _skip_if_guest_ram_refused(self) -> None:
+        """Skips the running test (unittest.SkipTest) when QEMU exited at start
+        because the host refused to allocate the guest RAM ("cannot set up
+        guest memory"), a limit of the host's address space or overcommit, not
+        a failure of the guest. Any other exit or message is left to the caller."""
+        if not self.proc or not self.proc.stdout:
+            return
+        try:
+            self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return
+        out = self.proc.stdout.read() or b""
+        if b"cannot set up guest memory" in out:
+            self.close()
+            raise unittest.SkipTest(
+                "the host refused to allocate the guest RAM (its user address "
+                "space or overcommit limit is too small): "
+                + out.decode("utf-8", "replace").strip().splitlines()[-1]
+            )
 
     def close(self) -> None:
         if self.monitor:

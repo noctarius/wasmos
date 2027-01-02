@@ -2037,7 +2037,7 @@ static uint32_t warp_sched_cpu_stats(uint32_t cpu_id, uint32_t out_off, void* ct
     process_t* running = __atomic_load_n(&g_cpus[cpu_id].current_process, __ATOMIC_ACQUIRE);
     st.running_pid = running ? running->pid : 0;
     st.steal_count = g_cpus[cpu_id].steal_count;
-    st.dispatch_count = g_cpus[cpu_id].dispatch_count;
+    st.dispatch_count = __atomic_load_n(&g_cpus[cpu_id].dispatch_count, __ATOMIC_RELAXED);
     st.last_pid = g_cpus[cpu_id].last_dispatched_pid;
     __builtin_memcpy(raw, &st, sizeof(st));
     return 0;

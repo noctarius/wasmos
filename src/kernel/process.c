@@ -1,3 +1,7 @@
+/* TODO(#1348): the exported functions of this file return a bare -1 on
+ * failure (`rg -n 'return -1;' src/kernel/process.c`), so a caller across a
+ * subsystem boundary cannot tell one failure from another; each such site
+ * needs a packed code from abi/errors.yaml. */
 #include "process.h"
 #include "klog.h"
 #include "memory.h"
@@ -1683,7 +1687,6 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     }
     main_thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     main_thread->ticks_remaining = main_thread->time_slice_ticks;
-    main_thread->ticks_total = 0;
 
     __atomic_store_n(&slot->thread_count, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&slot->live_thread_count, 1u, __ATOMIC_RELAXED);
@@ -1892,7 +1895,6 @@ int process_spawn_idle(const char* name, process_entry_t entry, void* arg, uint3
     }
     main_thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     main_thread->ticks_remaining = main_thread->time_slice_ticks;
-    main_thread->ticks_total = 0;
 
     __atomic_store_n(&slot->thread_count, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&slot->live_thread_count, 1u, __ATOMIC_RELAXED);
@@ -1953,7 +1955,6 @@ int process_spawn_idle_ap(uint32_t cpu_id) {
     thread->ctx.root_table = paging_get_root_table();
     thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     thread->ticks_remaining = thread->time_slice_ticks;
-    thread->ticks_total = 0;
     sched_thread_init(thread, SCHED_PRIO_IDLE);
     thread->cpu_affinity = 1u << cpu_id;
     /* Atomic: APs self-install their idle threads concurrently during bringup,
@@ -2040,7 +2041,6 @@ int process_thread_spawn_worker_internal(uint32_t owner_pid, const char* name,
     thread->worker_arg = arg;
     thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     thread->ticks_remaining = thread->time_slice_ticks;
-    thread->ticks_total = 0;
     sched_thread_init(thread, SCHED_PRIO_SYSTEM);
     (void)__atomic_fetch_add(&owner->thread_count, 1u, __ATOMIC_ACQ_REL);
     (void)__atomic_fetch_add(&owner->live_thread_count, 1u, __ATOMIC_ACQ_REL);
@@ -2121,7 +2121,6 @@ int process_thread_spawn_user_internal(uint32_t owner_pid, const char* name, uin
     thread->ctx.root_table = user_root;
     thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     thread->ticks_remaining = thread->time_slice_ticks;
-    thread->ticks_total = 0;
     sched_thread_init(thread, SCHED_PRIO_WASM);
     (void)__atomic_fetch_add(&owner->thread_count, 1u, __ATOMIC_ACQ_REL);
     (void)__atomic_fetch_add(&owner->live_thread_count, 1u, __ATOMIC_ACQ_REL);
@@ -3135,16 +3134,18 @@ static int process_schedule_once_impl(void) {
         cpu_local()->in_scheduler = 0;
         context_switch_high(&cpu_local()->sched_ctx, run_ctx);
     }
-    /* Diagnostics, but written from every CPU: plain ++ on a shared counter is a
-     * data race whatever the generated code looks like, and it is what a
-     * sanitizer arm over this path reports first. Relaxed is right -- nothing
-     * orders anything against these, they only have to not tear. */
+    /* Diagnostic counters (g_sched_switch_count, the CPU's dispatch_count, the
+     * thread's dispatch_count, and ticks_total in process_tick) are written
+     * here and read from other CPUs (sched_info, sysfs, ps, the panic dump):
+     * plain ++ on such a counter is a data race whatever the generated code
+     * looks like. Relaxed atomics suffice: nothing orders against them, they
+     * only have to not tear. */
     (void)__atomic_fetch_add(&g_sched_switch_count, 1u, __ATOMIC_RELAXED);
-    cpu_local()->dispatch_count++;
+    (void)__atomic_fetch_add(&cpu_local()->dispatch_count, 1u, __ATOMIC_RELAXED);
     /* Per-thread counterpart of the CPU's counter: it is what a diagnostic can
      * compare across two snapshots to tell a thread that is executing from one
      * left RUNNING that no longer runs (diag_dump_threads). */
-    thread->dispatch_count++;
+    (void)__atomic_fetch_add(&thread->dispatch_count, 1u, __ATOMIC_RELAXED);
     if (__atomic_load_n(&g_sched_switch_count, __ATOMIC_RELAXED) >=
             SCHED_PROGRESS_MARKER_SWITCHES &&
         !__atomic_exchange_n(&g_sched_progress_logged, 1u, __ATOMIC_RELAXED)) {
@@ -3447,7 +3448,7 @@ void process_tick(void) {
     if (!proc || proc->state != PROCESS_STATE_RUNNING) {
         return;
     }
-    cpu_local()->current_thread->ticks_total++;
+    (void)__atomic_fetch_add(&cpu_local()->current_thread->ticks_total, 1u, __ATOMIC_RELAXED);
     if (cpu_local()->current_thread->ticks_remaining > 0) {
         cpu_local()->current_thread->ticks_remaining--;
         if (cpu_local()->current_thread->ticks_remaining == 0) {
@@ -3834,8 +3835,8 @@ static void process_sum_thread_counts(const process_t* proc, uint64_t* out_ticks
         if (!thread || thread->owner_pid != proc->pid) {
             continue;
         }
-        ticks += thread->ticks_total;
-        dispatches += thread->dispatch_count;
+        ticks += __atomic_load_n(&thread->ticks_total, __ATOMIC_RELAXED);
+        dispatches += __atomic_load_n(&thread->dispatch_count, __ATOMIC_RELAXED);
     }
     *out_ticks = ticks;
     *out_dispatches = dispatches;

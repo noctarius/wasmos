@@ -167,8 +167,13 @@ static int thread_reset_slot(thread_t* thread) {
     thread->worker_arg = 0;
     thread->time_slice_ticks = 0;
     thread->ticks_remaining = 0;
-    thread->ticks_total = 0;
-    thread->dispatch_count = 0;
+    /* Relaxed atomic like every other access to these counters: a stats reader
+     * (process_sum_thread_counts) drops the table lock before it reads them, so
+     * it can still hold this slot. This reset is the only place a slot's
+     * counters are zeroed; thread_spawn_in_owner takes only UNUSED slots, which
+     * have passed through here. */
+    __atomic_store_n(&thread->ticks_total, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&thread->dispatch_count, 0u, __ATOMIC_RELAXED);
     thread_clear_ctx(&thread->ctx);
     thread->wait_target_pid = 0;
     thread->join_waiter_tid = 0;
@@ -298,7 +303,6 @@ int thread_spawn_in_owner(uint32_t owner_pid, const char* name, thread_state_t i
     slot->worker_arg = 0;
     slot->time_slice_ticks = 0;
     slot->ticks_remaining = 0;
-    slot->ticks_total = 0;
     thread_clear_ctx(&slot->ctx);
     slot->wait_target_pid = 0;
     slot->join_waiter_tid = 0;

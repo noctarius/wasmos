@@ -35,7 +35,7 @@ allocated inside the bootstrap window and sized for the worst case: free
 extents are never adjacent, so an extent of `p` pages that entered the list
 splits into at most `ceil(p / 2)` of them, and the capacity is half the usable
 pages plus one per boot extent (about 8 bytes per page of RAM). A free or a
-`pfa_alloc_pages_above` middle split therefore always has a slot; finding the
+`pfa_alloc_pages_above` middle split therefore always has a slot. Finding the
 table full means a frame came from outside the allocator, and halts via
 `PFA_BUG`. Halts if the table cannot be allocated.
 
@@ -51,7 +51,7 @@ The kernel image is carved out of the free list via `reserve_range(__kernel_star
 - KERNEL_HIGHER_HALF_BASE, __kernel_end - __kernel_start)` after the EFI map is
 scanned, and so is the AP trampoline page at `0x1000`. The linker symbols are
 higher-half virtual addresses and the free list holds physical extents, so the
-start is converted to physical; unconverted, the reservation overlaps nothing.
+start is converted to physical. Unconverted, the reservation overlaps nothing.
 It reaches `__kernel_end` (`== __stack_top`), not the end of `.bss`: the BSP
 boot stack past `.bss` belongs to no `PT_LOAD`, the firmware reports its frames
 as conventional memory, and the allocator would otherwise hand out the stack
@@ -70,7 +70,7 @@ descriptors merged), because the physmap maps all of it below
 would carry conflicting attributes. RAM above that bound counts as well.
 `pfa_init` records those runs once, after the free list has its final table,
 in a table sized by a first walk over the same map and allocated inside the
-bootstrap window, so no run is dropped however many the map holds; a table
+bootstrap window, so no run is dropped however many the map holds. A table
 that cannot be allocated halts boot. `pfa_tables_to_physmap` re-points it with
 the allocator's other tables, and it is read without the lock afterwards.
 Because it answers from the original map, not the free list, a frame handed out still
@@ -92,7 +92,7 @@ A byte-per-page refcount array tracks allocation state:
   bootstrap window over the first `KERNEL_BOOTSTRAP_WINDOW_BYTES` (64 MiB on
   x86_64, 4 GiB on aarch64). The refcount array, the free-extent table and
   the RAM-run table (§System-RAM Gate) are written through that alias, so all
-  three are allocated below it; a window that cannot hold them halts boot
+  three are allocated below it. A window that cannot hold them halts boot
   rather than faulting. `paging_init`'s root maps only the kernel image there,
   so right after the switch, before the next allocation,
   `pfa_tables_to_physmap` re-points the tables (and the poison bitmap beside
@@ -122,11 +122,11 @@ upgraded.
 | `pfa_try_pin_page(phys)`             | Increments one frame's refcount if it can carry a reference, decided under one lock hold; returns 0 without a violation for an untracked, free, quarantined or full (254) frame (the user-memory accessor; borrow-side DMA mappings and transfer-buffer copies, page by page, all or none) |
 
 Every allocator returns 0 on failure.
-The caller must check before use; no fallback or retry is performed.
+The caller must check before use. No fallback or retry is performed.
 
 #### Frame Poisoning and Violations
 
-Poisoning is always on; there is no build switch. `mm_init` enables it with
+Poisoning is always on, with no build switch. `mm_init` enables it with
 `pfa_poison_enable` once `paging_init` has built the physmap, through which
 the allocator reaches every frame. Frames freed before that hold no pattern
 and are not checked.
@@ -705,7 +705,7 @@ network ring buffers
 ([Networking → Socket Data Plane](22-networking-virtio-net-and-stack.md)),
 and any future pinned mapping. The common requirement is that **both endpoints
 reference the same physical pages for the whole lifetime of the mapping**: a
-one-shot copy tolerates a mapping that moves between calls; a persistent shared
+one-shot copy tolerates a mapping that moves between calls, a persistent shared
 mapping does not. This invariant makes that safe:
 
 > Any pinned mapping exposed to a WASM process is placed in memory the guest's
@@ -733,8 +733,8 @@ mapping does not. This invariant makes that safe:
 > The **window arena** is the linear memory a placement extended the formal
 > size over (`linmem_window_arena.h`, recorded per process). No `memory.grow`
 > ever returns it, so a window unmapped there leaves a gap only windows use.
-> A window **revoked** under its holder (a lender's release or unborrow, a
-> lender's exit; [DMA Transfers](12-dma-transfers.md), "CPU windows") leaves
+> A window **revoked** under its holder (a lender's release or unborrow, or a
+> lender's exit, see [DMA Transfers](12-dma-transfers.md), "CPU windows") leaves
 > no gap: its range stays reserved and reads zeros until the holder unmaps it
 > or exits, so no later window lands where the holder may still look. A
 > placement takes the lowest free spot in the arena before it extends
@@ -742,7 +742,7 @@ mapping does not. This invariant makes that safe:
 > new one is mapped before the old one is unmapped) therefore alternates
 > between two spots instead of climbing the reservation until a map fails
 > (#418). WARP places this way in `warp_linmem_place_phys`
-> (`src/kernel/warp/link.cpp`); `tests/test_xfer_map_churn.py` pins it for bare
+> (`src/kernel/warp/link.cpp`). `tests/test_xfer_map_churn.py` pins it for bare
 > maps and `tests/test_window_resize_churn.py` for a resizing libui window.
 
 Three failure modes this rules out, each a consequence of a mapping that changes
@@ -768,7 +768,7 @@ peer (e.g. `net-stack`) has a normal address space and maps the same physical
 pages at any stable VA, so all mapping volatility is on the WASM side.
 
 Correct memory ordering (release/acquire on the ring indices) is a *separate*
-requirement layered on top; it governs visibility ordering of accesses to a
+requirement layered on top: it governs visibility ordering of accesses to a
 correctly mapped page and does nothing if the page itself moved.
 
 #### Native Ring-3 Process
@@ -956,7 +956,7 @@ silently dropped. The slab is guarded by `g_slab_lock`, so `kalloc_small` /
 
 `src/kernel/kmem.c` is the allocator for generic kernel container metadata,
 the nodes of `hashmap.c` and of the shared `list` and `idtable` containers
-(`src/shared`, through their `container_alloc` hook; e.g. the xfer-buffer
+(`src/shared`, through their `container_alloc` hook, for example the xfer-buffer
 registry's object and borrow lists). `kmem_alloc` tries three sources in order:
 
 1. the global slab (`kalloc_small` / `kfree_small`);

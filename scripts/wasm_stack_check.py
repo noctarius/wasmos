@@ -8,14 +8,12 @@ puts its globals above 1 MB and must declare at least 2 MiB of linear memory,
 where the same module with an 8 KiB stack fits a single 64 KiB page like a C one.
 Tripping this check means the small stack did not take effect.
 
-It is NOT a pointer-validity check, though it was documented as one for a long
-time. The claim was that a fixed 16-page MEM_REGION_WASM_LINEAR mirror bounds
-every pointer a host call receives; reserved-VA linmem made that false, because
-mm_context_rebind_wasm_linear and mm_context_bind_wasm_linear_scattered resize
-that region to the guest's real linear memory. Measured on 2026-08-21: a Zig
-module with data at 0x100000 -- which fails this check -- runs console_write and
-xfer_buffer_read successfully under WARP. Whether to relax the
-budget is #387."""
+It is NOT a pointer-validity check. A host call reaches guest memory through the
+kernel alias of the guest's linear-memory slot, bounds-checked against the
+guest's real linear memory (warp_mem), so no fixed 16-page region bounds the
+pointers it receives. Measured on 2026-08-21: a Zig module with data at 0x100000
+-- which fails this check -- runs console_write and xfer_buffer_read successfully
+under WARP. Whether to relax the budget is #387."""
 
 import argparse
 import sys

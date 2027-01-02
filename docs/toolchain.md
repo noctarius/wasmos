@@ -432,14 +432,12 @@ verifies is that the small shadow stack took effect: a module that reverted to i
 toolchain's 1 MB default trips it, and such a module must declare 2 MiB of linear
 memory instead of one page.
 
-It was documented for a long time as something stronger — that a fixed 16-page
-(64 KiB) `MEM_REGION_WASM_LINEAR` mirror bounds every pointer a host call receives,
-so globals above it fail *silently*. That is no longer true, and the correction
-matters because it is the kind of claim that gets built on: reserved-VA linmem
-made `mm_context_rebind_wasm_linear` and `mm_context_bind_wasm_linear_scattered`
-(`src/kernel/memory.c`) **repoint and resize** that region to the guest's real
-linear memory, so the pages allocated at context creation are a bootstrap default
-rather than the bound a running guest is checked against.
+It is not a pointer-validity check. A host call reaches guest memory through the
+kernel alias of the guest's linear-memory slot, bounds-checked against the
+guest's real linear memory (`warp_mem`), so no fixed 16-page (64 KiB) region
+bounds the pointers a host call receives and globals above 64 KiB are
+reachable ([06-memory-management.md](architecture/06-memory-management.md),
+"WASM Process (WARP)").
 
 Measured on 2026-08-21 rather than argued: a Zig module built with
 `--stack 1048576` — data at `0x100000`, failing the check outright — executed

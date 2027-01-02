@@ -45,7 +45,7 @@ kernel and all other processes continue.
 |---------------------------------------------------------------------|--------|--------------------------------------------------|
 | `0x0000000000000000–0x0000007FFFFFFFFF`                             | none   | Below user range; pml4[0] stripped in user roots |
 | `0x0000008000000000–0x000000FFFFFFFFFF` (`USER_VA_MIN` up to, excluding, `USER_VA_MAX`) | user | pml4[1] (`USER_PML4_INDEX=1`)          |
-| `0x0000008100000000+` (`MM_USER_STACK_BASE`)                        | user   | User stack allocation base                       |
+| `0x0000008400000000–0x00000086FFFFFFFF` (`ND_DEVICE_VIRT_BASE`, `MM_USER_NATIVE_HEAP_BASE`, `MM_USER_NATIVE_DMA_BASE`) | user | Native transfer-buffer windows, `vm_map` memory and driver DMA regions |
 | `0x0000008700000000–0x00000087FFFFFFFF` (`MM_USER_NATIVE_STACK_BASE`) | user | Ring-3 native image main-thread stacks; the window's first page is never given out |
 | `0x0000008800000000–0x00000088FFFFFFFF` (`MM_USER_IMAGE_BASE`)      | user   | Ring-3 native image segments, at their link addresses |
 | pml4[256–509]                                                       | kernel | Linear-memory slot window, supervisor-only       |
@@ -54,9 +54,12 @@ kernel and all other processes continue.
 
 Sources: `src/kernel/arch/x86_64/paging.c` (`USER_PML4_INDEX=1`),
 `src/kernel/arch/x86_64/cpu_x86_64.c` (`USER_VA_MIN/MAX`),
-`src/kernel/memory.c` (`MM_USER_STACK_BASE`),
-`src/kernel/include/memory.h` (`MM_USER_NATIVE_STACK_BASE`, `MM_USER_IMAGE_BASE`),
+`src/kernel/include/memory.h` (the native window bases),
 `src/kernel/include/paging.h` (`KERNEL_HIGHER_HALF_BASE`).
+
+The rows above are the native process's windows. The complete map of a native
+process and the separate map of a WASM process's WARP ring-3 root are in
+[Memory Management](06-memory-management.md#process-address-spaces).
 
 ---
 

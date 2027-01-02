@@ -4,7 +4,7 @@
  * (the paging.h WARP_LINMEM_* window): the VA is reserved once, and scattered
  * physical pages are committed on demand as the block grows, so the base is
  * pinned for the module's lifetime and never relocates.  The window is the
- * kernel half's top-level entries below 511 (vm_layout.h); its tables are
+ * kernel half's top-level entries [256, 510) (vm_layout.h); its tables are
  * shared by every address space (aarch64: TTBR1; x86_64: copied into a root as
  * a walk or fault meets them, paging.c), so a slot VA is dereferenceable from
  * any CR3 without a switch, and the mapping is SUPERVISOR-only (unreachable

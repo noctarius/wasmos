@@ -62,9 +62,8 @@ architectures every RAM frame is mapped in the physmap at
 **Physical Memory**
 Frame allocator seeded from the UEFI memory map. Only hardware constraints
 (DMA, transfer-buffer and block-buffer zones, linear-memory and JIT floors)
-still bound physical addresses; intent-based allocation (Phase 1 of the doc 06
-Migration Plan) is not built. Per-context memory regions, MM contexts, and capability state are
-list-backed.
+still bound physical addresses. Intent-based allocation is tracked in #1363.
+Per-context memory regions, MM contexts, and capability state are list-backed.
 See `docs/architecture/06-memory-management.md`.
 
 **Interrupts**

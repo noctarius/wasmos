@@ -19,12 +19,11 @@
  * enforce it in mm_context_create or delete it. */
 #define MM_MAX_CONTEXTS 128
 
-/* Physical address boundary between the low buffer zone and the WARP linear-memory zone.
- * Transfer-buffer backing is allocated below this limit (pfa_alloc_pages_below).
- * Linear memory pages, under either backend, are allocated at or above this limit
- * (pfa_alloc_pages_above; linmem_slot_commit for slot-backed linear memory).
- * This prevents WARP's ensureLinearSize zero-fill from aliasing active buffer pages
- * through their physmap alias (physmap.h). */
+/* Physical floor of WARP linear memory. Linear-memory pages, under either backend,
+ * are allocated at or above this limit (pfa_alloc_pages_above; linmem_slot_commit
+ * for slot-backed linear memory), and WARP JIT code above WARP_JIT_PHYS_MIN.
+ * Transfer-buffer backing has no physical ceiling
+ * (docs/architecture/06-memory-management.md, Kernel Address Space). */
 #define WASMOS_BUFFER_PHYS_LIMIT (64ULL * 1024ULL * 1024ULL) /* 64 MiB */
 
 /* Semantic purpose of a mapped virtual region; controls page-table flags at fault time. */

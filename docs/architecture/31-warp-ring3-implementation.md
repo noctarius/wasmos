@@ -185,8 +185,7 @@ mapping, in ring 3.
 ### 3.3  Physical zone allocation
 
 Physical floors keep the allocations apart:
-- Transfer-buffer backing: `pfa_alloc_pages_below(WASMOS_BUFFER_PHYS_LIMIT)`
-  (64 MiB)
+- Transfer-buffer backing: `pfa_alloc_pages_zeroed`, with no physical ceiling
 - Linear memory: `pfa_alloc_pages_above(WASMOS_BUFFER_PHYS_LIMIT)`
 - JIT code, trampoline pages, and ring-3 stacks:
   `pfa_alloc_pages_above(WARP_JIT_PHYS_MIN)` (256 MiB)
@@ -473,8 +472,8 @@ requires `[calculator] ready` (`scripts/qemu_halt_test.py`).
 3. **Host-call C functions are independent of the entry path.** The dispatch
    decodes the syscall frame and calls them with plain arguments.
 4. **The host-call context is per pid.** Ring-3 execution does not change the pid.
-5. **No low-zone changes.** Transfer-buffer backing stays in [0, 64 MiB), linear
-   memory above it, and JIT code above 256 MiB.
+5. **No low-zone changes.** Transfer-buffer backing has no ceiling, linear
+   memory stays above 64 MiB, and JIT code above 256 MiB.
 6. **Linear memory never relocates once it is in its slot** (§15), and JIT code and
    linear memory never share a user or kernel alias range.
 7. **Nothing blocks between arming `warp_r3_active` and entering ring 3.** The user
@@ -695,4 +694,4 @@ Reserved VA is not resident memory: `process_stats_t.linmem_bytes` reports the
 linear memory the runtime has *committed* for the process
 (`wasm_runtime_mem_usage`), not the slot size, and `mem_total_bytes` adds kernel
 stacks and the runtime's other allocations. See
-[Memory Management → Open Design Decisions (RSS)](06-memory-management.md#open-design-decisions).
+[Memory Management → Kernel Alias and Linear-Memory Slot](06-memory-management.md#kernel-alias-and-linear-memory-slot) (Accounting).

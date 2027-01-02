@@ -225,22 +225,16 @@ records. The direction is an ID built from the parent address,
 
 ### Memory Management Direction
 
-The kernel memory model evolves in three phases (details in
-`docs/architecture/06-memory-management.md`):
+The kernel maps every RAM frame through a physmap, so no allocation carries a
+ceiling for kernel reach, and kernel stacks, page tables, slab and kmem frames
+come from the unconstrained allocator
+([06-memory-management.md](06-memory-management.md)). One step remains:
 
-**Phase 1 — intent-based allocation API.**
-Replace all ad-hoc `pfa_alloc_pages_below(X)` calls with typed intent: `MM_ALLOC_STACK`,
-`MM_ALLOC_PGTABLE`, `MM_ALLOC_DMA32`, `MM_ALLOC_GENERIC`. Only paths with a
-genuine hardware constraint should request low physical zones.
-
-**Phase 2 — decouple kernel-internal allocations from DMA32.**
-Kernel stacks and page tables must not compete with device DMA for low memory.
-This is the root cause of artificial exhaustion under high-spawn workloads.
-
-**Phase 3 — kernel virtual reachability upgrade (done).**
-A full physmap of RAM into kernel virtual space (#180) removes the physical
-ceiling on what the kernel can reach; a map-on-demand `kmap` layer was
-rejected.
+**Intent-based allocation API (#1363).**
+Replace the ad-hoc `pfa_alloc_pages_below(X)` and `pfa_alloc_pages_above(X)` calls
+with typed intent (for example stack, page table, DMA32, generic), so that only
+paths with a genuine hardware constraint request a low or high physical zone and
+the policy lives in one table.
 
 **DMA specifically.**
 The borrow-buffer DMA lifecycle (`dma_map_borrow`/`dma_sync_borrow`/

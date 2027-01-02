@@ -13,11 +13,10 @@ SDK_VERSION = "0.1.0-spike"
 # which lets a Zig app declare a single 64 KiB page like every C app. The reason
 # is module size, not correctness.
 #
-# It is NOT a pointer-validity constraint. MEM_REGION_WASM_LINEAR is not a fixed
-# 16-page user-VA mirror that a host-call pointer above 64 KiB falls outside of:
-# mm_context_rebind_wasm_linear and mm_context_bind_wasm_linear_scattered
-# (src/kernel/memory.c) repoint and resize that region to the guest's actual
-# linear memory. Measured on 2026-08-21: a Zig module built with
+# It is NOT a pointer-validity constraint. A host call reaches guest memory
+# through the kernel alias of the guest's linear-memory slot, bounds-checked
+# against the guest's actual linear memory (warp_mem), so no fixed 16-page
+# region bounds a host-call pointer. Measured on 2026-08-21: a Zig module built with
 # --stack 1048576 (data at 0x100000) executes console_write and reads its
 # spawn-info buffer through xfer_buffer_read, with pointers above 1 MiB;
 # examples/rust/hello keeps its data at 0x100000 and passes its

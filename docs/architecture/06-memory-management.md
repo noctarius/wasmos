@@ -225,8 +225,12 @@ copies by value; 4 KiB pages on aarch64, so a stack-guard unmap never splits a
 block. At 2 MiB of tables per GiB of RAM, the aarch64 physmap takes its tables
 from the RAM it maps: `paging_init` maps the RAM below the bootstrap window
 before the TTBR1 switch, with tables from there, and the RAM above it right
-after the switch, through the physmap itself, with each run's tables taken
-from the part of that run already mapped (Bootstrap below). `physmap.h` is
+after the switch, through the physmap itself. A table's frame comes from
+the part of its run already mapped when that part has a free frame, and from
+below the bootstrap window otherwise: a run's first tables, and any table whose
+mapped span has none (runtime, ACPI and persistent-memory runs are not on the
+free list). A frame that cannot be allocated after the switch panics
+(`physmap_extend_failed`) (Bootstrap below). `physmap.h` is
 the interface: `phys_to_virt`, `virt_to_phys`, `virt_is_physmap`,
 `kernel_virt_to_phys`, and `KERNEL_SHARED_VA_MIN`, the
 lowest address valid under every root from the start (the stack checks use
@@ -284,8 +288,9 @@ physical [0, `KERNEL_BOOTSTRAP_WINDOW_BYTES`) at `KERNEL_HIGHER_HALF_BASE`
 `KERNEL_BOOTSTRAP_DEVICE_BYTES`, is Device-nGnRE for the early console). The
 loader places the boot_info run below 4 GiB (`EFI_ALLOCATE_MAX_ADDRESS`). Page
 tables made before the root switch come from below the boot mapping; after
-it, from RAM the physmap maps. The bootstrap window ends with the root switch. On aarch64
-the physmap covers only the RAM below the bootstrap window at the switch.
+it, from RAM the physmap maps below `KERNEL_PHYSMAP_BYTES`. The bootstrap
+window ends with the root switch. On aarch64 the physmap covers only the RAM
+below the bootstrap window at the switch, and extends over the rest right after.
 The console UART is mapped in the new tables before the switch and handed its
 new VA as the first step after it (`map_boot_console`). The frame allocator's
 tables, which `pfa_init` placed below the window, move to the physmap next
@@ -884,6 +889,18 @@ outlives the process that was running when it was allocated.
 ---
 
 ### Known Constraints
+
+**The frame allocator's tables are allocated below the bootstrap window
+(#1360).** The free-extent table (about 8 B per page) and the refcount and
+poison tables (about 1.1 B per page) come from below
+`KERNEL_BOOTSTRAP_WINDOW_BYTES`, first fit from the bottom of RAM. x86_64
+panics `range_table_failed` from 25 GiB of RAM (the window is 64 MiB). On
+aarch64 they use up the RAM below 2 GiB that driver DMA regions need from about
+450 GiB, and no longer fit below 4 GiB near 1.3 TiB.
+
+**RAM above `KERNEL_PHYSMAP_BYTES` is not mapped (#1359).** The allocator still
+hands out such a frame, and `phys_to_virt` of it lands in slot 511 (on aarch64
+the kernel image's window).
 
 **No intent-based allocation API exists yet.** All callers embed the
 physical-address ceiling directly. Adding or changing the constraint requires

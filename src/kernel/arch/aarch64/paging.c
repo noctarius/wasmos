@@ -31,6 +31,7 @@
  * output-address field, so a root's ASID never reaches the table address. */
 #include "paging.h"
 #include "klog.h"
+#include "kpanic.h"
 #include "memory.h"
 #include "physmap.h"
 #include "physmem.h"
@@ -467,11 +468,14 @@ static uintptr_t map_boot_console(uint64_t hi_l1) {
 
 /* One pass of the physmap build (paging_init): the level-1 table of the
  * physmap slot, and the physical span [floor, ceiling) of each RAM run that the
- * pass maps. */
+ * pass maps. A failed physmap_map_range records in fail_base the start of the
+ * run it was mapping and in fail_phys the physical address it had reached. */
 typedef struct {
     uint64_t l1;
     uint64_t floor;
     uint64_t ceiling;
+    uint64_t fail_base;
+    uint64_t fail_phys;
 } physmap_pass_t;
 
 /* The next-level physmap table below *entry, allocating it when the entry is
@@ -516,9 +520,10 @@ static int physmap_table(volatile uint64_t* entry, uint64_t mapped_base, uint64_
  * before the next table is allocated, so a table frame taken from the part of
  * the run mapped so far (physmap_table) is reachable when it is zeroed; the
  * first tables of a run come from below the bootstrap window. Returns 0, or -1
- * when a table frame could not be allocated. */
+ * when a table frame could not be allocated, with the pass's fail_base and
+ * fail_phys set. */
 static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
-    const physmap_pass_t* pass = (const physmap_pass_t*)opaque;
+    physmap_pass_t* pass = (physmap_pass_t*)opaque;
     uint64_t start = (base + PAGE_SIZE_4K - 1u) & ~(PAGE_SIZE_4K - 1u);
     uint64_t end = (base + bytes) & ~(PAGE_SIZE_4K - 1u);
     if (start < pass->floor) {
@@ -540,6 +545,8 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
         uint64_t l3 = 0;
         if (physmap_table(&table_ptr(pass->l1)[l1_index(va)], start, phys, &l2) != 0 ||
             physmap_table(&table_ptr(l2)[l2_index(va)], start, phys, &l3) != 0) {
+            pass->fail_base = start;
+            pass->fail_phys = phys;
             return -1;
         }
         volatile uint64_t* t3 = table_ptr(l3);
@@ -585,14 +592,17 @@ static int physmap_map_range(uint64_t base, uint64_t bytes, void* opaque) {
  * mapped (physmap_map_range); the one line it may log goes to the console,
  * which needs no allocation. Table frames made before the switch come from
  * below the bootstrap window, and no table frame is ever freed. Returns 0, or
- * -1 when the memory map is missing or a frame could not be allocated; a
- * failure after the switch leaves RAM above the window unmapped. */
+ * -1 when the memory map is missing or a frame could not be allocated before
+ * the switch. A frame that cannot be allocated after the switch panics
+ * ("physmap_extend_failed", a = the start of the run being mapped, b = the
+ * physical address reached): no way back to the bootstrap tables exists, and
+ * the allocator would hand out RAM the physmap does not map. */
 int paging_init(const boot_info_t* boot_info) {
     uint64_t root = 0;
     uint64_t low_l1 = 0;
     uint64_t hi_l0 = 0;
     uint64_t hi_l1 = 0;
-    physmap_pass_t low_pass = {0, 0, KERNEL_BOOTSTRAP_WINDOW_BYTES};
+    physmap_pass_t low_pass = {0, 0, KERNEL_BOOTSTRAP_WINDOW_BYTES, 0, 0};
     if (alloc_table(&root) != 0 || alloc_table(&low_l1) != 0 || alloc_table(&hi_l0) != 0 ||
         alloc_table(&hi_l1) != 0 || alloc_table(&low_pass.l1) != 0) {
         klog_write("[paging] table alloc failed\n");
@@ -636,10 +646,10 @@ int paging_init(const boot_info_t* boot_info) {
     g_kernel_hi_l0 = hi_l0;
     g_kernel_root = root;
     pfa_tables_to_physmap();
-    physmap_pass_t high_pass = {low_pass.l1, KERNEL_BOOTSTRAP_WINDOW_BYTES, UINT64_MAX};
+    physmap_pass_t high_pass = {low_pass.l1, KERNEL_BOOTSTRAP_WINDOW_BYTES, UINT64_MAX, 0, 0};
     if (pfa_for_each_physmap_range(boot_info, physmap_map_range, &high_pass) != 0) {
         klog_write("[paging] physmap build failed\n");
-        return -1;
+        kpanic("physmap_extend_failed", high_pass.fail_base, high_pass.fail_phys);
     }
     klog_printf("[paging] ttbr0=%016llx ttbr1=%016llx\n[paging] higher-half=%016llx\n"
                 "[paging] physmap=%016llx\n",
